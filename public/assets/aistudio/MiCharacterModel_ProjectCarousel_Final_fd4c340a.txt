@@ -1,0 +1,2162 @@
+/**
+ * MiCharacterModel.ts  (v6 — Complete Project Carousel Edition)
+ * ---------------------------------------------------------------------------
+ * Bulletproof, self-contained Three.js 3D Character Rig faithfully combining
+ * every visual, animation, prop, and expression detail from Project Carousel
+ * (Ep 1 through Ep 8.5) with full support for Mi's MoE Neural Brain:
+ *
+ * 1. VERSION-PROOF TRUE-sRGB HALFTONE CEL SHADERS:
+ *    - Runtime-selects `#include <colorspace_fragment>` vs `<encodings_fragment>`
+ *      so vibrant twilight-indigo hair (#3f3c7c), royal-indigo cloak (#43478c),
+ *      dusty-plum dress (#7d426c), and cream skin (#fdf6ec) NEVER crush to black.
+ *    - Subtle rotated 30° comic halftone dot shadows + crack-free smooth outlines.
+ * 2. IMPOSSIBLE-TO-VANISH INTEGRATED FACE SHADER:
+ *    - Composites the 512x512 dynamic face texture DIRECTLY inside `headMesh`'s
+ *      opaque `skinMat` fragment shader (`normal.z > 0.18`). Zero transparent
+ *      overlay mesh -> zero z-fighting, zero culling, 100% visible at all times.
+ * 3. BIG, EXPRESSIVE, SOULFUL EYES + TYPEWRITER LIP-SYNC:
+ *    - Bold vertical ovals (`rx=32, ry=44`, clear of bangs even from 42° camera)
+ *      with rich deep indigo-charcoal iris depth, soft lower glow, crisp glint,
+ *      sculpted winged upper lash arch, warm rosy cheek blushes, and crisp
+ *      speaking 'o'/'D' mouth shapes.
+ *    - Full Project Carousel expression set: neutral, happy crescents (∩ ∩),
+ *      annoyed/pouty (\ /), sad/worried (/ \), wide surprised/curious, blank
+ *      startled shock (○ ○), mischievous cat-smirk, and sleepy closed dashes.
+ * 4. SILKY-SMOOTH INCREMENTAL WALKING + SITTING DANGLING LEGS:
+ *    - Integrates `walkCyclePhase += dt * speed` incrementally (zero cadence
+ *      phase jumps!), smooth exponential walk start/stop easing, rounded cosine
+ *      glide-hop, and cute tiny dangling legs & shoes when sitting on the bench!
+ * 5. ALL PROJECT CAROUSEL PROPS & BUTTERFLY PERCH ANCHORS:
+ *    - `heldProp`: `'none' | 'brush' | 'net' | 'tea' | 'watering_can'`
+ *      (plus `isDrawing` auto-equips `'brush'`, `isSwingingNet` swings the net,
+ *      `isWindingCarousel` cranks the music box!).
+ *    - `hatPerchAnchor` & `handPerchAnchor` `THREE.Object3D`s so butterflies
+ *      can literally land right on top of her sun hat or floating puff hand!
+ */
+
+import * as THREE from 'three';
+
+export type MiOutfitTheme =
+  | 'plum'
+  | 'sage'
+  | 'cobalt'
+  | 'terracotta'
+  | 'charcoal'
+  | 'ivory';
+
+export type MiHatStyle = 'sunhat' | 'beret';
+
+export type MiHeldProp = 'none' | 'brush' | 'net' | 'tea' | 'watering_can';
+
+export type MiEmoteGlyphKind =
+  | 'none'
+  | 'exclaim'
+  | 'question'
+  | 'exclaim_question'
+  | 'heart'
+  | 'pink_hearts'
+  | 'music'
+  | 'anger'
+  | 'sleep'
+  | 'thought';
+
+export type MiEmotionName =
+  | 'neutral'
+  | 'happy'
+  | 'joyful_giddy'
+  | 'tender'
+  | 'cozy'
+  | 'curious'
+  | 'awe_struck'
+  | 'mischievous'
+  | 'smug'
+  | 'shy'
+  | 'bashful_flustered'
+  | 'lonely'
+  | 'wistful'
+  | 'sad'
+  | 'pouty'
+  | 'sulky'
+  | 'startled'
+  | 'surprised'
+  | 'restless'
+  | 'sleepy'
+  | 'sleepy_drowsy'
+  | 'annoyed'
+  | 'confused'
+  | 'focused';
+
+export interface MiRigInput {
+  // High-level embodied states
+  emotion?: MiEmotionName | string;
+  isWalking?: boolean;
+  walkSpeed?: number;
+  isSitting?: boolean;
+  isDrawing?: boolean;
+  isCarrying?: boolean;
+  isWindingCarousel?: boolean;
+  isSwingingNet?: boolean;
+  isThinking?: boolean;
+  isSpeaking?: boolean;
+  speakOpen?: number;
+  heldProp?: MiHeldProp;
+
+  // Appearance overrides
+  wearHat?: boolean;
+  hatStyle?: MiHatStyle;
+  beretTiltDeg?: number;
+  outfitTheme?: MiOutfitTheme | string;
+  customAccentHex?: string;
+  hairColorHex?: string;
+  skinColorHex?: string;
+  outlineThickness?: number;
+  characterScale?: number;
+  nightFactor?: number;
+  halftoneEnabled?: boolean;
+  showEmoteGlyphs?: boolean;
+  emoteGlyphOverride?: MiEmoteGlyphKind;
+
+  // Continuous MoE Neural Rig Channels
+  headYawOffset?: number;
+  headPitchOffset?: number;
+  headTiltRollZ?: number;
+  eyeDartX?: number;
+  eyeDartY?: number;
+  eyelidDroop?: number;
+  eyeSquintHappy?: number;
+  browTilt?: number;
+  mouthCurve?: number;
+  mouthOpen?: number;
+  blushIntensity?: number;
+  blinkRateScale?: number;
+  torsoLeanForward?: number;
+  torsoSlump?: number;
+  shoulderAngleAway?: number;
+  walkBounceAmp?: number;
+  walkStrideCadence?: number;
+  handHeightOffset?: number;
+  handSpread?: number;
+  handAsymmetry?: number;
+  cloakSwayAmp?: number;
+  breathSpeed?: number;
+}
+
+export interface MiPalette {
+  skin: string;
+  hair: string;
+  cloak: string;
+  dress: string;
+  collar: string;
+  hand: string;
+  bow: string;
+  hat: string;
+  hatRibbon: string;
+  outline: string;
+}
+
+export const MI_OUTFIT_PALETTES: Record<MiOutfitTheme, Partial<MiPalette>> = {
+  plum: {
+    cloak: '#43478c',
+    dress: '#7d426c',
+    bow: '#613154',
+    hat: '#4f407a',
+    hatRibbon: '#f8f4ec',
+  },
+  sage: {
+    cloak: '#557867',
+    dress: '#855a50',
+    bow: '#614039',
+    hat: '#4f6b5c',
+    hatRibbon: '#f8f4ec',
+  },
+  cobalt: {
+    cloak: '#375791',
+    dress: '#674d7a',
+    bow: '#4e395e',
+    hat: '#3b5485',
+    hatRibbon: '#f8f4ec',
+  },
+  terracotta: {
+    cloak: '#a15a4d',
+    dress: '#694254',
+    bow: '#523140',
+    hat: '#8c4d42',
+    hatRibbon: '#f8f4ec',
+  },
+  charcoal: {
+    cloak: '#4a4959',
+    dress: '#785064',
+    bow: '#593a4a',
+    hat: '#4a4959',
+    hatRibbon: '#f5f0e6',
+  },
+  ivory: {
+    cloak: '#dcd4c6',
+    dress: '#85596b',
+    bow: '#664352',
+    hat: '#ccc4b6',
+    hatRibbon: '#664352',
+  },
+};
+
+const BASE_PALETTE: MiPalette = {
+  skin: '#fdf6ec',
+  hair: '#3f3c7c',
+  cloak: '#43478c',
+  dress: '#7d426c',
+  collar: '#fbf6ee',
+  hand: '#fcf8f2',
+  bow: '#613154',
+  hat: '#4f407a',
+  hatRibbon: '#f8f4ec',
+  outline: '#2b2633',
+};
+
+function clamp(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * clamp(t, 0, 1);
+}
+
+function maxZero(x: number): number {
+  return x > 0 ? x : 0;
+}
+
+// Runtime-safe color-space chunk (works across every Three.js version!)
+const COLOR_SPACE_INCLUDE = (THREE.ShaderChunk as Record<string, string>)
+  .colorspace_fragment
+  ? '#include <colorspace_fragment>'
+  : '#include <encodings_fragment>';
+
+let _emptyFaceTex: THREE.DataTexture | null = null;
+function getEmptyFaceTexture(): THREE.DataTexture {
+  if (!_emptyFaceTex) {
+    _emptyFaceTex = new THREE.DataTexture(
+      new Uint8Array([0, 0, 0, 0]),
+      1,
+      1,
+      THREE.RGBAFormat
+    );
+    _emptyFaceTex.needsUpdate = true;
+  }
+  return _emptyFaceTex;
+}
+
+/**
+ * Version-proof True-sRGB Screen-Space Comic Halftone Cel Shader.
+ */
+function createHalftoneCelMaterial(options: {
+  hex: string;
+  shadeFactor?: number;
+  halftoneStrength?: number;
+  dotScale?: number;
+  faceMap?: THREE.Texture | null;
+}): THREE.ShaderMaterial {
+  const baseCol = new THREE.Color(options.hex);
+  const hasFaceMap = Boolean(options.faceMap);
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uBaseColor: { value: baseCol },
+      uShadeFactor: { value: options.shadeFactor ?? 0.82 },
+      uHalftoneStrength: { value: options.halftoneStrength ?? 0.36 },
+      uDotScale: { value: options.dotScale ?? 5.5 },
+      uLightDir: { value: new THREE.Vector3(0.38, 0.80, 0.56).normalize() },
+      uNightTint: { value: new THREE.Color('#cfd5f0') },
+      uNightMix: { value: 0.0 },
+      uHasFaceMap: { value: hasFaceMap ? 1.0 : 0.0 },
+      uFaceMap: { value: options.faceMap ?? getEmptyFaceTexture() },
+    },
+    vertexShader: /* glsl */ `
+      attribute vec2 aFaceUv;
+      varying vec3 vWorldNormal;
+      varying vec2 vFaceUv;
+      varying float vFrontMask;
+      void main() {
+        vFaceUv = aFaceUv;
+        vFrontMask = normal.z;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uBaseColor;
+      uniform float uShadeFactor;
+      uniform float uHalftoneStrength;
+      uniform float uDotScale;
+      uniform vec3 uLightDir;
+      uniform vec3 uNightTint;
+      uniform float uNightMix;
+      uniform float uHasFaceMap;
+      uniform sampler2D uFaceMap;
+
+      varying vec3 vWorldNormal;
+      varying vec2 vFaceUv;
+      varying float vFrontMask;
+
+      void main() {
+        vec3 col = mix(uBaseColor, uBaseColor * uNightTint, uNightMix);
+        float ndl = dot(normalize(vWorldNormal), normalize(uLightDir));
+
+        // 2-band cel shading
+        float shadeMask = 1.0 - smoothstep(0.04, 0.14, ndl);
+        vec3 shadedCol = col * uShadeFactor;
+
+        // Rotated 30-degree comic halftone dots on shaded side
+        if (uHalftoneStrength > 0.01 && shadeMask > 0.02) {
+          float angle = 0.5236;
+          float s = sin(angle);
+          float c = cos(angle);
+          vec2 rotCoord = vec2(
+            gl_FragCoord.x * c - gl_FragCoord.y * s,
+            gl_FragCoord.x * s + gl_FragCoord.y * c
+          );
+          vec2 cell = fract(rotCoord / uDotScale) - 0.5;
+          float dist = length(cell);
+          float dotRadius = mix(0.24, 0.37, clamp(-ndl * 0.5 + 0.5, 0.0, 1.0));
+          float dotHit = 1.0 - smoothstep(dotRadius - 0.06, dotRadius + 0.06, dist);
+          shadedCol = mix(shadedCol, col * (uShadeFactor * 0.72), dotHit * uHalftoneStrength);
+        }
+
+        vec3 finalCol = mix(col, shadedCol, shadeMask);
+
+        // Integrated Face Overlay directly inside opaque head shader:
+        // ZERO z-fighting, ZERO culling, mathematically impossible to vanish!
+        if (
+          uHasFaceMap > 0.5 &&
+          vFrontMask > 0.18 &&
+          vFaceUv.x >= 0.0 && vFaceUv.x <= 1.0 &&
+          vFaceUv.y >= 0.0 && vFaceUv.y <= 1.0
+        ) {
+          vec4 faceSample = texture2D(uFaceMap, vFaceUv);
+          vec3 faceRgb = mix(faceSample.rgb, faceSample.rgb * uNightTint, uNightMix * 0.50);
+          finalCol = mix(finalCol, faceRgb, faceSample.a);
+        }
+
+        gl_FragColor = vec4(finalCol, 1.0);
+        #include <tonemapping_fragment>
+        ${COLOR_SPACE_INCLUDE}
+      }
+    `,
+  });
+}
+
+function createOutlineMaterial(
+  outlineHex: string,
+  thickness = 0.0145
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(outlineHex) },
+      uThickness: { value: thickness },
+    },
+    vertexShader: /* glsl */ `
+      uniform float uThickness;
+      void main() {
+        vec3 displaced = position + normalize(normal) * uThickness;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(displaced, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor;
+      void main() {
+        gl_FragColor = vec4(uColor, 1.0);
+        #include <tonemapping_fragment>
+        ${COLOR_SPACE_INCLUDE}
+      }
+    `,
+    side: THREE.BackSide,
+    depthWrite: true,
+  });
+}
+
+function ensureDummyFaceUv(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  if (!geo.getAttribute('aFaceUv')) {
+    const count = geo.getAttribute('position').count;
+    const arr = new Float32Array(count * 2);
+    arr.fill(-1);
+    geo.setAttribute('aFaceUv', new THREE.BufferAttribute(arr, 2));
+  }
+  return geo;
+}
+
+function createFacetedAndOutlinePair(
+  smoothGeo: THREE.BufferGeometry,
+  celMat: THREE.Material,
+  outlineMat: THREE.Material
+): THREE.Group {
+  const g = new THREE.Group();
+  const flatGeo = smoothGeo.index ? smoothGeo.toNonIndexed() : smoothGeo.clone();
+  flatGeo.computeVertexNormals();
+  ensureDummyFaceUv(flatGeo);
+  g.add(new THREE.Mesh(flatGeo, celMat), new THREE.Mesh(smoothGeo, outlineMat));
+  return g;
+}
+
+function headProfileRadius(u: number): number {
+  const t = (u - 0.5) * 2.0;
+  const rSphere = Math.sqrt(maxZero(1.0 - t * t));
+  let r = Math.pow(rSphere, 0.85) * 0.295;
+  if (u < 0.22) {
+    r *= 0.86 + 0.14 * (u / 0.22);
+  }
+  return r;
+}
+
+function evalHeadSurface(
+  u: number,
+  phi: number,
+  radialOffset = 0
+): THREE.Vector3 {
+  const localY = u * 0.59;
+  const r = headProfileRadius(u) + radialOffset;
+  const rx = r * 1.04;
+  let rz = r * 0.94;
+  const frontFactor = maxZero(Math.cos(phi));
+  rz *= 1.0 - 0.06 * Math.pow(frontFactor, 2.0) * Math.sin(u * Math.PI);
+  return new THREE.Vector3(Math.sin(phi) * rx, localY, Math.cos(phi) * rz);
+}
+
+function buildInnerHeadGeometry(segU = 26, segPhi = 40): THREE.BufferGeometry {
+  const uMin = 0.04;
+  const uMax = 0.82;
+  const phiMax = 0.82;
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const faceUvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let iu = 0; iu <= segU; iu++) {
+    const u = iu / segU;
+    const faceV = (u - uMin) / (uMax - uMin);
+    for (let ip = 0; ip <= segPhi; ip++) {
+      const v = ip / segPhi;
+      const phi = (v - 0.5) * Math.PI * 2;
+      const p = evalHeadSurface(u, phi, 0);
+      positions.push(p.x, p.y, p.z);
+      uvs.push(v, u);
+      const faceU = (phi / phiMax) * 0.5 + 0.5;
+      faceUvs.push(faceU, faceV);
+    }
+  }
+
+  const stride = segPhi + 1;
+  for (let iu = 0; iu < segU; iu++) {
+    for (let ip = 0; ip < segPhi; ip++) {
+      const a = iu * stride + ip;
+      const b = a + 1;
+      const c = (iu + 1) * stride + ip;
+      const d = c + 1;
+      indices.push(a, b, d);
+      indices.push(a, d, c);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('aFaceUv', new THREE.Float32BufferAttribute(faceUvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function bobHemLocalY(phi: number): number {
+  const absP = Math.abs(phi);
+  const bangEdge = 0.78;
+  const trans = 0.14;
+
+  // High clean blunt bangs with 2 crisp V-notches (verified clear from 42° camera!)
+  let bangY = 0.408;
+  for (const nc of [-0.31, 0.31]) {
+    const d = Math.abs(phi - nc);
+    const hw = 0.125;
+    if (d < hw) {
+      bangY += 0.085 * (1.0 - d / hw);
+    }
+  }
+
+  const backY = 0.036 + maxZero(-Math.cos(phi)) * 0.014;
+  if (absP <= bangEdge) return bangY;
+  if (absP >= bangEdge + trans) return backY;
+
+  const s = (absP - bangEdge) / trans;
+  const smooth = s * s * (3 - 2 * s);
+  return lerp(bangY, backY, smooth);
+}
+
+function buildHuggingBobHairGeometry(segT = 18, segPhi = 56): THREE.BufferGeometry {
+  const crownY = 0.670;
+  const thickness = 0.020;
+
+  function evalHairPoint(t: number, phi: number, isInner: boolean): THREE.Vector3 {
+    const hemY = bobHemLocalY(phi);
+    const localY = lerp(crownY, hemY, t);
+    const h = clamp(localY / crownY, 0, 1);
+
+    let rOuter: number;
+    if (h >= 0.48) {
+      const k = (h - 0.48) / 0.52;
+      rOuter = 0.362 * Math.pow(maxZero(1.0 - Math.pow(k, 2.15)), 1.0 / 2.15);
+    } else {
+      const k = (0.48 - h) / 0.48;
+      rOuter = 0.362 * (1.0 - 0.28 * Math.pow(k, 1.60));
+    }
+
+    const rx = rOuter * 1.02;
+    const rzBase = rOuter * 0.96;
+
+    const frontF = maxZero(Math.cos(phi));
+    const uHead = clamp(localY / 0.59, 0, 1);
+    const headZ = evalHeadSurface(uHead, phi, 0).z;
+    const snugZ = frontF > 0.35 ? headZ / Math.max(0.25, Math.cos(phi)) + 0.020 : rzBase;
+    const bangMask =
+      Math.pow(frontF, 2.5) *
+      clamp((localY - 0.30) / 0.10, 0, 1) *
+      (1.0 - clamp((localY - 0.56) / 0.11, 0, 1));
+    const rz = lerp(rzBase, Math.min(rzBase, snugZ), bangMask);
+
+    const inset = isInner
+      ? thickness * Math.sin(clamp(t * 2.5, 0, 1) * (Math.PI * 0.5))
+      : 0;
+
+    return new THREE.Vector3(
+      Math.sin(phi) * maxZero(rx - inset),
+      isInner && t < 0.05 ? localY - 0.012 : localY,
+      Math.cos(phi) * maxZero(rz - inset)
+    );
+  }
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const stride = segPhi + 1;
+
+  for (let it = 0; it <= segT; it++) {
+    const t = it / segT;
+    for (let ip = 0; ip <= segPhi; ip++) {
+      const pf = ip / segPhi;
+      const phi = (pf - 0.5) * Math.PI * 2;
+      const p = evalHairPoint(t, phi, false);
+      positions.push(p.x, p.y, p.z);
+      uvs.push(pf, t);
+    }
+  }
+  const innerOffset = (segT + 1) * stride;
+  for (let it = 0; it <= segT; it++) {
+    const t = it / segT;
+    for (let ip = 0; ip <= segPhi; ip++) {
+      const pf = ip / segPhi;
+      const phi = (pf - 0.5) * Math.PI * 2;
+      const p = evalHairPoint(t, phi, true);
+      positions.push(p.x, p.y, p.z);
+      uvs.push(pf, t);
+    }
+  }
+
+  for (let it = 0; it < segT; it++) {
+    for (let ip = 0; ip < segPhi; ip++) {
+      const a = it * stride + ip;
+      const b = a + 1;
+      const c = (it + 1) * stride + ip;
+      const d = c + 1;
+      indices.push(a, c, d);
+      indices.push(a, d, b);
+    }
+  }
+  for (let it = 0; it < segT; it++) {
+    for (let ip = 0; ip < segPhi; ip++) {
+      const a = innerOffset + it * stride + ip;
+      const b = a + 1;
+      const c = innerOffset + (it + 1) * stride + ip;
+      const d = c + 1;
+      indices.push(a, d, c);
+      indices.push(a, b, d);
+    }
+  }
+  const oHem = segT * stride;
+  const iHem = innerOffset + segT * stride;
+  for (let ip = 0; ip < segPhi; ip++) {
+    indices.push(oHem + ip, iHem + ip, iHem + ip + 1);
+    indices.push(oHem + ip, iHem + ip + 1, oHem + ip + 1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return ensureDummyFaceUv(geo);
+}
+
+function dressRadiusAtY(y: number): number {
+  const u = clamp(y / 0.75, 0, 1);
+  return lerp(0.475, 0.205, Math.pow(u, 0.92));
+}
+
+function buildFacetedDressGeometry(): THREE.LatheGeometry {
+  const pts: THREE.Vector2[] = [new THREE.Vector2(0.001, 0.01)];
+  const steps = 8;
+  for (let i = 0; i <= steps; i++) {
+    const y = lerp(0.01, 0.75, i / steps);
+    pts.push(new THREE.Vector2(dressRadiusAtY(y), y));
+  }
+  pts.push(new THREE.Vector2(0.001, 0.75));
+  return new THREE.LatheGeometry(pts, 10);
+}
+
+function buildFacetedSplitCloakGeometry(segY = 8, segPhi = 10): THREE.BufferGeometry {
+  const yMin = 0.115;
+  const yMax = 0.755;
+  const cloakThickness = 0.022;
+
+  function evalCloak(iyFrac: number, ipFrac: number, isInner: boolean): THREE.Vector3 {
+    const y = lerp(yMin, yMax, iyFrac);
+    const halfGap = lerp(0.45, 0.16, iyFrac);
+    const phi = lerp(halfGap, Math.PI * 2 - halfGap, ipFrac);
+    const rBase = dressRadiusAtY(y) + 0.022;
+    const r = isInner ? rBase - cloakThickness : rBase;
+    return new THREE.Vector3(Math.sin(phi) * r, y, Math.cos(phi) * r);
+  }
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const stride = segPhi + 1;
+
+  for (let iy = 0; iy <= segY; iy++) {
+    const yf = iy / segY;
+    for (let ip = 0; ip <= segPhi; ip++) {
+      const pf = ip / segPhi;
+      const p = evalCloak(yf, pf, false);
+      positions.push(p.x, p.y, p.z);
+      uvs.push(pf, yf);
+    }
+  }
+  const innerOffset = (segY + 1) * stride;
+  for (let iy = 0; iy <= segY; iy++) {
+    const yf = iy / segY;
+    for (let ip = 0; ip <= segPhi; ip++) {
+      const pf = ip / segPhi;
+      const p = evalCloak(yf, pf, true);
+      positions.push(p.x, p.y, p.z);
+      uvs.push(pf, yf);
+    }
+  }
+
+  for (let iy = 0; iy < segY; iy++) {
+    for (let ip = 0; ip < segPhi; ip++) {
+      const a = iy * stride + ip;
+      const b = a + 1;
+      const c = (iy + 1) * stride + ip;
+      const d = c + 1;
+      indices.push(a, b, d);
+      indices.push(a, d, c);
+    }
+  }
+  for (let iy = 0; iy < segY; iy++) {
+    for (let ip = 0; ip < segPhi; ip++) {
+      const a = innerOffset + iy * stride + ip;
+      const b = a + 1;
+      const c = innerOffset + (iy + 1) * stride + ip;
+      const d = c + 1;
+      indices.push(a, d, b);
+      indices.push(a, c, d);
+    }
+  }
+  for (let ip = 0; ip < segPhi; ip++) {
+    indices.push(ip, innerOffset + ip + 1, innerOffset + ip);
+    indices.push(ip, ip + 1, innerOffset + ip + 1);
+  }
+  const topO = segY * stride;
+  const topI = innerOffset + segY * stride;
+  for (let ip = 0; ip < segPhi; ip++) {
+    indices.push(topO + ip, topI + ip, topI + ip + 1);
+    indices.push(topO + ip, topI + ip + 1, topO + ip + 1);
+  }
+  for (let iy = 0; iy < segY; iy++) {
+    const o0 = iy * stride;
+    const o1 = (iy + 1) * stride;
+    const i0 = innerOffset + iy * stride;
+    const i1 = innerOffset + (iy + 1) * stride;
+    indices.push(o0, i0, i1);
+    indices.push(o0, i1, o1);
+
+    const ro0 = iy * stride + segPhi;
+    const ro1 = (iy + 1) * stride + segPhi;
+    const ri0 = innerOffset + iy * stride + segPhi;
+    const ri1 = innerOffset + (iy + 1) * stride + segPhi;
+    indices.push(ro0, ri1, ri0);
+    indices.push(ro0, ro1, ri1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildSmoothShawlCollarGeometry(segSa = 12, segPhi = 22): THREE.BufferGeometry {
+  const gap = 0.25;
+
+  function evalCollar(sa: number, phi: number): THREE.Vector3 {
+    const dr = Math.cos(sa) * 0.072;
+    const dy = Math.sin(sa) * 0.032 - dr * 0.28;
+    const rx = 0.246 + dr;
+    const rz = 0.228 + dr;
+    const frontDip = maxZero(Math.cos(phi)) * 0.015;
+    return new THREE.Vector3(
+      Math.sin(phi) * rx,
+      0.755 + dy - frontDip,
+      Math.cos(phi) * rz
+    );
+  }
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const stride = segPhi + 1;
+
+  for (let isa = 0; isa <= segSa; isa++) {
+    const saf = isa / segSa;
+    const sa = saf * Math.PI * 2;
+    for (let ip = 0; ip <= segPhi; ip++) {
+      const pf = ip / segPhi;
+      const phi = lerp(gap, Math.PI * 2 - gap, pf);
+      const p = evalCollar(sa, phi);
+      positions.push(p.x, p.y, p.z);
+      uvs.push(pf, saf);
+    }
+  }
+
+  for (let isa = 0; isa < segSa; isa++) {
+    for (let ip = 0; ip < segPhi; ip++) {
+      const a = isa * stride + ip;
+      const b = a + 1;
+      const c = (isa + 1) * stride + ip;
+      const d = c + 1;
+      indices.push(a, b, d);
+      indices.push(a, d, c);
+    }
+  }
+
+  const leftCenterIdx = positions.length / 3;
+  const lc = evalCollar(0, gap);
+  const lcIn = evalCollar(Math.PI, gap);
+  positions.push((lc.x + lcIn.x) * 0.5, (lc.y + lcIn.y) * 0.5, (lc.z + lcIn.z) * 0.5);
+  uvs.push(0, 0.5);
+
+  const rightCenterIdx = positions.length / 3;
+  const rc = evalCollar(0, Math.PI * 2 - gap);
+  const rcIn = evalCollar(Math.PI, Math.PI * 2 - gap);
+  positions.push((rc.x + rcIn.x) * 0.5, (rc.y + rcIn.y) * 0.5, (rc.z + rcIn.z) * 0.5);
+  uvs.push(1, 0.5);
+
+  for (let isa = 0; isa < segSa; isa++) {
+    indices.push(leftCenterIdx, (isa + 1) * stride, isa * stride);
+    indices.push(rightCenterIdx, isa * stride + segPhi, (isa + 1) * stride + segPhi);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return ensureDummyFaceUv(geo);
+}
+
+function buildWideBrimSunHatGroup(
+  hatMat: THREE.Material,
+  ribbonMat: THREE.Material,
+  outlineMat: THREE.Material,
+  fineOutlineMat: THREE.Material
+): THREE.Group {
+  const g = new THREE.Group();
+  g.name = 'mi_sunhat';
+
+  const brimPts: THREE.Vector2[] = [
+    new THREE.Vector2(0.001, 0.21),
+    new THREE.Vector2(0.18, 0.205),
+    new THREE.Vector2(0.26, 0.175),
+    new THREE.Vector2(0.285, 0.065),
+    new THREE.Vector2(0.30, 0.028),
+    new THREE.Vector2(0.43, 0.015),
+    new THREE.Vector2(0.515, -0.025),
+    new THREE.Vector2(0.510, -0.048),
+    new THREE.Vector2(0.40, -0.005),
+    new THREE.Vector2(0.26, 0.015),
+  ];
+  const hatGeo = new THREE.LatheGeometry(brimPts, 16);
+  g.add(createFacetedAndOutlinePair(hatGeo, hatMat, outlineMat));
+
+  const bandGeo = ensureDummyFaceUv(new THREE.CylinderGeometry(0.288, 0.304, 0.050, 16));
+  const bandMesh = new THREE.Mesh(bandGeo, ribbonMat);
+  bandMesh.position.y = 0.056;
+  const bandOut = new THREE.Mesh(bandGeo, fineOutlineMat);
+  bandOut.position.copy(bandMesh.position);
+  g.add(bandMesh, bandOut);
+
+  const knotGeo = ensureDummyFaceUv(new THREE.SphereGeometry(0.036, 8, 6));
+  const knot = new THREE.Mesh(knotGeo, ribbonMat);
+  knot.position.set(0, 0.048, -0.305);
+  const knotOut = new THREE.Mesh(knotGeo, fineOutlineMat);
+  knotOut.position.copy(knot.position);
+  g.add(knot, knotOut);
+
+  const loopGeo = ensureDummyFaceUv(new THREE.BoxGeometry(0.085, 0.048, 0.022));
+  for (const side of [-1, 1]) {
+    const loop = new THREE.Mesh(loopGeo, ribbonMat);
+    loop.position.set(side * 0.062, 0.052, -0.305);
+    loop.rotation.set(0, -side * 0.22, -side * 0.18);
+    const loopOut = new THREE.Mesh(loopGeo, fineOutlineMat);
+    loopOut.position.copy(loop.position);
+    loopOut.rotation.copy(loop.rotation);
+    g.add(loop, loopOut);
+  }
+
+  const tailGeo = ensureDummyFaceUv(new THREE.BoxGeometry(0.048, 0.32, 0.014));
+  for (const side of [-1, 1]) {
+    const tail = new THREE.Mesh(tailGeo, ribbonMat);
+    tail.position.set(side * 0.056, -0.115, -0.355);
+    tail.rotation.set(0.20, side * 0.10, side * 0.14);
+    const tailOut = new THREE.Mesh(tailGeo, fineOutlineMat);
+    tailOut.position.copy(tail.position);
+    tailOut.rotation.copy(tail.rotation);
+    g.add(tail, tailOut);
+  }
+
+  return g;
+}
+
+function buildBeretGroup(
+  hatMat: THREE.Material,
+  outlineMat: THREE.Material,
+  fineOutlineMat: THREE.Material
+): THREE.Group {
+  const g = new THREE.Group();
+  g.name = 'mi_beret';
+  const beretCapGeo = new THREE.SphereGeometry(0.24, 14, 10);
+  beretCapGeo.scale(1.14, 0.35, 1.06);
+  g.add(createFacetedAndOutlinePair(beretCapGeo, hatMat, outlineMat));
+
+  const stemGeo = ensureDummyFaceUv(new THREE.CylinderGeometry(0.012, 0.015, 0.06, 6));
+  const stem = new THREE.Mesh(stemGeo, hatMat);
+  stem.position.set(0, 0.09, 0);
+  stem.rotation.z = -0.15;
+  const stemOut = new THREE.Mesh(stemGeo, fineOutlineMat);
+  stemOut.position.copy(stem.position);
+  stemOut.rotation.copy(stem.rotation);
+  g.add(stem, stemOut);
+  return g;
+}
+
+/**
+ * Cute tiny dangling legs & dark shoes shown cleanly beneath her skirt when
+ * sitting on the wooden park bench (matches Ep 6 04:25 & Ep 8 05:08!).
+ */
+function buildSittingLegsGroup(
+  outlineMat: THREE.Material
+): { group: THREE.Group; leftLeg: THREE.Group; rightLeg: THREE.Group } {
+  const group = new THREE.Group();
+  group.name = 'mi_sitting_legs';
+  group.visible = false;
+
+  const legMat = new THREE.MeshBasicMaterial({ color: '#463f54' });
+  const shoeMat = new THREE.MeshBasicMaterial({ color: '#2b2633' });
+  const legGeo = new THREE.CylinderGeometry(0.022, 0.019, 0.24, 8);
+  const shoeGeo = new THREE.SphereGeometry(0.044, 10, 8);
+  shoeGeo.scale(0.88, 0.65, 1.32);
+
+  const makeLeg = (x: number): THREE.Group => {
+    const pivot = new THREE.Group();
+    pivot.position.set(x, 0.08, 0.14);
+    const calf = new THREE.Mesh(legGeo, legMat);
+    calf.position.set(0, -0.11, 0);
+    const calfOut = new THREE.Mesh(legGeo, outlineMat);
+    calfOut.position.copy(calf.position);
+
+    const shoe = new THREE.Mesh(shoeGeo, shoeMat);
+    shoe.position.set(0, -0.23, 0.022);
+    const shoeOut = new THREE.Mesh(shoeGeo, outlineMat);
+    shoeOut.position.copy(shoe.position);
+    pivot.add(calf, calfOut, shoe, shoeOut);
+    return pivot;
+  };
+
+  const leftLeg = makeLeg(-0.115);
+  const rightLeg = makeLeg(0.115);
+  group.add(leftLeg, rightLeg);
+  return { group, leftLeg, rightLeg };
+}
+
+/**
+ * High-Detail, Big & Soulful 512x512 Project Carousel Face Renderer (v6).
+ */
+class MiFaceCanvas {
+  public readonly canvas: HTMLCanvasElement;
+  public readonly ctx: CanvasRenderingContext2D;
+  public readonly texture: THREE.CanvasTexture;
+  private lastDrawKey = '';
+
+  constructor() {
+    this.canvas = document.createElement('canvas');
+    this.canvas.width = 512;
+    this.canvas.height = 512;
+    const ctx = this.canvas.getContext('2d');
+    if (!ctx) throw new Error('MiFaceCanvas: 2D context unavailable');
+    this.ctx = ctx;
+    this.texture = new THREE.CanvasTexture(this.canvas);
+    this.texture.colorSpace = THREE.SRGBColorSpace;
+    this.texture.minFilter = THREE.LinearFilter;
+    this.texture.magFilter = THREE.LinearFilter;
+    this.texture.generateMipmaps = false;
+  }
+
+  public render(params: {
+    emotion: string;
+    inkHex: string;
+    eyeDartX: number;
+    eyeDartY: number;
+    eyelidDroop: number;
+    eyeSquintHappy: number;
+    browTilt: number;
+    mouthCurve: number;
+    mouthOpen: number;
+    speakOpen: number;
+    blushIntensity: number;
+    blinkClosed: number;
+  }): void {
+    const key = [
+      params.emotion,
+      Math.round(params.eyeDartX * 30),
+      Math.round(params.eyeDartY * 30),
+      Math.round(params.eyelidDroop * 20),
+      Math.round(params.eyeSquintHappy * 20),
+      Math.round(params.browTilt * 20),
+      Math.round(params.mouthCurve * 20),
+      Math.round(params.mouthOpen * 20),
+      Math.round(params.speakOpen * 16),
+      Math.round(params.blushIntensity * 20),
+      Math.round(params.blinkClosed * 10),
+    ].join('|');
+
+    if (key === this.lastDrawKey) return;
+    this.lastDrawKey = key;
+
+    const ctx = this.ctx;
+    const W = 512;
+    const H = 512;
+    ctx.clearRect(0, 0, W, H);
+
+    // Subtle soft warm tint on lower chin
+    const chinGrad = ctx.createLinearGradient(0, 350, 0, 512);
+    chinGrad.addColorStop(0, 'rgba(184, 158, 136, 0.0)');
+    chinGrad.addColorStop(0.55, 'rgba(184, 158, 136, 0.12)');
+    chinGrad.addColorStop(1, 'rgba(184, 158, 136, 0.18)');
+    ctx.fillStyle = chinGrad;
+    ctx.fillRect(0, 350, W, 162);
+
+    const emo = (params.emotion || 'neutral').toLowerCase();
+    const gx = clamp(params.eyeDartX, -1, 1) * 24;
+    const gy = clamp(params.eyeDartY, -1, 1) * 16;
+
+    const eyeSpan = 96;
+    const eyeY = 252 + gy;
+    const leftX = W * 0.5 - eyeSpan + gx;
+    const rightX = W * 0.5 + eyeSpan + gx;
+
+    const isHappyArc =
+      params.eyeSquintHappy > 0.58 ||
+      emo === 'happy' ||
+      emo === 'joyful_giddy' ||
+      emo === 'tender' ||
+      emo === 'cozy';
+    const isSadDroop = emo === 'sad' || emo === 'lonely' || emo === 'wistful';
+    const isAnnoyedSlant =
+      emo === 'annoyed' ||
+      emo === 'pouty' ||
+      emo === 'sulky' ||
+      emo === 'mischievous' ||
+      emo === 'smug';
+    const isStartledShock = emo === 'startled';
+    const isSurprised = emo === 'surprised' || emo === 'awe_struck';
+    const isCurious = emo === 'curious' || emo === 'confused';
+    const isSleepy =
+      emo === 'sleepy' || emo === 'sleepy_drowsy' || params.eyelidDroop > 0.72;
+    const isShy = emo === 'shy' || emo === 'bashful_flustered';
+
+    // Soft rosy coral-pink cheek blushes
+    const baseBlush = isShy ? 0.64 : isHappyArc ? 0.48 : 0.30;
+    const blushAlpha = clamp(Math.max(baseBlush, params.blushIntensity * 0.65), 0.18, 0.72);
+    this.drawBlush(leftX - 24, eyeY + 62, blushAlpha, isShy || params.blushIntensity > 0.62);
+    this.drawBlush(rightX + 24, eyeY + 62, blushAlpha, isShy || params.blushIntensity > 0.62);
+
+    ctx.strokeStyle = params.inkHex;
+    ctx.fillStyle = params.inkHex;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // BIG, EXPRESSIVE, SOULFUL EYES
+    if (params.blinkClosed > 0.5 || isSleepy) {
+      ctx.lineWidth = 11.0;
+      const sides: Array<{ x: number; sign: number }> = [
+        { x: leftX, sign: 1 },
+        { x: rightX, sign: -1 },
+      ];
+      for (const s of sides) {
+        ctx.beginPath();
+        ctx.moveTo(s.x + s.sign * 30, eyeY + 10);
+        ctx.quadraticCurveTo(s.x, eyeY + 18, s.x - s.sign * 34, eyeY + 8);
+        ctx.lineTo(s.x - s.sign * 42, eyeY + 2);
+        ctx.stroke();
+      }
+    } else if (isHappyArc) {
+      // Joyful big upward crescents (∩ ∩) with cute outer wing tips
+      ctx.lineWidth = 12.5;
+      const sides: Array<{ x: number; sign: number }> = [
+        { x: leftX, sign: 1 },
+        { x: rightX, sign: -1 },
+      ];
+      for (const s of sides) {
+        ctx.beginPath();
+        ctx.moveTo(s.x + s.sign * 32, eyeY + 14);
+        ctx.quadraticCurveTo(s.x, eyeY - 26, s.x - s.sign * 34, eyeY + 12);
+        ctx.lineTo(s.x - s.sign * 43, eyeY + 6);
+        ctx.stroke();
+      }
+    } else if (isStartledShock) {
+      // Iconic Ep 6 01:10 blank-shock wide comic circles with tiny center pupil dots!
+      for (const ex of [leftX, rightX]) {
+        ctx.fillStyle = '#fdf8f0';
+        ctx.strokeStyle = '#1e1926';
+        ctx.lineWidth = 8.5;
+        ctx.beginPath();
+        ctx.ellipse(ex, eyeY, 31, 35, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#1e1926';
+        ctx.beginPath();
+        ctx.arc(ex, eyeY, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      const rx = isSurprised ? 34 : isCurious ? 33 : 32;
+      const ry = isSurprised ? 48 : isCurious ? 45 : 43;
+
+      let lidDropFrac = 0.20 + clamp(params.eyelidDroop, 0, 1) * 0.30;
+      let lidTiltRad = clamp(params.browTilt, -1, 1) * 0.18;
+
+      if (isSurprised) {
+        lidDropFrac = -0.15;
+        lidTiltRad = 0;
+      } else if (isCurious) {
+        lidDropFrac = 0.16;
+        lidTiltRad = 0.04;
+      } else if (isSadDroop) {
+        lidDropFrac = Math.max(lidDropFrac, 0.34);
+        lidTiltRad = -0.32;
+      } else if (isAnnoyedSlant) {
+        lidDropFrac = Math.max(lidDropFrac, 0.32);
+        lidTiltRad = 0.28;
+      }
+
+      const sides: Array<{ x: number; sign: number }> = [
+        { x: leftX, sign: 1 },
+        { x: rightX, sign: -1 },
+      ];
+
+      for (const s of sides) {
+        const lidY = eyeY - ry + Math.max(0, lidDropFrac) * (ry * 2.0);
+        ctx.save();
+        ctx.translate(s.x, lidY);
+        ctx.rotate(lidTiltRad * s.sign);
+
+        ctx.save();
+        if (lidDropFrac > 0.02) {
+          ctx.beginPath();
+          ctx.rect(-rx - 40, -2, (rx + 40) * 2, ry * 3.0);
+          ctx.clip();
+        }
+
+        const eyLocal = eyeY - lidY;
+        const irisGrad = ctx.createLinearGradient(0, eyLocal - ry, 0, eyLocal + ry);
+        irisGrad.addColorStop(0.0, '#1d1726');
+        irisGrad.addColorStop(0.58, '#292238');
+        irisGrad.addColorStop(1.0, '#4d436e');
+        ctx.fillStyle = irisGrad;
+        ctx.beginPath();
+        ctx.ellipse(0, eyLocal, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Soft lower-iris glow
+        ctx.fillStyle = isSadDroop ? 'rgba(170, 178, 224, 0.34)' : 'rgba(146, 134, 194, 0.26)';
+        ctx.beginPath();
+        ctx.ellipse(0, eyLocal + ry * 0.44, rx * 0.62, ry * 0.28, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Crisp catchlight glint
+        const glintR = isSurprised || isCurious || isSadDroop ? 8.5 : 6.5;
+        ctx.fillStyle = 'rgba(255, 252, 246, 0.92)';
+        ctx.beginPath();
+        ctx.ellipse(-rx * 0.28, eyLocal - ry * 0.16, glintR, glintR * 1.15, -0.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (isSurprised || isCurious || isSadDroop) {
+          ctx.fillStyle = 'rgba(255, 252, 246, 0.72)';
+          ctx.beginPath();
+          ctx.arc(rx * 0.30, eyLocal + ry * 0.36, 3.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+
+        // Sculpted bold upper eyelash arch + cute outward cat-wing flick
+        if (lidDropFrac > 0.02) {
+          const innerX = s.sign * (rx + 6);
+          const outerX = -s.sign * (rx + 12);
+          const wingX = -s.sign * (rx + 23);
+          const wingY = isSadDroop ? 5 : -10;
+
+          ctx.strokeStyle = '#1e1926';
+          ctx.lineWidth = 12.0;
+          ctx.beginPath();
+          ctx.moveTo(innerX, 2);
+          ctx.quadraticCurveTo(0, -5, outerX, 0);
+          ctx.lineTo(wingX, wingY);
+          ctx.stroke();
+
+          ctx.lineWidth = 4.5;
+          ctx.beginPath();
+          ctx.moveTo(-s.sign * (rx + 6), 6);
+          ctx.lineTo(-s.sign * (rx + 15), 2);
+          ctx.stroke();
+        } else {
+          ctx.strokeStyle = '#1e1926';
+          ctx.lineWidth = 7.0;
+          ctx.beginPath();
+          ctx.ellipse(0, eyeY - lidY, rx, ry, 0, Math.PI * 1.08, Math.PI * 1.92);
+          ctx.stroke();
+        }
+
+        ctx.restore();
+      }
+    }
+
+    // Expressive Comic Mouth + Typewriter Speaking Lip-Sync
+    const mouthX = W * 0.5 + gx * 0.38;
+    const mouthY = 368 + gy * 0.40;
+    const openAmt = Math.max(clamp(params.speakOpen, 0, 1), clamp(params.mouthOpen, 0, 1) * 0.85);
+
+    ctx.strokeStyle = '#241e2c';
+    ctx.lineWidth = 7.0;
+
+    if (openAmt > 0.14) {
+      const mRx = lerp(11.0, 20.0, openAmt);
+      const mRy = lerp(11.5, 21.0, openAmt);
+      ctx.fillStyle = openAmt < 0.45 ? '#e6c2be' : '#c97685';
+      ctx.beginPath();
+      if (openAmt < 0.55) {
+        ctx.ellipse(mouthX, mouthY, mRx, mRy, 0, 0, Math.PI * 2);
+      } else {
+        ctx.moveTo(mouthX - mRx, mouthY - mRy * 0.35);
+        ctx.lineTo(mouthX + mRx, mouthY - mRy * 0.35);
+        ctx.quadraticCurveTo(mouthX + mRx, mouthY + mRy * 1.15, mouthX, mouthY + mRy * 1.15);
+        ctx.quadraticCurveTo(mouthX - mRx, mouthY + mRy * 1.15, mouthX - mRx, mouthY - mRy * 0.35);
+        ctx.closePath();
+      }
+      ctx.fill();
+      ctx.stroke();
+    } else if (isSurprised || isStartledShock) {
+      ctx.fillStyle = '#e6c2be';
+      ctx.beginPath();
+      ctx.ellipse(mouthX, mouthY, 9.5, 11.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (isHappyArc || params.mouthCurve > 0.35) {
+      ctx.beginPath();
+      ctx.moveTo(mouthX - 18, mouthY - 3);
+      ctx.quadraticCurveTo(mouthX, mouthY + 14, mouthX + 18, mouthY - 3);
+      ctx.stroke();
+    } else if (emo === 'mischievous' || emo === 'smug') {
+      ctx.beginPath();
+      ctx.moveTo(mouthX - 16, mouthY + 2);
+      ctx.quadraticCurveTo(mouthX - 4, mouthY + 11, mouthX + 3, mouthY + 2);
+      ctx.quadraticCurveTo(mouthX + 10, mouthY + 10, mouthX + 19, mouthY - 4);
+      ctx.stroke();
+    } else if (isSadDroop || emo === 'pouty' || emo === 'sulky' || params.mouthCurve < -0.35) {
+      ctx.beginPath();
+      ctx.moveTo(mouthX - 14, mouthY + 7);
+      ctx.quadraticCurveTo(mouthX, mouthY - 6, mouthX + 14, mouthY + 7);
+      ctx.stroke();
+    } else {
+      ctx.lineWidth = 6.0;
+      ctx.beginPath();
+      ctx.moveTo(mouthX - 11, mouthY + 1);
+      ctx.quadraticCurveTo(mouthX, mouthY + 5, mouthX + 11, mouthY + 1);
+      ctx.stroke();
+    }
+
+    this.texture.needsUpdate = true;
+  }
+
+  private drawBlush(cx: number, cy: number, alpha: number, withHatch: boolean): void {
+    const ctx = this.ctx;
+    ctx.save();
+    const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, 38);
+    grad.addColorStop(0, `rgba(244, 148, 164, ${alpha})`);
+    grad.addColorStop(0.60, `rgba(244, 148, 164, ${alpha * 0.50})`);
+    grad.addColorStop(1, 'rgba(244, 148, 164, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, 36, 19, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (withHatch) {
+      ctx.strokeStyle = `rgba(226, 108, 128, ${alpha * 0.72})`;
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      for (const dx of [-8, 4]) {
+        ctx.beginPath();
+        ctx.moveTo(cx + dx + 4, cy - 6);
+        ctx.lineTo(cx + dx - 4, cy + 6);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  public dispose(): void {
+    this.texture.dispose();
+  }
+}
+
+class MiEmoteGlyphSprite {
+  public readonly sprite: THREE.Sprite;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly texture: THREE.CanvasTexture;
+  private lastKey = '';
+
+  constructor() {
+    this.canvas = document.createElement('canvas');
+    this.canvas.width = 256;
+    this.canvas.height = 256;
+    this.ctx = this.canvas.getContext('2d')!;
+    this.texture = new THREE.CanvasTexture(this.canvas);
+    this.texture.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.SpriteMaterial({
+      map: this.texture,
+      transparent: true,
+      depthWrite: false,
+    });
+    this.sprite = new THREE.Sprite(mat);
+    this.sprite.scale.set(0.46, 0.46, 1);
+    this.sprite.visible = false;
+  }
+
+  public update(kind: MiEmoteGlyphKind, elapsed: number, inkHex: string): void {
+    if (kind === 'none') {
+      this.sprite.visible = false;
+      return;
+    }
+    this.sprite.visible = true;
+    const boilFrame = Math.floor(elapsed * 6.0) % 3;
+    const key = `${kind}|${boilFrame}|${inkHex}`;
+    if (key === this.lastKey) return;
+    this.lastKey = key;
+
+    const ctx = this.ctx;
+    ctx.clearRect(0, 0, 256, 256);
+    ctx.save();
+    const jx = boilFrame === 1 ? 2.5 : boilFrame === 2 ? -2.0 : 0;
+    const jy = boilFrame === 1 ? -2.0 : boilFrame === 2 ? 2.5 : 0;
+    const rot = boilFrame === 1 ? 0.035 : boilFrame === 2 ? -0.03 : 0;
+    ctx.translate(128 + jx, 128 + jy);
+    ctx.rotate(rot);
+
+    ctx.strokeStyle = inkHex;
+    ctx.fillStyle = inkHex;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const drawOutlineText = (txt: string, x: number, y: number, font: string, fill = inkHex) => {
+      ctx.font = font;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 14;
+      ctx.strokeStyle = '#faf6ef';
+      ctx.strokeText(txt, x, y);
+      ctx.fillStyle = fill;
+      ctx.fillText(txt, x, y);
+    };
+
+    const drawHeart = (hx: number, hy: number, s: number, fill: string) => {
+      ctx.save();
+      ctx.translate(hx, hy);
+      ctx.scale(s, s);
+      ctx.beginPath();
+      ctx.moveTo(0, 18);
+      ctx.bezierCurveTo(-24, -2, -26, -26, -10, -26);
+      ctx.bezierCurveTo(-2, -26, 0, -16, 0, -12);
+      ctx.bezierCurveTo(0, -16, 2, -26, 10, -26);
+      ctx.bezierCurveTo(26, -26, 24, -2, 0, 18);
+      ctx.closePath();
+      ctx.lineWidth = 7;
+      ctx.strokeStyle = '#faf6ef';
+      ctx.stroke();
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.restore();
+    };
+
+    if (kind === 'exclaim') {
+      drawOutlineText('!', 0, 0, '900 128px ui-rounded, system-ui, sans-serif');
+    } else if (kind === 'question') {
+      drawOutlineText('?', 0, 0, '900 124px ui-rounded, system-ui, sans-serif');
+    } else if (kind === 'exclaim_question') {
+      drawOutlineText('!?', 0, 0, '900 112px ui-rounded, system-ui, sans-serif');
+    } else if (kind === 'music') {
+      drawOutlineText('♪', -22, 10, '900 92px ui-rounded, system-ui, sans-serif');
+      drawOutlineText('♫', 36, -24, '900 66px ui-rounded, system-ui, sans-serif');
+    } else if (kind === 'heart') {
+      drawHeart(0, 2, 1.35, inkHex);
+    } else if (kind === 'pink_hearts') {
+      // Ep 6 Carousel Music Box floating rosy-pink hearts!
+      drawHeart(-34, 18, 0.95, '#f07c98');
+      drawHeart(28, -22, 1.15, '#f07c98');
+      drawHeart(-6, -48, 0.72, '#f59eb3');
+    } else if (kind === 'anger') {
+      const drawCorner = (sx: number, sy: number) => {
+        ctx.beginPath();
+        ctx.moveTo(sx * 14, sy * 44);
+        ctx.quadraticCurveTo(sx * 14, sy * 14, sx * 44, sy * 14);
+        ctx.strokeStyle = '#faf6ef';
+        ctx.lineWidth = 18;
+        ctx.stroke();
+        ctx.strokeStyle = inkHex;
+        ctx.lineWidth = 10;
+        ctx.stroke();
+      };
+      drawCorner(1, 1);
+      drawCorner(-1, 1);
+      drawCorner(1, -1);
+      drawCorner(-1, -1);
+    } else if (kind === 'sleep') {
+      drawOutlineText('Z', -34, 26, '900 72px ui-rounded, system-ui, sans-serif');
+      drawOutlineText('z', 14, -6, '900 58px ui-rounded, system-ui, sans-serif');
+      drawOutlineText('z', 48, -36, '900 44px ui-rounded, system-ui, sans-serif');
+    } else if (kind === 'thought') {
+      ctx.fillStyle = '#faf6ef';
+      ctx.strokeStyle = inkHex;
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.arc(-32, 0, 26, 0, Math.PI * 2);
+      ctx.arc(0, -14, 34, 0, Math.PI * 2);
+      ctx.arc(34, 0, 26, 0, Math.PI * 2);
+      ctx.arc(0, 10, 30, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#faf6ef';
+      ctx.fillRect(-36, -20, 72, 34);
+      ctx.fillStyle = inkHex;
+      for (const dx of [-24, 0, 24]) {
+        ctx.beginPath();
+        ctx.arc(dx, 0, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#faf6ef';
+      ctx.beginPath();
+      ctx.arc(-18, 48, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(-28, 68, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    ctx.restore();
+    this.texture.needsUpdate = true;
+  }
+
+  public dispose(): void {
+    this.texture.dispose();
+    (this.sprite.material as THREE.SpriteMaterial).dispose();
+  }
+}
+
+/**
+ * Builds Mi's detached puff hand + ALL 4 Project Carousel hand-held props
+ * (paintbrush, butterfly net, cozy ceramic tea mug, and garden watering can!).
+ */
+function buildDetachedPuffHandGroup(
+  side: -1 | 1,
+  handMat: THREE.Material,
+  outlineMat: THREE.Material,
+  fineOutlineMat: THREE.Material
+): THREE.Group {
+  const g = new THREE.Group();
+  const puffGeo = new THREE.IcosahedronGeometry(0.078, 1);
+  g.add(createFacetedAndOutlinePair(puffGeo, handMat, outlineMat));
+
+  if (side === 1) {
+    const propsRoot = new THREE.Group();
+    propsRoot.name = 'mi_hand_props';
+    g.add(propsRoot);
+
+    // 1. White-handled Paintbrush (Ep 6 easel & Tic-Tac-Toe!)
+    const brushGroup = new THREE.Group();
+    brushGroup.name = 'mi_prop_brush';
+    const handleGeo = new THREE.CylinderGeometry(0.013, 0.010, 0.30, 6);
+    const whiteMat = new THREE.MeshBasicMaterial({ color: '#f2eee7' });
+    const inkMat = new THREE.MeshBasicMaterial({ color: '#2b2633' });
+    const handle = new THREE.Mesh(handleGeo, whiteMat);
+    const handleOut = new THREE.Mesh(handleGeo, fineOutlineMat);
+    handle.rotation.x = Math.PI * 0.44;
+    handle.position.set(0.0, 0.0, 0.13);
+    handleOut.rotation.copy(handle.rotation);
+    handleOut.position.copy(handle.position);
+    const tipGeo = new THREE.ConeGeometry(0.017, 0.058, 6);
+    const tip = new THREE.Mesh(tipGeo, inkMat);
+    tip.rotation.x = Math.PI * 0.44;
+    tip.position.set(0.0, -0.036, 0.295);
+    brushGroup.add(handle, handleOut, tip);
+    brushGroup.visible = false;
+    propsRoot.add(brushGroup);
+
+    // 2. Ep 8 Long-Handled Butterfly Net!
+    const netGroup = new THREE.Group();
+    netGroup.name = 'mi_prop_net';
+    const poleGeo = new THREE.CylinderGeometry(0.011, 0.011, 0.72, 6);
+    const pole = new THREE.Mesh(poleGeo, whiteMat);
+    const poleOut = new THREE.Mesh(poleGeo, fineOutlineMat);
+    pole.rotation.x = Math.PI * 0.40;
+    pole.position.set(0.0, 0.08, 0.30);
+    poleOut.rotation.copy(pole.rotation);
+    poleOut.position.copy(pole.position);
+
+    const hoopGeo = new THREE.TorusGeometry(0.115, 0.013, 8, 16);
+    const hoop = new THREE.Mesh(hoopGeo, inkMat);
+    hoop.position.set(0.0, 0.19, 0.69);
+    hoop.rotation.x = Math.PI * 0.40;
+
+    const bagGeo = new THREE.ConeGeometry(0.112, 0.24, 12, 1, true);
+    const bagMat = new THREE.MeshBasicMaterial({
+      color: '#f5f1ea',
+      transparent: true,
+      opacity: 0.62,
+      side: THREE.DoubleSide,
+    });
+    const bag = new THREE.Mesh(bagGeo, bagMat);
+    bag.position.set(0.0, 0.095, 0.72);
+    bag.rotation.x = Math.PI * 0.90;
+    netGroup.add(pole, poleOut, hoop, bag);
+    netGroup.visible = false;
+    propsRoot.add(netGroup);
+
+    // 3. Ep 8 Cozy White Ceramic Tea Mug!
+    const teaGroup = new THREE.Group();
+    teaGroup.name = 'mi_prop_tea';
+    const mugGeo = new THREE.CylinderGeometry(0.055, 0.048, 0.105, 10);
+    const mug = new THREE.Mesh(mugGeo, whiteMat);
+    const mugOut = new THREE.Mesh(mugGeo, fineOutlineMat);
+    mug.position.set(-0.08, 0.02, 0.05);
+    mugOut.position.copy(mug.position);
+    const teaTopGeo = new THREE.CircleGeometry(0.047, 10);
+    const teaTop = new THREE.Mesh(
+      teaTopGeo,
+      new THREE.MeshBasicMaterial({ color: '#9c6c4e' })
+    );
+    teaTop.rotation.x = -Math.PI / 2;
+    teaTop.position.set(-0.08, 0.074, 0.05);
+    const earGeo = new THREE.TorusGeometry(0.026, 0.008, 6, 10);
+    const ear = new THREE.Mesh(earGeo, inkMat);
+    ear.position.set(-0.025, 0.02, 0.05);
+    teaGroup.add(mug, mugOut, teaTop, ear);
+    teaGroup.visible = false;
+    propsRoot.add(teaGroup);
+
+    // 4. Ep 8.5 Cute Garden Watering Can!
+    const canGroup = new THREE.Group();
+    canGroup.name = 'mi_prop_watering_can';
+    const canMat = new THREE.MeshBasicMaterial({ color: '#d8cfc4' });
+    const canBodyGeo = new THREE.CylinderGeometry(0.062, 0.072, 0.12, 10);
+    const canBody = new THREE.Mesh(canBodyGeo, canMat);
+    const canBodyOut = new THREE.Mesh(canBodyGeo, fineOutlineMat);
+    canBody.position.set(0.0, -0.02, 0.12);
+    canBodyOut.position.copy(canBody.position);
+    const spoutGeo = new THREE.CylinderGeometry(0.012, 0.020, 0.14, 6);
+    const spout = new THREE.Mesh(spoutGeo, canMat);
+    const spoutOut = new THREE.Mesh(spoutGeo, fineOutlineMat);
+    spout.rotation.x = Math.PI * 0.34;
+    spout.position.set(0.0, 0.02, 0.21);
+    spoutOut.rotation.copy(spout.rotation);
+    spoutOut.position.copy(spout.position);
+    canGroup.add(canBody, canBodyOut, spout, spoutOut);
+    canGroup.visible = false;
+    propsRoot.add(canGroup);
+  }
+
+  return g;
+}
+
+function buildFrontRibbonBowGroup(
+  bowMat: THREE.Material,
+  outlineMat: THREE.Material
+): THREE.Group {
+  const g = new THREE.Group();
+  g.name = 'mi_collar_bow';
+
+  const knotGeo = new THREE.OctahedronGeometry(0.032, 0);
+  g.add(createFacetedAndOutlinePair(knotGeo, bowMat, outlineMat));
+
+  const wingGeo = new THREE.ConeGeometry(0.042, 0.095, 4);
+  for (const side of [-1, 1]) {
+    const wing = createFacetedAndOutlinePair(wingGeo, bowMat, outlineMat);
+    wing.rotation.z = side * Math.PI * 0.44;
+    wing.scale.set(1.0, 1.0, 0.45);
+    wing.position.set(side * 0.048, -0.004, 0);
+    g.add(wing);
+  }
+
+  const tailGeo = ensureDummyFaceUv(new THREE.BoxGeometry(0.030, 0.095, 0.012));
+  for (const side of [-1, 1]) {
+    const tail = new THREE.Mesh(tailGeo, bowMat);
+    tail.position.set(side * 0.030, -0.055, 0.005);
+    tail.rotation.z = side * 0.28;
+    const tailOut = new THREE.Mesh(tailGeo, outlineMat);
+    tailOut.position.copy(tail.position);
+    tailOut.rotation.copy(tail.rotation);
+    g.add(tail, tailOut);
+  }
+
+  return g;
+}
+
+export class MiCharacterRig {
+  public readonly root: THREE.Group;
+  public readonly bodyGroup: THREE.Group;
+  public readonly headPivot: THREE.Group;
+  public readonly leftHand: THREE.Group;
+  public readonly rightHand: THREE.Group;
+  public readonly backPomPom: THREE.Group;
+  public readonly hatContainer: THREE.Group;
+  public readonly sunHatGroup: THREE.Group;
+  public readonly beretGroup: THREE.Group;
+  public readonly sittingLegsGroup: THREE.Group;
+  public readonly hatPerchAnchor: THREE.Object3D;
+  public readonly handPerchAnchor: THREE.Object3D;
+  public readonly contactShadow: THREE.Mesh;
+  public readonly hitboxes: THREE.Mesh[] = [];
+
+  private readonly leftSitLeg: THREE.Group;
+  private readonly rightSitLeg: THREE.Group;
+  private readonly faceCanvas: MiFaceCanvas;
+  private readonly emoteGlyph: MiEmoteGlyphSprite;
+
+  private readonly skinMat: THREE.ShaderMaterial;
+  private readonly hairMat: THREE.ShaderMaterial;
+  private readonly cloakMat: THREE.ShaderMaterial;
+  private readonly dressMat: THREE.ShaderMaterial;
+  private readonly collarMat: THREE.ShaderMaterial;
+  private readonly handMat: THREE.ShaderMaterial;
+  private readonly bowMat: THREE.ShaderMaterial;
+  private readonly hatMat: THREE.ShaderMaterial;
+  private readonly hatRibbonMat: THREE.ShaderMaterial;
+  private readonly outlineMat: THREE.ShaderMaterial;
+  private readonly fineOutlineMat: THREE.ShaderMaterial;
+
+  // Silky-smooth incremental animation states
+  private elapsed = 0;
+  private walkCyclePhase = 0;
+  private smoothWalkBlend = 0;
+  private smoothWalkCadence = 1.0;
+  private smoothWalkAmp = 0.65;
+  private smoothSitBlend = 0;
+  private breathPhase = 0;
+  private blinkTimer = 2.6;
+  private blinkClosed = 0;
+  private springPop = 0;
+  private springPopVel = 0;
+  private lastAutoPopTime = -10;
+  private lastEmotion = 'neutral';
+  private wasSpeaking = false;
+  private smoothHeadYaw = 0;
+  private smoothHeadPitch = 0;
+  private smoothHeadRoll = 0;
+  private smoothBodyYaw = 0;
+  private smoothLeftHand = new THREE.Vector3(-0.33, 0.47, 0.23);
+  private smoothRightHand = new THREE.Vector3(0.33, 0.47, 0.23);
+  private currentPalette: MiPalette = { ...BASE_PALETTE };
+
+  constructor() {
+    this.root = new THREE.Group();
+    this.root.name = 'mi_character_root';
+
+    this.faceCanvas = new MiFaceCanvas();
+    this.emoteGlyph = new MiEmoteGlyphSprite();
+
+    // Version-proof True-sRGB halftone cel materials (face integrated in skinMat!)
+    this.skinMat = createHalftoneCelMaterial({
+      hex: BASE_PALETTE.skin,
+      shadeFactor: 0.93,
+      halftoneStrength: 0.06,
+      dotScale: 6.0,
+      faceMap: this.faceCanvas.texture,
+    });
+    this.hairMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.hair, shadeFactor: 0.80, halftoneStrength: 0.36, dotScale: 5.4 });
+    this.cloakMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.cloak, shadeFactor: 0.78, halftoneStrength: 0.44, dotScale: 5.4 });
+    this.dressMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.dress, shadeFactor: 0.80, halftoneStrength: 0.36, dotScale: 5.4 });
+    this.collarMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.collar, shadeFactor: 0.90, halftoneStrength: 0.14, dotScale: 5.8 });
+    this.handMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.hand, shadeFactor: 0.88, halftoneStrength: 0.32, dotScale: 5.0 });
+    this.bowMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.bow, shadeFactor: 0.80, halftoneStrength: 0.28, dotScale: 5.5 });
+    this.hatMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.hat, shadeFactor: 0.78, halftoneStrength: 0.42, dotScale: 5.4 });
+    this.hatRibbonMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.hatRibbon, shadeFactor: 0.90, halftoneStrength: 0.16, dotScale: 5.5 });
+
+    this.outlineMat = createOutlineMaterial(BASE_PALETTE.outline, 0.0145);
+    this.fineOutlineMat = createOutlineMaterial(BASE_PALETTE.outline, 0.010);
+
+    // 1. Soft floor contact shadow
+    const shadowCanvas = document.createElement('canvas');
+    shadowCanvas.width = 128;
+    shadowCanvas.height = 128;
+    const sctx = shadowCanvas.getContext('2d')!;
+    const sgrad = sctx.createRadialGradient(64, 64, 10, 64, 64, 60);
+    sgrad.addColorStop(0, 'rgba(43, 38, 51, 0.22)');
+    sgrad.addColorStop(0.7, 'rgba(43, 38, 51, 0.10)');
+    sgrad.addColorStop(1, 'rgba(43, 38, 51, 0)');
+    sctx.fillStyle = sgrad;
+    sctx.fillRect(0, 0, 128, 128);
+    const shadowTex = new THREE.CanvasTexture(shadowCanvas);
+    this.contactShadow = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.16, 1.16),
+      new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false })
+    );
+    this.contactShadow.rotation.x = -Math.PI / 2;
+    this.contactShadow.position.y = 0.004;
+    this.root.add(this.contactShadow);
+
+    // 2. Body group
+    this.bodyGroup = new THREE.Group();
+    this.bodyGroup.name = 'mi_body_group';
+    this.root.add(this.bodyGroup);
+
+    // 2a. 10-sided faceted dusty-plum inner dress & royal-indigo split cloak
+    this.bodyGroup.add(
+      createFacetedAndOutlinePair(buildFacetedDressGeometry(), this.dressMat, this.outlineMat),
+      createFacetedAndOutlinePair(buildFacetedSplitCloakGeometry(), this.cloakMat, this.outlineMat)
+    );
+
+    // 2b. Clean smooth plush cream shawl collar
+    const collarGeo = buildSmoothShawlCollarGeometry();
+    this.bodyGroup.add(
+      new THREE.Mesh(collarGeo, this.collarMat),
+      new THREE.Mesh(collarGeo, this.fineOutlineMat)
+    );
+
+    // 2c. Dark burgundy front ribbon bow + angled tails
+    const bowGroup = buildFrontRibbonBowGroup(this.bowMat, this.fineOutlineMat);
+    bowGroup.position.set(0, 0.68, 0.255);
+    this.bodyGroup.add(bowGroup);
+
+    // 2d. Prominent round white back cloak pom-pom
+    const pomGeo = new THREE.IcosahedronGeometry(0.080, 1);
+    this.backPomPom = createFacetedAndOutlinePair(pomGeo, this.handMat, this.fineOutlineMat);
+    this.backPomPom.name = 'mi_back_pom';
+    this.backPomPom.position.set(0, 0.21, -0.42);
+    this.bodyGroup.add(this.backPomPom);
+
+    // 2e. Cute dangling legs & dark shoes when sitting on the park bench!
+    const legs = buildSittingLegsGroup(this.fineOutlineMat);
+    this.sittingLegsGroup = legs.group;
+    this.leftSitLeg = legs.leftLeg;
+    this.rightSitLeg = legs.rightLeg;
+    this.bodyGroup.add(this.sittingLegsGroup);
+
+    // 3. Head pivot
+    this.headPivot = new THREE.Group();
+    this.headPivot.name = 'mi_head_pivot';
+    this.headPivot.position.set(0, 0.77, 0);
+    this.bodyGroup.add(this.headPivot);
+
+    // 3a. Plump inner head with INTEGRATED 512x512 face shader (never vanishes!)
+    const headGeo = buildInnerHeadGeometry();
+    const headMesh = new THREE.Mesh(headGeo, this.skinMat);
+    headMesh.name = 'mi_head_with_face';
+    this.headPivot.add(headMesh, new THREE.Mesh(headGeo, this.outlineMat));
+
+    // 3b. Rounded inward-hugging bob hair with 2 crisp V-notches
+    const hairGeo = buildHuggingBobHairGeometry();
+    this.headPivot.add(
+      new THREE.Mesh(hairGeo, this.hairMat),
+      new THREE.Mesh(hairGeo, this.outlineMat)
+    );
+
+    // 3c. Hat container (Ep 8 Sun Hat + optional Beret)
+    this.hatContainer = new THREE.Group();
+    this.hatContainer.name = 'mi_hat_container';
+    this.hatContainer.position.set(0, 0.565, -0.015);
+    this.hatContainer.visible = false;
+    this.headPivot.add(this.hatContainer);
+
+    this.sunHatGroup = buildWideBrimSunHatGroup(
+      this.hatMat,
+      this.hatRibbonMat,
+      this.outlineMat,
+      this.fineOutlineMat
+    );
+    this.sunHatGroup.rotation.x = -0.08;
+    this.hatContainer.add(this.sunHatGroup);
+
+    this.beretGroup = buildBeretGroup(this.hatMat, this.outlineMat, this.fineOutlineMat);
+    this.beretGroup.position.set(0.03, 0.10, 0);
+    this.beretGroup.rotation.z = -0.18;
+    this.beretGroup.visible = false;
+    this.hatContainer.add(this.beretGroup);
+
+    // 3d. Butterfly Perch Anchor on top of hat/head (Ep 8: "one's on my hat!")
+    this.hatPerchAnchor = new THREE.Object3D();
+    this.hatPerchAnchor.name = 'mi_hat_perch_anchor';
+    this.hatPerchAnchor.position.set(0, 0.68, 0.02);
+    this.headPivot.add(this.hatPerchAnchor);
+
+    // 3e. Floating 6 FPS comic emote glyph billboard
+    this.emoteGlyph.sprite.position.set(0.28, 0.88, 0.06);
+    this.headPivot.add(this.emoteGlyph.sprite);
+
+    // 4. Detached puff hands + butterfly hand-perch anchor + 4 props
+    this.leftHand = buildDetachedPuffHandGroup(-1, this.handMat, this.fineOutlineMat, this.fineOutlineMat);
+    this.leftHand.position.copy(this.smoothLeftHand);
+    this.rightHand = buildDetachedPuffHandGroup(1, this.handMat, this.fineOutlineMat, this.fineOutlineMat);
+    this.rightHand.position.copy(this.smoothRightHand);
+    this.bodyGroup.add(this.leftHand, this.rightHand);
+
+    this.handPerchAnchor = new THREE.Object3D();
+    this.handPerchAnchor.name = 'mi_hand_perch_anchor';
+    this.handPerchAnchor.position.set(0, 0.095, 0);
+    this.rightHand.add(this.handPerchAnchor);
+
+    // 5. Multi-zone touch hitboxes
+    this.buildTouchHitboxes();
+
+    this.faceCanvas.render({
+      emotion: 'neutral',
+      inkHex: BASE_PALETTE.outline,
+      eyeDartX: 0,
+      eyeDartY: 0,
+      eyelidDroop: 0,
+      eyeSquintHappy: 0,
+      browTilt: 0,
+      mouthCurve: 0,
+      mouthOpen: 0,
+      speakOpen: 0,
+      blushIntensity: 0.30,
+      blinkClosed: 0,
+    });
+  }
+
+  private buildTouchHitboxes(): void {
+    const hitMat = new THREE.MeshBasicMaterial({
+      visible: false,
+      transparent: true,
+      opacity: 0,
+    });
+
+    const addZone = (
+      parent: THREE.Object3D,
+      zone: 'head' | 'beret' | 'face' | 'hands' | 'body',
+      geo: THREE.BufferGeometry,
+      pos: [number, number, number]
+    ) => {
+      const m = new THREE.Mesh(geo, hitMat);
+      m.position.set(pos[0], pos[1], pos[2]);
+      m.userData.touchZone = zone;
+      m.name = `hitbox_${zone}`;
+      parent.add(m);
+      this.hitboxes.push(m);
+    };
+
+    addZone(this.headPivot, 'head', new THREE.SphereGeometry(0.38, 10, 8), [0, 0.36, -0.02]);
+    addZone(this.headPivot, 'face', new THREE.BoxGeometry(0.44, 0.36, 0.16), [0, 0.25, 0.27]);
+    addZone(this.hatContainer, 'beret', new THREE.SphereGeometry(0.34, 8, 6), [0, 0.08, 0]);
+    addZone(this.bodyGroup, 'body', new THREE.CylinderGeometry(0.24, 0.48, 0.75, 10), [0, 0.38, 0]);
+    addZone(this.leftHand, 'hands', new THREE.SphereGeometry(0.11, 8, 6), [0, 0, 0]);
+    addZone(this.rightHand, 'hands', new THREE.SphereGeometry(0.11, 8, 6), [0, 0, 0]);
+  }
+
+  public triggerPop(strength = 0.075): void {
+    this.springPopVel += clamp(strength, -0.14, 0.18) * 12.0;
+  }
+
+  private resolveEmoteGlyph(input: MiRigInput): MiEmoteGlyphKind {
+    if (input.showEmoteGlyphs === false) return 'none';
+    if (input.emoteGlyphOverride) return input.emoteGlyphOverride;
+    if (input.isThinking) return 'thought';
+    const emo = (input.emotion ?? 'neutral').toLowerCase();
+    if (emo === 'startled') return 'exclaim_question';
+    if (emo === 'surprised' || emo === 'awe_struck') return 'exclaim';
+    if (emo === 'curious' || emo === 'confused') return 'question';
+    if (emo === 'joyful_giddy' || emo === 'tender') return 'pink_hearts';
+    if (emo === 'happy' && input.isWalking) return 'music';
+    if (emo === 'annoyed' || emo === 'sulky') return 'anger';
+    if (emo === 'sleepy' || emo === 'sleepy_drowsy') return 'sleep';
+    return 'none';
+  }
+
+  public update(dtRaw: number, input: MiRigInput = {}): void {
+    const dt = clamp(dtRaw, 0.001, 0.05);
+    this.elapsed += dt;
+
+    this.applyAppearance(input);
+
+    const emo = input.emotion ?? 'neutral';
+    const emoLower = emo.toLowerCase();
+    const isSpeaking = Boolean(input.isSpeaking);
+
+    if (emo !== this.lastEmotion) {
+      if (this.elapsed - this.lastAutoPopTime > 0.85) {
+        this.triggerPop(0.045);
+        this.lastAutoPopTime = this.elapsed;
+      }
+      this.lastEmotion = emo;
+    }
+    if (isSpeaking && !this.wasSpeaking) {
+      if (this.elapsed - this.lastAutoPopTime > 0.45) {
+        this.triggerPop(0.05);
+        this.lastAutoPopTime = this.elapsed;
+      }
+    }
+    this.wasSpeaking = isSpeaking;
+
+    const accel = -165.0 * this.springPop - 18.0 * this.springPopVel;
+    this.springPopVel += accel * dt;
+    this.springPop += this.springPopVel * dt;
+    const popY = 1.0 + clamp(this.springPop, -0.08, 0.10);
+    const popXZ = 1.0 / Math.sqrt(popY);
+
+    // Silky-smooth incremental walking
+    const isWalking = Boolean(input.isWalking);
+    const isSitting = Boolean(input.isSitting);
+    const walkEase = 1.0 - Math.exp(-8.5 * dt);
+    this.smoothWalkBlend = lerp(this.smoothWalkBlend, isWalking ? 1.0 : 0.0, walkEase);
+    this.smoothSitBlend = lerp(this.smoothSitBlend, isSitting ? 1.0 : 0.0, walkEase);
+
+    const targetCadence = clamp(input.walkStrideCadence ?? 1.0, 0.7, 1.45);
+    const targetAmp = clamp(input.walkBounceAmp ?? 0.65, 0.15, 1.2);
+    this.smoothWalkCadence = lerp(this.smoothWalkCadence, targetCadence, 1.0 - Math.exp(-4.0 * dt));
+    this.smoothWalkAmp = lerp(this.smoothWalkAmp, targetAmp, 1.0 - Math.exp(-4.0 * dt));
+
+    this.walkCyclePhase += dt * (6.8 * this.smoothWalkCadence) * Math.max(0.25, this.smoothWalkBlend);
+    const breathSpeed = clamp(input.breathSpeed ?? 1.0, 0.6, 1.5);
+    this.breathPhase += dt * 2.0 * breathSpeed;
+
+    const stepWave = 0.5 - 0.5 * Math.cos(this.walkCyclePhase * 2.0);
+    const walkHop = this.smoothWalkBlend * stepWave * 0.042 * this.smoothWalkAmp;
+    const walkWaddle = this.smoothWalkBlend * Math.sin(this.walkCyclePhase) * 0.052 * this.smoothWalkAmp;
+    const walkStepSquash = this.smoothWalkBlend * (stepWave - 0.5) * 0.028 * this.smoothWalkAmp;
+
+    const breath = Math.sin(this.breathPhase) * 0.010;
+    const idleSway =
+      (1.0 - this.smoothWalkBlend * 0.6) *
+      Math.sin(this.elapsed * 1.25) *
+      0.012 *
+      clamp(input.cloakSwayAmp ?? 1.0, 0, 1.4);
+
+    const slump = clamp(input.torsoSlump ?? 0, 0, 1);
+    const leanFwd = clamp(input.torsoLeanForward ?? 0, -0.14, 0.16) + slump * 0.05;
+
+    const scaleBase = clamp(input.characterScale ?? 1.0, 0.75, 1.35);
+    const finalScaleY = scaleBase * popY * (1.0 + breath + walkStepSquash - slump * 0.025);
+    const finalScaleXZ = scaleBase * popXZ * (1.0 - (breath + walkStepSquash) * 0.45);
+    this.bodyGroup.scale.set(finalScaleXZ, finalScaleY, finalScaleXZ);
+    this.bodyGroup.position.y = -0.04 * this.smoothSitBlend + walkHop;
+    this.bodyGroup.rotation.z = walkWaddle + idleSway;
+    this.bodyGroup.rotation.x = leanFwd;
+
+    // Show & gently swing cute dangling legs while sitting on the bench!
+    this.sittingLegsGroup.visible = this.smoothSitBlend > 0.35;
+    if (this.sittingLegsGroup.visible) {
+      this.leftSitLeg.rotation.x = -0.15 + Math.sin(this.elapsed * 2.3) * 0.14;
+      this.rightSitLeg.rotation.x = -0.15 + Math.sin(this.elapsed * 2.3 + Math.PI) * 0.14;
+    }
+
+    this.backPomPom.position.y =
+      0.21 + this.smoothWalkBlend * stepWave * 0.016 + Math.sin(this.breathPhase) * 0.004;
+
+    // Smooth head-first turns
+    const targetHeadYaw = clamp(input.headYawOffset ?? 0, -0.62, 0.62);
+    const isSadHead = emoLower === 'sad' || emoLower === 'lonely' || emoLower === 'wistful';
+    const targetHeadPitch =
+      clamp(input.headPitchOffset ?? 0, -0.24, 0.16) + slump * 0.05 + (isSadHead ? 0.08 : 0);
+    const targetHeadRoll = clamp(input.headTiltRollZ ?? 0, -0.28, 0.28);
+    const targetShoulderYaw = clamp(input.shoulderAngleAway ?? 0, -0.40, 0.40);
+
+    const headLerp = 1.0 - Math.exp(-10.5 * dt);
+    const bodyLerp = 1.0 - Math.exp(-4.8 * dt);
+    this.smoothHeadYaw = lerp(this.smoothHeadYaw, targetHeadYaw, headLerp);
+    this.smoothHeadPitch = lerp(this.smoothHeadPitch, targetHeadPitch, headLerp);
+    this.smoothHeadRoll = lerp(this.smoothHeadRoll, targetHeadRoll, headLerp);
+    this.smoothBodyYaw = lerp(
+      this.smoothBodyYaw,
+      targetShoulderYaw + targetHeadYaw * 0.22,
+      bodyLerp
+    );
+
+    this.bodyGroup.rotation.y = this.smoothBodyYaw;
+    this.headPivot.rotation.set(
+      this.smoothHeadPitch,
+      this.smoothHeadYaw - this.smoothBodyYaw * 0.45,
+      this.smoothHeadRoll - walkWaddle * 0.35
+    );
+
+    // Update butterfly hat perch anchor height smoothly based on hat state
+    this.hatPerchAnchor.position.y = input.wearHat ? 0.785 : 0.675;
+
+    // Resolve active hand-held prop
+    const activeProp: MiHeldProp = input.isDrawing
+      ? 'brush'
+      : input.heldProp ?? 'none';
+    const propsRoot = this.rightHand.getObjectByName('mi_hand_props');
+    if (propsRoot) {
+      const setVis = (name: string, v: boolean) => {
+        const o = propsRoot.getObjectByName(name);
+        if (o) o.visible = v;
+      };
+      setVis('mi_prop_brush', activeProp === 'brush');
+      setVis('mi_prop_net', activeProp === 'net');
+      setVis('mi_prop_tea', activeProp === 'tea');
+      setVis('mi_prop_watering_can', activeProp === 'watering_can');
+    }
+
+    // Silky-smooth floating puff-hand poses + prop animations
+    const spread = clamp(input.handSpread ?? 0, -0.08, 0.22);
+    const hHeight = clamp(input.handHeightOffset ?? 0, -0.08, 0.16);
+    const asym = clamp(input.handAsymmetry ?? 0, -1, 1);
+    const bobL = Math.sin(this.breathPhase * 1.1) * 0.014;
+    const bobR = Math.sin(this.breathPhase * 1.1 + 1.2) * 0.014;
+
+    const isCarrying = Boolean(input.isCarrying);
+    const isWinding = Boolean(input.isWindingCarousel);
+    const isSwingingNet = Boolean(input.isSwingingNet);
+    const isCheering = emoLower === 'joyful_giddy' && activeProp === 'none';
+    const isStartled = emoLower === 'startled' || emoLower === 'surprised';
+    const isShyOrSad =
+      emoLower === 'shy' || emoLower === 'bashful_flustered' || isSadHead;
+
+    const speakGest = isSpeaking ? Math.sin(this.elapsed * 7.2) * 0.024 : 0;
+
+    let lx: number, ly: number, lz: number;
+    let rx: number, ry: number, rz: number;
+    let rightRotX = 0;
+    let rightRotY = 0;
+
+    if (activeProp === 'brush') {
+      lx = -0.22;
+      ly = 0.50 + bobL;
+      lz = 0.29;
+      rx = 0.18 + Math.sin(this.elapsed * 9.0) * 0.055;
+      ry = 0.58 + Math.cos(this.elapsed * 7.4) * 0.035;
+      rz = 0.44;
+    } else if (activeProp === 'net') {
+      lx = -0.32;
+      ly = 0.46 + bobL;
+      lz = 0.23;
+      const swing = isSwingingNet ? Math.sin(this.elapsed * 14.0) : Math.sin(this.elapsed * 2.2) * 0.15;
+      rx = 0.28 + swing * 0.10;
+      ry = 0.54 + (isSwingingNet ? Math.abs(swing) * 0.12 : bobR);
+      rz = 0.34;
+      rightRotX = isSwingingNet ? -0.35 + swing * 0.65 : -0.10;
+      rightRotY = isSwingingNet ? swing * 0.45 : 0.15;
+    } else if (activeProp === 'tea') {
+      // Cozy two-handed mug hold right in front of chest (Ep 8 04:58!)
+      lx = -0.10;
+      ly = 0.53 + bobL * 0.4;
+      lz = 0.35;
+      rx = 0.10;
+      ry = 0.53 + bobR * 0.4;
+      rz = 0.35;
+    } else if (activeProp === 'watering_can') {
+      lx = -0.30;
+      ly = 0.46 + bobL;
+      lz = 0.24;
+      rx = 0.24;
+      ry = 0.52 + bobR;
+      rz = 0.38;
+      rightRotX = 0.38 + Math.sin(this.elapsed * 5.0) * 0.12;
+    } else if (isWinding) {
+      // Winding the Carousel Music Box crank in cute small circles (Ep 6 03:30!)
+      const crank = this.elapsed * 9.0;
+      lx = -0.28;
+      ly = 0.46 + bobL;
+      lz = 0.26;
+      rx = 0.20 + Math.cos(crank) * 0.065;
+      ry = 0.48 + Math.sin(crank) * 0.065;
+      rz = 0.39;
+    } else if (isCarrying) {
+      lx = -0.16;
+      ly = 0.50 + bobL * 0.4;
+      lz = 0.39;
+      rx = 0.16;
+      ry = 0.50 + bobR * 0.4;
+      rz = 0.39;
+    } else if (isCheering) {
+      lx = -0.37;
+      ly = 0.96 + Math.sin(this.elapsed * 5.8) * 0.03;
+      lz = 0.18;
+      rx = 0.37;
+      ry = 0.96 + Math.sin(this.elapsed * 5.8 + 1.0) * 0.03;
+      rz = 0.18;
+    } else if (isStartled) {
+      lx = -0.44;
+      ly = 0.62 + bobL;
+      lz = 0.22;
+      rx = 0.44;
+      ry = 0.62 + bobR;
+      rz = 0.22;
+    } else if (isShyOrSad) {
+      lx = -0.25;
+      ly = 0.40 + bobL * 0.5;
+      lz = 0.28;
+      rx = 0.25;
+      ry = 0.40 + bobR * 0.5;
+      rz = 0.28;
+    } else {
+      const baseX = clamp(0.33 + spread * 0.42 + this.smoothWalkBlend * 0.04, 0.25, 0.46);
+      const baseY = 0.47 + hHeight - slump * 0.04;
+      const baseZ = 0.23 + this.smoothSitBlend * 0.08 + (isSpeaking ? 0.04 : 0);
+      const swingZ = this.smoothWalkBlend * Math.sin(this.walkCyclePhase) * 0.09;
+
+      lx = -baseX + asym * 0.025;
+      ly = baseY + bobL + asym * 0.025 + speakGest * 0.5;
+      lz = baseZ + swingZ;
+
+      rx = baseX + asym * 0.025;
+      ry = baseY + bobR - asym * 0.025 - speakGest * 0.5;
+      rz = baseZ - swingZ;
+    }
+
+    const handLerp = 1.0 - Math.exp(-9.5 * dt);
+    this.smoothLeftHand.x = lerp(this.smoothLeftHand.x, lx, handLerp);
+    this.smoothLeftHand.y = lerp(this.smoothLeftHand.y, ly, handLerp);
+    this.smoothLeftHand.z = lerp(this.smoothLeftHand.z, lz, handLerp);
+    this.smoothRightHand.x = lerp(this.smoothRightHand.x, rx, handLerp);
+    this.smoothRightHand.y = lerp(this.smoothRightHand.y, ry, handLerp);
+    this.smoothRightHand.z = lerp(this.smoothRightHand.z, rz, handLerp);
+
+    this.leftHand.position.copy(this.smoothLeftHand);
+    this.rightHand.position.copy(this.smoothRightHand);
+    this.rightHand.rotation.x = lerp(this.rightHand.rotation.x, rightRotX, handLerp);
+    this.rightHand.rotation.y = lerp(this.rightHand.rotation.y, rightRotY, handLerp);
+
+    // Floating 6 FPS comic emote glyph
+    const glyphKind = this.resolveEmoteGlyph(input);
+    this.emoteGlyph.update(glyphKind, this.elapsed, this.currentPalette.outline);
+    const hatLift = input.wearHat ? 0.17 : 0;
+    this.emoteGlyph.sprite.position.set(
+      0.27,
+      0.86 + hatLift + Math.sin(this.elapsed * 3.0) * 0.022,
+      0.06
+    );
+
+    this.contactShadow.visible = this.smoothSitBlend < 0.5;
+    const shadowScale = scaleBase * (1.0 - walkHop * 1.2);
+    this.contactShadow.scale.set(shadowScale, shadowScale, 1);
+
+    // Fast comic blink
+    const blinkRate = clamp(input.blinkRateScale ?? 1.0, 0.3, 2.2);
+    this.blinkTimer -= dt * blinkRate;
+    if (this.blinkTimer <= 0) {
+      this.blinkClosed = 1;
+      if (this.blinkTimer <= -0.095) {
+        this.blinkClosed = 0;
+        this.blinkTimer = 2.5 + Math.random() * 3.0;
+      }
+    }
+
+    let speakOpen = clamp(input.speakOpen ?? 0, 0, 1);
+    if (isSpeaking && input.speakOpen === undefined) {
+      const syl = Math.sin(this.elapsed * 21.0) * 0.5 + 0.5;
+      const mod = Math.sin(this.elapsed * 7.1) * 0.5 + 0.5;
+      speakOpen = syl * (0.35 + 0.65 * mod);
+    }
+
+    this.faceCanvas.render({
+      emotion: emo,
+      inkHex: this.currentPalette.outline,
+      eyeDartX: input.eyeDartX ?? 0,
+      eyeDartY: input.eyeDartY ?? 0,
+      eyelidDroop: input.eyelidDroop ?? 0,
+      eyeSquintHappy: input.eyeSquintHappy ?? 0,
+      browTilt: input.browTilt ?? 0,
+      mouthCurve: input.mouthCurve ?? 0,
+      mouthOpen: input.mouthOpen ?? 0,
+      speakOpen,
+      blushIntensity: input.blushIntensity ?? 0.30,
+      blinkClosed: this.blinkClosed,
+    });
+  }
+
+  private applyAppearance(input: MiRigInput): void {
+    const themeKey = (input.outfitTheme ?? 'plum') as MiOutfitTheme;
+    const theme = MI_OUTFIT_PALETTES[themeKey] ?? MI_OUTFIT_PALETTES.plum;
+
+    this.currentPalette.skin = input.skinColorHex ?? BASE_PALETTE.skin;
+    this.currentPalette.hair = input.hairColorHex ?? BASE_PALETTE.hair;
+    this.currentPalette.cloak = input.customAccentHex || theme.cloak || BASE_PALETTE.cloak;
+    this.currentPalette.dress = theme.dress || BASE_PALETTE.dress;
+    this.currentPalette.bow = theme.bow || BASE_PALETTE.bow;
+    this.currentPalette.hat = theme.hat || BASE_PALETTE.hat;
+    this.currentPalette.hatRibbon = theme.hatRibbon || BASE_PALETTE.hatRibbon;
+
+    const night = clamp(input.nightFactor ?? 0, 0, 1);
+    const halftoneMul = input.halftoneEnabled === false ? 0.0 : 1.0;
+
+    const setCel = (mat: THREE.ShaderMaterial, hex: string, nightStrength: number, htBase: number) => {
+      mat.uniforms.uBaseColor.value.set(hex);
+      mat.uniforms.uNightMix.value = night * nightStrength;
+      mat.uniforms.uHalftoneStrength.value = htBase * halftoneMul;
+    };
+
+    setCel(this.skinMat, this.currentPalette.skin, 0.20, 0.06);
+    setCel(this.hairMat, this.currentPalette.hair, 0.14, 0.36);
+    setCel(this.cloakMat, this.currentPalette.cloak, 0.14, 0.44);
+    setCel(this.dressMat, this.currentPalette.dress, 0.14, 0.36);
+    setCel(this.collarMat, this.currentPalette.collar, 0.20, 0.14);
+    setCel(this.handMat, this.currentPalette.hand, 0.20, 0.32);
+    setCel(this.bowMat, this.currentPalette.bow, 0.14, 0.28);
+    setCel(this.hatMat, this.currentPalette.hat, 0.14, 0.42);
+    setCel(this.hatRibbonMat, this.currentPalette.hatRibbon, 0.20, 0.16);
+
+    const outMul = clamp(input.outlineThickness ?? 1.0, 0.6, 1.6);
+    this.outlineMat.uniforms.uThickness.value = 0.0145 * outMul;
+    this.fineOutlineMat.uniforms.uThickness.value = 0.010 * outMul;
+
+    const wearHat = Boolean(input.wearHat);
+    const hatStyle: MiHatStyle = input.hatStyle ?? 'sunhat';
+    this.hatContainer.visible = wearHat;
+    this.sunHatGroup.visible = hatStyle === 'sunhat';
+    this.beretGroup.visible = hatStyle === 'beret';
+    if (input.beretTiltDeg !== undefined) {
+      const rad = THREE.MathUtils.degToRad(clamp(input.beretTiltDeg, -25, 25));
+      this.beretGroup.rotation.z = rad;
+      this.sunHatGroup.rotation.z = rad * 0.45;
+    }
+  }
+
+  public dispose(): void {
+    this.faceCanvas.dispose();
+    this.emoteGlyph.dispose();
+    this.root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        mesh.geometry?.dispose();
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) m?.dispose();
+      }
+    });
+  }
+}

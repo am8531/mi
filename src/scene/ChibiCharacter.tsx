@@ -1,0 +1,1171 @@
+import { useEffect, useMemo, useRef } from 'react';
+import { ThreeEvent, useFrame, useThree } from '@react-three/fiber';
+import * as THREE from 'three';
+import type { TouchZone, WalkSpeedOption } from '../types';
+import type { MiEmotionId } from '../brain/miEmotions';
+import { MiCharacterRig } from '../components/MiCharacterModel';
+import { worldStore, useWorldStore } from '../store/worldStore';
+import { clampToIsland, computeAvoidanceStep } from '../utils/navigation';
+import { soundEngine } from '../audio/soundEngine';
+import { miBrainRuntime } from '../brain/miBrainRuntime';
+import {
+  getCharmHeartBoilFrames,
+  getMoodSparkTexture,
+  getMusicNoteTexture,
+  getStormCloudBoilFrames,
+} from './StudioMaterials';
+import {
+  advanceGazeQueue,
+  buildFloorScanSequence,
+  buildWorldSurveySequence,
+  sampleAperiodicWave,
+  sampleMicroShift,
+  type GazeWaypoint,
+} from '../utils/organicMotion';
+import {
+  computeNightFactor,
+  computeSpeakOpenPulse,
+  createEmotionTransitionState,
+  getRigZoneHoverLabel,
+  mapHairColorToHex,
+  mapRigZoneToTouchZone,
+  resolveRigFaceChannels,
+  resolveTargetRigEmotion,
+  selectBestRigHitbox,
+  stepEmotionTransition,
+  type MiRigHitboxZone,
+} from './miRigBridge';
+
+const _vecA = new THREE.Vector3();
+const _proj = new THREE.Vector3();
+const _camFwd = new THREE.Vector3();
+const _camRight = new THREE.Vector3();
+const _upVec = new THREE.Vector3(0, 1, 0);
+const _hitboxRaycaster = new THREE.Raycaster();
+
+const WALK_SPEED_VALUES: Record<WalkSpeedOption, number> = {
+  relaxed: 1.65,
+  normal: 2.15,
+  lively: 2.8,
+};
+
+function safeNum(v: number | undefined, fallback: number, lo: number, hi: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function isVisibleInHierarchy(obj: THREE.Object3D): boolean {
+  let cur: THREE.Object3D | null = obj;
+  while (cur) {
+    if (!cur.visible) return false;
+    cur = cur.parent;
+  }
+  return true;
+}
+
+function isMiRigHitboxZone(val: unknown): val is MiRigHitboxZone {
+  return (
+    val === 'head' ||
+    val === 'face' ||
+    val === 'beret' ||
+    val === 'hands' ||
+    val === 'body'
+  );
+}
+
+export function ChibiCharacter() {
+  const mood = useWorldStore((s) => s.mood);
+  const drawMode = useWorldStore((s) => s.drawMode);
+  const isThinking = useWorldStore((s) => s.isThinking);
+  const petPipSeq = useWorldStore((s) => s.petPipSeq);
+  const heartBurstSeq = useWorldStore((s) => s.heartBurstSeq);
+  const { camera, size } = useThree();
+
+  // Instantiate MiCharacterRig once and dispose cleanly on unmount
+  const miRig = useMemo(() => new MiCharacterRig(), []);
+
+  useEffect(() => {
+    // Contact shadow lies flat on the floor — prevent it from intercepting clicks meant for open floor
+    miRig.contactShadow.raycast = () => {};
+    return () => {
+      miRig.dispose();
+    };
+  }, [miRig]);
+
+  // Keep Mi's touch hitboxes raycastable by R3F while completely invisible (0 pixels, 0 depth writes)
+  // Disabled automatically in drawMode so sketching near Mi's feet is never blocked
+  useEffect(() => {
+    for (let i = 0; i < miRig.hitboxes.length; i++) {
+      const mat = miRig.hitboxes[i].material as THREE.MeshBasicMaterial;
+      mat.visible = !drawMode;
+      mat.transparent = true;
+      mat.opacity = 0;
+      mat.depthWrite = false;
+      mat.colorWrite = false;
+    }
+  }, [miRig, drawMode]);
+
+  const rootRef = useRef<THREE.Group>(null);
+  const petHeartsRef = useRef<THREE.Group>(null);
+  const heartMatRefs = useRef<(THREE.SpriteMaterial | null)[]>([]);
+  const musicNotesRef = useRef<THREE.Group>(null);
+  const moodCloudRef = useRef<THREE.Group>(null);
+  const stormCloudMatRef = useRef<THREE.SpriteMaterial | null>(null);
+  const rainDropsRef = useRef<THREE.Group>(null);
+  const sparkRef = useRef<THREE.Group>(null);
+
+  const rainLineMat = useMemo(
+    () =>
+      new THREE.MeshBasicMaterial({
+        color: '#222026',
+        transparent: true,
+        opacity: 0.85,
+        toneMapped: false,
+      }),
+    [],
+  );
+
+  useEffect(() => {
+    return () => {
+      rainLineMat.dispose();
+    };
+  }, [rainLineMat]);
+
+  const petBurstStartRef = useRef(-10);
+  const prevHeartSeqRef = useRef(Math.max(petPipSeq, heartBurstSeq));
+  const prevTapPopSeqRef = useRef(petPipSeq);
+  const moodCloudScaleRef = useRef(mood === 'sad' ? 1 : 0);
+  const sitLiftRef = useRef(0);
+  const holdTimerRef = useRef<number | null>(null);
+  const activePointerRef = useRef<{
+    zone: TouchZone;
+    startX: number;
+    startY: number;
+    dragged: boolean;
+    holdFired: boolean;
+  } | null>(null);
+  const tapHistoryRef = useRef<number[]>([]);
+
+  // 6 FPS line-boil sprite frames for sketchy hearts & gloomy raincloud
+  const heartBoilFrames = useMemo(() => getCharmHeartBoilFrames(), []);
+  const stormCloudBoilFrames = useMemo(() => getStormCloudBoilFrames(), []);
+  const noteTex = useMemo(() => getMusicNoteTexture(), []);
+  const sparkTex = useMemo(() => getMoodSparkTexture(), []);
+
+  const headingRef = useRef(0);
+  const walkCycleRef = useRef(0);
+  const lastStepBeatRef = useRef(0);
+  const lastBoilIdxRef = useRef(-1);
+
+  // Quiet, observant multi-point world-scanning gaze controller
+  const idleGlanceTimerRef = useRef(2.4);
+  const idleGazeQueueRef = useRef<GazeWaypoint[]>([]);
+  const idleGazeElapsedRef = useRef(0);
+  const animGazeElapsedRef = useRef(0);
+  const idleGlanceCurrentRef = useRef<[number, number]>([0, 0]);
+  const prevThinkingRef = useRef(isThinking);
+  const prevSurprisedRef = useRef(false);
+  const prevGestureStartRef = useRef(0);
+  const emotionTransitionRef = useRef(createEmotionTransitionState('neutral'));
+  const prevManualOverrideRef = useRef<string | null>(null);
+  const smoothFaceRef = useRef({
+    eyelidDroop: 0,
+    eyeSquintHappy: 0,
+    browTilt: 0,
+    mouthCurve: 0,
+    blushIntensity: 0.28,
+    blinkRateScale: 1,
+  });
+
+  const keysPressedRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const moveKeys = new Set([
+      'KeyW',
+      'KeyA',
+      'KeyS',
+      'KeyD',
+      'ArrowUp',
+      'ArrowDown',
+      'ArrowLeft',
+      'ArrowRight',
+    ]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (moveKeys.has(e.code)) {
+        keysPressedRef.current.add(e.code);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      keysPressedRef.current.delete(e.code);
+    };
+    const onBlur = () => keysPressedRef.current.clear();
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+      if (holdTimerRef.current !== null) {
+        clearTimeout(holdTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Direct raycasting against miRig.hitboxes (`userData.touchZone`)
+  const resolveHitboxZone = (e: ThreeEvent<PointerEvent>): MiRigHitboxZone | null => {
+    _hitboxRaycaster.ray.copy(e.ray);
+    // Ensure matrices are up-to-date and temporarily enable hitbox materials solely for synchronous raycast
+    // (Three.js Mesh.raycast skips meshes whose material.visible === false)
+    miRig.root.updateMatrixWorld(true);
+    const prevVis: boolean[] = [];
+    let hits: THREE.Intersection[] = [];
+    try {
+      for (let i = 0; i < miRig.hitboxes.length; i++) {
+        const mat = miRig.hitboxes[i].material as THREE.Material;
+        prevVis.push(mat.visible);
+        mat.visible = true;
+      }
+      hits = _hitboxRaycaster.intersectObjects(miRig.hitboxes, false);
+    } finally {
+      for (let i = 0; i < miRig.hitboxes.length; i++) {
+        (miRig.hitboxes[i].material as THREE.Material).visible = prevVis[i] ?? false;
+      }
+    }
+    const candidates = hits
+      .filter((h) => isMiRigHitboxZone(h.object.userData?.touchZone))
+      .map((h) => ({
+        zone: h.object.userData.touchZone as MiRigHitboxZone,
+        distance: h.distance,
+        visible: isVisibleInHierarchy(h.object),
+      }));
+    const best = selectBestRigHitbox(candidates);
+    if (best) return best;
+
+    if (isMiRigHitboxZone(e.object?.userData?.touchZone)) {
+      return e.object.userData.touchZone;
+    }
+    return 'body';
+  };
+
+  const clearHoldTimer = () => {
+    if (holdTimerRef.current !== null) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  };
+
+  const triggerTouchTap = (effectiveZone: TouchZone) => {
+    const now = performance.now();
+    tapHistoryRef.current = tapHistoryRef.current.filter((ts) => now - ts < 2000);
+    tapHistoryRef.current.push(now);
+
+    if (tapHistoryRef.current.length >= 3) {
+      tapHistoryRef.current = [];
+      miRig.triggerPop(0.14);
+      miBrainRuntime.recordTouchGesture('rapid_poke');
+      return;
+    }
+
+    if (effectiveZone === 'beret') {
+      miRig.triggerPop(0.095);
+      miBrainRuntime.recordTouchGesture('beret_tap');
+    } else if (effectiveZone === 'hand') {
+      miRig.triggerPop(0.08);
+      miBrainRuntime.recordTouchGesture('hand_touch');
+    } else if (effectiveZone === 'cheek') {
+      miRig.triggerPop(0.09);
+      miBrainRuntime.recordTouchGesture('cheek_rub');
+    } else {
+      miRig.triggerPop(-0.095);
+      miBrainRuntime.recordTouchGesture('head_tap');
+    }
+  };
+
+  // Fallback window pointerup so if Mi walks slightly out from under the cursor mid-click,
+  // a pointerdown that began on Mi still finishes cleanly as a poke and suppresses any floor click.
+  useEffect(() => {
+    const onWindowPointerUp = (ev: PointerEvent) => {
+      const ptr = activePointerRef.current;
+      if (!ptr) return;
+      clearHoldTimer();
+      activePointerRef.current = null;
+      worldStore.lastCharacterPointerAt = performance.now();
+      if (ptr.dragged || ptr.holdFired) return;
+      const dist = Math.hypot(ev.clientX - ptr.startX, ev.clientY - ptr.startY);
+      if (dist <= 22) {
+        triggerTouchTap(ptr.zone);
+      }
+    };
+    window.addEventListener('pointerup', onWindowPointerUp);
+    return () => window.removeEventListener('pointerup', onWindowPointerUp);
+  }, [miRig]);
+
+  const handleRigPointerOver = (e: ThreeEvent<PointerEvent>) => {
+    if (worldStore.getState().drawMode) return;
+    e.stopPropagation();
+    const rigZone = resolveHitboxZone(e);
+    if (!rigZone) return;
+    document.body.style.cursor = 'pointer';
+    worldStore.setHoveredLabel(getRigZoneHoverLabel(rigZone));
+  };
+
+  const handleRigPointerOut = () => {
+    document.body.style.cursor = 'auto';
+    worldStore.setHoveredLabel(null);
+  };
+
+  const handleRigPointerDown = (e: ThreeEvent<PointerEvent>) => {
+    if (worldStore.getState().drawMode) return;
+    e.stopPropagation();
+    worldStore.lastCharacterPointerAt = performance.now();
+    soundEngine.unlock();
+    clearHoldTimer();
+    const rigZone = resolveHitboxZone(e) ?? 'body';
+    const zone = mapRigZoneToTouchZone(rigZone);
+    activePointerRef.current = {
+      zone,
+      startX: e.clientX,
+      startY: e.clientY,
+      dragged: false,
+      holdFired: false,
+    };
+    if (zone === 'body' || zone === 'head' || zone === 'cheek') {
+      holdTimerRef.current = window.setTimeout(() => {
+        holdTimerRef.current = null;
+        if (activePointerRef.current && !activePointerRef.current.dragged) {
+          activePointerRef.current.holdFired = true;
+          worldStore.lastCharacterPointerAt = performance.now();
+          miRig.triggerPop(0.08);
+          miBrainRuntime.recordTouchGesture('body_hold');
+        }
+      }, 520);
+    }
+  };
+
+  const handleRigPointerMove = (e: ThreeEvent<PointerEvent>) => {
+    if (worldStore.getState().drawMode) return;
+    const ptr = activePointerRef.current;
+    if (!ptr) {
+      // Update hover tooltip as pointer moves across Mi's head, face, beret, hands, and body
+      const rigZone = resolveHitboxZone(e);
+      if (rigZone) {
+        document.body.style.cursor = 'pointer';
+        worldStore.setHoveredLabel(getRigZoneHoverLabel(rigZone));
+      }
+      return;
+    }
+    if (ptr.dragged) return;
+    const dist = Math.hypot(e.clientX - ptr.startX, e.clientY - ptr.startY);
+    if (dist > 22) {
+      ptr.dragged = true;
+      worldStore.lastCharacterPointerAt = performance.now();
+      clearHoldTimer();
+      const targetZone = ptr.zone;
+      if (targetZone === 'head') {
+        miRig.triggerPop(-0.1);
+        miBrainRuntime.recordTouchGesture('head_pat');
+      } else if (targetZone === 'cheek') {
+        miRig.triggerPop(0.085);
+        miBrainRuntime.recordTouchGesture('cheek_rub');
+      } else if (targetZone === 'hand') {
+        miRig.triggerPop(0.075);
+        miBrainRuntime.recordTouchGesture('hand_touch');
+      }
+    }
+  };
+
+  const handleRigPointerUp = (e: ThreeEvent<PointerEvent>) => {
+    clearHoldTimer();
+    const ptr = activePointerRef.current;
+    activePointerRef.current = null;
+    if (!ptr) return;
+    e.stopPropagation();
+    worldStore.lastCharacterPointerAt = performance.now();
+    if (ptr.dragged || ptr.holdFired) return;
+    triggerTouchTap(ptr.zone);
+  };
+
+  const handleRigClick = (e: ThreeEvent<MouseEvent>) => {
+    if (worldStore.getState().drawMode) return;
+    e.stopPropagation();
+    worldStore.lastCharacterPointerAt = performance.now();
+  };
+
+  const handleRigPointerCancel = () => {
+    clearHoldTimer();
+    activePointerRef.current = null;
+  };
+
+  useFrame((state, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.08);
+    const t = state.clock.elapsedTime;
+    const anim = worldStore.anim;
+    const storeState = worldStore.getState();
+
+    const rig = anim.neuralRig;
+    const expr = anim.neuralExpr;
+    const domEmotion = (anim.dominantEmotion || 'curious') as MiEmotionId;
+
+    const prevX = anim.position[0];
+    const prevZ = anim.position[2];
+    const baseWalkSpeed = WALK_SPEED_VALUES[storeState.settings.walkSpeed] ?? 1.65;
+    const strideCadence = safeNum(rig.walkStrideCadence, 1, 0.65, 1.45);
+    const hesitation = safeNum(rig.walkHesitation, 0, 0, 1);
+    const hesWave = 0.5 + 0.5 * Math.sin(t * 1.15 + Math.sin(t * 0.43) * 2.1);
+    const hesitationMult =
+      hesitation > 0.48 && hesWave > 0.78 ? Math.max(0.28, 1 - hesitation * 0.72) : 1;
+    const walkSpeed = baseWalkSpeed * strideCadence * hesitationMult * (anim.isNapping ? 0.6 : 1);
+
+    // 1a. Direct WASD / Arrow-Key strolling
+    let keyInputX = 0;
+    let keyInputZ = 0;
+    const keys = keysPressedRef.current;
+    if (!storeState.drawMode && keys.size > 0) {
+      if (keys.has('KeyW') || keys.has('ArrowUp')) keyInputZ += 1;
+      if (keys.has('KeyS') || keys.has('ArrowDown')) keyInputZ -= 1;
+      if (keys.has('KeyD') || keys.has('ArrowRight')) keyInputX += 1;
+      if (keys.has('KeyA') || keys.has('ArrowLeft')) keyInputX -= 1;
+    }
+
+    const isKeyWalking = keyInputX !== 0 || keyInputZ !== 0;
+    let headLeadAngle = 0;
+
+    if (isKeyWalking) {
+      camera.getWorldDirection(_camFwd);
+      _camFwd.y = 0;
+      if (_camFwd.lengthSq() < 1e-4) _camFwd.set(0, 0, -1);
+      _camFwd.normalize();
+      _camRight.crossVectors(_camFwd, _upVec).normalize();
+
+      const dx = _camFwd.x * keyInputZ + _camRight.x * keyInputX;
+      const dz = _camFwd.z * keyInputZ + _camRight.z * keyInputX;
+      const len = Math.hypot(dx, dz) || 1;
+      const clamped = clampToIsland(
+        anim.position[0] + (dx / len) * walkSpeed * dt,
+        anim.position[2] + (dz / len) * walkSpeed * dt,
+        8.6,
+      );
+      anim.position[0] = clamped.x;
+      anim.position[2] = clamped.z;
+      anim.targetPosition[0] = clamped.x;
+      anim.targetPosition[2] = clamped.z;
+      anim.isSitting = false;
+      anim.isCrouching = false;
+      anim.isMoving = false;
+      anim.lookTarget = null;
+
+      const targetHeading = Math.atan2(dx / len, dz / len);
+      let dAngle = targetHeading - headingRef.current;
+      while (dAngle > Math.PI) dAngle -= Math.PI * 2;
+      while (dAngle < -Math.PI) dAngle += Math.PI * 2;
+      headLeadAngle = THREE.MathUtils.clamp(dAngle * 0.55, -0.35, 0.35);
+      headingRef.current += dAngle * (1 - Math.exp(-5.4 * dt));
+
+      walkCycleRef.current += dt * (walkSpeed * 3.8);
+      const beat = Math.floor(walkCycleRef.current / Math.PI);
+      if (beat !== lastStepBeatRef.current) {
+        lastStepBeatRef.current = beat;
+        soundEngine.playFootstep();
+      }
+    } else if (anim.isMoving) {
+      // 1b. Deliberate waddle toward destination with obstacle avoidance
+      const ignoreId = anim.isSitting ? 'bench' : undefined;
+      const step = computeAvoidanceStep(
+        { x: anim.position[0], z: anim.position[2] },
+        { x: anim.targetPosition[0], z: anim.targetPosition[2] },
+        walkSpeed * dt,
+        storeState.props,
+        ignoreId,
+      );
+      anim.position[0] = step.next.x;
+      anim.position[2] = step.next.z;
+
+      let dAngle = step.heading - headingRef.current;
+      while (dAngle > Math.PI) dAngle -= Math.PI * 2;
+      while (dAngle < -Math.PI) dAngle += Math.PI * 2;
+      headLeadAngle = THREE.MathUtils.clamp(dAngle * 0.55, -0.35, 0.35);
+      headingRef.current += dAngle * (1 - Math.exp(-5.0 * dt));
+
+      walkCycleRef.current += dt * (walkSpeed * 3.8);
+      const beat = Math.floor(walkCycleRef.current / Math.PI);
+      if (beat !== lastStepBeatRef.current) {
+        lastStepBeatRef.current = beat;
+        soundEngine.playFootstep();
+      }
+
+      if (step.arrived) {
+        anim.isMoving = false;
+      }
+    } else if (anim.lookTarget) {
+      const targetAngle = Math.atan2(
+        anim.lookTarget[0] - anim.position[0],
+        anim.lookTarget[2] - anim.position[2],
+      );
+      let dAngle = targetAngle - headingRef.current;
+      while (dAngle > Math.PI) dAngle -= Math.PI * 2;
+      while (dAngle < -Math.PI) dAngle += Math.PI * 2;
+      const turnLambda = anim.isSitting ? 1.2 : 3.2;
+      const maxTurn = anim.isSitting ? THREE.MathUtils.clamp(dAngle, -0.32, 0.32) : dAngle;
+      headingRef.current += maxTurn * (1 - Math.exp(-turnLambda * dt));
+    }
+
+    const safeDt = Math.max(dt, 0.001);
+    anim.velocity[0] = (anim.position[0] - prevX) / safeDt;
+    anim.velocity[1] = (anim.position[2] - prevZ) / safeDt;
+    anim.facingAngle = headingRef.current;
+
+    const walkingNow = anim.isMoving || isKeyWalking;
+    const seatedNow = anim.isSitting && !walkingNow;
+    const musicPlayingNow =
+      storeState.carouselSpinning ||
+      storeState.props.some((p) => p.kind === 'music_box' && p.active);
+
+    // Trigger miRig.triggerPop() on head pats, hops, and surprise reactions
+    if (petPipSeq !== prevTapPopSeqRef.current) {
+      prevTapPopSeqRef.current = petPipSeq;
+      miRig.triggerPop(-0.11);
+    }
+
+    if (anim.gestureStartedAt !== prevGestureStartRef.current) {
+      prevGestureStartRef.current = anim.gestureStartedAt;
+      if (anim.activeGesture === 'hop') {
+        miRig.triggerPop(0.15);
+      } else if (anim.activeGesture !== 'none') {
+        miRig.triggerPop(0.08);
+      }
+    }
+
+    const isSurprisedNow = mood === 'surprised' || domEmotion === 'startled';
+    if (isSurprisedNow && !prevSurprisedRef.current) {
+      miRig.triggerPop(0.14);
+    }
+    prevSurprisedRef.current = isSurprisedNow;
+
+    // Thinking floor scan / world survey gaze queue
+    if (isThinking && !prevThinkingRef.current) {
+      if (storeState.floorDataUrl || storeState.canvasDirtySinceTurn.floor) {
+        anim.gazeQueue = buildFloorScanSequence(2.35, true);
+        animGazeElapsedRef.current = 0;
+      } else {
+        anim.gazeQueue = buildWorldSurveySequence(
+          storeState.props.map((p) => p.position),
+          t,
+        );
+        animGazeElapsedRef.current = 0;
+      }
+    }
+    prevThinkingRef.current = isThinking;
+
+    // 2. Reaction gestures
+    const gestureAge = (performance.now() - anim.gestureStartedAt) / 1000;
+    let gestureHop = 0;
+    let gestureSpin = 0;
+    let gestureTilt = 0;
+    let waveAmount = 0;
+    let shrugAmount = 0;
+
+    if (anim.activeGesture === 'hop' && gestureAge < 0.65) {
+      gestureHop = Math.abs(Math.sin((gestureAge / 0.65) * Math.PI)) * 0.15;
+    } else if (anim.activeGesture === 'spin' && gestureAge < 0.95) {
+      gestureSpin = (gestureAge / 0.95) * Math.PI * 2;
+    } else if (anim.activeGesture === 'tilt' && gestureAge < 2.2) {
+      gestureTilt = Math.sin(Math.min(1, gestureAge * 2.0) * Math.PI * 0.5) * 0.22;
+    } else if (anim.activeGesture === 'wave' && gestureAge < 1.5) {
+      waveAmount = 1;
+    } else if (anim.activeGesture === 'shrug' && gestureAge < 1.1) {
+      shrugAmount = Math.sin((gestureAge / 1.1) * Math.PI);
+    }
+
+    // 3. Bench seating lift + root world placement
+    sitLiftRef.current = THREE.MathUtils.damp(
+      sitLiftRef.current,
+      seatedNow ? 0.5 : 0,
+      7.5,
+      dt,
+    );
+    const sitLift = sitLiftRef.current;
+
+    if (rootRef.current) {
+      rootRef.current.position.set(
+        anim.position[0],
+        Math.max(0, sitLift + gestureHop),
+        anim.position[2],
+      );
+      rootRef.current.rotation.y = headingRef.current + gestureSpin;
+    }
+
+    // 4. World/cursor gaze target & continuous MoE head/eye channel blending
+    let activeLookPoint: [number, number, number] | null = null;
+    let waypointTilt = 0;
+
+    if (anim.gazeQueue.length > 0) {
+      const res = advanceGazeQueue(anim.gazeQueue, animGazeElapsedRef.current, dt);
+      animGazeElapsedRef.current = res.nextElapsed;
+      if (res.active) {
+        activeLookPoint = res.active.target;
+        waypointTilt = res.active.tilt ?? 0;
+      }
+    } else if (anim.lookTarget) {
+      activeLookPoint = anim.lookTarget;
+    } else if (!walkingNow) {
+      if (idleGazeQueueRef.current.length > 0) {
+        const res = advanceGazeQueue(idleGazeQueueRef.current, idleGazeElapsedRef.current, dt);
+        idleGazeElapsedRef.current = res.nextElapsed;
+        if (res.active) {
+          activeLookPoint = res.active.target;
+          waypointTilt = res.active.tilt ?? 0;
+        }
+      } else {
+        idleGlanceTimerRef.current -= dt;
+        if (idleGlanceTimerRef.current <= 0) {
+          idleGlanceTimerRef.current = 2.2 + Math.random() * 3.4;
+          if (storeState.floorDataUrl && Math.random() < 0.38) {
+            idleGazeQueueRef.current = buildFloorScanSequence(2.35, false);
+          } else {
+            idleGazeQueueRef.current = buildWorldSurveySequence(
+              storeState.props.map((p) => p.position),
+              t + Math.random() * 10,
+            );
+          }
+          idleGazeElapsedRef.current = 0;
+        }
+      }
+    }
+
+    const cursorTrackOn =
+      storeState.settings.cursorTracking &&
+      !activeLookPoint &&
+      anim.gazeQueue.length === 0 &&
+      !anim.isDrawing &&
+      !walkingNow;
+    const [pNdcX, pNdcY] = worldStore.pointerNdc;
+
+    let targetHeadYaw = headLeadAngle;
+    let targetHeadPitch = 0;
+    let computedGazeX = 0;
+    let computedGazeY = 0;
+
+    if (activeLookPoint) {
+      const dx = activeLookPoint[0] - anim.position[0];
+      const dy = activeLookPoint[1] - (1.22 + sitLift);
+      const dz = activeLookPoint[2] - anim.position[2];
+      const horizDist = Math.max(0.35, Math.hypot(dx, dz));
+      const worldAng = Math.atan2(dx, dz);
+      let relYaw = worldAng - headingRef.current;
+      while (relYaw > Math.PI) relYaw -= Math.PI * 2;
+      while (relYaw < -Math.PI) relYaw += Math.PI * 2;
+
+      targetHeadYaw = THREE.MathUtils.clamp(relYaw * 0.84, -0.72, 0.72);
+      const rawPitch = Math.atan2(-dy, horizDist);
+      targetHeadPitch = THREE.MathUtils.clamp(rawPitch * 0.65, -0.25, 0.45);
+      computedGazeX = THREE.MathUtils.clamp(relYaw * 1.08, -0.98, 0.98);
+      computedGazeY = THREE.MathUtils.clamp(rawPitch * 0.92, -0.7, 0.88);
+    } else if (cursorTrackOn || anim.neuralGazeFinger > 0.42) {
+      const fingerBlend = cursorTrackOn
+        ? Math.max(0.55, anim.neuralGazeFinger)
+        : anim.neuralGazeFinger * 0.8;
+      targetHeadYaw = THREE.MathUtils.clamp(
+        targetHeadYaw + pNdcX * 0.32 * fingerBlend,
+        -0.38,
+        0.38,
+      );
+      targetHeadPitch = THREE.MathUtils.clamp(-pNdcY * 0.18 * fingerBlend, -0.16, 0.24);
+      computedGazeX = THREE.MathUtils.clamp(pNdcX * 0.88 * fingerBlend, -0.88, 0.88);
+      computedGazeY = THREE.MathUtils.clamp(-pNdcY * 0.65 * fingerBlend, -0.62, 0.62);
+    }
+
+    const rigHeadYaw = safeNum(rig.headYawOffset, 0, -0.45, 0.45);
+    const rigHeadPitch = safeNum(rig.headPitchOffset, 0, -0.3, 0.35);
+    const rigHeadRoll = safeNum(rig.headTiltRollZ, 0, -0.32, 0.32);
+    const rigEyeDartX = safeNum(rig.eyeDartX, 0, -0.85, 0.85);
+    const rigEyeDartY = safeNum(rig.eyeDartY, 0, -0.65, 0.65);
+    const gazeAvoid = safeNum(rig.gazeAvoidance, 0, 0, 1);
+
+    if (!anim.isDrawing) {
+      targetHeadYaw = THREE.MathUtils.clamp(targetHeadYaw + rigHeadYaw * 0.85, -0.74, 0.74);
+      targetHeadPitch = THREE.MathUtils.clamp(targetHeadPitch + rigHeadPitch * 0.85, -0.3, 0.48);
+      computedGazeX = THREE.MathUtils.clamp(computedGazeX + rigEyeDartX * 0.74, -0.96, 0.96);
+      computedGazeY = THREE.MathUtils.clamp(computedGazeY + rigEyeDartY * 0.68, -0.8, 0.88);
+    }
+
+    if (gazeAvoid > 0.32 && !anim.isDrawing) {
+      const shyStrength = (gazeAvoid - 0.32) / 0.68;
+      targetHeadYaw = THREE.MathUtils.clamp(targetHeadYaw + shyStrength * 0.28, -0.74, 0.74);
+      targetHeadPitch += shyStrength * 0.18;
+      computedGazeX = THREE.MathUtils.clamp(computedGazeX + shyStrength * 0.44, -0.96, 0.96);
+      computedGazeY = THREE.MathUtils.clamp(computedGazeY + shyStrength * 0.36, -0.8, 0.88);
+    }
+
+    const moodTilt =
+      mood === 'confused' || isThinking
+        ? 0.19
+        : mood === 'smug'
+          ? -0.08
+          : mood === 'curious'
+            ? 0.1
+            : musicPlayingNow
+              ? sampleAperiodicWave(t, 6.2) * 0.12
+              : 0;
+    const moodPitch =
+      anim.isDrawing && anim.drawingCanvas === 'floor'
+        ? 0.34
+        : anim.isDrawing && anim.drawingCanvas === 'easel'
+          ? 0.08
+          : anim.isNapping
+            ? 0.26 + sampleAperiodicWave(t, 3.2) * 0.03
+            : mood === 'sad'
+              ? 0.11
+              : mood === 'sleepy'
+                ? 0.18 + sampleAperiodicWave(t, 4.4) * 0.045
+                : 0;
+
+    const microLean = sampleMicroShift(t, 1.4);
+    const targetHeadRoll = THREE.MathUtils.clamp(
+      moodTilt + gestureTilt + waypointTilt + microLean * 0.035 + rigHeadRoll,
+      -0.45,
+      0.45,
+    );
+    const clampedPitch = THREE.MathUtils.clamp(targetHeadPitch + moodPitch, -0.32, 0.52);
+
+    idleGlanceCurrentRef.current[0] = THREE.MathUtils.damp(
+      idleGlanceCurrentRef.current[0],
+      computedGazeX,
+      16.0,
+      dt,
+    );
+    idleGlanceCurrentRef.current[1] = THREE.MathUtils.damp(
+      idleGlanceCurrentRef.current[1],
+      computedGazeY,
+      16.0,
+      dt,
+    );
+
+    const speakOpen = computeSpeakOpenPulse(
+      anim.isTypingSpeech,
+      anim.speechChar,
+      anim.speechCharIndex,
+    );
+    const manualOverride = anim.manualEmotionOverride;
+    const manualChanged = manualOverride !== prevManualOverrideRef.current;
+    prevManualOverrideRef.current = manualOverride;
+
+    const targetRigEmotion = resolveTargetRigEmotion({
+      manualOverride,
+      isNapping: anim.isNapping,
+      isDrawing: anim.isDrawing,
+      isThinking: storeState.isThinking,
+      isWindingCarousel: anim.isWindingCarousel,
+      isSwingingNet: anim.isSwingingNet,
+      butterflyPerchOnMi: anim.butterflyPerchOnMi,
+      isWalking: walkingNow,
+      dominantEmotion: domEmotion,
+      mood,
+    });
+
+    const transition = stepEmotionTransition(
+      emotionTransitionRef.current,
+      targetRigEmotion,
+      dt,
+      Boolean(manualOverride) || manualChanged,
+    );
+    const liveEmotion = transition.emotion;
+    anim.liveRigEmotion = liveEmotion;
+
+    if (manualOverride && manualChanged) {
+      miRig.triggerPop(0.05);
+    }
+
+    const faceTargets = resolveRigFaceChannels({
+      emotion: liveEmotion,
+      manualOverride: Boolean(manualOverride),
+      isTypingSpeech: anim.isTypingSpeech,
+      isNapping: anim.isNapping,
+      rawExpr: expr,
+    });
+
+    const faceDamp = manualOverride ? 18.0 : 9.5;
+    const sf = smoothFaceRef.current;
+    sf.eyelidDroop = THREE.MathUtils.damp(sf.eyelidDroop, faceTargets.eyelidDroop, faceDamp, dt);
+    sf.eyeSquintHappy = THREE.MathUtils.damp(
+      sf.eyeSquintHappy,
+      faceTargets.eyeSquintHappy,
+      faceDamp,
+      dt,
+    );
+    sf.browTilt = THREE.MathUtils.damp(sf.browTilt, faceTargets.browTilt, faceDamp, dt);
+    sf.mouthCurve = THREE.MathUtils.damp(sf.mouthCurve, faceTargets.mouthCurve, faceDamp, dt);
+    sf.blushIntensity = THREE.MathUtils.damp(
+      sf.blushIntensity,
+      faceTargets.blushIntensity,
+      faceDamp,
+      dt,
+    );
+    sf.blinkRateScale = THREE.MathUtils.damp(
+      sf.blinkRateScale,
+      faceTargets.blinkRateScale,
+      faceDamp,
+      dt,
+    );
+
+    // 5. Update MiCharacterRig with live emotion, state, lip-sync, wardrobe, nightFactor, and all MoE channels
+    const activeHeldProp = anim.isDrawing ? 'brush' : anim.heldProp;
+    miRig.update(dt, {
+      emotion: liveEmotion,
+      isWalking: walkingNow,
+      walkSpeed: walkSpeed / 2.15,
+      isSitting: seatedNow,
+      isDrawing: anim.isDrawing,
+      isCarrying: anim.isCarrying,
+      isWindingCarousel: anim.isWindingCarousel,
+      isSwingingNet: anim.isSwingingNet,
+      heldProp: activeHeldProp,
+      emoteGlyphOverride: storeState.carouselSpinning ? 'pink_hearts' : undefined,
+      isThinking: storeState.isThinking,
+      isSpeaking: anim.isTypingSpeech,
+      speakOpen,
+
+      wearHat: storeState.settings.wearHat,
+      hatStyle: storeState.settings.hatStyle,
+      halftoneEnabled: storeState.settings.halftoneEnabled,
+      showEmoteGlyphs: storeState.settings.showEmoteGlyphs,
+      outfitTheme: storeState.settings.outfitTheme,
+      hairColorHex: mapHairColorToHex(storeState.settings.hairColor),
+      nightFactor: computeNightFactor(anim.ambientLightLevel),
+
+      headYawOffset: targetHeadYaw,
+      headPitchOffset: clampedPitch,
+      headTiltRollZ: targetHeadRoll,
+      eyeDartX: idleGlanceCurrentRef.current[0],
+      eyeDartY: idleGlanceCurrentRef.current[1],
+      eyelidDroop: sf.eyelidDroop,
+      eyeSquintHappy: sf.eyeSquintHappy,
+      browTilt: sf.browTilt,
+      mouthCurve: sf.mouthCurve,
+      mouthOpen: faceTargets.mouthOpen,
+      blushIntensity: sf.blushIntensity,
+      blinkRateScale: sf.blinkRateScale,
+
+      torsoLeanForward:
+        safeNum(rig.torsoLeanForward, 0, -0.24, 0.28) +
+        (anim.isCrouching ? 0.14 : anim.isNapping ? 0.12 : 0),
+      torsoSlump: safeNum(rig.torsoSlump, 0, -0.12, 0.25),
+      shoulderAngleAway: safeNum(rig.shoulderAngleAway, 0, -0.55, 0.55),
+      walkBounceAmp: safeNum(rig.walkBounceAmp, 1, 0.45, 1.75),
+      walkStrideCadence: strideCadence,
+      handHeightOffset: safeNum(rig.handHeightOffset, 0, -0.16, 0.2) + shrugAmount * 0.12,
+      handSpread: safeNum(rig.handSpread, 0, -0.2, 0.26) + shrugAmount * 0.14,
+      handAsymmetry: safeNum(rig.handAsymmetry, 0, -1, 1),
+      cloakSwayAmp: safeNum(rig.cloakSwayAmp, 1, 0.4, 1.8),
+      breathSpeed: safeNum(rig.breathSpeed, 1, 0.55, 1.65),
+    });
+
+    // Keep contact shadow flush on the floor during bench sit or hop
+    miRig.contactShadow.position.y = 0.004 - Math.max(0, sitLift + gestureHop);
+    if (sitLift > 0.05 || gestureHop > 0.01) {
+      const sh = Math.max(0.55, 1 - gestureHop * 0.7 - sitLift * 0.35);
+      miRig.contactShadow.scale.set(sh, sh, 1);
+    }
+
+    // Expressive right-hand overrides only when v6 isn't driving carousel cranking, net swing, tea, or watering can
+    const canOverrideRightHand =
+      !anim.isWindingCarousel &&
+      !anim.isSwingingNet &&
+      (activeHeldProp === 'none' || activeHeldProp === 'brush');
+    if (canOverrideRightHand && waveAmount > 0) {
+      miRig.rightHand.position.set(0.36, 0.94 + Math.sin(t * 10) * 0.06, 0.28);
+    } else if (canOverrideRightHand && anim.handDrawWorldPos && rootRef.current) {
+      _vecA.set(
+        anim.handDrawWorldPos[0],
+        anim.handDrawWorldPos[1],
+        anim.handDrawWorldPos[2],
+      );
+      rootRef.current.worldToLocal(_vecA);
+      miRig.rightHand.position.set(
+        THREE.MathUtils.clamp(_vecA.x * 0.42, -0.2, 0.34) + Math.sin(t * 15) * 0.025,
+        anim.drawingCanvas === 'floor' ? 0.52 : 0.7 + Math.cos(t * 13) * 0.025,
+        0.38,
+      );
+    }
+
+    // Export live world-space perch anchors for origami butterflies (zero React setState)
+    if (rootRef.current) {
+      rootRef.current.updateMatrixWorld(true);
+      miRig.hatPerchAnchor.getWorldPosition(_vecA);
+      anim.hatPerchWorldPos[0] = _vecA.x;
+      anim.hatPerchWorldPos[1] = _vecA.y;
+      anim.hatPerchWorldPos[2] = _vecA.z;
+      miRig.handPerchAnchor.getWorldPosition(_vecA);
+      anim.handPerchWorldPos[0] = _vecA.x;
+      anim.handPerchWorldPos[1] = _vecA.y;
+      anim.handPerchWorldPos[2] = _vecA.z;
+    }
+
+    // 6. 6 FPS Hand-Drawn "Line Boil" FX (floating crayon-pink hearts + gloomy storm cloud + ink rain)
+    const boilIdx = Math.floor(t * 6) % 3;
+    if (boilIdx !== lastBoilIdxRef.current) {
+      lastBoilIdxRef.current = boilIdx;
+      const heartTexNow = heartBoilFrames[boilIdx];
+      for (let i = 0; i < heartMatRefs.current.length; i++) {
+        const m = heartMatRefs.current[i];
+        if (m) {
+          m.map = heartTexNow;
+          m.needsUpdate = true;
+        }
+      }
+      if (stormCloudMatRef.current) {
+        stormCloudMatRef.current.map = stormCloudBoilFrames[boilIdx];
+        stormCloudMatRef.current.needsUpdate = true;
+      }
+    }
+
+    const showGlyphs = storeState.settings.showEmoteGlyphs;
+
+    const activeHeartSeq = Math.max(petPipSeq, heartBurstSeq);
+    if (activeHeartSeq !== prevHeartSeqRef.current) {
+      prevHeartSeqRef.current = activeHeartSeq;
+      petBurstStartRef.current = t;
+    }
+    if (petHeartsRef.current) {
+      const elapsed = t - petBurstStartRef.current;
+      // v6 rig renders its own pink_hearts while carouselSpinning is active
+      const showMusicHearts = showGlyphs && musicPlayingNow && !storeState.carouselSpinning;
+      const showBurstHearts = showGlyphs && elapsed >= 0 && elapsed < 2.3;
+      if (showMusicHearts) {
+        petHeartsRef.current.visible = true;
+        petHeartsRef.current.children.forEach((child, idx) => {
+          const phase = (t * 0.36 + idx * 0.25) % 1;
+          const xOff = (idx - 1.5) * 0.34 + Math.sin(t * 1.4 + idx * 1.8) * 0.08;
+          child.position.set(xOff, 1.45 + phase * 1.05, 0.08);
+          const sc = Math.sin(phase * Math.PI) * 0.28;
+          child.scale.setScalar(Math.max(0.001, sc));
+        });
+      } else if (showBurstHearts) {
+        petHeartsRef.current.visible = true;
+        const p = elapsed / 2.3;
+        petHeartsRef.current.children.forEach((child, idx) => {
+          const ang = (idx / 4) * Math.PI * 2 + 0.55;
+          const spread = 0.26 + p * 0.44;
+          child.position.set(
+            Math.cos(ang) * spread,
+            1.54 + p * 0.85 + (idx % 2) * 0.14,
+            Math.sin(ang) * spread * 0.45,
+          );
+          const sc = Math.sin(p * Math.PI) * 0.3;
+          child.scale.setScalar(Math.max(0.001, sc));
+        });
+      } else {
+        petHeartsRef.current.visible = false;
+      }
+    }
+
+    // 6b. Subtle ink musical notes when spinning
+    if (musicNotesRef.current) {
+      const showNotes = showGlyphs && anim.activeGesture === 'spin' && gestureAge < 2.2;
+      musicNotesRef.current.visible = showNotes;
+      if (showNotes) {
+        musicNotesRef.current.children.forEach((child, idx) => {
+          const phase = (t * 0.52 + idx * 0.48) % 1;
+          child.position.set(
+            0.38 + Math.sin(t * 2.2 + idx * 2.3) * 0.14,
+            1.45 + phase * 0.75,
+            0.12,
+          );
+          const sc = Math.sin(phase * Math.PI) * 0.22;
+          child.scale.setScalar(Math.max(0.001, sc));
+        });
+      }
+    }
+
+    // 6c. Iconic 6 FPS boiling hand-drawn gloomy raincloud + stepped falling ink raindrops
+    const wantStormCloud =
+      showGlyphs &&
+      (liveEmotion === 'sad' ||
+        liveEmotion === 'lonely' ||
+        (!manualOverride && mood === 'sad'));
+    moodCloudScaleRef.current = THREE.MathUtils.damp(
+      moodCloudScaleRef.current,
+      wantStormCloud ? 1 : 0,
+      5.5,
+      dt,
+    );
+    if (moodCloudRef.current) {
+      const cs = moodCloudScaleRef.current;
+      moodCloudRef.current.visible = cs > 0.025;
+      if (cs > 0.025) {
+        const cloudBaseY = storeState.settings.wearHat ? 2.02 : 1.84;
+        moodCloudRef.current.position.set(
+          Math.sin(t * 1.1) * 0.03,
+          cloudBaseY + Math.sin(t * 1.8) * 0.025,
+          0.04,
+        );
+        moodCloudRef.current.scale.setScalar(cs);
+      }
+    }
+    if (rainDropsRef.current && moodCloudScaleRef.current > 0.15) {
+      const tStepped = Math.floor(t * 6) / 6;
+      rainDropsRef.current.children.forEach((drop, idx) => {
+        const phase = (tStepped * 1.8 + idx * 0.24) % 1;
+        const xOff = (idx - 1.5) * 0.135;
+        drop.position.set(xOff, -0.17 - phase * 0.36, 0.02);
+        const dropAlpha = Math.sin(phase * Math.PI);
+        drop.scale.set(1, 0.55 + dropAlpha * 0.75, 1);
+      });
+    }
+
+    // 6d. Minimal ink sparkles (sleep 'Zzz', '!', '?', hearts, and thought clouds are rendered by MiCharacterRig v4)
+    if (sparkRef.current) {
+      const showSpark =
+        showGlyphs &&
+        (anim.isDrawing ||
+          liveEmotion === 'awe_struck' ||
+          liveEmotion === 'joyful_giddy' ||
+          liveEmotion === 'surprised');
+      sparkRef.current.visible = showSpark;
+      if (showSpark) {
+        sparkRef.current.children.forEach((child, idx) => {
+          const pulse = 0.55 + 0.45 * Math.sin(t * 4.2 + idx * 2.4);
+          child.position.set(
+            (idx === 0 ? -0.44 : 0.44) + Math.sin(t * 1.8 + idx) * 0.03,
+            1.64 + idx * 0.1,
+            0.12,
+          );
+          child.scale.setScalar(0.11 + pulse * 0.07);
+        });
+      }
+    }
+
+    // 7. Project head top -> 2D screen anchor for crisp comic speech bubble
+    const cloudLift = moodCloudScaleRef.current > 0.15 ? 0.52 * moodCloudScaleRef.current : 0;
+    _proj.set(
+      anim.position[0],
+      sitLift + (storeState.settings.wearHat ? 1.98 : 1.76) + cloudLift,
+      anim.position[2],
+    );
+    _proj.project(camera);
+    const screenX = ((_proj.x + 1) / 2) * size.width;
+    const screenY = ((-_proj.y + 1) / 2) * size.height;
+    const inFront = _proj.z < 1.0 && _proj.z > -1.0;
+    worldStore.updateSpeechAnchor(screenX, screenY, inFront);
+  });
+
+  return (
+    <group
+      ref={rootRef}
+      position={[0, 0, -0.6]}
+      onPointerCancel={handleRigPointerCancel}
+    >
+      {/* MiCharacterRig mounted directly in the Three.js scene with hitbox raycasting */}
+      <primitive
+        object={miRig.root}
+        onPointerOver={handleRigPointerOver}
+        onPointerOut={handleRigPointerOut}
+        onPointerDown={handleRigPointerDown}
+        onPointerMove={handleRigPointerMove}
+        onPointerUp={handleRigPointerUp}
+        onClick={handleRigClick}
+      />
+
+      {/* Forgiving invisible silhouette click-catcher so poking anywhere on Mi never leaks to the floor */}
+      <mesh
+        name="mi_click_catcher"
+        position={[0, 0.76, 0]}
+        visible={!drawMode}
+        onPointerOver={handleRigPointerOver}
+        onPointerOut={handleRigPointerOut}
+        onPointerDown={handleRigPointerDown}
+        onPointerMove={handleRigPointerMove}
+        onPointerUp={handleRigPointerUp}
+        onClick={handleRigClick}
+      >
+        <capsuleGeometry args={[0.46, 0.74, 4, 10]} />
+        <meshBasicMaterial
+          transparent
+          opacity={0}
+          depthWrite={false}
+          colorWrite={false}
+        />
+      </mesh>
+
+      {/* 6 FPS boiling hand-drawn crayon-pink hearts */}
+      <group ref={petHeartsRef} visible={false}>
+        {[0, 1, 2, 3].map((idx) => (
+          <sprite key={`pet_h_${idx}`} position={[0, 1.7, 0]}>
+            <spriteMaterial
+              ref={(m) => {
+                heartMatRefs.current[idx] = m;
+              }}
+              map={heartBoilFrames[0]}
+              transparent
+              depthWrite={false}
+              toneMapped={false}
+            />
+          </sprite>
+        ))}
+      </group>
+
+      {/* Minimal ink musical notes */}
+      <group ref={musicNotesRef} visible={false}>
+        {[0, 1].map((idx) => (
+          <sprite key={`note_h_${idx}`} position={[0.4, 1.6, 0]}>
+            <spriteMaterial
+              map={noteTex}
+              transparent
+              depthWrite={false}
+              toneMapped={false}
+            />
+          </sprite>
+        ))}
+      </group>
+
+      {/* 6 FPS boiling hand-drawn gloomy raincloud + stepped falling ink raindrops */}
+      <group ref={moodCloudRef} position={[0, 1.94, 0]} visible={false}>
+        <sprite scale={[0.96, 0.74, 1]}>
+          <spriteMaterial
+            ref={stormCloudMatRef}
+            map={stormCloudBoilFrames[0]}
+            transparent
+            depthWrite={false}
+            toneMapped={false}
+          />
+        </sprite>
+        <group ref={rainDropsRef}>
+          {[0, 1, 2, 3].map((idx) => (
+            <mesh
+              key={`rain_d_${idx}`}
+              position={[(idx - 1.5) * 0.135, -0.24, 0.02]}
+              rotation={[0, 0, -0.12]}
+              material={rainLineMat}
+            >
+              <cylinderGeometry args={[0.011, 0.008, 0.125, 5]} />
+            </mesh>
+          ))}
+        </group>
+      </group>
+
+      {/* Minimal drawing sparkles */}
+      <group ref={sparkRef} visible={false}>
+        {[0, 1].map((idx) => (
+          <sprite key={`spark_${idx}`} position={[0.42, 1.7, 0.14]}>
+            <spriteMaterial
+              map={sparkTex}
+              transparent
+              depthWrite={false}
+              toneMapped={false}
+            />
+          </sprite>
+        ))}
+      </group>
+    </group>
+  );
+}

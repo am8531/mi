@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix Inkling Sketchbook Companion",
+  "description": "An interactive 3D AI world with a hand-drawn aesthetic where you doodle, play, and grow with a mischievous companion.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

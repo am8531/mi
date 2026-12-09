@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" fill="#f8f7f3"/>
+  <circle cx="256" cy="256" r="218" fill="none" stroke="#242329" stroke-width="8" stroke-dasharray="12 6" opacity="0.24"/>
+  <!-- Twilight navy cloak shoulders -->
+  <path d="M120 462 C132 356, 178 320, 256 320 C334 320, 380 356, 392 462 Z" fill="#313466" stroke="#242329" stroke-width="14" stroke-linejoin="round"/>
+  <!-- Deep plum under-dress V -->
+  <path d="M214 334 L256 458 L298 334 Z" fill="#5a2f52" stroke="#242329" stroke-width="10" stroke-linejoin="round"/>
+  <!-- Cream collar -->
+  <ellipse cx="256" cy="328" rx="68" ry="26" fill="#eeece5" stroke="#242329" stroke-width="12"/>
+  <!-- Midnight indigo blunt bob hair -->
+  <path d="M126 248 C124 148, 178 96, 256 96 C334 96, 388 148, 386 248 L382 320 C354 328, 336 318, 326 306 L186 306 C176 318, 158 328, 130 320 Z" fill="#2c2954" stroke="#242329" stroke-width="14" stroke-linejoin="round"/>
+  <!-- Pale porcelain face -->
+  <ellipse cx="256" cy="236" rx="94" ry="86" fill="#f3ede4" stroke="#242329" stroke-width="12"/>
+  <!-- Straight blunt bangs -->
+  <path d="M158 192 C164 134, 206 106, 256 106 C306 106, 348 134, 354 192 Z" fill="#2c2954" stroke="#242329" stroke-width="12" stroke-linejoin="round"/>
+  <!-- Minimalist flat-lidded ink eyes -->
+  <ellipse cx="214" cy="238" rx="14" ry="17" fill="#242329"/>
+  <ellipse cx="298" cy="238" rx="14" ry="17" fill="#242329"/>
+  <rect x="192" y="214" width="44" height="14" fill="#f3ede4"/>
+  <rect x="276" y="214" width="44" height="14" fill="#f3ede4"/>
+  <line x1="192" y1="228" x2="236" y2="228" stroke="#242329" stroke-width="9" stroke-linecap="round"/>
+  <line x1="276" y1="228" x2="320" y2="228" stroke="#242329" stroke-width="9" stroke-linecap="round"/>
+  <!-- Tiny quiet dash mouth -->
+  <path d="M244 276 Q256 282 268 276" fill="none" stroke="#242329" stroke-width="8" stroke-linecap="round"/>
+  <!-- Floating puff-ball hands -->
+  <circle cx="192" cy="396" r="24" fill="#f4f1ea" stroke="#242329" stroke-width="10"/>
+  <circle cx="320" cy="396" r="24" fill="#f4f1ea" stroke="#242329" stroke-width="10"/>
+</svg>

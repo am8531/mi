@@ -1,0 +1,1867 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
+import * as THREE from 'three';
+import { ChibiCharacter } from './ChibiCharacter';
+import { FloorCanvas } from './FloorCanvas';
+import { EaselProp } from './EaselProp';
+import { InteractiveProps } from './InteractiveProps';
+import {
+  FlowerGardenPatch,
+  OctagonalLanternGazebo,
+  PerchingOrigamiButterflies,
+  WindUpCarouselMusicBox,
+} from './ProjectCarouselProps';
+import { CameraRig } from './CameraRig';
+import {
+  ESPRESSO_INK,
+  getHalftonePaperTexture,
+  getInkOutlineMaterial,
+  getMeadowCourtyardTextures,
+  getSketchCloudTexture,
+  getSketchMoonTexture,
+  getSketchSunBoilFrames,
+  getSoftContactShadowTexture,
+  getToonGradientMap,
+  isSoftwareWebGL,
+} from './StudioMaterials';
+import { ISLAND_RADIUS, LANDMARKS } from '../utils/navigation';
+import { sampleAperiodicWave } from '../utils/organicMotion';
+import { sampleCircadianVisuals } from '../utils/circadian';
+import { useWorldStore, worldStore } from '../store/worldStore';
+import { miBrainRuntime } from '../brain/miBrainRuntime';
+import { soundEngine } from '../audio/soundEngine';
+import type { GardenWeather, TimeOfDay } from '../types';
+
+function setHoverCursor(active: boolean, label?: string) {
+  if (typeof document === 'undefined') return;
+  if (active && worldStore.getState().drawMode) return;
+  document.body.style.cursor = active ? 'pointer' : 'auto';
+  worldStore.setHoveredLabel(active && label ? label : null);
+}
+
+/**
+ * Software-WebGL frame pacer:
+ * On GPU devices, R3F uses native 60fps `frameloop="always"`.
+ * On CPU software WebGL (SwiftShader/llvmpipe), R3F uses `frameloop="demand"`
+ * and waits for GL fence completion + 90ms before invalidating the next frame.
+ */
+function SoftwareWebGLPacer({ enabled }: { enabled: boolean }) {
+  const { gl, invalidate } = useThree();
+
+  useEffect(() => {
+    if (!enabled) return;
+    let alive = true;
+    let timerId = 0;
+
+    const scheduleNext = () => {
+      if (!alive) return;
+      const ctx = gl.getContext() as WebGL2RenderingContext | null;
+      if (ctx && typeof ctx.fenceSync === 'function') {
+        const sync = ctx.fenceSync(ctx.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        ctx.flush();
+        const poll = () => {
+          if (!alive) {
+            if (sync) ctx.deleteSync(sync);
+            return;
+          }
+          const status = sync
+            ? ctx.getSyncParameter(sync, ctx.SYNC_STATUS)
+            : ctx.SIGNALED;
+          if (status === ctx.UNSIGNALED) {
+            timerId = window.setTimeout(poll, 8);
+          } else {
+            if (sync) ctx.deleteSync(sync);
+            timerId = window.setTimeout(() => {
+              if (!alive) return;
+              invalidate();
+              scheduleNext();
+            }, 90);
+          }
+        };
+        timerId = window.setTimeout(poll, 8);
+      } else {
+        timerId = window.setTimeout(() => {
+          if (!alive) return;
+          invalidate();
+          scheduleNext();
+        }, 120);
+      }
+    };
+
+    invalidate();
+    scheduleNext();
+
+    return () => {
+      alive = false;
+      clearTimeout(timerId);
+    };
+  }, [enabled, gl, invalidate]);
+
+  return null;
+}
+
+/**
+ * Synchronizes live camera FOV and passive window pointer NDC for eye tracking.
+ */
+function LiveRendererControls() {
+  const { camera } = useThree();
+  const cameraFov = useWorldStore((s) => s.settings.cameraFov);
+
+  useEffect(() => {
+    if (camera instanceof THREE.PerspectiveCamera) {
+      camera.fov = cameraFov;
+      camera.updateProjectionMatrix();
+    }
+  }, [camera, cameraFov]);
+
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      if (window.innerWidth <= 0 || window.innerHeight <= 0) return;
+      const nx = (e.clientX / window.innerWidth) * 2 - 1;
+      const ny = -(e.clientY / window.innerHeight) * 2 + 1;
+      worldStore.pointerNdc[0] = nx;
+      worldStore.pointerNdc[1] = ny;
+    };
+    window.addEventListener('pointermove', onMove, { passive: true });
+    return () => window.removeEventListener('pointermove', onMove);
+  }, []);
+
+  return null;
+}
+
+/**
+ * Lightweight 60fps sensory bridge (zero allocations, zero React setState):
+ * Measures camera proximity, stare alignment, stare duration, orbit angular speed,
+ * and pointer proximity to Mi for Mi's Embodied Neural Network.
+ */
+function CameraSensoryBridge() {
+  const { camera } = useThree();
+  const prevCamDir = useRef(new THREE.Vector3(0, 0, -1));
+  const curCamDir = useRef(new THREE.Vector3());
+  const toMiVec = useRef(new THREE.Vector3());
+  const miProj = useRef(new THREE.Vector3());
+
+  useFrame((_, rawDelta) => {
+    const dt = Math.max(0.008, Math.min(rawDelta, 0.1));
+    const anim = worldStore.anim;
+    const [mx, , mz] = anim.position;
+
+    // 1. Camera-to-Mi distance (zoom proximity)
+    toMiVec.current.set(mx - camera.position.x, 1.05 - camera.position.y, mz - camera.position.z);
+    const dist = toMiVec.current.length();
+    anim.cameraProximity = dist;
+
+    // 2. Dot product between camera forward ray and vector-to-Mi (is user staring straight at her?)
+    camera.getWorldDirection(curCamDir.current);
+    if (dist > 0.01) {
+      toMiVec.current.divideScalar(dist);
+      const dot = THREE.MathUtils.clamp(curCamDir.current.dot(toMiVec.current), -1, 1);
+      anim.cameraStareDot = dot;
+      if (dot > 0.86 && dist < 7.2) {
+        anim.cameraStareDuration = Math.min(10, anim.cameraStareDuration + dt);
+      } else {
+        anim.cameraStareDuration = Math.max(0, anim.cameraStareDuration - dt * 1.4);
+      }
+    }
+
+    // 3. Camera orbit stays rock-steady with zero dizzy/shake sensing
+    anim.cameraAngularSpeed = 0;
+    prevCamDir.current.copy(curCamDir.current);
+
+    // 4. Pointer hover distance to Mi in NDC
+    miProj.current.set(mx, 1.15, mz).project(camera);
+    const [px, py] = worldStore.pointerNdc;
+    anim.pointerNdcX = px;
+    anim.pointerNdcY = py;
+    const ndcDist = Math.hypot(px - miProj.current.x, py - miProj.current.y);
+    anim.pointerDistToMi = THREE.MathUtils.clamp(ndcDist * 0.65, 0, 1);
+  });
+
+  return null;
+}
+
+/**
+ * Continuous 24-hour circadian lighting, sky background, and fog synced seamlessly in useFrame.
+ */
+function AtmosphereLighting({ shadowsEnabled }: { shadowsEnabled: boolean }) {
+  const { scene } = useThree();
+  const initial = useMemo(() => sampleCircadianVisuals(worldStore.anim.circadianHour), []);
+  const sunRef = useRef<THREE.DirectionalLight>(null);
+  const hemiRef = useRef<THREE.HemisphereLight>(null);
+  const rimRef = useRef<THREE.DirectionalLight>(null);
+
+  const bgCol = useMemo(() => new THREE.Color(initial.skyColor), [initial.skyColor]);
+  const tmpSunCol = useMemo(() => new THREE.Color(), []);
+  const tmpHemiSky = useMemo(() => new THREE.Color(), []);
+  const tmpHemiGnd = useMemo(() => new THREE.Color(), []);
+  const tmpRimCol = useMemo(() => new THREE.Color(), []);
+  const tmpFogCol = useMemo(() => new THREE.Color(), []);
+  const tmpBgCol = useMemo(() => new THREE.Color(), []);
+
+  useEffect(() => {
+    scene.background = bgCol;
+  }, [scene, bgCol]);
+
+  useFrame((_, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.08);
+    const alpha = isSoftwareWebGL() ? 0.65 : 1 - Math.exp(-6.5 * dt);
+    const v = sampleCircadianVisuals(worldStore.anim.circadianHour);
+
+    tmpBgCol.set(v.skyColor);
+    if (scene.background instanceof THREE.Color) {
+      scene.background.lerp(tmpBgCol, alpha);
+    }
+
+    if (sunRef.current) {
+      tmpSunCol.set(v.sunColor);
+      sunRef.current.color.lerp(tmpSunCol, alpha);
+      sunRef.current.intensity = THREE.MathUtils.lerp(
+        sunRef.current.intensity,
+        v.sunIntensity,
+        alpha,
+      );
+      sunRef.current.position.set(v.sunPos[0] * 1.4, Math.max(5.5, v.sunPos[1] * 3.1), 8.2);
+    }
+    if (hemiRef.current) {
+      tmpHemiSky.set(v.hemiSky);
+      tmpHemiGnd.set(v.hemiGround);
+      hemiRef.current.color.lerp(tmpHemiSky, alpha);
+      hemiRef.current.groundColor.lerp(tmpHemiGnd, alpha);
+      hemiRef.current.intensity = THREE.MathUtils.lerp(
+        hemiRef.current.intensity,
+        v.hemiIntensity,
+        alpha,
+      );
+    }
+    if (rimRef.current) {
+      tmpRimCol.set(v.rimColor);
+      rimRef.current.color.lerp(tmpRimCol, alpha);
+      rimRef.current.intensity = THREE.MathUtils.lerp(
+        rimRef.current.intensity,
+        v.rimIntensity,
+        alpha,
+      );
+    }
+    if (scene.fog && scene.fog instanceof THREE.Fog) {
+      tmpFogCol.set(v.fogColor);
+      scene.fog.color.lerp(tmpFogCol, alpha);
+      scene.fog.near = THREE.MathUtils.lerp(scene.fog.near, v.fogNear, alpha);
+      scene.fog.far = THREE.MathUtils.lerp(scene.fog.far, v.fogFar, alpha);
+    }
+  });
+
+  return (
+    <>
+      <fog attach="fog" args={[initial.fogColor, initial.fogNear, initial.fogFar]} />
+      <hemisphereLight
+        ref={hemiRef}
+        args={[initial.hemiSky, initial.hemiGround, initial.hemiIntensity]}
+      />
+      <directionalLight
+        ref={sunRef}
+        position={[6, 12, 8]}
+        intensity={initial.sunIntensity}
+        color={initial.sunColor}
+        castShadow={shadowsEnabled}
+        shadow-mapSize={[1024, 1024]}
+        shadow-camera-left={-12}
+        shadow-camera-right={12}
+        shadow-camera-top={12}
+        shadow-camera-bottom={-12}
+        shadow-camera-near={1}
+        shadow-camera-far={36}
+        shadow-bias={-0.0005}
+        shadow-normalBias={0.025}
+      />
+      <directionalLight
+        ref={rimRef}
+        position={[-8, 6, -8]}
+        intensity={initial.rimIntensity}
+        color={initial.rimColor}
+      />
+    </>
+  );
+}
+
+/**
+ * Continuous 24-hour sky sun & crescent moon arcing gracefully over the sketchbook horizon.
+ */
+function SketchyInkSunAndMoon() {
+  const treeShakeSeq = useWorldStore((s) => s.treeShakeSeq);
+  const sunRef = useRef<THREE.Sprite>(null);
+  const moonRef = useRef<THREE.Sprite>(null);
+  const sunFrames = useMemo(() => getSketchSunBoilFrames(), []);
+  const moonTex = useMemo(() => getSketchMoonTexture(), []);
+  const pulseRef = useRef(0);
+  const prevSeqRef = useRef(treeShakeSeq);
+  const lastBoilFrameRef = useRef(0);
+
+  useFrame(({ clock }, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.08);
+    const t = clock.getElapsedTime();
+    if (treeShakeSeq !== prevSeqRef.current) {
+      prevSeqRef.current = treeShakeSeq;
+      pulseRef.current = 1.0;
+    }
+    pulseRef.current = Math.max(0, pulseRef.current - dt * 1.4);
+
+    const v = sampleCircadianVisuals(worldStore.anim.circadianHour);
+    const driftY = sampleAperiodicWave(t * 0.55, 1.3) * 0.09;
+    const driftX = sampleAperiodicWave(t * 0.42, 4.1) * 0.07;
+    // 6 FPS hand-drawn line boil frame stepping for the wobbly sky sun rays
+    const boilFrame = Math.floor(t * 6) % sunFrames.length;
+
+    if (sunRef.current) {
+      sunRef.current.visible = v.sunOpacity > 0.02;
+      sunRef.current.position.set(v.sunPos[0] + driftX, v.sunPos[1] + driftY, v.sunPos[2]);
+      const sc = 1.65 + Math.sin(pulseRef.current * Math.PI) * 0.24;
+      sunRef.current.scale.set(sc, sc, 1);
+      if (boilFrame !== lastBoilFrameRef.current) {
+        lastBoilFrameRef.current = boilFrame;
+        sunRef.current.material.map = sunFrames[boilFrame];
+        sunRef.current.material.needsUpdate = true;
+      }
+      sunRef.current.material.rotation =
+        sampleAperiodicWave(t * 0.35, 2.7) * 0.14 +
+        (boilFrame - 1) * 0.025 +
+        pulseRef.current * 0.4;
+      sunRef.current.material.opacity = v.sunOpacity * 0.96;
+    }
+
+    if (moonRef.current) {
+      moonRef.current.visible = v.moonOpacity > 0.02;
+      moonRef.current.position.set(v.moonPos[0] - driftX, v.moonPos[1] + driftY, v.moonPos[2]);
+      moonRef.current.scale.set(1.42, 1.42, 1);
+      moonRef.current.material.opacity = v.moonOpacity * 0.92;
+    }
+  });
+
+  return (
+    <group>
+      <sprite
+        ref={sunRef}
+        position={[-1.85, 2.95, -7.2]}
+        scale={[1.65, 1.65, 1]}
+        onPointerOver={(e) => {
+          e.stopPropagation();
+          setHoverCursor(true, 'paper sun · tap');
+        }}
+        onPointerOut={() => setHoverCursor(false)}
+        onClick={(e) => {
+          if (worldStore.getState().drawMode || e.delta > 6) return;
+          e.stopPropagation();
+          soundEngine.unlock();
+          worldStore.shakeBlossomTree();
+        }}
+      >
+        <spriteMaterial map={sunFrames[0]} transparent depthWrite={false} color="#ffffff" toneMapped={false} />
+      </sprite>
+      <sprite ref={moonRef} position={[2.2, 2.8, -7.6]} scale={[1.42, 1.42, 1]} visible={false}>
+        <spriteMaterial map={moonTex} transparent depthWrite={false} color="#eef1ff" toneMapped={false} />
+      </sprite>
+    </group>
+  );
+}
+
+/**
+ * Subtle dark-ink expanding ring when tapping the blank white paper ground (no walk!).
+ */
+function WalkRippleIndicator() {
+  const walkRipple = useWorldStore((s) => s.walkRipple);
+  const meshRef = useRef<THREE.Mesh>(null);
+  const matRef = useRef<THREE.MeshBasicMaterial>(null);
+  const ageRef = useRef(2);
+  const prevSeqRef = useRef(0);
+
+  useFrame((_, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.08);
+    if (walkRipple && walkRipple.seq !== prevSeqRef.current) {
+      prevSeqRef.current = walkRipple.seq;
+      ageRef.current = 0;
+    }
+    if (!meshRef.current || !matRef.current || !walkRipple) return;
+
+    if (ageRef.current < 1.0) {
+      ageRef.current += dt;
+      const p = Math.min(1, ageRef.current / 1.0);
+      meshRef.current.visible = true;
+      meshRef.current.position.set(walkRipple.x, 0.025, walkRipple.z);
+      meshRef.current.scale.setScalar(0.32 + p * 1.05);
+      matRef.current.opacity = (1 - p) * 0.55;
+    } else {
+      meshRef.current.visible = false;
+    }
+  });
+
+  return (
+    <mesh
+      ref={meshRef}
+      rotation={[-Math.PI / 2, 0, 0]}
+      visible={false}
+      renderOrder={4}
+    >
+      <ringGeometry args={[0.24, 0.29, 28]} />
+      <meshBasicMaterial
+        ref={matRef}
+        color={ESPRESSO_INK}
+        transparent
+        opacity={0.5}
+        depthWrite={false}
+        toneMapped={false}
+      />
+    </mesh>
+  );
+}
+
+/**
+ * Stark hand-drawn circular paper island tinted smoothly by the 24-hour circadian cycle.
+ * Tapping open paper registers a tactile `floor_tap` cue so Mi's neural policy can trot over!
+ */
+function FloatingPaperIsland() {
+  const islandTex = useMemo(() => getMeadowCourtyardTextures(), []);
+  const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
+  const floorMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const underMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const tmpCol = useMemo(() => new THREE.Color(), []);
+
+  useFrame((_, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.08);
+    const alpha = isSoftwareWebGL() ? 0.65 : 1 - Math.exp(-6.5 * dt);
+    const v = sampleCircadianVisuals(worldStore.anim.circadianHour);
+    if (floorMatRef.current) {
+      tmpCol.set(v.paperTint);
+      floorMatRef.current.color.lerp(tmpCol, alpha);
+    }
+    if (underMatRef.current) {
+      tmpCol.set(v.undersideTint);
+      underMatRef.current.color.lerp(tmpCol, alpha);
+    }
+  });
+
+  const handleGroundClick = (e: ThreeEvent<MouseEvent>) => {
+    const st = worldStore.getState();
+    if (st.drawMode || st.isDraggingProp) return;
+    if (performance.now() - worldStore.lastCharacterPointerAt < 350) return;
+    if (e.delta > 5) return;
+    e.stopPropagation();
+    soundEngine.unlock();
+    worldStore.selectProp(null);
+    if (st.cameraFocus === 'easel' || st.cameraFocus === 'floor') {
+      worldStore.setCameraFocus('auto');
+      worldStore.setAutoCameraTarget(null);
+    }
+    worldStore.pokeGround(e.point.x, e.point.z);
+    miBrainRuntime.recordTouchGesture('floor_tap', {
+      worldPos: [e.point.x, 0, e.point.z],
+    });
+  };
+
+  return (
+    <group>
+      {/* Crisp paper circular floor flush at y = 0 */}
+      <mesh
+        position={[0, 0.0, 0]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        receiveShadow
+        onClick={handleGroundClick}
+      >
+        <circleGeometry args={[ISLAND_RADIUS, 72]} />
+        <meshBasicMaterial ref={floorMatRef} map={islandTex.map} color="#f8f7f3" toneMapped={false} />
+      </mesh>
+
+      {/* Crisp black-ink horizon rim ring right around the paper circle */}
+      <mesh position={[0, 0.008, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <ringGeometry args={[ISLAND_RADIUS - 0.06, ISLAND_RADIUS + 0.04, 72]} />
+        <meshBasicMaterial color={ESPRESSO_INK} toneMapped={false} />
+      </mesh>
+
+      {/* Minimalist pale underside slab so low camera angles stay grounded */}
+      <mesh position={[0, -0.22, 0]}>
+        <cylinderGeometry args={[ISLAND_RADIUS - 0.03, ISLAND_RADIUS * 0.86, 0.42, 48]} />
+        <meshBasicMaterial ref={underMatRef} color="#e6e4de" toneMapped={false} />
+      </mesh>
+      <mesh position={[0, -0.22, 0]} material={outlineMat} scale={[1.001, 1.02, 1.001]}>
+        <cylinderGeometry args={[ISLAND_RADIUS - 0.03, ISLAND_RADIUS * 0.86, 0.42, 48]} />
+      </mesh>
+    </group>
+  );
+}
+
+/**
+ * Minimalist ink-outlined monochrome park bench with a tiny folded paper letter on the seat.
+ */
+function MinimalistInkBench() {
+  const halftoneTex = useMemo(() => getHalftonePaperTexture(), []);
+  const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
+  const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
+  const toonGrad = useMemo(() => getToonGradientMap(), []);
+
+  const materials = useMemo(() => {
+    const slat = new THREE.MeshToonMaterial({
+      color: '#e8e6df',
+      map: halftoneTex,
+      gradientMap: toonGrad,
+    });
+    const iron = new THREE.MeshToonMaterial({
+      color: '#c9c7c0',
+      gradientMap: toonGrad,
+    });
+    const note = new THREE.MeshBasicMaterial({
+      color: '#fdfcf9',
+      toneMapped: false,
+    });
+    return { slat, iron, note };
+  }, [halftoneTex, toonGrad]);
+
+  useEffect(() => {
+    return () => {
+      materials.slat.dispose();
+      materials.iron.dispose();
+      materials.note.dispose();
+    };
+  }, [materials]);
+
+  return (
+    <group
+      position={[4.75, 0, -3.9]}
+      rotation={[0, -0.65, 0]}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        setHoverCursor(true, 'bench · invite mi to sit');
+      }}
+      onPointerOut={() => setHoverCursor(false)}
+      onClick={(e) => {
+        if (worldStore.getState().drawMode || e.delta > 6) return;
+        e.stopPropagation();
+        soundEngine.unlock();
+        worldStore.commandWalkTo(LANDMARKS.benchSeat.x, LANDMARKS.benchSeat.z, true);
+      }}
+    >
+      <mesh position={[0, 0.012, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <planeGeometry args={[2.5, 1.25]} />
+        <meshBasicMaterial map={shadowTex} transparent opacity={0.4} depthWrite={false} />
+      </mesh>
+
+      {/* Seat Slats + Ink Outlines */}
+      {[-0.18, 0.0, 0.18].map((zOff, i) => (
+        <group key={`seat_${i}`} position={[0, 0.48, zOff]}>
+          <mesh material={materials.slat} castShadow receiveShadow>
+            <boxGeometry args={[2.05, 0.065, 0.14]} />
+          </mesh>
+          <mesh material={outlineMat} scale={[1.02, 1.32, 1.18]}>
+            <boxGeometry args={[2.05, 0.065, 0.14]} />
+          </mesh>
+        </group>
+      ))}
+
+      {/* Backrest Slats + Ink Outlines */}
+      {[0.78, 0.98].map((yOff, i) => (
+        <group key={`back_${i}`} position={[0, yOff, -0.26]} rotation={[0.14, 0, 0]}>
+          <mesh material={materials.slat} castShadow>
+            <boxGeometry args={[2.05, 0.13, 0.055]} />
+          </mesh>
+          <mesh material={outlineMat} scale={[1.02, 1.2, 1.38]}>
+            <boxGeometry args={[2.05, 0.13, 0.055]} />
+          </mesh>
+        </group>
+      ))}
+
+      {/* Minimalist Side Legs + Armrests */}
+      {[-0.86, 0.86].map((xOff, i) => (
+        <group key={`leg_${i}`} position={[xOff, 0, 0]}>
+          <mesh position={[0, 0.24, 0.22]} material={materials.iron} castShadow>
+            <boxGeometry args={[0.075, 0.48, 0.075]} />
+          </mesh>
+          <mesh position={[0, 0.24, 0.22]} material={outlineMat} scale={[1.28, 1.04, 1.28]}>
+            <boxGeometry args={[0.075, 0.48, 0.075]} />
+          </mesh>
+
+          <mesh position={[0, 0.56, -0.25]} material={materials.iron} castShadow>
+            <boxGeometry args={[0.075, 1.12, 0.075]} />
+          </mesh>
+          <mesh position={[0, 0.56, -0.25]} material={outlineMat} scale={[1.28, 1.02, 1.28]}>
+            <boxGeometry args={[0.075, 1.12, 0.075]} />
+          </mesh>
+
+          <mesh position={[0, 0.46, 0]} material={materials.iron}>
+            <boxGeometry args={[0.07, 0.06, 0.54]} />
+          </mesh>
+          <mesh position={[0, 0.46, 0]} material={outlineMat} scale={[1.28, 1.32, 1.04]}>
+            <boxGeometry args={[0.07, 0.06, 0.54]} />
+          </mesh>
+        </group>
+      ))}
+
+      {/* Tiny folded paper letter resting quietly on the right end of the bench */}
+      <group position={[0.62, 0.525, 0.04]} rotation={[0, 0.28, 0]}>
+        <mesh material={materials.note}>
+          <boxGeometry args={[0.26, 0.018, 0.18]} />
+        </mesh>
+        <mesh material={outlineMat} scale={[1.1, 1.8, 1.12]}>
+          <boxGeometry args={[0.26, 0.018, 0.18]} />
+        </mesh>
+      </group>
+    </group>
+  );
+}
+
+/**
+ * Minimalist ink-outlined monochrome tin mailbox on the right side (opens on click!).
+ */
+function MinimalistInkMailbox() {
+  const mailboxOpen = useWorldStore((s) => s.mailboxOpen);
+  const letterCount = useWorldStore((s) => s.mailboxLetters.length);
+  const doorRef = useRef<THREE.Group>(null);
+  const flagRef = useRef<THREE.Group>(null);
+
+  const halftoneTex = useMemo(() => getHalftonePaperTexture(), []);
+  const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
+  const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
+  const toonGrad = useMemo(() => getToonGradientMap(), []);
+
+  const materials = useMemo(() => {
+    const body = new THREE.MeshToonMaterial({
+      color: '#e4e2dc',
+      map: halftoneTex,
+      gradientMap: toonGrad,
+    });
+    const post = new THREE.MeshToonMaterial({
+      color: '#d4d2cb',
+      gradientMap: toonGrad,
+    });
+    const flag = new THREE.MeshToonMaterial({
+      color: '#5a2f52',
+      gradientMap: toonGrad,
+    });
+    const letter = new THREE.MeshBasicMaterial({
+      color: '#fdfcf8',
+      toneMapped: false,
+    });
+    return { body, post, flag, letter };
+  }, [halftoneTex, toonGrad]);
+
+  useEffect(() => {
+    return () => {
+      materials.body.dispose();
+      materials.post.dispose();
+      materials.flag.dispose();
+      materials.letter.dispose();
+    };
+  }, [materials]);
+
+  useFrame((_, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.08);
+    if (doorRef.current) {
+      doorRef.current.rotation.x = THREE.MathUtils.damp(
+        doorRef.current.rotation.x,
+        mailboxOpen ? 1.4 : 0,
+        9,
+        dt,
+      );
+    }
+    if (flagRef.current) {
+      const flagUp = letterCount > 0 && !mailboxOpen;
+      flagRef.current.rotation.x = THREE.MathUtils.damp(
+        flagRef.current.rotation.x,
+        flagUp ? 0 : -1.3,
+        8,
+        dt,
+      );
+    }
+  });
+
+  return (
+    <group
+      position={[LANDMARKS.mailbox.x, 0, LANDMARKS.mailbox.z]}
+      rotation={[0, -1.05, 0]}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        setHoverCursor(
+          true,
+          mailboxOpen ? 'mailbox · tap to close' : `mailbox (${letterCount}) · tap`,
+        );
+      }}
+      onPointerOut={() => setHoverCursor(false)}
+      onClick={(e) => {
+        if (worldStore.getState().drawMode || e.delta > 6) return;
+        e.stopPropagation();
+        soundEngine.unlock();
+        worldStore.checkMailbox();
+      }}
+    >
+      <mesh position={[0, 0.012, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <circleGeometry args={[0.52, 20]} />
+        <meshBasicMaterial map={shadowTex} transparent opacity={0.4} depthWrite={false} />
+      </mesh>
+
+      {/* Post + Ink Outline */}
+      <mesh position={[0, 0.52, 0]} material={materials.post} castShadow>
+        <boxGeometry args={[0.095, 1.04, 0.095]} />
+      </mesh>
+      <mesh position={[0, 0.52, 0]} material={outlineMat} scale={[1.25, 1.02, 1.25]}>
+        <boxGeometry args={[0.095, 1.04, 0.095]} />
+      </mesh>
+
+      {/* Rounded Tin Box + Ink Outline */}
+      <group position={[0, 1.12, 0]}>
+        <mesh material={materials.body} castShadow>
+          <boxGeometry args={[0.32, 0.22, 0.52]} />
+        </mesh>
+        <mesh material={outlineMat} scale={[1.08, 1.1, 1.05]}>
+          <boxGeometry args={[0.32, 0.22, 0.52]} />
+        </mesh>
+
+        <mesh position={[0, 0.11, 0]} rotation={[Math.PI / 2, 0, 0]} material={materials.body} castShadow>
+          <cylinderGeometry args={[0.16, 0.16, 0.52, 16, 1, false, 0, Math.PI]} />
+        </mesh>
+        <mesh
+          position={[0, 0.11, 0]}
+          rotation={[Math.PI / 2, 0, 0]}
+          material={outlineMat}
+          scale={[1.08, 1.05, 1.08]}
+        >
+          <cylinderGeometry args={[0.16, 0.16, 0.52, 16, 1, false, 0, Math.PI]} />
+        </mesh>
+
+        {/* Hinged Front Flap */}
+        <group ref={doorRef} position={[0, -0.1, 0.265]}>
+          <mesh position={[0, 0.15, 0]} material={materials.body}>
+            <boxGeometry args={[0.3, 0.3, 0.028]} />
+          </mesh>
+          <mesh position={[0, 0.15, 0]} material={outlineMat} scale={[1.08, 1.08, 1.6]}>
+            <boxGeometry args={[0.3, 0.3, 0.028]} />
+          </mesh>
+        </group>
+
+        {/* Peeking paper letters when open */}
+        {mailboxOpen && letterCount > 0 && (
+          <group position={[0, 0.0, 0.24]} rotation={[0.12, 0.1, 0.06]}>
+            <mesh material={materials.letter}>
+              <boxGeometry args={[0.21, 0.03, 0.24]} />
+            </mesh>
+            <mesh material={outlineMat} scale={[1.08, 1.6, 1.08]}>
+              <boxGeometry args={[0.21, 0.03, 0.24]} />
+            </mesh>
+          </group>
+        )}
+
+        {/* Muted Plum Signal Flag */}
+        <group ref={flagRef} position={[0.18, 0.04, 0.08]}>
+          <mesh position={[0, 0.12, 0]} material={materials.flag}>
+            <boxGeometry args={[0.022, 0.24, 0.024]} />
+          </mesh>
+          <mesh position={[0, 0.21, 0.055]} material={materials.flag}>
+            <boxGeometry args={[0.024, 0.075, 0.1]} />
+          </mesh>
+        </group>
+      </group>
+    </group>
+  );
+}
+
+/**
+ * Iconic cluster of small halftone-gray stacked blocks (right side of the void, beside the gray ball — Video 1).
+ */
+function StackedGrayBlocks() {
+  const halftoneTex = useMemo(() => getHalftonePaperTexture(), []);
+  const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
+  const toonGrad = useMemo(() => getToonGradientMap(), []);
+
+  const mat = useMemo(
+    () =>
+      new THREE.MeshToonMaterial({
+        color: '#dfddd6',
+        map: halftoneTex,
+        gradientMap: toonGrad,
+      }),
+    [halftoneTex, toonGrad],
+  );
+
+  useEffect(() => () => mat.dispose(), [mat]);
+
+  const blocks: { pos: [number, number, number]; size: [number, number, number]; rot: number }[] = [
+    { pos: [0, 0.16, 0], size: [0.36, 0.32, 0.36], rot: 0.22 },
+    { pos: [0.42, 0.12, 0.16], size: [0.28, 0.24, 0.28], rot: -0.35 },
+    { pos: [0.06, 0.44, -0.02], size: [0.24, 0.24, 0.24], rot: -0.18 },
+  ];
+
+  return (
+    <group
+      position={[2.95, 0, -2.15]}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        setHoverCursor(true, 'stacked blocks · tap');
+      }}
+      onPointerOut={() => setHoverCursor(false)}
+      onClick={(e) => {
+        if (worldStore.getState().drawMode || e.delta > 6) return;
+        e.stopPropagation();
+        soundEngine.unlock();
+        worldStore.boopToadstool(2.95, -2.15);
+      }}
+    >
+      {blocks.map((b, i) => (
+        <group key={`blk_${i}`} position={b.pos} rotation={[0, b.rot, 0]}>
+          <mesh material={mat} castShadow receiveShadow>
+            <boxGeometry args={b.size} />
+          </mesh>
+          <mesh material={outlineMat} scale={[1.07, 1.07, 1.07]}>
+            <boxGeometry args={b.size} />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+}
+
+/**
+ * Sparse smooth halftone-gray faceted stones & tiny hand-drawn black-ink grass tufts
+ * matching the quiet minimalist paper floor from both videos.
+ */
+function MinimalistStonesAndGrass() {
+  const halftoneTex = useMemo(() => getHalftonePaperTexture(), []);
+  const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
+  const toonGrad = useMemo(() => getToonGradientMap(), []);
+
+  const stoneMat = useMemo(
+    () =>
+      new THREE.MeshToonMaterial({
+        color: '#dcdad3',
+        map: halftoneTex,
+        gradientMap: toonGrad,
+      }),
+    [halftoneTex, toonGrad],
+  );
+  const inkBladeMat = useMemo(
+    () => new THREE.MeshBasicMaterial({ color: ESPRESSO_INK, toneMapped: false }),
+    [],
+  );
+
+  useEffect(() => {
+    return () => {
+      stoneMat.dispose();
+      inkBladeMat.dispose();
+    };
+  }, [stoneMat, inkBladeMat]);
+
+  const stones: { pos: [number, number, number]; scale: [number, number, number]; rot: number }[] = [
+    { pos: [-6.8, 0.36, -4.2], scale: [1.15, 0.68, 0.95], rot: 0.4 },
+    { pos: [-7.6, 0.3, 2.4], scale: [0.95, 0.58, 0.88], rot: 1.5 },
+    { pos: [6.9, 0.34, 3.1], scale: [1.05, 0.62, 0.92], rot: -0.7 },
+  ];
+
+  // Sparse tiny ink grass spike tufts scattered quietly across the white paper ground
+  const tufts: [number, number, number][] = [
+    [-2.4, -3.4, 0.2],
+    [-4.8, -0.4, 1.1],
+    [-3.6, 3.5, 0.6],
+    [1.8, -3.9, 2.1],
+    [4.4, -1.6, 0.8],
+    [5.2, 2.2, 1.7],
+    [-1.2, -5.2, 0.4],
+    [2.6, 4.6, 2.6],
+    [-5.8, -2.6, 1.4],
+    [5.8, -3.1, 0.3],
+    [-4.5, 4.8, 2.2],
+    [0.9, -4.9, 1.9],
+  ];
+
+  return (
+    <group>
+      {stones.map((st, idx) => (
+        <group
+          key={`stone_${idx}`}
+          position={st.pos}
+          rotation={[0, st.rot, 0]}
+          scale={st.scale}
+          onPointerOver={(e) => {
+            e.stopPropagation();
+            setHoverCursor(true, 'smooth stone · tap');
+          }}
+          onPointerOut={() => setHoverCursor(false)}
+          onClick={(e) => {
+            if (worldStore.getState().drawMode || e.delta > 6) return;
+            e.stopPropagation();
+            soundEngine.unlock();
+            worldStore.boopToadstool(st.pos[0], st.pos[2]);
+          }}
+        >
+          <mesh material={stoneMat} castShadow receiveShadow>
+            <dodecahedronGeometry args={[0.72, 1]} />
+          </mesh>
+          <mesh material={outlineMat} scale={[1.055, 1.07, 1.055]}>
+            <dodecahedronGeometry args={[0.72, 1]} />
+          </mesh>
+        </group>
+      ))}
+
+      {/* Minimalist sketchy ink grass blade tufts */}
+      {tufts.map(([tx, tz, rot], idx) => (
+        <group key={`tuft_${idx}`} position={[tx, 0, tz]} rotation={[0, rot, 0]}>
+          <mesh position={[-0.045, 0.085, 0]} rotation={[0, 0, 0.32]} material={inkBladeMat}>
+            <coneGeometry args={[0.016, 0.19, 3]} />
+          </mesh>
+          <mesh position={[0, 0.115, 0.01]} rotation={[0.08, 0, -0.05]} material={inkBladeMat}>
+            <coneGeometry args={[0.018, 0.24, 3]} />
+          </mesh>
+          <mesh position={[0.05, 0.08, -0.01]} rotation={[0, 0, -0.34]} material={inkBladeMat}>
+            <coneGeometry args={[0.015, 0.18, 3]} />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+}
+
+/**
+ * Quiet melancholic atmospheric flecks: faint paper dust (`breeze`), pale drifting paper confetti (`petals`),
+ * or quiet dark-ink slanted rain streaks (`drizzle`).
+ */
+function QuietAtmosphericParticles({
+  timeOfDay,
+  weather,
+}: {
+  timeOfDay: TimeOfDay;
+  weather: GardenWeather;
+}) {
+  const dustRef = useRef<THREE.InstancedMesh>(null);
+  const rainRef = useRef<THREE.InstancedMesh>(null);
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+
+  const dustSeeds = useMemo(
+    () =>
+      Array.from({ length: 24 }, (_, i) => ({
+        x: ((i * 3.17) % 14) - 7,
+        y: 0.4 + ((i * 1.91) % 4.5),
+        z: ((i * 2.53) % 12) - 6,
+        speed: 0.22 + (i % 5) * 0.06,
+        phase: i * 1.37,
+      })),
+    [],
+  );
+
+  const rainSeeds = useMemo(
+    () =>
+      Array.from({ length: 42 }, (_, i) => ({
+        x: ((i * 2.71) % 15) - 7.5,
+        z: ((i * 3.43) % 13) - 6.5,
+        speed: 5.2 + (i % 4) * 0.9,
+        phase: (i * 0.19) % 1,
+      })),
+    [],
+  );
+
+  useFrame(({ clock }) => {
+    const t = clock.getElapsedTime();
+
+    if (dustRef.current) {
+      const visible = weather !== 'drizzle';
+      dustRef.current.visible = visible;
+      if (visible) {
+        const scaleBase = weather === 'petals' ? 1.55 : 0.72;
+        dustSeeds.forEach((p, i) => {
+          const y = ((p.y - t * p.speed * 0.45 + 6) % 5.0) + 0.15;
+          const x = p.x + Math.sin(t * 0.65 + p.phase) * 0.45;
+          const z = p.z + Math.cos(t * 0.55 + p.phase) * 0.35;
+          dummy.position.set(x, y, z);
+          dummy.rotation.set(t * 0.6 + p.phase, t * 0.45, p.phase);
+          dummy.scale.setScalar(scaleBase);
+          dummy.updateMatrix();
+          dustRef.current!.setMatrixAt(i, dummy.matrix);
+        });
+        dustRef.current.instanceMatrix.needsUpdate = true;
+      }
+    }
+
+    if (rainRef.current) {
+      const isRain = weather === 'drizzle';
+      rainRef.current.visible = isRain;
+      if (isRain) {
+        rainSeeds.forEach((r, i) => {
+          const dropPhase = (t * r.speed * 0.2 + r.phase) % 1;
+          const y = 6.2 - dropPhase * 6.2;
+          dummy.position.set(r.x - dropPhase * 0.35, y, r.z);
+          dummy.rotation.set(0, 0, -0.07);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          rainRef.current!.setMatrixAt(i, dummy.matrix);
+        });
+        rainRef.current.instanceMatrix.needsUpdate = true;
+      }
+    }
+  });
+
+  const particleColor = timeOfDay === 'twilight' ? '#c8cae0' : '#4a4854';
+
+  return (
+    <group>
+      <instancedMesh
+        ref={dustRef}
+        args={[undefined, undefined, dustSeeds.length]}
+        frustumCulled={false}
+      >
+        <planeGeometry args={[0.055, 0.055]} />
+        <meshBasicMaterial
+          color={particleColor}
+          transparent
+          opacity={weather === 'petals' ? 0.36 : 0.22}
+          depthWrite={false}
+          side={THREE.DoubleSide}
+          toneMapped={false}
+        />
+      </instancedMesh>
+
+      <instancedMesh
+        ref={rainRef}
+        args={[undefined, undefined, rainSeeds.length]}
+        visible={weather === 'drizzle'}
+        frustumCulled={false}
+      >
+        <cylinderGeometry args={[0.008, 0.008, 0.44, 4]} />
+        <meshBasicMaterial
+          color={timeOfDay === 'twilight' ? '#b8bcd6' : '#2c2b35'}
+          transparent
+          opacity={0.45}
+          depthWrite={false}
+          toneMapped={false}
+        />
+      </instancedMesh>
+    </group>
+  );
+}
+
+/**
+ * Hand-drawn monochrome ink tree with puffy halftone foliage clouds and a swaying hanging wind chime.
+ */
+function SketchyInkTree() {
+  const windChimeSeq = useWorldStore((s) => s.windChimeSeq);
+  const canopyRef = useRef<THREE.Group>(null);
+  const chimeRef = useRef<THREE.Group>(null);
+  const shakeEnergyRef = useRef(0);
+
+  const halftoneTex = useMemo(() => getHalftonePaperTexture(), []);
+  const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
+  const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
+  const toonGrad = useMemo(() => getToonGradientMap(), []);
+
+  useEffect(() => {
+    if (windChimeSeq > 0) {
+      shakeEnergyRef.current = 1.0;
+    }
+  }, [windChimeSeq]);
+
+  useFrame((state, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.05);
+    const t = state.clock.elapsedTime;
+    if (shakeEnergyRef.current > 0.005) {
+      shakeEnergyRef.current = Math.max(0, shakeEnergyRef.current - dt * 1.15);
+    }
+    const burst = shakeEnergyRef.current;
+
+    if (canopyRef.current) {
+      const sway = sampleAperiodicWave(t * 0.55, 1.3) * 0.025 + Math.sin(t * 11) * burst * 0.065;
+      canopyRef.current.rotation.z = sway;
+      canopyRef.current.rotation.x = sampleAperiodicWave(t * 0.42, 4.1) * 0.018;
+    }
+    if (chimeRef.current) {
+      chimeRef.current.rotation.z =
+        sampleAperiodicWave(t * 1.1, 2.7) * 0.09 + Math.sin(t * 14) * burst * 0.38;
+      chimeRef.current.rotation.x = Math.cos(t * 11) * burst * 0.16;
+    }
+  });
+
+  const handleClick = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    if (worldStore.getState().drawMode) return;
+    worldStore.ringWindChime();
+  };
+
+  return (
+    <group
+      position={[-3.35, 0, -5.55]}
+      rotation={[0, 0.52, 0]}
+      scale={0.76}
+      onClick={handleClick}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        setHoverCursor(true, 'Ring wind chime');
+      }}
+      onPointerOut={() => setHoverCursor(false)}
+    >
+      {/* Ground contact shadow */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 0]}>
+        <planeGeometry args={[3.4, 3.1]} />
+        <meshBasicMaterial map={shadowTex} transparent opacity={0.44} depthWrite={false} />
+      </mesh>
+
+      {/* Tapered slightly tilted ink-outlined trunk */}
+      <group rotation={[0.04, 0, -0.05]}>
+        <mesh position={[0, 1.18, 0]} castShadow receiveShadow>
+          <cylinderGeometry args={[0.13, 0.25, 2.36, 10]} />
+          <meshToonMaterial color="#d2d0cc" map={halftoneTex} gradientMap={toonGrad} />
+        </mesh>
+        <mesh position={[0, 1.18, 0]} scale={[1.18, 1.015, 1.18]} material={outlineMat}>
+          <cylinderGeometry args={[0.13, 0.25, 2.36, 10]} />
+        </mesh>
+
+        {/* Left reaching branch */}
+        <group position={[-0.1, 1.72, 0]} rotation={[0.06, 0, 0.72]}>
+          <mesh position={[0, 0.45, 0]} castShadow>
+            <cylinderGeometry args={[0.055, 0.1, 0.92, 8]} />
+            <meshToonMaterial color="#d2d0cc" map={halftoneTex} gradientMap={toonGrad} />
+          </mesh>
+          <mesh position={[0, 0.45, 0]} scale={[1.28, 1.03, 1.28]} material={outlineMat}>
+            <cylinderGeometry args={[0.055, 0.1, 0.92, 8]} />
+          </mesh>
+        </group>
+
+        {/* Right reaching branch holding the wind chime */}
+        <group position={[0.1, 1.85, 0.05]} rotation={[-0.08, 0, -0.82]}>
+          <mesh position={[0, 0.56, 0]} castShadow>
+            <cylinderGeometry args={[0.048, 0.092, 1.14, 8]} />
+            <meshToonMaterial color="#d2d0cc" map={halftoneTex} gradientMap={toonGrad} />
+          </mesh>
+          <mesh position={[0, 0.56, 0]} scale={[1.28, 1.03, 1.28]} material={outlineMat}>
+            <cylinderGeometry args={[0.048, 0.092, 1.14, 8]} />
+          </mesh>
+        </group>
+      </group>
+
+      {/* Puffy hand-drawn monochrome cloud foliage clusters */}
+      <group ref={canopyRef} position={[0, 2.6, 0]}>
+        {[
+          { pos: [0, 0.34, 0] as [number, number, number], r: 0.94, col: '#f2f1ec' },
+          { pos: [-0.74, 0.04, 0.14] as [number, number, number], r: 0.72, col: '#e7e6e1' },
+          { pos: [0.68, 0.1, -0.1] as [number, number, number], r: 0.68, col: '#ecebe6' },
+          { pos: [-0.12, -0.05, -0.58] as [number, number, number], r: 0.62, col: '#dfded9' },
+        ].map((puff, idx) => (
+          <group key={idx} position={puff.pos}>
+            <mesh castShadow receiveShadow>
+              <dodecahedronGeometry args={[puff.r, 1]} />
+              <meshToonMaterial color={puff.col} map={halftoneTex} gradientMap={toonGrad} />
+            </mesh>
+            <mesh scale={1.06} material={outlineMat}>
+              <dodecahedronGeometry args={[puff.r, 1]} />
+            </mesh>
+          </group>
+        ))}
+      </group>
+
+      {/* Hanging wind chime suspended from right branch tip */}
+      <group ref={chimeRef} position={[0.88, 2.28, 0.12]}>
+        {/* Suspension cord */}
+        <mesh position={[0, -0.1, 0]}>
+          <cylinderGeometry args={[0.01, 0.01, 0.2, 6]} />
+          <meshBasicMaterial color={ESPRESSO_INK} />
+        </mesh>
+        {/* Top wooden cap */}
+        <mesh position={[0, -0.21, 0]}>
+          <cylinderGeometry args={[0.14, 0.14, 0.04, 12]} />
+          <meshToonMaterial color="#d9d7d1" gradientMap={toonGrad} />
+        </mesh>
+        <mesh position={[0, -0.21, 0]} scale={[1.15, 1.35, 1.15]} material={outlineMat}>
+          <cylinderGeometry args={[0.14, 0.14, 0.04, 12]} />
+        </mesh>
+        {/* 3 delicate chime tubes */}
+        {[
+          { x: -0.065, z: 0.02, h: 0.28 },
+          { x: 0.065, z: 0.02, h: 0.34 },
+          { x: 0.0, z: -0.055, h: 0.24 },
+        ].map((tube, idx) => (
+          <group key={idx} position={[tube.x, -0.24 - tube.h * 0.5, tube.z]}>
+            <mesh>
+              <cylinderGeometry args={[0.017, 0.017, tube.h, 8]} />
+              <meshToonMaterial color="#edece7" gradientMap={toonGrad} />
+            </mesh>
+            <mesh scale={[1.42, 1.04, 1.42]} material={outlineMat}>
+              <cylinderGeometry args={[0.017, 0.017, tube.h, 8]} />
+            </mesh>
+          </group>
+        ))}
+        {/* Little paper wind-catcher strip */}
+        <mesh position={[0, -0.68, 0]} rotation={[0, 0.2, 0]}>
+          <boxGeometry args={[0.085, 0.18, 0.012]} />
+          <meshToonMaterial color="#f8f7f3" gradientMap={toonGrad} />
+        </mesh>
+        <mesh position={[0, -0.68, 0]} rotation={[0, 0.2, 0]} scale={[1.2, 1.12, 2.2]} material={outlineMat}>
+          <boxGeometry args={[0.085, 0.18, 0.012]} />
+        </mesh>
+      </group>
+    </group>
+  );
+}
+
+/**
+ * Slender storybook ink-outlined gooseneck streetlamp with toggleable warm butter-cream glow.
+ */
+function InkStreetLamp() {
+  const lanternBoosted = useWorldStore((s) => s.lanternBoosted);
+  const lanternSwingRef = useRef<THREE.Group>(null);
+  const glassMatRef = useRef<THREE.MeshStandardMaterial>(null);
+  const lightRef = useRef<THREE.PointLight>(null);
+  const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
+  const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
+  const toonGrad = useMemo(() => getToonGradientMap(), []);
+
+  const neckGeo = useMemo(() => {
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 2.48, 0),
+      new THREE.Vector3(0.02, 2.86, 0),
+      new THREE.Vector3(0.28, 3.04, 0),
+      new THREE.Vector3(0.54, 2.86, 0),
+      new THREE.Vector3(0.58, 2.66, 0),
+    ]);
+    return new THREE.TubeGeometry(curve, 18, 0.042, 8, false);
+  }, []);
+
+  const neckOutlineGeo = useMemo(() => {
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 2.48, 0),
+      new THREE.Vector3(0.02, 2.86, 0),
+      new THREE.Vector3(0.28, 3.04, 0),
+      new THREE.Vector3(0.54, 2.86, 0),
+      new THREE.Vector3(0.58, 2.66, 0),
+    ]);
+    return new THREE.TubeGeometry(curve, 18, 0.056, 8, false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      neckGeo.dispose();
+      neckOutlineGeo.dispose();
+    };
+  }, [neckGeo, neckOutlineGeo]);
+
+  useFrame((state) => {
+    const t = state.clock.elapsedTime;
+    if (lanternSwingRef.current) {
+      lanternSwingRef.current.rotation.z = sampleAperiodicWave(t * 0.8, 7.2) * 0.045;
+    }
+    const v = sampleCircadianVisuals(worldStore.anim.circadianHour);
+    const glow = lanternBoosted ? 1.0 : v.lanternAutoGlow;
+    if (glassMatRef.current) {
+      glassMatRef.current.emissiveIntensity = glow * 1.25;
+      glassMatRef.current.color.set(glow > 0.25 ? '#fff2be' : '#f3f1ea');
+    }
+    if (lightRef.current) {
+      lightRef.current.intensity = glow * (v.isNight ? 3.2 : 2.0);
+    }
+  });
+
+  const handleClick = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    if (worldStore.getState().drawMode) return;
+    worldStore.toggleLanternBoost();
+  };
+
+  return (
+    <group
+      position={[2.15, 0, -5.35]}
+      rotation={[0, -0.65, 0]}
+      onClick={handleClick}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        setHoverCursor(true, lanternBoosted ? 'Dim streetlamp' : 'Light streetlamp');
+      }}
+      onPointerOut={() => setHoverCursor(false)}
+    >
+      {/* Contact shadow */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 0]}>
+        <planeGeometry args={[1.35, 1.35]} />
+        <meshBasicMaterial map={shadowTex} transparent opacity={0.42} depthWrite={false} />
+      </mesh>
+
+      {/* Fluted monochrome pedestal base */}
+      <mesh position={[0, 0.14, 0]} castShadow>
+        <cylinderGeometry args={[0.14, 0.24, 0.28, 8]} />
+        <meshToonMaterial color="#c9c7c4" gradientMap={toonGrad} />
+      </mesh>
+      <mesh position={[0, 0.14, 0]} scale={[1.14, 1.08, 1.14]} material={outlineMat}>
+        <cylinderGeometry args={[0.14, 0.24, 0.28, 8]} />
+      </mesh>
+
+      {/* Tapered lamppost shaft */}
+      <mesh position={[0, 1.38, 0]} castShadow>
+        <cylinderGeometry args={[0.044, 0.072, 2.24, 8]} />
+        <meshToonMaterial color="#d4d2ce" gradientMap={toonGrad} />
+      </mesh>
+      <mesh position={[0, 1.38, 0]} scale={[1.32, 1.01, 1.32]} material={outlineMat}>
+        <cylinderGeometry args={[0.044, 0.072, 2.24, 8]} />
+      </mesh>
+
+      {/* Decorative collar ring */}
+      <mesh position={[0, 2.15, 0]}>
+        <cylinderGeometry args={[0.09, 0.075, 0.08, 8]} />
+        <meshToonMaterial color="#3c3a44" gradientMap={toonGrad} />
+      </mesh>
+
+      {/* Curved gooseneck top */}
+      <mesh geometry={neckGeo} castShadow>
+        <meshToonMaterial color="#d4d2ce" gradientMap={toonGrad} />
+      </mesh>
+      <mesh geometry={neckOutlineGeo} material={outlineMat} />
+
+      {/* Hanging hexagonal lantern */}
+      <group ref={lanternSwingRef} position={[0.58, 2.64, 0]}>
+        {/* Peaked cap */}
+        <mesh position={[0, -0.08, 0]}>
+          <coneGeometry args={[0.22, 0.16, 6]} />
+          <meshToonMaterial color="#45434f" gradientMap={toonGrad} />
+        </mesh>
+        <mesh position={[0, -0.08, 0]} scale={[1.14, 1.14, 1.14]} material={outlineMat}>
+          <coneGeometry args={[0.22, 0.16, 6]} />
+        </mesh>
+
+        {/* Glass lantern body */}
+        <mesh position={[0, -0.31, 0]}>
+          <cylinderGeometry args={[0.15, 0.11, 0.32, 6]} />
+          <meshStandardMaterial
+            ref={glassMatRef}
+            color="#f3f1ea"
+            emissive="#ffd876"
+            emissiveIntensity={0}
+            roughness={0.5}
+          />
+        </mesh>
+        <mesh position={[0, -0.31, 0]} scale={[1.15, 1.07, 1.15]} material={outlineMat}>
+          <cylinderGeometry args={[0.15, 0.11, 0.32, 6]} />
+        </mesh>
+
+        {/* Bottom finial */}
+        <mesh position={[0, -0.5, 0]}>
+          <coneGeometry args={[0.1, 0.1, 6]} />
+          <meshToonMaterial color="#45434f" gradientMap={toonGrad} />
+        </mesh>
+
+        <pointLight
+          ref={lightRef}
+          position={[0, -0.32, 0]}
+          color="#ffe5a3"
+          intensity={0}
+          distance={7.4}
+          decay={2}
+        />
+      </group>
+    </group>
+  );
+}
+
+/**
+ * Hand-drawn pale blue-gray rain puddle with a tiny folded white origami paper boat bobbing gently on top.
+ */
+function RainPuddleAndPaperBoat() {
+  const splashSeq = useWorldStore((s) => s.birdbathSplashSeq);
+  const boatRef = useRef<THREE.Group>(null);
+  const rippleRef = useRef<THREE.Mesh>(null);
+  const splashRef = useRef(0);
+  const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
+  const toonGrad = useMemo(() => getToonGradientMap(), []);
+
+  const puddleGeo = useMemo(() => {
+    const shape = new THREE.Shape();
+    shape.moveTo(-0.85, 0.05);
+    shape.bezierCurveTo(-0.92, 0.52, -0.25, 0.72, 0.32, 0.55);
+    shape.bezierCurveTo(0.88, 0.38, 1.02, -0.18, 0.62, -0.52);
+    shape.bezierCurveTo(0.18, -0.82, -0.55, -0.68, -0.85, -0.28);
+    shape.bezierCurveTo(-0.95, -0.14, -0.88, -0.02, -0.85, 0.05);
+    return new THREE.ShapeGeometry(shape, 20);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      puddleGeo.dispose();
+    };
+  }, [puddleGeo]);
+
+  useEffect(() => {
+    if (splashSeq > 0) {
+      splashRef.current = 1.0;
+    }
+  }, [splashSeq]);
+
+  useFrame((state, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.05);
+    const t = state.clock.elapsedTime;
+    if (splashRef.current > 0.005) {
+      splashRef.current = Math.max(0, splashRef.current - dt * 1.1);
+    }
+    const burst = splashRef.current;
+
+    if (boatRef.current) {
+      const rockZ = sampleAperiodicWave(t * 1.35, 3.1) * 0.09 + Math.sin(t * 14) * burst * 0.28;
+      const rockX = sampleAperiodicWave(t * 0.95, 8.4) * 0.06 + Math.cos(t * 11) * burst * 0.16;
+      const bobY = 0.04 + sampleAperiodicWave(t * 1.1, 1.2) * 0.014 + burst * 0.04;
+      boatRef.current.position.y = bobY;
+      boatRef.current.rotation.z = rockZ;
+      boatRef.current.rotation.x = rockX;
+      boatRef.current.rotation.y = 0.55 + sampleAperiodicWave(t * 0.4, 5.5) * 0.14;
+    }
+
+    if (rippleRef.current) {
+      const mat = rippleRef.current.material as THREE.MeshBasicMaterial;
+      if (burst > 0.01) {
+        rippleRef.current.visible = true;
+        const p = 1 - burst;
+        const s = 0.35 + p * 0.85;
+        rippleRef.current.scale.set(s, s, 1);
+        mat.opacity = burst * 0.55;
+      } else {
+        rippleRef.current.visible = false;
+      }
+    }
+  });
+
+  const handleClick = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    if (worldStore.getState().drawMode) return;
+    worldStore.splashBirdbath();
+  };
+
+  return (
+    <group
+      position={[-2.95, 0, 1.65]}
+      onClick={handleClick}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        setHoverCursor(true, 'Tap paper boat puddle');
+      }}
+      onPointerOut={() => setHoverCursor(false)}
+    >
+      {/* Outer dark-ink puddle contour */}
+      <mesh
+        geometry={puddleGeo}
+        rotation={[-Math.PI / 2, 0, 0.25]}
+        position={[0, 0.011, 0]}
+        scale={[0.88, 0.88, 1]}
+      >
+        <meshBasicMaterial color={ESPRESSO_INK} depthWrite={false} />
+      </mesh>
+      {/* Inner cool pale paper-rain fill */}
+      <mesh
+        geometry={puddleGeo}
+        rotation={[-Math.PI / 2, 0, 0.25]}
+        position={[0, 0.014, 0]}
+        scale={[0.84, 0.84, 1]}
+      >
+        <meshBasicMaterial color="#dfe4ea" depthWrite={false} />
+      </mesh>
+      {/* Subtle pale water sheen stroke */}
+      <mesh rotation={[-Math.PI / 2, 0, 0.4]} position={[-0.2, 0.017, -0.12]}>
+        <ringGeometry args={[0.12, 0.145, 16, 1, 0.3, 1.6]} />
+        <meshBasicMaterial color="#ffffff" transparent opacity={0.7} depthWrite={false} />
+      </mesh>
+
+      {/* Expanding ripple ring on click */}
+      <mesh ref={rippleRef} rotation={[-Math.PI / 2, 0, 0]} position={[0.06, 0.019, 0.04]} visible={false}>
+        <ringGeometry args={[0.38, 0.42, 24]} />
+        <meshBasicMaterial color={ESPRESSO_INK} transparent opacity={0} depthWrite={false} />
+      </mesh>
+
+      {/* Folded white origami paper boat */}
+      <group ref={boatRef} position={[0.06, 0.04, 0.04]} rotation={[0, 0.55, 0]} scale={1.18}>
+        {/* Boat hull (inverted tapered box) */}
+        <mesh position={[0, 0.055, 0]} castShadow>
+          <cylinderGeometry args={[0.24, 0.13, 0.11, 4]} />
+          <meshToonMaterial color="#faf9f5" gradientMap={toonGrad} />
+        </mesh>
+        <mesh position={[0, 0.055, 0]} scale={[1.1, 1.12, 1.1]} material={outlineMat}>
+          <cylinderGeometry args={[0.24, 0.13, 0.11, 4]} />
+        </mesh>
+        {/* Center folded paper sail peak */}
+        <mesh position={[0, 0.19, 0]} rotation={[0, Math.PI / 4, 0]} castShadow>
+          <coneGeometry args={[0.14, 0.26, 4]} />
+          <meshToonMaterial color="#f2f1ec" gradientMap={toonGrad} />
+        </mesh>
+        <mesh position={[0, 0.19, 0]} rotation={[0, Math.PI / 4, 0]} scale={[1.13, 1.08, 1.13]} material={outlineMat}>
+          <coneGeometry args={[0.14, 0.26, 4]} />
+        </mesh>
+      </group>
+    </group>
+  );
+}
+
+/**
+ * Four charmingly uneven hand-drawn picket posts & rails framing the far back paper horizon.
+ */
+function CrookedPaperFence() {
+  const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
+  const toonGrad = useMemo(() => getToonGradientMap(), []);
+
+  const posts = useMemo(
+    () => [
+      { x: -1.95, z: -6.75, h: 0.92, tiltZ: 0.06, tiltX: -0.02 },
+      { x: -1.12, z: -6.92, h: 0.84, tiltZ: -0.04, tiltX: 0.03 },
+      { x: -0.28, z: -7.0, h: 0.95, tiltZ: 0.03, tiltX: -0.02 },
+      { x: 0.56, z: -6.92, h: 0.82, tiltZ: -0.07, tiltX: 0.02 },
+    ],
+    [],
+  );
+
+  return (
+    <group>
+      {posts.map((p, idx) => (
+        <group key={idx} position={[p.x, 0, p.z]} rotation={[p.tiltX, 0.04 * idx, p.tiltZ]}>
+          <mesh position={[0, p.h * 0.5, 0]} castShadow>
+            <boxGeometry args={[0.13, p.h, 0.09]} />
+            <meshToonMaterial color="#efeee9" gradientMap={toonGrad} />
+          </mesh>
+          <mesh position={[0, p.h * 0.5, 0]} scale={[1.22, 1.04, 1.32]} material={outlineMat}>
+            <boxGeometry args={[0.13, p.h, 0.09]} />
+          </mesh>
+          {/* Pointed picket cap */}
+          <mesh position={[0, p.h + 0.06, 0]} rotation={[0, Math.PI / 4, 0]}>
+            <coneGeometry args={[0.095, 0.13, 4]} />
+            <meshToonMaterial color="#efeee9" gradientMap={toonGrad} />
+          </mesh>
+          <mesh position={[0, p.h + 0.06, 0]} rotation={[0, Math.PI / 4, 0]} scale={[1.22, 1.15, 1.22]} material={outlineMat}>
+            <coneGeometry args={[0.095, 0.13, 4]} />
+          </mesh>
+        </group>
+      ))}
+
+      {/* Two horizontal rails */}
+      {[0.32, 0.64].map((ry, idx) => (
+        <group key={idx} position={[-0.7, ry, -6.91]} rotation={[0, 0.06, idx === 0 ? -0.015 : 0.02]}>
+          <mesh castShadow>
+            <boxGeometry args={[2.75, 0.07, 0.055]} />
+            <meshToonMaterial color="#e8e7e2" gradientMap={toonGrad} />
+          </mesh>
+          <mesh scale={[1.02, 1.42, 1.55]} material={outlineMat}>
+            <boxGeometry args={[2.75, 0.07, 0.055]} />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+}
+
+/**
+ * Tiny monochrome potted sprout beside the easel that grows & buds as you water/tap it (gardenBloomLevel 1..3).
+ */
+function TinyPottedSprout() {
+  const bloomLevel = useWorldStore((s) => s.gardenBloomLevel);
+  const sproutRef = useRef<THREE.Group>(null);
+  const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
+  const halftoneTex = useMemo(() => getHalftonePaperTexture(), []);
+  const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
+  const toonGrad = useMemo(() => getToonGradientMap(), []);
+
+  useFrame((state) => {
+    if (!sproutRef.current) return;
+    const t = state.clock.elapsedTime;
+    const targetScale = bloomLevel === 1 ? 0.78 : bloomLevel === 2 ? 1.02 : 1.24;
+    sproutRef.current.scale.y += (targetScale - sproutRef.current.scale.y) * 0.1;
+    sproutRef.current.scale.x += (targetScale - sproutRef.current.scale.x) * 0.1;
+    sproutRef.current.scale.z += (targetScale - sproutRef.current.scale.z) * 0.1;
+    sproutRef.current.rotation.z = sampleAperiodicWave(t * 1.15, 6.3) * 0.075;
+  });
+
+  const handleClick = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    if (worldStore.getState().drawMode) return;
+    worldStore.waterGarden();
+  };
+
+  return (
+    <group
+      position={[-2.55, 0, -2.55]}
+      onClick={handleClick}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        setHoverCursor(true, 'Water tiny sprout');
+      }}
+      onPointerOut={() => setHoverCursor(false)}
+    >
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 0]}>
+        <planeGeometry args={[0.92, 0.92]} />
+        <meshBasicMaterial map={shadowTex} transparent opacity={0.38} depthWrite={false} />
+      </mesh>
+
+      {/* Monochrome chunky pot */}
+      <mesh position={[0, 0.17, 0]} castShadow receiveShadow>
+        <cylinderGeometry args={[0.23, 0.16, 0.34, 12]} />
+        <meshToonMaterial color="#d8d6d0" map={halftoneTex} gradientMap={toonGrad} />
+      </mesh>
+      <mesh position={[0, 0.17, 0]} scale={[1.1, 1.06, 1.1]} material={outlineMat}>
+        <cylinderGeometry args={[0.23, 0.16, 0.34, 12]} />
+      </mesh>
+      {/* Pot lip */}
+      <mesh position={[0, 0.34, 0]} castShadow>
+        <cylinderGeometry args={[0.255, 0.245, 0.08, 12]} />
+        <meshToonMaterial color="#e6e4de" gradientMap={toonGrad} />
+      </mesh>
+      <mesh position={[0, 0.34, 0]} scale={[1.09, 1.24, 1.09]} material={outlineMat}>
+        <cylinderGeometry args={[0.255, 0.245, 0.08, 12]} />
+      </mesh>
+      {/* Dark soil surface */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.382, 0]}>
+        <circleGeometry args={[0.21, 12]} />
+        <meshBasicMaterial color="#4a4852" />
+      </mesh>
+
+      {/* Growing sprout */}
+      <group ref={sproutRef} position={[0, 0.37, 0]}>
+        {/* Stem */}
+        <mesh position={[0, 0.17, 0]}>
+          <cylinderGeometry args={[0.02, 0.026, 0.34, 6]} />
+          <meshToonMaterial color="#8fa389" gradientMap={toonGrad} />
+        </mesh>
+        <mesh position={[0, 0.17, 0]} scale={[1.6, 1.04, 1.6]} material={outlineMat}>
+          <cylinderGeometry args={[0.02, 0.026, 0.34, 6]} />
+        </mesh>
+
+        {/* Left leaf */}
+        <group position={[-0.1, 0.26, 0]} rotation={[0.1, 0, 0.62]}>
+          <mesh scale={[1.4, 0.55, 0.85]}>
+            <sphereGeometry args={[0.08, 10, 8]} />
+            <meshToonMaterial color="#9eb398" gradientMap={toonGrad} />
+          </mesh>
+          <mesh scale={[1.54, 0.72, 1.0]} material={outlineMat}>
+            <sphereGeometry args={[0.08, 10, 8]} />
+          </mesh>
+        </group>
+
+        {/* Right leaf */}
+        <group position={[0.1, 0.29, 0.02]} rotation={[-0.1, 0.2, -0.58]}>
+          <mesh scale={[1.35, 0.52, 0.82]}>
+            <sphereGeometry args={[0.078, 10, 8]} />
+            <meshToonMaterial color="#9eb398" gradientMap={toonGrad} />
+          </mesh>
+          <mesh scale={[1.5, 0.7, 0.98]} material={outlineMat}>
+            <sphereGeometry args={[0.078, 10, 8]} />
+          </mesh>
+        </group>
+
+        {/* Stage 2 extra leaf */}
+        {bloomLevel >= 2 && (
+          <group position={[0.02, 0.37, -0.08]} rotation={[-0.55, 0.4, 0.2]}>
+            <mesh scale={[1.25, 0.5, 0.8]}>
+              <sphereGeometry args={[0.072, 10, 8]} />
+              <meshToonMaterial color="#a9bda3" gradientMap={toonGrad} />
+            </mesh>
+            <mesh scale={[1.4, 0.68, 0.96]} material={outlineMat}>
+              <sphereGeometry args={[0.072, 10, 8]} />
+            </mesh>
+          </group>
+        )}
+
+        {/* Stage 3 tiny muted blossom bud */}
+        {bloomLevel >= 3 && (
+          <group position={[0, 0.41, 0]}>
+            <mesh>
+              <dodecahedronGeometry args={[0.082, 0]} />
+              <meshToonMaterial color="#f2c4cf" gradientMap={toonGrad} />
+            </mesh>
+            <mesh scale={1.18} material={outlineMat}>
+              <dodecahedronGeometry args={[0.082, 0]} />
+            </mesh>
+          </group>
+        )}
+      </group>
+    </group>
+  );
+}
+
+/**
+ * Small tilted stack of monochrome sketchbooks and a chunky graphite pencil near the bench.
+ */
+function StackedStorybooksAndPencil() {
+  const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
+  const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
+  const toonGrad = useMemo(() => getToonGradientMap(), []);
+
+  const handleClick = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    if (worldStore.getState().drawMode) return;
+    worldStore.chimeFairyJar(0);
+  };
+
+  return (
+    <group
+      position={[2.95, 0, 1.55]}
+      rotation={[0, -0.45, 0]}
+      onClick={handleClick}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        setHoverCursor(true, 'Flip stacked notebooks');
+      }}
+      onPointerOut={() => setHoverCursor(false)}
+    >
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 0]}>
+        <planeGeometry args={[1.25, 1.15]} />
+        <meshBasicMaterial map={shadowTex} transparent opacity={0.38} depthWrite={false} />
+      </mesh>
+
+      {/* Bottom book */}
+      <group position={[0, 0.06, 0]} rotation={[0, 0.08, 0]}>
+        <mesh castShadow receiveShadow>
+          <boxGeometry args={[0.68, 0.12, 0.5]} />
+          <meshToonMaterial color="#d8d6d2" gradientMap={toonGrad} />
+        </mesh>
+        <mesh scale={[1.06, 1.18, 1.07]} material={outlineMat}>
+          <boxGeometry args={[0.68, 0.12, 0.5]} />
+        </mesh>
+      </group>
+
+      {/* Middle book */}
+      <group position={[0.03, 0.175, -0.02]} rotation={[0, -0.22, 0]}>
+        <mesh castShadow receiveShadow>
+          <boxGeometry args={[0.6, 0.11, 0.44]} />
+          <meshToonMaterial color="#f1f0eb" gradientMap={toonGrad} />
+        </mesh>
+        <mesh scale={[1.06, 1.18, 1.08]} material={outlineMat}>
+          <boxGeometry args={[0.6, 0.11, 0.44]} />
+        </mesh>
+      </group>
+
+      {/* Top small notebook with subtle muted-plum cover & bookmark ribbon */}
+      <group position={[-0.02, 0.28, 0.02]} rotation={[0, 0.18, 0]}>
+        <mesh castShadow receiveShadow>
+          <boxGeometry args={[0.52, 0.1, 0.38]} />
+          <meshToonMaterial color="#584763" gradientMap={toonGrad} />
+        </mesh>
+        <mesh scale={[1.07, 1.2, 1.09]} material={outlineMat}>
+          <boxGeometry args={[0.52, 0.1, 0.38]} />
+        </mesh>
+        {/* Little bookmark ribbon */}
+        <mesh position={[0.14, -0.01, 0.22]} rotation={[0.45, 0, 0]}>
+          <boxGeometry args={[0.045, 0.12, 0.012]} />
+          <meshBasicMaterial color="#e07c93" />
+        </mesh>
+      </group>
+
+      {/* Short chunky graphite pencil resting across top book */}
+      <group position={[0.02, 0.36, 0.02]} rotation={[0, -0.42, Math.PI / 2]}>
+        <mesh castShadow>
+          <cylinderGeometry args={[0.032, 0.032, 0.44, 6]} />
+          <meshToonMaterial color="#ecebe5" gradientMap={toonGrad} />
+        </mesh>
+        <mesh scale={[1.35, 1.05, 1.35]} material={outlineMat}>
+          <cylinderGeometry args={[0.032, 0.032, 0.44, 6]} />
+        </mesh>
+        {/* Sharpened pencil tip */}
+        <mesh position={[0, 0.27, 0]}>
+          <coneGeometry args={[0.032, 0.11, 6]} />
+          <meshBasicMaterial color={ESPRESSO_INK} />
+        </mesh>
+      </group>
+    </group>
+  );
+}
+
+/**
+ * Two gently drifting hand-drawn sketchbook paper clouds balancing the sketchy sun in the upper sky.
+ */
+function SketchyPaperClouds() {
+  const cloudTex = useMemo(() => getSketchCloudTexture(), []);
+  const leftRef = useRef<THREE.Sprite>(null);
+  const rightRef = useRef<THREE.Sprite>(null);
+  const tmpCol = useMemo(() => new THREE.Color(), []);
+
+  useFrame((state) => {
+    const t = state.clock.elapsedTime;
+    const v = sampleCircadianVisuals(worldStore.anim.circadianHour);
+    tmpCol.set(v.cloudTint);
+    if (rightRef.current) {
+      rightRef.current.position.x = 4.65 + Math.sin(t * 0.14) * 0.35;
+      rightRef.current.position.y = 2.92 + Math.cos(t * 0.22) * 0.07;
+      rightRef.current.material.color.copy(tmpCol);
+      rightRef.current.material.opacity = v.cloudOpacity;
+    }
+    if (leftRef.current) {
+      leftRef.current.position.x = -5.45 + Math.cos(t * 0.11 + 1.4) * 0.32;
+      leftRef.current.position.y = 2.75 + Math.sin(t * 0.19) * 0.06;
+      leftRef.current.material.color.copy(tmpCol);
+      leftRef.current.material.opacity = v.cloudOpacity * 0.88;
+    }
+  });
+
+  return (
+    <group>
+      <sprite ref={rightRef} position={[4.65, 2.92, -7.6]} scale={[2.2, 1.36, 1]}>
+        <spriteMaterial
+          map={cloudTex}
+          color="#ffffff"
+          transparent
+          opacity={0.92}
+          depthWrite={false}
+          toneMapped={false}
+        />
+      </sprite>
+      <sprite ref={leftRef} position={[-5.45, 2.75, -8.0]} scale={[1.85, 1.15, 1]}>
+        <spriteMaterial
+          map={cloudTex}
+          color="#ffffff"
+          transparent
+          opacity={0.82}
+          depthWrite={false}
+          toneMapped={false}
+        />
+      </sprite>
+    </group>
+  );
+}
+
+export function SketchbookWorld() {
+  const [swWebGL] = useState(() => isSoftwareWebGL());
+  const timeOfDay = useWorldStore((s) => s.settings.timeOfDay);
+  const weather = useWorldStore((s) => s.settings.weather);
+  const ambientLife = useWorldStore((s) => s.settings.ambientLife);
+  const shadowsEnabled = useWorldStore((s) => s.settings.shadowsEnabled);
+  const cameraFov = useWorldStore((s) => s.settings.cameraFov);
+
+  return (
+    <div className="fixed inset-0 z-0 select-none bg-[#f8f7f3]" data-testid="world-canvas">
+      <Canvas
+        shadows={shadowsEnabled && !swWebGL}
+        dpr={swWebGL ? 1 : [1, 2]}
+        frameloop={swWebGL ? 'demand' : 'always'}
+        camera={{ position: [0.3, 4.35, 9.6], fov: cameraFov, near: 0.1, far: 140 }}
+        gl={{
+          antialias: true,
+          powerPreference: 'high-performance',
+          toneMapping: THREE.NoToneMapping,
+          outputColorSpace: THREE.SRGBColorSpace,
+        }}
+        onPointerMissed={() => {
+          if (!worldStore.getState().drawMode) {
+            worldStore.selectProp(null);
+          }
+        }}
+      >
+        <SoftwareWebGLPacer enabled={swWebGL} />
+        <LiveRendererControls />
+        <CameraSensoryBridge />
+        <AtmosphereLighting shadowsEnabled={shadowsEnabled && !swWebGL} />
+        <SketchyInkSunAndMoon />
+        <SketchyPaperClouds />
+
+        <FloatingPaperIsland />
+        <WalkRippleIndicator />
+
+        <MinimalistInkBench />
+        <MinimalistInkMailbox />
+        <StackedGrayBlocks />
+        <MinimalistStonesAndGrass />
+        <SketchyInkTree />
+        <InkStreetLamp />
+        <RainPuddleAndPaperBoat />
+        <CrookedPaperFence />
+        <TinyPottedSprout />
+        <StackedStorybooksAndPencil />
+        <WindUpCarouselMusicBox />
+        <OctagonalLanternGazebo />
+        <FlowerGardenPatch />
+        <PerchingOrigamiButterflies />
+
+        {ambientLife && <QuietAtmosphericParticles timeOfDay={timeOfDay} weather={weather} />}
+
+        <FloorCanvas />
+        <EaselProp />
+        <InteractiveProps />
+        <ChibiCharacter />
+        <CameraRig />
+      </Canvas>
+    </div>
+  );
+}

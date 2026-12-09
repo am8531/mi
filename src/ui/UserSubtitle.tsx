@@ -1,0 +1,477 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import {
+  CloudFog,
+  CloudRain,
+  EyeOff,
+  Mail,
+  MessageSquareText,
+  Moon,
+  Music,
+  Send,
+  Settings,
+  Sparkles,
+  Sun,
+  Trash2,
+  Wind,
+  X,
+} from 'lucide-react';
+import type { GardenWeather, TimeOfDay } from '../types';
+import { worldStore, useWorldStore } from '../store/worldStore';
+import { actionRunner } from '../ai/actionRunner';
+import { resolveLiveAiStateBadge, type LiveAiStateBadge } from '../ai/slashCommands';
+import { soundEngine } from '../audio/soundEngine';
+
+const TIME_OPTIONS: {
+  id: TimeOfDay;
+  label: string;
+  icon: typeof Sun;
+}[] = [
+  { id: 'golden', label: 'Paper', icon: Sun },
+  { id: 'morning', label: 'Mist', icon: CloudFog },
+  { id: 'twilight', label: 'Dusk', icon: Moon },
+];
+
+const WEATHER_ORDER: GardenWeather[] = ['breeze', 'petals', 'drizzle'];
+
+const WEATHER_META: Record<GardenWeather, { label: string; icon: typeof Wind }> = {
+  breeze: { label: 'Quiet', icon: Wind },
+  petals: { label: 'Flecks', icon: Sparkles },
+  drizzle: { label: 'Rain', icon: CloudRain },
+};
+
+/**
+ * Minimalist paper-and-ink top overlay layer:
+ * 1. Top-left Paper / Mist / Dusk atmosphere toggle & Quiet / Flecks / Rain weather cycler.
+ * 2. Borderless warm-paper whisper strip for the user's latest message near top center.
+ * 3. Top-right Felt Piano, Settings, Zen, & Transcript controls.
+ * 4. Selected-prop context bar, tin mailbox postcard box, and subtle hover caption.
+ */
+export function UserSubtitle() {
+  const [letterDraft, setLetterDraft] = useState('');
+  const userSubtitle = useWorldStore((s) => s.userSubtitle);
+  const activeDrawer = useWorldStore((s) => s.activeDrawer);
+  const transcript = useWorldStore((s) => s.transcript);
+  const selectedPropId = useWorldStore((s) => s.selectedPropId);
+  const props = useWorldStore((s) => s.props);
+  const drawMode = useWorldStore((s) => s.drawMode);
+  const timeOfDay = useWorldStore((s) => s.settings.timeOfDay);
+  const weather = useWorldStore((s) => s.settings.weather);
+  const ambientMusic = useWorldStore((s) => s.settings.ambientMusic);
+  const muted = useWorldStore((s) => s.settings.muted);
+  const mailboxOpen = useWorldStore((s) => s.mailboxOpen);
+  const mailboxLetters = useWorldStore((s) => s.mailboxLetters);
+  const hoveredLabel = useWorldStore((s) => s.hoveredLabel);
+  const showAiStateCard = useWorldStore((s) => s.settings.showAiStateCard);
+
+  const [aiBadge, setAiBadge] = useState<LiveAiStateBadge>({
+    category: 'Exploring',
+    detail: 'Looking around quietly',
+  });
+
+  useEffect(() => {
+    if (!showAiStateCard) return;
+    const sync = () => {
+      const st = worldStore.getState();
+      const anim = worldStore.anim;
+      const next = resolveLiveAiStateBadge({
+        isThinking: st.isThinking,
+        isDrawing: anim.isDrawing,
+        isWindingCarousel: anim.isWindingCarousel || st.carouselWinding,
+        isSwingingNet: anim.isSwingingNet,
+        carouselSpinning: st.carouselSpinning,
+        isSitting: anim.isSitting && !anim.isMoving,
+        isWalking: anim.isMoving,
+        isNapping: anim.isNapping,
+        heldProp: st.heldProp,
+        butterflyPerchOnMi: anim.butterflyPerchOnMi,
+        hasCaughtButterfly: Boolean(st.caughtButterfly),
+        caughtButterflyGrey: st.caughtButterfly?.greyProgress ?? 0,
+        mood: st.mood,
+      });
+      setAiBadge((prev) =>
+        prev.category === next.category && prev.detail === next.detail ? prev : next,
+      );
+    };
+    sync();
+    const id = window.setInterval(sync, 320);
+    return () => clearInterval(id);
+  }, [showAiStateCard]);
+
+  const selectedProp = props.find((p) => p.id === selectedPropId) ?? null;
+  const WeatherIcon = WEATHER_META[weather].icon;
+
+  const handleCycleWeather = () => {
+    soundEngine.unlock();
+    const idx = WEATHER_ORDER.indexOf(weather);
+    const next = WEATHER_ORDER[(idx + 1) % WEATHER_ORDER.length];
+    worldStore.updateSettings({ weather: next });
+    soundEngine.playWindWhoosh();
+  };
+
+  const handleSendLetter = (e: FormEvent) => {
+    e.preventDefault();
+    const clean = letterDraft.trim();
+    if (!clean) return;
+    soundEngine.unlock();
+    worldStore.leaveMailboxNote(clean);
+    setLetterDraft('');
+  };
+
+  return (
+    <>
+      {/* Top-left Monochrome Atmosphere & Weather switcher */}
+      {!drawMode && (
+        <div
+          role="group"
+          aria-label="Paper world atmosphere and weather"
+          className="fixed top-3 left-3 z-20 flex items-center gap-0.5 sm:gap-1 p-1 rounded-xl ink-card"
+        >
+          <span className="hidden md:inline font-sketch-mono text-[12px] font-medium tracking-[-0.01em] text-[#242329] pl-2.5 pr-2 border-r border-[#242329]/20 whitespace-nowrap">
+            mi
+          </span>
+          {TIME_OPTIONS.map((opt) => {
+            const Icon = opt.icon;
+            const active = timeOfDay === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                aria-label={`${opt.label} atmosphere`}
+                aria-pressed={active}
+                data-testid={`time-${opt.id}`}
+                onClick={() => {
+                  soundEngine.unlock();
+                  worldStore.updateSettings({ timeOfDay: opt.id });
+                  soundEngine.playWindWhoosh();
+                }}
+                className={`min-h-[34px] px-2 sm:px-2.5 rounded-lg flex items-center justify-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#242329] text-[#f8f7f3]'
+                    : 'text-[#43414c] hover:bg-[#e5e2da]/70 hover:text-[#242329]'
+                }`}
+                title={`${opt.label} paper tone`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">{opt.label}</span>
+              </button>
+            );
+          })}
+          <span className="h-4 w-px bg-[#242329]/18 mx-0.5 hidden sm:inline-block" />
+          <button
+            type="button"
+            aria-label={`Weather: ${WEATHER_META[weather].label} (tap to cycle)`}
+            data-testid="cycle-weather-btn"
+            onClick={handleCycleWeather}
+            className="min-h-[34px] px-2 sm:px-2.5 rounded-lg flex items-center justify-center gap-1 text-xs font-medium text-[#313466] hover:bg-[#e5e2da]/70 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            title={`Weather: ${WEATHER_META[weather].label} (click to cycle)`}
+          >
+            <WeatherIcon className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden lg:inline">{WEATHER_META[weather].label}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Borderless translucent paper whisper strip for user's spoken line */}
+      {userSubtitle && !drawMode && (
+        <div
+          data-testid="user-subtitle"
+          className="fixed top-[60px] md:top-3.5 left-1/2 -translate-x-1/2 z-20 pointer-events-none max-w-[84vw] sm:max-w-md px-5 py-1.5 bg-[#f2ede3]/92 rounded-sm animate-whisper-fade"
+        >
+          <p className="font-sketch-mono text-[12px] leading-snug text-[#242329] text-center truncate">
+            {userSubtitle}
+          </p>
+        </div>
+      )}
+
+      {/* Minimal top-right piano, settings, zen & transcript controls */}
+      <div
+        className={`fixed top-3 right-3 z-20 items-center gap-1.5 ${
+          drawMode ? 'hidden md:flex' : 'flex'
+        }`}
+      >
+        <button
+          type="button"
+          aria-label={ambientMusic ? 'Pause ambient piano' : 'Play ambient piano'}
+          aria-pressed={ambientMusic && !muted}
+          data-testid="toggle-music-btn"
+          onClick={() => {
+            soundEngine.unlock();
+            const nextMusic = !ambientMusic;
+            worldStore.updateSettings({
+              ambientMusic: nextMusic,
+              ...(nextMusic && muted ? { muted: false } : {}),
+            });
+          }}
+          className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl ink-btn shrink-0 cursor-pointer ${
+            ambientMusic && !muted ? 'text-[#313466]' : 'text-[#8c8a94]'
+          }`}
+          title={ambientMusic ? 'Quiet piano: On' : 'Quiet piano: Off'}
+        >
+          <Music className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          aria-label="Open Settings"
+          aria-expanded={activeDrawer === 'settings'}
+          data-testid="open-settings-btn"
+          onClick={() => {
+            soundEngine.unlock();
+            worldStore.setActiveDrawer(
+              activeDrawer === 'settings' ? 'none' : 'settings',
+            );
+          }}
+          className={`min-h-[42px] px-3 flex items-center justify-center gap-1.5 rounded-xl ink-btn text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+            activeDrawer === 'settings' ? 'ink-btn-active' : ''
+          }`}
+          title="API, Model & World Settings"
+        >
+          <Settings className="w-4 h-4 shrink-0" />
+          <span className="hidden sm:inline">Settings</span>
+        </button>
+
+        <button
+          type="button"
+          aria-label="Hide interface for photo view"
+          data-testid="toggle-zen-btn"
+          onClick={() => {
+            soundEngine.unlock();
+            worldStore.setZenMode(true);
+          }}
+          className="hidden sm:flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl ink-btn shrink-0 cursor-pointer"
+          title="Clean view (H)"
+        >
+          <EyeOff className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          aria-label="Toggle conversation transcript"
+          aria-expanded={activeDrawer === 'transcript'}
+          onClick={() => {
+            soundEngine.unlock();
+            worldStore.setActiveDrawer(
+              activeDrawer === 'transcript' ? 'none' : 'transcript',
+            );
+          }}
+          className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl ink-btn shrink-0 cursor-pointer ${
+            activeDrawer === 'transcript' ? 'ink-btn-active' : ''
+          }`}
+          title="Recent words"
+        >
+          <MessageSquareText className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Ep 1 Live AI State Card (minimalist paper-ink badge beneath top-right controls) */}
+      {showAiStateCard && !drawMode && activeDrawer === 'none' && (
+        <div
+          data-testid="live-ai-state-card"
+          aria-label={`Mi status: ${aiBadge.category}, ${aiBadge.detail}`}
+          className="fixed top-[62px] right-3 z-20 pointer-events-none px-3 py-1.5 rounded-lg ink-card flex items-center gap-2 max-w-[calc(100vw-24px)]"
+        >
+          <span className="font-sketch-mono text-[11px] font-semibold text-[#242329] whitespace-nowrap">
+            {aiBadge.category}
+          </span>
+          <span className="text-[#242329]/30 text-[10px]">·</span>
+          <span className="font-sketch-mono text-[11px] text-[#575460] truncate">
+            {aiBadge.detail}
+          </span>
+        </div>
+      )}
+
+      {/* Tin Mailbox Postcard Card when user clicks the 3D mailbox */}
+      {mailboxOpen && !selectedProp && !drawMode && activeDrawer === 'none' && (
+        <aside
+          aria-label="Tin mailbox letters"
+          data-testid="mailbox-card"
+          className="fixed top-16 left-3 z-20 w-[min(312px,calc(100vw-24px))] rounded-xl ink-paper p-3.5 space-y-2.5 animate-whisper-fade"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-sketch-mono font-medium text-[#242329]">
+              <Mail className="w-3.5 h-3.5 text-[#313466]" />
+              <span>tin mailbox · {mailboxLetters.length}</span>
+            </div>
+            <button
+              type="button"
+              aria-label="Close mailbox"
+              onClick={() => worldStore.checkMailbox()}
+              className="p-1.5 rounded-lg hover:bg-[#e5e2da] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="space-y-1.5 max-h-32 overflow-y-auto sketch-scroll">
+            {mailboxLetters.slice(-3).map((letter, idx) => (
+              <p
+                key={`letter_${idx}`}
+                className="px-2.5 py-2 rounded-lg bg-white border border-[#242329]/25 font-sketch-mono text-[11px] leading-snug text-[#242329]"
+              >
+                {letter}
+              </p>
+            ))}
+          </div>
+          <form onSubmit={handleSendLetter} className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={letterDraft}
+              onChange={(e) => setLetterDraft(e.target.value)}
+              placeholder="slip a small note inside..."
+              aria-label="Leave a note in Mi's mailbox"
+              maxLength={120}
+              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white border border-[#242329]/45 font-sketch-mono text-[11px] text-[#242329] placeholder:text-[#7c7985] focus:outline-none"
+            />
+            <button
+              type="submit"
+              aria-label="Drop note in mailbox"
+              disabled={!letterDraft.trim()}
+              className="min-h-[34px] min-w-[34px] rounded-lg ink-btn-active flex items-center justify-center disabled:opacity-40 cursor-pointer"
+            >
+              <Send className="w-3.5 h-3.5" />
+            </button>
+          </form>
+        </aside>
+      )}
+
+      {/* Mini transcript popover */}
+      {activeDrawer === 'transcript' && (
+        <aside
+          aria-label="Recent conversation"
+          className="fixed top-16 right-3 z-30 w-[min(332px,calc(100vw-24px))] max-h-[54vh] flex flex-col rounded-xl ink-paper overflow-hidden animate-whisper-fade"
+        >
+          <div className="flex items-center justify-between px-4 py-3 border-b border-[#242329]/18">
+            <span className="font-sketch-mono text-xs font-medium text-[#242329]">
+              quiet log
+            </span>
+            <button
+              type="button"
+              aria-label="Close transcript"
+              onClick={() => worldStore.setActiveDrawer('none')}
+              className="p-1.5 rounded-lg hover:bg-[#e5e2da] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="p-3.5 space-y-2.5 overflow-y-auto sketch-scroll font-sketch-mono text-xs">
+            {transcript.length === 0 ? (
+              <p className="text-[#6c6a74] italic">
+                still quiet. poke mi, wind the music box, or say hello.
+              </p>
+            ) : (
+              transcript.slice(-20).map((item) => {
+                const tierLabel =
+                  item.tier === 'mi_brain'
+                    ? 'mi brain'
+                    : item.tier === 'cloud_llm'
+                      ? 'cloud llm'
+                      : null;
+
+                return (
+                  <div key={item.id} className="leading-relaxed">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="text-[#6c6a74] mr-1.5">
+                          {item.role === 'user' ? 'you:' : 'mi:'}
+                        </span>
+                        <span
+                          className={
+                            item.role === 'user'
+                              ? 'text-[#4e4c56]'
+                              : 'text-[#242329] font-medium'
+                          }
+                        >
+                          {item.text}
+                        </span>
+                      </div>
+                      {item.role === 'companion' && tierLabel && (
+                        <span
+                          data-testid={`tier-tag-${item.tier}`}
+                          className="shrink-0 text-[10px] text-[#7c7985] whitespace-nowrap tabular-nums pt-0.5"
+                        >
+                          {tierLabel}
+                          {typeof item.latencyMs === 'number'
+                            ? ` · ${item.latencyMs}ms`
+                            : ''}
+                        </span>
+                      )}
+                    </div>
+                    {item.actionSummary && (
+                      <div className="text-[10px] text-[#7c7985] pl-7 mt-0.5 truncate">
+                        ↳ {item.actionSummary}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </aside>
+      )}
+
+      {/* Selected Prop Context Bar */}
+      {selectedProp && !drawMode && activeDrawer === 'none' && (
+        <div className="fixed top-16 left-3 z-20 flex items-center gap-2 px-3 py-2 rounded-xl ink-card max-w-[calc(100vw-24px)] animate-whisper-fade">
+          <div className="flex flex-col min-w-0 pr-1">
+            <span className="font-sketch-mono text-xs font-medium text-[#242329] truncate max-w-[148px]">
+              {selectedProp.name}
+              {selectedProp.kind === 'dice' && selectedProp.diceValue
+                ? ` · ${selectedProp.diceValue}`
+                : ''}
+            </span>
+            <span className="font-sketch-mono text-[10px] text-[#6c6a74] whitespace-nowrap">
+              tap to use · drag to move
+            </span>
+          </div>
+          <button
+            type="button"
+            aria-label={`Ask Mi about ${selectedProp.name}`}
+            onClick={() => {
+              soundEngine.unlock();
+              actionRunner.handleTurn(
+                `look at the ${selectedProp.name}${
+                  selectedProp.diceValue
+                    ? ` (it rolled ${selectedProp.diceValue})`
+                    : ''
+                }`,
+              );
+              worldStore.selectProp(null);
+            }}
+            className="min-h-[34px] px-2.5 py-1 text-[11px] font-sketch-mono rounded-lg ink-btn-sage flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Sparkles className="w-3 h-3" />
+            <span>show mi</span>
+          </button>
+          <button
+            type="button"
+            aria-label={`Remove ${selectedProp.name}`}
+            onClick={() => worldStore.removeProp(selectedProp.id)}
+            className="p-1.5 rounded-lg hover:bg-[#e5e2da] text-[#6c6a74] hover:text-[#242329] cursor-pointer"
+            title="Put away prop"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            aria-label="Deselect prop"
+            onClick={() => worldStore.selectProp(null)}
+            className="p-1.5 rounded-lg hover:bg-[#e5e2da] cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Subtle desktop hover-target caption */}
+      {hoveredLabel && !drawMode && activeDrawer === 'none' && (
+        <div
+          data-testid="hover-hint"
+          className="hidden sm:flex fixed bottom-5 left-4 z-10 pointer-events-none px-3 py-1.5 rounded-lg bg-[#f8f7f3]/95 border border-[#242329]/35 animate-whisper-fade"
+        >
+          <span className="font-sketch-mono text-[11px] text-[#3a3842] whitespace-nowrap">
+            {hoveredLabel}
+          </span>
+        </div>
+      )}
+    </>
+  );
+}
