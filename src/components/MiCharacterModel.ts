@@ -1129,9 +1129,9 @@ class MiFaceCanvas {
       this.drawTinyStar(leftX - 52, eyeY - 48, 10, '#fff9ec');
       this.drawTinyStar(rightX + 52, eyeY - 48, 10, '#fff9ec');
     } else if (isStartled) {
-      // Wide startled ovals with lifted lashes + crisp catchlight dot
-      const rx = 41;
-      const ry = 62;
+      // Wide startled ovals with connected lifted lashes + crisp catchlight dot
+      const rx = 42;
+      const ry = 67;
       for (const s of sides) {
         ctx.fillStyle = ink;
         ctx.beginPath();
@@ -1143,17 +1143,16 @@ class MiFaceCanvas {
         ctx.arc(s.x - 10, eyeY - 18, 7.5, 0, Math.PI * 2);
         ctx.fill();
 
-        drawKissedLash(s.x, eyeY, s.sign, -11);
+        drawKissedLash(s.x, eyeY, s.sign, -4);
       }
     } else if (isCurious) {
-      // Curious look: signature big ovals + bright glint + one lash subtly lifted
+      // Curious look: symmetrical big ovals + bright glint + neatly connected lashes
       const rx = 43;
       const ry = 63;
       for (const s of sides) {
-        const isRaised = s.sign === -1;
         ctx.fillStyle = ink;
         ctx.beginPath();
-        ctx.ellipse(s.x, eyeY, rx, isRaised ? ry + 2 : ry, 0, 0, Math.PI * 2);
+        ctx.ellipse(s.x, eyeY, rx, ry, 0, 0, Math.PI * 2);
         ctx.fill();
 
         ctx.fillStyle = '#fffdf8';
@@ -1161,17 +1160,17 @@ class MiFaceCanvas {
         ctx.arc(s.x - 11, eyeY - 16, 6.8, 0, Math.PI * 2);
         ctx.fill();
 
-        drawKissedLash(s.x, eyeY, s.sign, isRaised ? -8 : 0);
+        drawKissedLash(s.x, eyeY, s.sign, 0);
       }
     } else if (isConfused) {
-      // Asymmetric puzzled look: one wide oval with lifted lash, one slight squint
+      // Asymmetric puzzled look: one wide oval with connected lash, one slight squint
       const rx = 42;
       const ry = 60;
       ctx.fillStyle = ink;
       ctx.beginPath();
       ctx.ellipse(leftX, eyeY, rx, ry + 2, 0, 0, Math.PI * 2);
       ctx.fill();
-      drawKissedLash(leftX, eyeY, 1, -8);
+      drawKissedLash(leftX, eyeY, 1, -2);
 
       drawHalfLidEye(rightX, eyeY, -1, rx, ry, 0.36, 0.14);
     } else if (isShy) {
