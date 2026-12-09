@@ -4,6 +4,9 @@ import {
   Armchair,
   BookOpen,
   Camera,
+  Check,
+  ChevronDown,
+  ChevronUp,
   Gift,
   Grid3X3,
   Hand,
@@ -18,7 +21,7 @@ import { worldStore, useWorldStore } from '../store/worldStore';
 import { actionRunner } from '../ai/actionRunner';
 import { soundEngine } from '../audio/soundEngine';
 import { LANDMARKS } from '../utils/navigation';
-import { miCortexRuntime } from '../brain/miCortexRuntime';
+import { miCortexRuntime, useCortexSnapshot } from '../brain/miCortexRuntime';
 import {
   EARS_INTENTS,
   EARS_INTENT_LABELS,
@@ -43,7 +46,9 @@ export function InputDock() {
   const [teachMenuOpen, setTeachMenuOpen] = useState(false);
   const [teachIntent, setTeachIntent] = useState<EarsIntentId>('landmark_lamp');
   const [doodleLabelDraft, setDoodleLabelDraft] = useState('');
+  const [teachCollapsed, setTeachCollapsed] = useState(false);
   const drawMode = useWorldStore((s) => s.drawMode);
+  const activeCanvas = useWorldStore((s) => s.activeCanvas);
   const activeDrawer = useWorldStore((s) => s.activeDrawer);
   const cameraFocus = useWorldStore((s) => s.cameraFocus);
   const muted = useWorldStore((s) => s.settings.muted);
@@ -51,6 +56,11 @@ export function InputDock() {
   const statusError = useWorldStore((s) => s.statusError);
   const localFeedback = useWorldStore((s) => s.lastLocalRouteFeedback);
   const doodlePrompt = useWorldStore((s) => s.doodleTeachPrompt);
+  const floorDataUrl = useWorldStore((s) => s.floorDataUrl);
+  const easelDataUrl = useWorldStore((s) => s.easelDataUrl);
+  const cortex = useCortexSnapshot();
+  const hasAnyDrawing = Boolean(floorDataUrl || easelDataUrl || doodlePrompt);
+  const recentTaughtLabels = cortex.visionTaughtDoodles.slice(0, 4).map((d) => d.label);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -177,52 +187,112 @@ export function InputDock() {
         </div>
       )}
 
-      {/* Compact "Teach Mi" Few-Shot Visual Doodle Pill */}
-      {doodlePrompt && activeDrawer === 'none' && !statusError && (
-        <form
+      {/* Permanent Always-Available "Teach Mi" Pill Bar whenever ANY drawing exists (NEVER hidden by confidence!) */}
+      {hasAnyDrawing && activeDrawer === 'none' && !statusError && (
+        <div
           data-testid="teach-mi-doodle-pill"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const label = doodleLabelDraft.trim();
-            if (!label) return;
-            miCortexRuntime.teachDoodleConcept(
-              label,
-              doodlePrompt.fusedFeature,
-              doodlePrompt.strokes,
-              doodlePrompt.thumbnailDataUrl,
-            );
-            setDoodleLabelDraft('');
-          }}
-          className="px-2.5 py-1.5 rounded-lg bg-white/95 border border-[#242329]/35 shadow-[0_2px_10px_rgba(36,35,41,0.1)] flex items-center gap-1.5"
+          className="px-2.5 py-1.5 rounded-lg bg-white/95 border-[1.5px] border-[#242329]/45 shadow-[0_3px_12px_rgba(36,35,41,0.1)] flex flex-col gap-1.5"
         >
-          <span className="font-sketch-mono text-[10px] text-[#313466] shrink-0">
-            {doodlePrompt.guess ? `not a ${doodlePrompt.guess}?` : 'Teach Mi:'}
-          </span>
-          <input
-            type="text"
-            value={doodleLabelDraft}
-            onChange={(e) => setDoodleLabelDraft(e.target.value)}
-            placeholder="e.g. frog, crown, moon..."
-            aria-label="Teach Mi what you drew"
-            maxLength={24}
-            className="flex-1 min-w-0 px-2 py-0.5 rounded bg-[#f8f7f3] border border-[#242329]/25 font-sketch-mono text-[11px] text-[#242329] focus:outline-none"
-          />
-          <button
-            type="submit"
-            disabled={!doodleLabelDraft.trim()}
-            className="px-2 py-1 rounded bg-[#242329] text-white font-sketch-mono text-[10px] hover:bg-[#313466] disabled:opacity-35 cursor-pointer shrink-0"
-          >
-            Teach
-          </button>
-          <button
-            type="button"
-            aria-label="Dismiss Teach Mi prompt"
-            onClick={() => worldStore.setDoodleTeachPrompt(null)}
-            className="p-0.5 rounded hover:bg-[#e5e2da] text-[#6c6a74] cursor-pointer shrink-0"
-          >
-            <X className="w-3 h-3" />
-          </button>
-        </form>
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1.5 min-w-0 font-sketch-mono text-[10px]">
+              <span className="text-[#313466] font-semibold truncate">
+                {doodlePrompt?.guess
+                  ? `Mi thinks: ${doodlePrompt.guess} (${Math.round(doodlePrompt.confidence * 100)}%)`
+                  : `Drawing on ${activeCanvas} · Teach Mi`}
+              </span>
+              {doodlePrompt?.guess && (
+                <button
+                  type="button"
+                  data-testid="teach-mi-confirm-yes-btn"
+                  onClick={() => {
+                    soundEngine.unlock();
+                    miCortexRuntime.confirmCurrentDoodleGuess();
+                  }}
+                  className="px-1.5 py-0.5 rounded bg-[#e8f4ec] border border-[#265c3e]/35 text-[#265c3e] hover:bg-[#d7ecde] font-sketch-mono text-[10px] inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
+                >
+                  <Check className="w-2.5 h-2.5" />
+                  <span>Yes</span>
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              data-testid="teach-mi-collapse-toggle"
+              aria-expanded={!teachCollapsed}
+              onClick={() => setTeachCollapsed((v) => !v)}
+              className="px-1.5 py-0.5 rounded hover:bg-[#e5e2da] text-[#43414c] font-sketch-mono text-[10px] inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
+            >
+              <span>Teach</span>
+              {teachCollapsed ? (
+                <ChevronUp className="w-3 h-3" />
+              ) : (
+                <ChevronDown className="w-3 h-3" />
+              )}
+            </button>
+          </div>
+
+          {!teachCollapsed && (
+            <>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const label = doodleLabelDraft.trim();
+                  if (!label) return;
+                  soundEngine.unlock();
+                  void miCortexRuntime.teachCurrentCanvasByLabel(
+                    label,
+                    doodlePrompt?.canvas ?? (floorDataUrl ? 'floor' : 'easel'),
+                  );
+                  setDoodleLabelDraft('');
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  data-testid="teach-mi-label-input"
+                  value={doodleLabelDraft}
+                  onChange={(e) => setDoodleLabelDraft(e.target.value)}
+                  placeholder="Teach Mi what this is..."
+                  aria-label="Teach Mi what this is"
+                  maxLength={28}
+                  className="flex-1 min-w-0 px-2 py-1 rounded bg-[#f8f7f3] border border-[#242329]/30 font-sketch-mono text-[11px] text-[#242329] placeholder:text-[#86838f] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  data-testid="teach-mi-submit-btn"
+                  disabled={!doodleLabelDraft.trim()}
+                  className="px-2.5 py-1 rounded bg-[#242329] text-white font-sketch-mono text-[10px] font-semibold hover:bg-[#313466] disabled:opacity-35 cursor-pointer shrink-0"
+                >
+                  Teach
+                </button>
+              </form>
+
+              {recentTaughtLabels.length > 0 && (
+                <div className="flex items-center gap-1 flex-wrap">
+                  <span className="font-sketch-mono text-[9px] text-[#6c6a74]">
+                    recent:
+                  </span>
+                  {recentTaughtLabels.map((lbl) => (
+                    <button
+                      key={lbl}
+                      type="button"
+                      onClick={() => {
+                        soundEngine.unlock();
+                        void miCortexRuntime.teachCurrentCanvasByLabel(
+                          lbl,
+                          doodlePrompt?.canvas ?? (floorDataUrl ? 'floor' : 'easel'),
+                        );
+                      }}
+                      className="px-1.5 py-0.5 rounded bg-[#f5f3ed] border border-[#242329]/20 hover:bg-[#e5e2da] font-sketch-mono text-[9px] text-[#242329] cursor-pointer"
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
       )}
 
       {/* Subtle monochrome desktop quick actions */}

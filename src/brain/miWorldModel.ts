@@ -1,0 +1,870 @@
+/**
+ * Mi Real-Time Egocentric 3D World Model (`miWorldModel.ts`)
+ * ----------------------------------------------------------
+ * Continuously tracks every 3D landmark, prop, butterfly, and drawing relative to Mi's
+ * live position & facing vector (`ahead`, `to my left`, `to my right`, `behind me`),
+ * maintains a 15-event causal short-term memory ring buffer, stores user-taught world
+ * nicknames & facts in IndexedDB (`mi_world_brain_db`), resolves natural indirect descriptions
+ * via 768-dim BGE-Base semantic grounding, and builds compact grounded context blocks for
+ * Gemini, optional offline Local LLM, and autonomous decision-making.
+ */
+
+import { worldStore } from '../store/worldStore';
+import { LANDMARKS } from '../utils/navigation';
+import { formatClockHour, getCircadianPhase } from '../utils/circadian';
+import {
+  loadAllWorldMemories,
+  saveAllWorldMemories,
+  type StoredWorldMemory,
+} from './brainStorage';
+import {
+  adaptEmbeddingDimension,
+  computeFallbackTextEmbedding,
+  EARS_EMBED_DIM,
+  onnxSenses,
+} from './onnxSenses';
+import { WORLD_STATE_DIM } from './miDenseBrain';
+
+export type EgocentricDirection =
+  | 'ahead'
+  | 'to my left'
+  | 'to my right'
+  | 'behind me';
+
+export interface WorldObjectPerception {
+  id: string;
+  canonicalName: string;
+  taughtNickname: string | null;
+  category: 'landmark' | 'prop' | 'creature' | 'drawing' | 'sky';
+  position: [number, number, number];
+  moveTarget: string;
+  distance: number;
+  bearingRad: number;
+  relativeDir: EgocentricDirection;
+  visible: boolean;
+  liveState: string;
+  semanticDescription: string;
+}
+
+export interface CausalEventRecord {
+  id: string;
+  description: string;
+  category: 'drawing' | 'world' | 'creature' | 'teaching' | 'social';
+  timestamp: number;
+}
+
+export interface SemanticObjectMatch {
+  object: WorldObjectPerception;
+  score: number;
+  matchedBy: 'nickname' | 'semantic' | 'exact';
+}
+
+interface StaticObjectDef {
+  id: string;
+  canonicalName: string;
+  category: WorldObjectPerception['category'];
+  position: [number, number, number];
+  moveTarget: string;
+  semanticDescription: string;
+}
+
+const STATIC_WORLD_OBJECTS: readonly StaticObjectDef[] = [
+  {
+    id: 'carousel',
+    canonicalName: 'carousel music box',
+    category: 'landmark',
+    position: [LANDMARKS.carousel.x, 0.65, LANDMARKS.carousel.z],
+    moveTarget: 'carousel',
+    semanticDescription:
+      'carousel music box spinny red and white striped merry go round crank toy that plays waltz music',
+  },
+  {
+    id: 'easel',
+    canonicalName: 'painting easel',
+    category: 'landmark',
+    position: [LANDMARKS.easelCenter.x, 1.35, LANDMARKS.easelCenter.z],
+    moveTarget: 'easel',
+    semanticDescription:
+      'wooden painting easel canvas stand drawing board easel sketch frame',
+  },
+  {
+    id: 'bench',
+    canonicalName: 'park bench',
+    category: 'landmark',
+    position: [LANDMARKS.benchSeat.x, 0.75, LANDMARKS.benchSeat.z],
+    moveTarget: 'bench',
+    semanticDescription:
+      'wooden park bench seat sit down rest under the gazebo pavilion',
+  },
+  {
+    id: 'gazebo',
+    canonicalName: 'lantern gazebo',
+    category: 'landmark',
+    position: [LANDMARKS.benchSeat.x, 2.1, LANDMARKS.benchSeat.z],
+    moveTarget: 'bench',
+    semanticDescription:
+      'octagonal lantern roof gazebo pavilion canopy shelter with warm glowing hanging lanterns over the bench',
+  },
+  {
+    id: 'puddle',
+    canonicalName: 'paper boat puddle',
+    category: 'landmark',
+    position: [LANDMARKS.puddle.x, 0.12, LANDMARKS.puddle.z],
+    moveTarget: 'puddle',
+    semanticDescription:
+      'rain puddle water pond with tiny origami paper boat floating splash sail',
+  },
+  {
+    id: 'garden',
+    canonicalName: 'flower garden patch',
+    category: 'landmark',
+    position: [LANDMARKS.garden.x, 0.25, LANDMARKS.garden.z],
+    moveTarget: 'garden',
+    semanticDescription:
+      'garden flower patch blooming flowers soil beds petals watering can blossoms',
+  },
+  {
+    id: 'sprout',
+    canonicalName: 'potted sprout',
+    category: 'landmark',
+    position: [LANDMARKS.sprout.x, 0.45, LANDMARKS.sprout.z],
+    moveTarget: 'sprout',
+    semanticDescription:
+      'tiny potted plant seedling sprout terracotta flower pot water plant',
+  },
+  {
+    id: 'mailbox',
+    canonicalName: 'garden mailbox',
+    category: 'landmark',
+    position: [LANDMARKS.mailbox.x, 1.05, LANDMARKS.mailbox.z],
+    moveTarget: 'mailbox',
+    semanticDescription:
+      'garden mailbox postbox letters paper notes mail envelope',
+  },
+  {
+    id: 'tree',
+    canonicalName: 'ink tree and wind chime',
+    category: 'landmark',
+    position: [LANDMARKS.tree.x, 1.85, LANDMARKS.tree.z],
+    moveTarget: 'tree',
+    semanticDescription:
+      'sketchy ink sakura blossom tree with shiny hanging wind chime tubes branches',
+  },
+  {
+    id: 'lamp',
+    canonicalName: 'streetlamp',
+    category: 'landmark',
+    position: [LANDMARKS.lamp.x, 2.25, LANDMARKS.lamp.z],
+    moveTarget: 'lamp',
+    semanticDescription:
+      'tall gooseneck streetlamp warm glowing lamp post light',
+  },
+  {
+    id: 'books',
+    canonicalName: 'stacked storybooks',
+    category: 'landmark',
+    position: [LANDMARKS.books.x, 0.35, LANDMARKS.books.z],
+    moveTarget: 'books',
+    semanticDescription:
+      'stacked notebooks storybooks sketchbook pile pencil pages',
+  },
+  {
+    id: 'sun',
+    canonicalName: 'paper sun and moon',
+    category: 'sky',
+    position: [-1.85, 2.95, -7.2],
+    moveTarget: 'center',
+    semanticDescription:
+      'sketchy paper sun crescent moon clouds sky up above',
+  },
+  {
+    id: 'floor_drawing',
+    canonicalName: 'floor drawing',
+    category: 'drawing',
+    position: [LANDMARKS.floorCenter.x, 0.08, LANDMARKS.floorCenter.z],
+    moveTarget: 'floor',
+    semanticDescription:
+      'big floor sketchbook paper canvas drawing doodle sketch on the ground',
+  },
+  {
+    id: 'easel_drawing',
+    canonicalName: 'easel drawing',
+    category: 'drawing',
+    position: [LANDMARKS.easelCenter.x, 1.45, LANDMARKS.easelCenter.z],
+    moveTarget: 'easel',
+    semanticDescription:
+      'easel canvas painting drawing doodle artwork on the stand',
+  },
+  {
+    id: 'butterflies',
+    canonicalName: 'butterflies',
+    category: 'creature',
+    position: [0.6, 1.15, -0.5],
+    moveTarget: 'center',
+    semanticDescription:
+      'colorful paper butterflies fluttering wings flying perched on hat or hand',
+  },
+];
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function dotVec(a: Float32Array, b: Float32Array): number {
+  const n = Math.min(a.length, b.length);
+  let s = 0;
+  for (let i = 0; i < n; i++) s += a[i] * b[i];
+  return s;
+}
+
+/**
+ * Pure helper computing egocentric distance, signed relative bearing, direction label, and visibility.
+ */
+export function computeEgocentricBearing(
+  miX: number,
+  miZ: number,
+  facingAngle: number,
+  targetX: number,
+  targetZ: number,
+): {
+  distance: number;
+  bearingRad: number;
+  relativeDir: EgocentricDirection;
+  visible: boolean;
+} {
+  const dx = targetX - miX;
+  const dz = targetZ - miZ;
+  const distance = Math.hypot(dx, dz);
+  if (distance < 0.08) {
+    return { distance: 0, bearingRad: 0, relativeDir: 'ahead', visible: true };
+  }
+  const worldAngle = Math.atan2(dx, dz);
+  let rel = worldAngle - facingAngle;
+  while (rel > Math.PI) rel -= Math.PI * 2;
+  while (rel < -Math.PI) rel += Math.PI * 2;
+
+  let relativeDir: EgocentricDirection = 'ahead';
+  const absRel = Math.abs(rel);
+  if (absRel <= Math.PI * 0.34) {
+    relativeDir = 'ahead';
+  } else if (absRel >= Math.PI * 0.68) {
+    relativeDir = 'behind me';
+  } else if (rel > 0) {
+    relativeDir = 'to my left';
+  } else {
+    relativeDir = 'to my right';
+  }
+
+  const visible = absRel <= Math.PI * 0.45 || distance <= 2.2;
+  return {
+    distance: Number(distance.toFixed(2)),
+    bearingRad: Number(rel.toFixed(3)),
+    relativeDir,
+    visible,
+  };
+}
+
+export function formatRelativeAge(timestamp: number, now = Date.now()): string {
+  const sec = Math.max(0, Math.round((now - timestamp) / 1000));
+  if (sec < 5) return 'just now';
+  if (sec < 60) return `${sec}s ago`;
+  const min = Math.round(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  return `${Math.round(min / 60)}h ago`;
+}
+
+export class MiWorldModel {
+  private causalEvents: CausalEventRecord[] = [];
+  private taughtMemories: StoredWorldMemory[] = [];
+  private objectEmbeddings = new Map<string, Float32Array>();
+  private drawingLabels: Record<'floor' | 'easel', { label: string; confidence: number; taught: boolean } | null> = {
+    floor: null,
+    easel: null,
+  };
+  private listeners = new Set<() => void>();
+  private hydrated = false;
+
+  constructor() {
+    this.rebuildFallbackEmbeddings();
+  }
+
+  public subscribe(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  private emit(): void {
+    this.listeners.forEach((fn) => fn());
+  }
+
+  public async hydrate(): Promise<void> {
+    if (this.hydrated) return;
+    this.hydrated = true;
+    const saved = await loadAllWorldMemories();
+    if (saved.length > 0) {
+      this.taughtMemories = saved;
+      this.rebuildFallbackEmbeddings();
+      this.emit();
+    }
+  }
+
+  private persistMemories(): void {
+    void saveAllWorldMemories(this.taughtMemories);
+  }
+
+  private rebuildFallbackEmbeddings(): void {
+    this.objectEmbeddings.clear();
+    for (const def of STATIC_WORLD_OBJECTS) {
+      const nick = this.getNicknameForObject(def.id);
+      const extra =
+        def.id === 'floor_drawing' && this.drawingLabels.floor
+          ? ` ${this.drawingLabels.floor.label} drawing`
+          : def.id === 'easel_drawing' && this.drawingLabels.easel
+            ? ` ${this.drawingLabels.easel.label} drawing`
+            : '';
+      const text = `${def.canonicalName} ${nick ?? ''} ${def.semanticDescription}${extra}`.trim();
+      this.objectEmbeddings.set(def.id, computeFallbackTextEmbedding(text));
+    }
+    this.objectEmbeddings.set(
+      'ball',
+      computeFallbackTextEmbedding(
+        `white gray bouncy ball sphere toy ${this.getNicknameForObject('ball') ?? ''}`,
+      ),
+    );
+  }
+
+  /**
+   * Re-embeds all 3D world objects & user-taught memories with the active Semantic Ears
+   * encoder (`bge_large` 1024d, `bge_base` 768d->1024d, `minilm` 384d->1024d) whenever
+   * Ears loads OR whenever the user switches Ears tiers in Settings -> Mind.
+   */
+  public async refreshEmbeddingsWithOnnx(): Promise<void> {
+    if (!onnxSenses.isEarsReady()) {
+      this.rebuildFallbackEmbeddings();
+      return;
+    }
+    const encoderId = onnxSenses.getActiveEarsEncoderId();
+    for (const def of STATIC_WORLD_OBJECTS) {
+      const nick = this.getNicknameForObject(def.id);
+      const extra =
+        def.id === 'floor_drawing' && this.drawingLabels.floor
+          ? ` ${this.drawingLabels.floor.label}`
+          : def.id === 'easel_drawing' && this.drawingLabels.easel
+            ? ` ${this.drawingLabels.easel.label}`
+            : '';
+      const res = await onnxSenses.embedText(
+        `${def.canonicalName} ${nick ?? ''} ${def.semanticDescription}${extra}`.trim(),
+      );
+      this.objectEmbeddings.set(def.id, adaptEmbeddingDimension(res.vector, EARS_EMBED_DIM));
+    }
+    const ballRes = await onnxSenses.embedText(
+      `white gray round ball toy ${this.getNicknameForObject('ball') ?? ''}`,
+    );
+    this.objectEmbeddings.set('ball', adaptEmbeddingDimension(ballRes.vector, EARS_EMBED_DIM));
+
+    for (const mem of this.taughtMemories) {
+      const res = await onnxSenses.embedText(`${mem.label} ${mem.text}`);
+      const adapted = adaptEmbeddingDimension(res.vector, EARS_EMBED_DIM);
+      mem.embedding1024 = Array.from(adapted);
+      mem.embedding768 = Array.from(adapted);
+      mem.encoderId = encoderId;
+    }
+    this.persistMemories();
+    this.emit();
+  }
+
+  // --- Short-Term Causal Event Memory (ring buffer of last 15 timestamped events) ---
+
+  public recordEvent(
+    description: string,
+    category: CausalEventRecord['category'] = 'world',
+    timestamp = Date.now(),
+  ): CausalEventRecord {
+    const clean = description.trim().slice(0, 140);
+    const rec: CausalEventRecord = {
+      id: `evt_${timestamp}_${Math.random().toString(36).slice(2, 6)}`,
+      description: clean,
+      category,
+      timestamp,
+    };
+    this.causalEvents = [...this.causalEvents.slice(-14), rec];
+    this.emit();
+    return rec;
+  }
+
+  public getRecentEvents(limit = 15): CausalEventRecord[] {
+    return this.causalEvents.slice(-limit);
+  }
+
+  // --- Drawing Label Sync ---
+
+  public setDrawingPerception(
+    canvas: 'floor' | 'easel',
+    label: string | null,
+    confidence = 0.8,
+    taught = false,
+  ): void {
+    this.drawingLabels[canvas] = label
+      ? { label: label.trim().toLowerCase(), confidence, taught }
+      : null;
+    const objId = canvas === 'floor' ? 'floor_drawing' : 'easel_drawing';
+    const def = STATIC_WORLD_OBJECTS.find((d) => d.id === objId);
+    if (def) {
+      const text = `${def.canonicalName} ${def.semanticDescription} ${label ?? ''}`.trim();
+      this.objectEmbeddings.set(objId, computeFallbackTextEmbedding(text));
+    }
+    this.emit();
+  }
+
+  public getDrawingPerception(canvas: 'floor' | 'easel') {
+    return this.drawingLabels[canvas];
+  }
+
+  // --- User-Taught World Nicknames & Facts (IndexedDB backed) ---
+
+  public getTaughtMemories(): StoredWorldMemory[] {
+    return [...this.taughtMemories];
+  }
+
+  public getNicknameForObject(objectId: string): string | null {
+    const found = this.taughtMemories.find(
+      (m) => m.kind === 'nickname' && m.objectId === objectId,
+    );
+    return found ? found.label : null;
+  }
+
+  public async teachObjectNickname(
+    objectId: string,
+    nickname: string,
+    embedVec?: Float32Array,
+  ): Promise<StoredWorldMemory> {
+    const cleanNick = nickname.trim().slice(0, 36);
+    const def = STATIC_WORLD_OBJECTS.find((o) => o.id === objectId);
+    const canonical = def?.canonicalName ?? objectId;
+    const text = `the ${canonical} is named ${cleanNick}`;
+    const vec = adaptEmbeddingDimension(
+      embedVec ?? (await onnxSenses.embedText(`${cleanNick} ${text}`)).vector,
+      EARS_EMBED_DIM,
+    );
+    const encoderId = onnxSenses.getActiveEarsEncoderId();
+    const now = Date.now();
+
+    const existing = this.taughtMemories.find(
+      (m) => m.kind === 'nickname' && m.objectId === objectId,
+    );
+    const record: StoredWorldMemory = existing
+      ? {
+          ...existing,
+          label: cleanNick,
+          text,
+          embedding1024: Array.from(vec),
+          embedding768: Array.from(vec),
+          encoderId,
+          updatedAt: now,
+        }
+      : {
+          id: `wmem_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'nickname',
+          objectId,
+          label: cleanNick,
+          text,
+          embedding1024: Array.from(vec),
+          embedding768: Array.from(vec),
+          encoderId,
+          createdAt: now,
+          updatedAt: now,
+        };
+
+    if (existing) {
+      this.taughtMemories = this.taughtMemories.map((m) =>
+        m.id === existing.id ? record : m,
+      );
+    } else {
+      this.taughtMemories = [record, ...this.taughtMemories].slice(0, 80);
+    }
+
+    this.objectEmbeddings.set(
+      objectId,
+      onnxSenses.isEarsReady()
+        ? vec
+        : computeFallbackTextEmbedding(`${canonical} ${cleanNick} ${def?.semanticDescription ?? ''}`),
+    );
+    this.recordEvent(`User named the ${canonical} "${cleanNick}"`, 'teaching');
+    this.persistMemories();
+    this.emit();
+    return record;
+  }
+
+  public async teachFact(
+    factText: string,
+    label = 'fact',
+    embedVec?: Float32Array,
+  ): Promise<StoredWorldMemory> {
+    const clean = factText.trim().slice(0, 180);
+    const cleanLabel = label.trim().slice(0, 40) || 'user fact';
+    const vec = adaptEmbeddingDimension(
+      embedVec ?? (await onnxSenses.embedText(`${cleanLabel} ${clean}`)).vector,
+      EARS_EMBED_DIM,
+    );
+    const encoderId = onnxSenses.getActiveEarsEncoderId();
+    const now = Date.now();
+    const record: StoredWorldMemory = {
+      id: `wmem_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      kind: 'fact',
+      label: cleanLabel,
+      text: clean,
+      embedding1024: Array.from(vec),
+      embedding768: Array.from(vec),
+      encoderId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.taughtMemories = [
+      record,
+      ...this.taughtMemories.filter((m) => m.text.toLowerCase() !== clean.toLowerCase()),
+    ].slice(0, 80);
+    this.recordEvent(`Learned fact: "${clean.slice(0, 60)}"`, 'teaching');
+    this.persistMemories();
+    this.emit();
+    return record;
+  }
+
+  public async updateTaughtMemory(
+    id: string,
+    patch: { label?: string; text?: string },
+  ): Promise<void> {
+    const target = this.taughtMemories.find((m) => m.id === id);
+    if (!target) return;
+    const nextLabel = patch.label !== undefined ? patch.label.trim().slice(0, 40) : target.label;
+    const nextText = patch.text !== undefined ? patch.text.trim().slice(0, 180) : target.text;
+    const vec = adaptEmbeddingDimension(
+      (await onnxSenses.embedText(`${nextLabel} ${nextText}`)).vector,
+      EARS_EMBED_DIM,
+    );
+    const encoderId = onnxSenses.getActiveEarsEncoderId();
+    this.taughtMemories = this.taughtMemories.map((m) =>
+      m.id === id
+        ? {
+            ...m,
+            label: nextLabel || m.label,
+            text: nextText || m.text,
+            embedding1024: Array.from(vec),
+            embedding768: Array.from(vec),
+            encoderId,
+            updatedAt: Date.now(),
+          }
+        : m,
+    );
+    this.rebuildFallbackEmbeddings();
+    this.persistMemories();
+    this.emit();
+  }
+
+  public deleteTaughtMemory(id: string): void {
+    this.taughtMemories = this.taughtMemories.filter((m) => m.id !== id);
+    this.rebuildFallbackEmbeddings();
+    this.persistMemories();
+    this.emit();
+  }
+
+  public retrieveRelevantMemories(
+    queryVec: Float32Array,
+    topK = 4,
+    minSim = 0.16,
+  ): Array<{ memory: StoredWorldMemory; similarity: number }> {
+    const qAdapted = adaptEmbeddingDimension(queryVec, EARS_EMBED_DIM);
+    const scored: Array<{ memory: StoredWorldMemory; similarity: number }> = [];
+    for (const mem of this.taughtMemories) {
+      const raw = mem.embedding1024 ?? mem.embedding768;
+      const mVec =
+        raw && raw.length > 0
+          ? adaptEmbeddingDimension(raw, EARS_EMBED_DIM)
+          : computeFallbackTextEmbedding(`${mem.label} ${mem.text}`);
+      const sim = dotVec(qAdapted, mVec);
+      if (sim >= minSim) {
+        scored.push({ memory: mem, similarity: sim });
+      }
+    }
+    scored.sort((a, b) => b.similarity - a.similarity);
+    return scored.slice(0, topK);
+  }
+
+  // --- Live Egocentric World Snapshot ---
+
+  public getPerceivedObjects(): WorldObjectPerception[] {
+    const st = worldStore.getState();
+    const [miX, , miZ] = worldStore.anim.position;
+    const facing = worldStore.anim.facingAngle;
+    const objects: WorldObjectPerception[] = [];
+
+    for (const def of STATIC_WORLD_OBJECTS) {
+      const eg = computeEgocentricBearing(miX, miZ, facing, def.position[0], def.position[2]);
+      let liveState = 'resting quietly';
+      if (def.id === 'carousel') {
+        const remSec = Math.round(st.carouselEnergy * 35);
+        liveState = st.carouselWinding
+          ? 'being wound up right now'
+          : st.carouselSpinning
+            ? `spinning & playing waltz (~${remSec}s left)`
+            : 'stopped, waiting to be wound';
+      } else if (def.id === 'bench') {
+        liveState = worldStore.anim.isSitting ? 'Mi is sitting on it' : 'empty and cozy';
+      } else if (def.id === 'gazebo') {
+        const isNight = worldStore.anim.ambientLightLevel < 0.55;
+        liveState = st.settings.gazeboEnabled
+          ? isNight
+            ? 'active over bench, lanterns glowing'
+            : 'active over bench'
+          : 'currently hidden (can toggle with /spawn gazebo)';
+      } else if (def.id === 'garden') {
+        liveState = `${st.gardenFlowers} flower(s) sprouted (bloom lvl ${st.gardenBloomLevel})`;
+      } else if (def.id === 'sprout') {
+        liveState = `bloom level ${st.gardenBloomLevel}/3`;
+      } else if (def.id === 'lamp') {
+        liveState = st.lanternBoosted ? 'glowing bright' : 'soft standby glow';
+      } else if (def.id === 'mailbox') {
+        liveState = `${st.mailboxLetters.length} letter(s) inside (${st.mailboxOpen ? 'open' : 'closed'})`;
+      } else if (def.id === 'butterflies') {
+        if (st.caughtButterfly) {
+          liveState = st.caughtButterfly.noticedGrey
+            ? 'one butterfly caught in net and fading grey'
+            : 'one butterfly caught inside net';
+        } else if (worldStore.anim.butterflyPerchOnMi !== 'none') {
+          liveState = `${st.butterflyCount} butterflies, one perched on Mi's ${worldStore.anim.butterflyPerchOnMi}`;
+        } else {
+          liveState = `${st.butterflyCount} colorful butterflies fluttering nearby (trust ${Math.round(st.butterflyTrust * 100)}%)`;
+        }
+      } else if (def.id === 'floor_drawing') {
+        const hasInk = Boolean(st.floorDataUrl);
+        const dl = this.drawingLabels.floor;
+        liveState = dl
+          ? `drawing of "${dl.label}" (${dl.taught ? 'user-taught' : `${Math.round(dl.confidence * 100)}% guess`})`
+          : hasInk
+            ? 'has user ink strokes on floor paper'
+            : 'blank white floor paper';
+      } else if (def.id === 'easel_drawing') {
+        const hasInk = Boolean(st.easelDataUrl);
+        const dl = this.drawingLabels.easel;
+        liveState = dl
+          ? `drawing of "${dl.label}" (${dl.taught ? 'user-taught' : `${Math.round(dl.confidence * 100)}% guess`})`
+          : hasInk
+            ? 'has user ink strokes on easel'
+            : 'blank easel canvas';
+      } else if (def.id === 'sun') {
+        const phase = getCircadianPhase(worldStore.anim.circadianHour);
+        liveState = `${phase} (${formatClockHour(worldStore.anim.circadianHour)}), weather: ${st.settings.weather}`;
+      }
+
+      objects.push({
+        id: def.id,
+        canonicalName: def.canonicalName,
+        taughtNickname: this.getNicknameForObject(def.id),
+        category: def.category,
+        position: def.position,
+        moveTarget: def.moveTarget,
+        ...eg,
+        liveState,
+        semanticDescription: def.semanticDescription,
+      });
+    }
+
+    // Add live dynamic props (including white/gray ball with generation #1 vs replacement tracking!)
+    for (const p of st.props) {
+      const eg = computeEgocentricBearing(miX, miZ, facing, p.position[0], p.position[2]);
+      const isBall = p.kind === 'ball';
+      const objId = isBall ? 'ball' : p.id;
+      const liveState = isBall
+        ? st.ballGeneration === 1 && !st.originalBallRemoved
+          ? 'original #1 ball (gen=1)'
+          : `replacement ball (gen=${st.ballGeneration})`
+        : p.active
+          ? 'active'
+          : 'resting on ground';
+      objects.push({
+        id: objId,
+        canonicalName: p.name,
+        taughtNickname: this.getNicknameForObject(objId),
+        category: 'prop',
+        position: p.position,
+        moveTarget: p.id,
+        ...eg,
+        liveState,
+        semanticDescription: `${p.name} ${p.kind.replace('_', ' ')} ${isBall ? 'white gray round bouncy ball' : 'toy prop'}`,
+      });
+    }
+
+    objects.sort((a, b) => a.distance - b.distance);
+    return objects;
+  }
+
+  /**
+   * Resolves natural indirect user descriptions (e.g. "spinny red thing" -> carousel,
+   * "lantern roof" -> gazebo, "the heart I drew" -> floor_drawing, "Barnaby" -> tree)
+   * using 768-dim semantic cosine similarity + exact taught nickname match.
+   */
+  public resolveSemanticTarget(
+    queryVec: Float32Array,
+    rawText: string,
+  ): SemanticObjectMatch | null {
+    const objects = this.getPerceivedObjects();
+    const lower = rawText.toLowerCase();
+
+    // Priority 1: Exact user-taught nickname match
+    for (const obj of objects) {
+      if (obj.taughtNickname && lower.includes(obj.taughtNickname.toLowerCase())) {
+        return { object: obj, score: 0.99, matchedBy: 'nickname' };
+      }
+    }
+
+    // Priority 2: Direct reference to a drawing label ("check the heart I drew")
+    if (/\b(drew|drawing|sketch|doodle|picture|artwork)\b/i.test(lower)) {
+      const floorLbl = this.drawingLabels.floor?.label;
+      const easelLbl = this.drawingLabels.easel?.label;
+      if (easelLbl && lower.includes(easelLbl)) {
+        const obj = objects.find((o) => o.id === 'easel_drawing');
+        if (obj) return { object: obj, score: 0.95, matchedBy: 'exact' };
+      }
+      if (floorLbl && lower.includes(floorLbl)) {
+        const obj = objects.find((o) => o.id === 'floor_drawing');
+        if (obj) return { object: obj, score: 0.95, matchedBy: 'exact' };
+      }
+      if (/\beasel\b/i.test(lower)) {
+        const obj = objects.find((o) => o.id === 'easel_drawing');
+        if (obj) return { object: obj, score: 0.9, matchedBy: 'exact' };
+      }
+      const floorObj = objects.find((o) => o.id === 'floor_drawing');
+      if (floorObj) return { object: floorObj, score: 0.85, matchedBy: 'exact' };
+    }
+
+    // Priority 3: 768-dim BGE-Base / semantic cosine similarity across all world objects
+    let best: SemanticObjectMatch | null = null;
+    for (const obj of objects) {
+      const objVec =
+        this.objectEmbeddings.get(obj.id) ??
+        computeFallbackTextEmbedding(`${obj.canonicalName} ${obj.taughtNickname ?? ''} ${obj.semanticDescription}`);
+      let sim = dotVec(queryVec, objVec);
+
+      // Gentle lexical overlap tie-breaker for crisp accuracy offline
+      const words = obj.canonicalName.toLowerCase().split(/\s+/);
+      for (const w of words) {
+        if (w.length >= 4 && lower.includes(w)) sim += 0.18;
+      }
+
+      if (!best || sim > best.score) {
+        best = { object: obj, score: sim, matchedBy: 'semantic' };
+      }
+    }
+
+    if (best && best.score >= 0.24) return best;
+    return null;
+  }
+
+  /**
+   * Encodes live egocentric 3D world-graph state into a fixed 96-dim Float32Array vector
+   * consumed by Tier B2 `MiWorldCognitiveMoE` (~4.33M).
+   */
+  public encodeEgocentricVector96(): Float32Array {
+    const out = new Float32Array(WORLD_STATE_DIM); // 96
+    const st = worldStore.getState();
+    const objects = this.getPerceivedObjects();
+
+    // 0..7: Global world state (circadian, light, weather, carousel, butterflies, drawings)
+    out[0] = clamp(worldStore.anim.circadianHour / 24, 0, 1);
+    out[1] = clamp(worldStore.anim.ambientLightLevel, 0, 1);
+    out[2] = st.settings.weather === 'drizzle' ? 1 : st.settings.weather === 'petals' ? 0.5 : 0;
+    out[3] = st.carouselSpinning ? 1 : st.carouselWinding ? 0.5 : 0;
+    out[4] = clamp(st.carouselEnergy, 0, 1);
+    out[5] = clamp(st.butterflyCount / 10, 0, 1);
+    out[6] = st.caughtButterfly ? 1 : worldStore.anim.butterflyPerchOnMi !== 'none' ? 0.5 : 0;
+    out[7] = st.floorDataUrl || st.easelDataUrl ? 1 : 0;
+
+    // 8..15: Mi body & world prop state
+    out[8] = clamp(worldStore.anim.position[0] / 10, -1, 1);
+    out[9] = clamp(worldStore.anim.position[2] / 10, -1, 1);
+    out[10] = Math.sin(worldStore.anim.facingAngle);
+    out[11] = Math.cos(worldStore.anim.facingAngle);
+    out[12] = worldStore.anim.isSitting ? 1 : 0;
+    out[13] = st.settings.gazeboEnabled ? 1 : 0;
+    out[14] = clamp(st.gardenFlowers / 8, 0, 1);
+    out[15] = st.originalBallRemoved ? -0.5 : 1;
+
+    // 16..23: Social & causal memory recency signals
+    out[16] = clamp(this.causalEvents.length / 15, 0, 1);
+    out[17] = clamp(this.taughtMemories.length / 24, 0, 1);
+    out[18] = this.drawingLabels.floor ? clamp(this.drawingLabels.floor.confidence, 0, 1) : 0;
+    out[19] = this.drawingLabels.easel ? clamp(this.drawingLabels.easel.confidence, 0, 1) : 0;
+    out[20] = st.lanternBoosted ? 1 : 0;
+    out[21] = clamp(st.butterflyTrust, 0, 1);
+    out[22] = clamp(st.mailboxLetters.length / 5, 0, 1);
+    out[23] = st.heldProp !== 'none' ? 1 : 0;
+
+    // 24..95: Top 18 closest perceived objects x 4 features (invDist, sinBearing, cosBearing, visible)
+    const maxSlots = 18;
+    for (let i = 0; i < Math.min(maxSlots, objects.length); i++) {
+      const o = objects[i];
+      const base = 24 + i * 4;
+      out[base] = clamp(1 - o.distance / 12, 0, 1);
+      out[base + 1] = Math.sin(o.bearingRad);
+      out[base + 2] = Math.cos(o.bearingRad);
+      out[base + 3] = o.visible ? 1 : 0;
+    }
+
+    return out;
+  }
+
+  /** Legacy alias returning the 96-dim egocentric vector */
+  public encodeEgocentricVector64(): Float32Array {
+    return this.encodeEgocentricVector96();
+  }
+
+  /**
+   * Builds a compact, grounded natural-language 3D world perception summary
+   * injected into Gemini, optional frozen local LLM, and offline conversational replies.
+   */
+  public buildGroundedContext(queryVec?: Float32Array): string {
+    const st = worldStore.getState();
+    const objects = this.getPerceivedObjects();
+    const nearest = objects.slice(0, 6);
+    const phase = getCircadianPhase(worldStore.anim.circadianHour);
+    const timeStr = formatClockHour(worldStore.anim.circadianHour);
+
+    const lines: string[] = [
+      `[MI 3D WORLD PERCEPTION]`,
+      `Time & Sky: ${timeStr} (${phase}), weather=${st.settings.weather}, gazebo=${st.settings.gazeboEnabled ? 'on' : 'off'}, sitting=${worldStore.anim.isSitting ? 'yes' : 'no'}, heldProp=${st.heldProp}.`,
+      `Nearby Objects (egocentric):`,
+      ...nearest.map((o) => {
+        const nick = o.taughtNickname ? ` (called "${o.taughtNickname}")` : '';
+        return `- ${o.canonicalName}${nick}: ${o.distance.toFixed(1)}m ${o.relativeDir}${o.visible ? '' : ' [out of view]'} · ${o.liveState}`;
+      }),
+    ];
+
+    const recent = this.getRecentEvents(6);
+    if (recent.length > 0) {
+      lines.push(`Recent Causal Events:`);
+      for (const ev of recent) {
+        lines.push(`- ${ev.description} (${formatRelativeAge(ev.timestamp)})`);
+      }
+    }
+
+    if (queryVec && this.taughtMemories.length > 0) {
+      const relevant = this.retrieveRelevantMemories(queryVec, 4, 0.14);
+      if (relevant.length > 0) {
+        lines.push(`Relevant User-Taught Memories:`);
+        for (const r of relevant) {
+          lines.push(`- ${r.memory.text}`);
+        }
+      }
+    } else if (this.taughtMemories.length > 0) {
+      lines.push(
+        `User-Taught Memories: ${this.taughtMemories
+          .slice(0, 4)
+          .map((m) => m.text)
+          .join('; ')}`,
+      );
+    }
+
+    return lines.join('\n');
+  }
+}
+
+export const miWorldModel = new MiWorldModel();

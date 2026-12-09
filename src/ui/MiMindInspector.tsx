@@ -29,6 +29,7 @@ import {
   NAMED_SYNAPSE_TARGETS,
 } from '../brain/miNeuralBrain';
 import { useWorldStore, worldStore } from '../store/worldStore';
+import { formatBackendLabel } from '../brain/onnxSenses';
 import { NeuralWeightHeatmap } from './NeuralWeightHeatmap';
 import { OfflineCortexCard } from './OfflineCortexCard';
 
@@ -300,11 +301,11 @@ export function MiMindInspector() {
           </div>
           <div className="min-w-0">
             <div className="text-sm font-medium text-[#242329] leading-tight">
-              Mi’s Mind · Hybrid Offline Cortex
+              Mi’s Mind · Flagship 4-Tier Cortex
             </div>
             <div className="font-sketch-mono text-[10px] text-[#6c6a74] tabular-nums mt-0.5">
               {snap.bootstrapping
-                ? 'waking up 6-expert newborn instincts...'
+                ? 'waking up 4-tier flagship neural instincts...'
                 : `${cortex.totalHybridParams.toLocaleString()} params · ${snap.lastForwardMs.toFixed(2)}ms · ${snap.totalLearningUpdates} updates`}
             </div>
           </div>
@@ -327,6 +328,45 @@ export function MiMindInspector() {
         >
           {neuralAutonomyEnabled ? 'Active' : 'Paused'}
         </button>
+      </div>
+
+      {/* Live Hardware Status Badge: Active Backend (WebGPU GPU vs WASM CPU) + RAM + Trainable Params */}
+      <div
+        data-testid="mind-hardware-badge"
+        className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#f4f2ec] border border-[#242329]/18 font-sketch-mono text-[10px]"
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span
+            className={`w-2 h-2 rounded-full shrink-0 ${
+              cortex.onnx.activeBackend === 'webgpu' ||
+              cortex.onnx.activeBackend === 'webnn-npu' ||
+              cortex.onnx.activeBackend === 'webnn-gpu'
+                ? 'bg-[#265c3e]'
+                : 'bg-[#313466]'
+            }`}
+          />
+          <span
+            data-testid="mind-hardware-backend"
+            className="font-semibold text-[#242329] truncate"
+            title={cortex.onnx.gpuAdapterName || undefined}
+          >
+            Backend: {formatBackendLabel(cortex.onnx.activeBackend)}
+          </span>
+          {cortex.onnx.gpuAdapterName && cortex.onnx.activeBackend === 'webgpu' && (
+            <span className="text-[#6c6a74] truncate hidden sm:inline">
+              · {cortex.onnx.gpuAdapterName}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2 text-[#43414c] tabular-nums shrink-0">
+          <span data-testid="mind-hardware-ram">
+            ~{cortex.onnx.estimatedLoadedRamMb} MB RAM
+          </span>
+          <span className="text-[#242329]/30">·</span>
+          <span data-testid="mind-hardware-params" className="text-[#313466] font-semibold">
+            ~{(cortex.totalHybridParams / 1_000_000).toFixed(2)}M params
+          </span>
+        </div>
       </div>
 
       {/* Live 18-Emotion & 4D Affective Core Banner */}
@@ -1054,7 +1094,7 @@ export function MiMindInspector() {
               htmlFor="weight-layer-select"
               className="block font-sketch-mono text-[10px] text-[#6c6a74]"
             >
-              Unified 5-Brain Weight Matrix ({UNIFIED_NEURAL_LAYERS.length} trainable tensors)
+              Unified 4-Tier Flagship Weight Matrix ({UNIFIED_NEURAL_LAYERS.length} trainable tensors)
             </label>
             <select
               id="weight-layer-select"

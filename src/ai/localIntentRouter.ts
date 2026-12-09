@@ -795,3 +795,187 @@ export function tryResolveLocalIntent(
 
   return null;
 }
+
+// =============================================================================
+// Intent-First Local Parsers (Run BEFORE Cloud Gemini / Fallback in actionRunner)
+// =============================================================================
+
+export type ConversationalTeachIntent =
+  | { kind: 'teach_drawing'; label: string }
+  | { kind: 'teach_nickname'; targetPhrase: string; nickname: string }
+  | { kind: 'teach_fact'; factText: string };
+
+export interface DrawRequestIntent {
+  requestedConcept: string;
+  targetCanvas: CanvasTarget;
+}
+
+export type SpatialQueryIntent =
+  | { kind: 'what_is_near' }
+  | { kind: 'inspect_drawing'; targetCanvas?: CanvasTarget; hint?: string }
+  | { kind: 'go_to_semantic'; targetPhrase: string; sitAfter?: boolean };
+
+/**
+ * Parses natural conversational teaching turns:
+ * - "that's a heart" / "i drew a cat" / "this is a butterfly" / "it's a star"
+ * - "call the tree Barnaby" / "name the carousel Pip" / "the red spinny thing is a carousel"
+ * - "remember that I like rain" / "remember my favorite color is blue"
+ */
+export function parseConversationalTeachIntent(
+  rawInput: string,
+  hasActiveDrawing: boolean,
+): ConversationalTeachIntent | null {
+  const clean = rawInput.trim();
+  if (!clean || clean.length > 160) return null;
+
+  // 1. "remember that ..." / "don't forget that ..."
+  const factMatch = clean.match(
+    /^(?:please\s+)?(?:remember(?:\s+that)?|don'?t\s+forget(?:\s+that)?|keep\s+in\s+mind(?:\s+that)?)\s+(.{3,140})$/i,
+  );
+  if (factMatch && factMatch[1]) {
+    const factText = factMatch[1].trim().replace(/[.!]+$/, '');
+    if (factText.length >= 3) {
+      return { kind: 'teach_fact', factText };
+    }
+  }
+
+  // 2. "call the <object> <nickname>" / "name the <object> <nickname>" / "let's call the <object> <nickname>"
+  const nickMatch = clean.match(
+    /^(?:let'?s\s+|please\s+|can\s+we\s+|you\s+can\s+)?(?:call|name)\s+(?:the\s+|that\s+|this\s+|my\s+)?([a-z0-9\s-]{2,36}?)\s+(?:as\s+)?["“]?([a-z0-9][a-z0-9\s'-]{0,28})["”]?[.!?]*$/i,
+  );
+  if (nickMatch && nickMatch[1] && nickMatch[2]) {
+    const targetPhrase = nickMatch[1].trim();
+    const nickname = nickMatch[2].trim();
+    // Avoid capturing "call me X" or "call it a day"
+    if (
+      !/^(me|it|that|this)$/i.test(targetPhrase) &&
+      nickname.length >= 2 &&
+      !/^(a\s+day|back|later|now)$/i.test(nickname)
+    ) {
+      return { kind: 'teach_nickname', targetPhrase, nickname };
+    }
+  }
+
+  // 3. "the <description> is called <name>" / "the <description> is a <name>"
+  const descMatch = clean.match(
+    /^the\s+([a-z0-9\s-]{3,42}?)\s+is\s+(?:called\s+|named\s+|actually\s+a\s+|a\s+|an\s+)["“]?([a-z0-9][a-z0-9\s'-]{1,28})["”]?[.!?]*$/i,
+  );
+  if (descMatch && descMatch[1] && descMatch[2]) {
+    const targetPhrase = descMatch[1].trim();
+    const nickname = descMatch[2].trim();
+    // Ignore simple state observations like "the sky is blue" / "the weather is nice"
+    if (!/^(sky|weather|day|night|world|paper|mood|time)$/i.test(targetPhrase)) {
+      return { kind: 'teach_nickname', targetPhrase, nickname };
+    }
+  }
+
+  // 4. Teaching what the current drawing is: "that's a heart", "it's a cat", "i drew a butterfly", "this drawing is a flower"
+  if (hasActiveDrawing) {
+    const drawTeachMatch = clean.match(
+      /^(?:no,?\s*|actually,?\s*|nope,?\s*)?(?:that'?s|that\s+is|this\s+is|this\s+(?:drawing|doodle|sketch)\s+is|it'?s|it\s+is|i\s+drew)\s+(?:a|an|my|the)?\s*([a-z0-9][a-z0-9\s-]{1,26})[.!?]*$/i,
+    );
+    if (drawTeachMatch && drawTeachMatch[1]) {
+      const label = drawTeachMatch[1]
+        .trim()
+        .replace(/\b(on\s+the\s+(?:floor|easel)|for\s+you|right\s+here)\b/gi, '')
+        .trim();
+      const stopWords = /^(cute|nice|cool|good|great|awesome|funny|weird|silly|pretty|fine|okay|ok|bad|messy|wrong|right|true|false|nothing|something|so\s+cute)$/i;
+      if (label.length >= 2 && !stopWords.test(label) && !clean.endsWith('?')) {
+        return { kind: 'teach_drawing', label };
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Parses natural drawing requests:
+ * "draw a heart", "draw me a cat", "can you draw a butterfly", "sketch a unicorn on the easel", "paint a flower"
+ */
+export function parseDrawRequestIntent(
+  rawInput: string,
+  defaultCanvas: CanvasTarget = 'floor',
+): DrawRequestIntent | null {
+  const clean = rawInput.trim();
+  if (!clean || clean.length > 120) return null;
+  // Don't hijack tic-tac-toe grid requests
+  if (/\b(tic[\s-]*tac[\s-]*toe|tictactoe|grid|3x3|hangman)\b/i.test(clean)) return null;
+
+  const targetCanvas: CanvasTarget = /\beasel\b/i.test(clean)
+    ? 'easel'
+    : /\bfloor\b/i.test(clean)
+      ? 'floor'
+      : defaultCanvas;
+
+  const m = clean.match(
+    /^(?:please\s+|hey\s+mi,?\s+|mi,?\s+)?(?:can\s+you\s+|could\s+you\s+|would\s+you\s+|will\s+you\s+)?(?:draw|sketch|doodle|paint)\s+(?:me\s+)?(?:a\s+|an\s+|the\s+|some\s+|another\s+)?([a-z0-9][a-z0-9\s-]{1,34}?)(?:\s+(?:on\s+the\s+(?:floor|easel)|for\s+me|please|here))?[!?.\s]*$/i,
+  );
+  if (!m || !m[1]) return null;
+
+  const requestedConcept = m[1]
+    .trim()
+    .replace(/\b(on\s+the\s+(?:floor|easel)|for\s+me|please)\b/gi, '')
+    .trim();
+
+  if (!requestedConcept || /^(something|anything|whatever)$/i.test(requestedConcept)) {
+    return { requestedConcept: 'something', targetCanvas };
+  }
+  return { requestedConcept, targetCanvas };
+}
+
+/**
+ * Parses egocentric 3D spatial queries and semantic landmark/drawing actions:
+ * - "what is near you?" / "what's around you?" / "what can you see?"
+ * - "look at what I drew" / "check the heart I drew" / "what did I draw?"
+ * - "go look at the spinny red thing" / "sit under the lantern roof" / "walk to Barnaby"
+ */
+export function parseSpatialQueryIntent(rawInput: string): SpatialQueryIntent | null {
+  const clean = rawInput.trim();
+  if (!clean || clean.length > 130) return null;
+  const lower = clean.toLowerCase();
+
+  // 1. Egocentric awareness query
+  if (
+    /\b(what(?:'s| is)\s+(?:near|around|next\s+to|close\s+to|behind|in\s+front\s+of)\s+you|what\s+(?:do|can)\s+you\s+see|where\s+are\s+you|look\s+around\s+and\s+tell)\b/i.test(
+      lower,
+    )
+  ) {
+    return { kind: 'what_is_near' };
+  }
+
+  // 2. Inspecting the user's drawing
+  if (
+    /\b(look\s+at\s+(?:what\s+i\s+drew|my\s+drawing|my\s+doodle|the\s+drawing|the\s+sketch)|what\s+did\s+i\s+draw|guess\s+what\s+i\s+drew|check\s+(?:out\s+)?(?:what\s+i\s+drew|my\s+drawing|the\s+[a-z0-9\s-]{2,20}\s+i\s+drew))\b/i.test(
+      lower,
+    )
+  ) {
+    const targetCanvas: CanvasTarget | undefined = /\beasel\b/i.test(lower)
+      ? 'easel'
+      : /\bfloor\b/i.test(lower)
+        ? 'floor'
+        : undefined;
+    return { kind: 'inspect_drawing', targetCanvas, hint: clean };
+  }
+
+  // 3. Semantic navigation / sit under lantern roof / go look at <description>
+  const sitMatch = clean.match(
+    /^(?:please\s+)?(?:go\s+)?sit\s+(?:down\s+)?(?:under|by|near|at|on)\s+(?:the\s+)?(.{2,44})[.!?]*$/i,
+  );
+  if (sitMatch && sitMatch[1]) {
+    return { kind: 'go_to_semantic', targetPhrase: sitMatch[1].trim(), sitAfter: true };
+  }
+
+  const goMatch = clean.match(
+    /^(?:please\s+)?(?:go\s+(?:look\s+at|check\s+out|check|visit|see|to)|walk\s+(?:over\s+)?to|head\s+(?:over\s+)?to|check\s+out|look\s+at)\s+(?:the\s+)?(.{2,48})[.!?]*$/i,
+  );
+  if (goMatch && goMatch[1]) {
+    const phrase = goMatch[1].trim();
+    if (!/^(me|you|that|this|it)$/i.test(phrase)) {
+      return { kind: 'go_to_semantic', targetPhrase: phrase, sitAfter: false };
+    }
+  }
+
+  return null;
+}
+

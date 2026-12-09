@@ -1,17 +1,215 @@
 /**
- * Pretrained ONNX Sensory Backbone Manager (Ears + Eyes)
- * ------------------------------------------------------
- * Runs @huggingface/transformers v4 inside a module Web Worker (with automatic
- * main-thread async fallback if worker instantiation is blocked in an iframe),
- * AND provides deterministic zero-latency pure-TS fallback embeddings before
- * any model is downloaded or when running offline / in Node unit tests.
+ * Flagship Pretrained ONNX Sensory & Offline Voice Manager (Dual WebGPU + WebNN + WASM Web Worker)
+ * ------------------------------------------------------------------------------------------------
+ * Runs ALL @huggingface/transformers ONNX models strictly inside a dedicated Web Worker:
+ *  - Semantic Ears (1024-dim unified): MiniLM (22M · 384d) | BGE-Base (109M · 768d) | BGE-Large (335M · 1024d)
+ *  - Visual Eyes (768-dim unified): CLIP-B/32 (151M · 512d) | CLIP-B/16 (150M · 512d) | CLIP-L/14 (428M · 768d)
+ *  - Offline Voice Generator (ALWAYS runs WITH Mi's ~9.2M Neural + Ears + Eyes):
+ *      Built-In Fast Neural Voice | SmolLM2-360M | Qwen2.5-0.5B | Qwen3-0.6B | Gemma 3 1B
+ *  - Dual WebGPU + WebNN Backend Engine with 6-option Compute Backend selector, real hardware probing,
+ *    per-model ordered fallback, confirmed active backend/dtype/speed tracking, and 60-entry Runtime Log.
  */
 
-export const EARS_EMBED_DIM = 384;
-export const EYES_EMBED_DIM = 128;
+export const EARS_EMBED_DIM = 1024;
+export const EYES_EMBED_DIM = 768;
 
-export const EARS_MODEL_ID = 'Xenova/all-MiniLM-L6-v2';
-export const EYES_MODEL_ID = 'onnx-community/mobilenetv4_conv_small.e2400_r224_in1k';
+export const EARS_MINILM_MODEL_ID = 'Xenova/all-MiniLM-L6-v2';
+export const EARS_BGE_MODEL_ID = 'Xenova/bge-base-en-v1.5';
+export const EARS_BGE_LARGE_MODEL_ID = 'Xenova/bge-large-en-v1.5';
+export const EARS_MODEL_ID = EARS_BGE_MODEL_ID;
+
+export const EYES_CLIP_B32_MODEL_ID = 'Xenova/clip-vit-base-patch32';
+export const EYES_CLIP_B16_MODEL_ID = 'Xenova/clip-vit-base-patch16';
+export const EYES_CLIP_L14_MODEL_ID = 'Xenova/clip-vit-large-patch14';
+export const EYES_MODEL_ID = EYES_CLIP_B16_MODEL_ID;
+
+export type ComputeBackendPref =
+  | 'auto'
+  | 'experimental_webnn'
+  | 'webgpu'
+  | 'webnn_npu'
+  | 'webnn_gpu'
+  | 'wasm';
+
+export type OnnxRuntimeBackend = 'webgpu' | 'webnn-npu' | 'webnn-gpu' | 'wasm';
+export type OnnxBackendDevice = OnnxRuntimeBackend | 'fallback';
+
+export type EarsModelVariant = 'minilm' | 'bge_base' | 'bge_large';
+export type EyesModelVariant = 'clip_b32' | 'clip_b16' | 'clip_l14';
+export type LocalLlmModelId = 'none' | 'smollm2' | 'qwen25' | 'qwen3' | 'gemma3';
+
+export interface WebGpuProbeInfo {
+  available: boolean;
+  vendor: string;
+  architecture: string;
+  device: string;
+  description: string;
+  adapterName: string;
+  isFallbackAdapter: boolean;
+  shaderF16: boolean;
+  error: string | null;
+}
+
+export interface WebNnDeviceProbe {
+  available: boolean;
+  error: string | null;
+}
+
+export interface WebNnProbeInfo {
+  supported: boolean;
+  npu: WebNnDeviceProbe;
+  gpu: WebNnDeviceProbe;
+  cpu: WebNnDeviceProbe;
+  androidLiteRtNote: boolean;
+}
+
+export interface HardwareProbeReport {
+  probedAt: number;
+  webgpu: WebGpuProbeInfo;
+  webnn: WebNnProbeInfo;
+  userAgent: string;
+}
+
+export interface RuntimeLogEntry {
+  id: number;
+  ts: number;
+  level: 'info' | 'ok' | 'warn' | 'error';
+  category: 'HW' | 'EARS' | 'EYES' | 'LLM' | 'CACHE';
+  message: string;
+}
+
+export const COMPUTE_BACKEND_OPTIONS: ReadonlyArray<{
+  id: ComputeBackendPref;
+  label: string;
+}> = [
+  { id: 'auto', label: 'Auto · Best Speed (WebGPU → WebNN-GPU → WASM)' },
+  {
+    id: 'experimental_webnn',
+    label: 'Experimental · Try WebNN First (WebNN-NPU → WebNN-GPU → WebGPU → WASM)',
+  },
+  { id: 'webgpu', label: 'WebGPU Only (GPU)' },
+  { id: 'webnn_npu', label: 'WebNN-NPU Forced (with logged fallback)' },
+  { id: 'webnn_gpu', label: 'WebNN-GPU Forced (with logged fallback)' },
+  { id: 'wasm', label: 'WASM CPU Only' },
+];
+
+export const EARS_MODEL_OPTIONS: ReadonlyArray<{
+  id: EarsModelVariant;
+  label: string;
+  shortLabel: string;
+  modelId: string;
+  nativeDim: number;
+  approxSizeMb: number;
+}> = [
+  {
+    id: 'minilm',
+    label: 'Light Ears · MiniLM (22M · 384-dim)',
+    shortLabel: 'MiniLM 22M',
+    modelId: EARS_MINILM_MODEL_ID,
+    nativeDim: 384,
+    approxSizeMb: 23,
+  },
+  {
+    id: 'bge_base',
+    label: 'Dense Ears · BGE-Base (109M · 768-dim)',
+    shortLabel: 'BGE-Base 109M',
+    modelId: EARS_BGE_MODEL_ID,
+    nativeDim: 768,
+    approxSizeMb: 109,
+  },
+  {
+    id: 'bge_large',
+    label: 'Flagship Ears · BGE-Large (335M · 1024-dim · S25 Ultra)',
+    shortLabel: 'BGE-Large 335M',
+    modelId: EARS_BGE_LARGE_MODEL_ID,
+    nativeDim: 1024,
+    approxSizeMb: 335,
+  },
+];
+
+export const EYES_MODEL_OPTIONS: ReadonlyArray<{
+  id: EyesModelVariant;
+  label: string;
+  shortLabel: string;
+  modelId: string;
+  nativeDim: number;
+  approxSizeMb: number;
+}> = [
+  {
+    id: 'clip_b32',
+    label: 'Standard Eyes · CLIP-Base-Patch32 (151M · 512-dim)',
+    shortLabel: 'CLIP-B/32 151M',
+    modelId: EYES_CLIP_B32_MODEL_ID,
+    nativeDim: 512,
+    approxSizeMb: 151,
+  },
+  {
+    id: 'clip_b16',
+    label: 'Sharp Sketch Eyes · CLIP-Base-Patch16 (150M · 4x Finer Grid · Recommended)',
+    shortLabel: 'CLIP-B/16 150M',
+    modelId: EYES_CLIP_B16_MODEL_ID,
+    nativeDim: 512,
+    approxSizeMb: 150,
+  },
+  {
+    id: 'clip_l14',
+    label: 'Flagship Eyes · CLIP-Large-Patch14 (428M · 768-dim · 16x16 Ultra-Fine)',
+    shortLabel: 'CLIP-L/14 428M',
+    modelId: EYES_CLIP_L14_MODEL_ID,
+    nativeDim: 768,
+    approxSizeMb: 428,
+  },
+];
+
+export const LOCAL_LLM_OPTIONS: ReadonlyArray<{
+  id: LocalLlmModelId;
+  label: string;
+  modelId: string;
+  approxSizeMb: number;
+  dtype: string;
+  description: string;
+}> = [
+  {
+    id: 'none',
+    label: 'Built-In Fast Neural Voice (Lightest · Instant)',
+    modelId: 'local-neural-9.2m',
+    approxSizeMb: 0,
+    dtype: 'fp32',
+    description: 'Zero extra download — instant grounded replies from Mi’s ~9.2M 4-tier brain & 3D World Model.',
+  },
+  {
+    id: 'smollm2',
+    label: '+ SmolLM2-360M Voice (q4 · ~220 MB)',
+    modelId: 'HuggingFaceTB/SmolLM2-360M-Instruct',
+    approxSizeMb: 220,
+    dtype: 'q4',
+    description: 'Compact frozen local voice running alongside Mi’s 9.2M neural brain, Ears & Eyes.',
+  },
+  {
+    id: 'qwen25',
+    label: '+ Qwen2.5-0.5B Voice (q4f16/q4 · ~480 MB)',
+    modelId: 'onnx-community/Qwen2.5-0.5B-Instruct',
+    approxSizeMb: 480,
+    dtype: 'q4f16',
+    description: 'Warm, crisp offline conversational voice grounded in Mi’s 3D world & memories.',
+  },
+  {
+    id: 'qwen3',
+    label: '+ Qwen3-0.6B Voice (Recommended · S25 Ultra · ~520 MB)',
+    modelId: 'onnx-community/Qwen3-0.6B-ONNX',
+    approxSizeMb: 520,
+    dtype: 'q4f16',
+    description: 'Next-gen Qwen3 voice with thinking stripped cleanly for cozy comic speech bubbles.',
+  },
+  {
+    id: 'gemma3',
+    label: '+ Gemma 3 1B Voice (Flagship · 12GB RAM · ~850 MB)',
+    modelId: 'onnx-community/gemma-3-1b-it-ONNX-GQA',
+    approxSizeMb: 850,
+    dtype: 'q4f16',
+    description: 'Flagship 1B local voice (q4f16 WebGPU with automatic q4 fallback) for rich dialogue.',
+  },
+];
 
 export type OnnxSenseStatus =
   | 'not_downloaded'
@@ -19,17 +217,18 @@ export type OnnxSenseStatus =
   | 'ready'
   | 'error';
 
-export type OnnxBackendDevice = 'webgpu' | 'wasm' | 'fallback';
-
 export interface OnnxSenseState {
-  id: 'ears' | 'eyes';
+  id: 'ears' | 'eyes' | 'llm';
   label: string;
   modelId: string;
   approxSizeMb: number;
   status: OnnxSenseStatus;
   progress: number; // 0..100
   device: OnnxBackendDevice;
+  dtype: string;
+  loadTimeMs: number;
   lastLatencyMs: number;
+  lastTokensPerSec: number | null;
   error: string | null;
   activeFile: string;
 }
@@ -37,10 +236,117 @@ export interface OnnxSenseState {
 export interface OnnxSensesSnapshot {
   ears: OnnxSenseState;
   eyes: OnnxSenseState;
-  workerMode: 'worker' | 'main_thread' | 'fallback';
+  llm: OnnxSenseState;
+  computeBackend: ComputeBackendPref;
+  webgpuAvailable: boolean;
+  gpuAdapterName: string;
+  hardware: HardwareProbeReport;
+  runtimeLogs: RuntimeLogEntry[];
+  activeBackend: OnnxRuntimeBackend;
+  estimatedLoadedRamMb: number;
+  earsVariant: EarsModelVariant;
+  eyesVariant: EyesModelVariant;
+  localLlmModel: LocalLlmModelId;
+  workerMode: 'worker' | 'fallback';
 }
 
-const CACHED_HINT_KEY = 'mi_onnx_cached_hint_v1';
+export interface ClipSketchScoreResult {
+  vector: Float32Array;
+  scores: Array<{ label: string; score: number }>;
+  backend: 'onnx' | 'fallback';
+  device: OnnxBackendDevice;
+  latencyMs: number;
+}
+
+const PREF_KEY = 'mi_onnx_model_prefs_v3';
+const MAX_RUNTIME_LOGS = 60;
+
+/**
+ * Pure ordered backend fallback chain resolver for all 6 Compute Backend preferences.
+ * When `hw` is provided, unavailable backends are filtered out cleanly (except `wasm`).
+ */
+export function buildBackendFallbackChain(
+  pref: ComputeBackendPref,
+  hw?: Pick<HardwareProbeReport, 'webgpu' | 'webnn'>,
+): OnnxRuntimeBackend[] {
+  const canonical: OnnxRuntimeBackend[] =
+    pref === 'wasm'
+      ? ['wasm']
+      : pref === 'webgpu'
+        ? ['webgpu']
+        : pref === 'experimental_webnn'
+          ? ['webnn-npu', 'webnn-gpu', 'webgpu', 'wasm']
+          : pref === 'webnn_npu'
+            ? ['webnn-npu', 'webnn-gpu', 'webgpu', 'wasm']
+            : pref === 'webnn_gpu'
+              ? ['webnn-gpu', 'webgpu', 'wasm']
+              : ['webgpu', 'webnn-gpu', 'wasm'];
+
+  if (!hw) return canonical;
+
+  const isAvailable = (b: OnnxRuntimeBackend): boolean => {
+    if (b === 'wasm') return true;
+    if (b === 'webgpu') return hw.webgpu.available;
+    if (b === 'webnn-npu') return hw.webnn.supported && hw.webnn.npu.available;
+    if (b === 'webnn-gpu') return hw.webnn.supported && hw.webnn.gpu.available;
+    return false;
+  };
+
+  if (pref === 'webgpu') {
+    return hw.webgpu.available ? ['webgpu'] : [];
+  }
+
+  const filtered = canonical.filter(isAvailable);
+  return filtered.length > 0 ? filtered : ['wasm'];
+}
+
+export function formatBackendLabel(dev: OnnxBackendDevice): string {
+  switch (dev) {
+    case 'webgpu':
+      return 'WebGPU';
+    case 'webnn-npu':
+      return 'WebNN-NPU';
+    case 'webnn-gpu':
+      return 'WebNN-GPU';
+    case 'wasm':
+      return 'WASM CPU';
+    default:
+      return 'Local TS';
+  }
+}
+
+export function formatRuntimeLogLine(entry: RuntimeLogEntry): string {
+  const d = new Date(entry.ts);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `[${hh}:${mm}:${ss}] [${entry.category}] ${entry.message}`;
+}
+
+function createEmptyHardwareReport(): HardwareProbeReport {
+  return {
+    probedAt: 0,
+    webgpu: {
+      available: false,
+      vendor: '',
+      architecture: '',
+      device: '',
+      description: '',
+      adapterName: '',
+      isFallbackAdapter: false,
+      shaderF16: false,
+      error: null,
+    },
+    webnn: {
+      supported: false,
+      npu: { available: false, error: null },
+      gpu: { available: false, error: null },
+      cpu: { available: false, error: null },
+      androidLiteRtNote: false,
+    },
+    userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+  };
+}
 
 function hashStr32(str: string, seed = 2166136261): number {
   let h = seed >>> 0;
@@ -61,37 +367,69 @@ function l2Normalize(vec: Float32Array): Float32Array {
   return vec;
 }
 
-// Lightweight semantic synonym stems so fallback hash vectors still generalize across indirect phrasing
+export function adaptEmbeddingDimension(
+  raw: ArrayLike<number>,
+  targetDim: number,
+): Float32Array {
+  const out = new Float32Array(targetDim);
+  const n = Math.min(raw.length, targetDim);
+  for (let i = 0; i < n; i++) out[i] = Number(raw[i]) || 0;
+  return l2Normalize(out);
+}
+
+export function cleanOfflineLlmSpeech(raw: string): string {
+  let s = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
+    .replace(/<think>[\s\S]*$/gi, ' ')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^(?:mi|assistant|model)\s*:\s*/i, '')
+    .trim();
+  if (s.startsWith('"') && s.endsWith('"') && s.length > 2) {
+    s = s.slice(1, -1).trim();
+  }
+  return s.slice(0, 220);
+}
+
 const SEMANTIC_STEM_ALIASES: ReadonlyArray<[RegExp, string]> = [
-  [/\b(dark|dim|gloomy|shadow|cant see|can't see|hard to see|turn on light|lantern|lamp|glow|bright)\b/gi, ' __LIGHT_LAMP__ '],
-  [/\b(music|chime|wind|tree|bell|ring|melody)\b/gi, ' __CHIME_TREE__ '],
-  [/\b(boat|puddle|splash|sail|water|pond)\b/gi, ' __BOAT_PUDDLE__ '],
-  [/\b(sprout|plant|flower|grow|bloom|seed|pot|watering)\b/gi, ' __SPROUT_PLANT__ '],
-  [/\b(book|story|read|page|notebook|flip)\b/gi, ' __BOOK_STORY__ '],
-  [/\b(sun|sky|cloud|moon|stars|horizon)\b/gi, ' __SUN_SKY__ '],
-  [/\b(mail|letter|mailbox|post|message|note)\b/gi, ' __MAIL_NOTE__ '],
+  [/\b(carousel|spinny|spinning|merry[\s-]?go[\s-]?round|music[\s-]?box|striped|red[\s-]?and[\s-]?white|crank|wind[\s-]?up|waltz)\b/gi, ' __OBJ_CAROUSEL__ '],
+  [/\b(gazebo|pavilion|lantern[\s-]?roof|canopy|octagonal|roof|pergola|shelter)\b/gi, ' __OBJ_GAZEBO__ __SIT_BENCH__ '],
+  [/\b(dark|dim|gloomy|shadow|cant see|can't see|hard to see|turn on light|lantern|lamp|streetlamp|glow|bright)\b/gi, ' __LIGHT_LAMP__ '],
+  [/\b(chime|wind[\s-]?chime|tree|sakura|branch|shiny tubes|ring|ting)\b/gi, ' __CHIME_TREE__ '],
+  [/\b(boat|puddle|splash|sail|sailboat|water|pond|origami)\b/gi, ' __BOAT_PUDDLE__ '],
+  [/\b(sprout|plant|seedling|pot|watering|watering[\s-]?can)\b/gi, ' __SPROUT_PLANT__ '],
+  [/\b(garden|flower[\s-]?patch|flowers|bloom|blossom|daisy|rose|petal[\s-]?bed)\b/gi, ' __OBJ_GARDEN__ __CONCEPT_FLOWER__ '],
+  [/\b(butterfly|butterflies|flutter|wings|moth|bug[\s-]?net|net)\b/gi, ' __OBJ_BUTTERFLY__ '],
+  [/\b(ball|sphere|round|gray ball|white ball|bouncy|kick|roll)\b/gi, ' __OBJ_BALL__ '],
+  [/\b(book|story|read|page|notebook|flip|sketchbook)\b/gi, ' __BOOK_STORY__ '],
+  [/\b(sun|sky|cloud|moon|stars|horizon|crescent)\b/gi, ' __SUN_SKY__ '],
+  [/\b(mail|letter|mailbox|postbox|post|message|note)\b/gi, ' __MAIL_NOTE__ '],
+  [/\b(easel|canvas|painting|frame|stand)\b/gi, ' __OBJ_EASEL__ '],
   [/\b(draw|sketch|doodle|paint|scribble|illustrate)\b/gi, ' __SKETCH_DRAW__ '],
   [/\b(tic[\s-]?tac[\s-]?toe|noughts|crosses|xo|3x3|grid game)\b/gi, ' __TICTACTOE__ '],
-  [/\b(beret|hat|cap|hood)\b/gi, ' __HAT_BERET__ '],
-  [/\b(sit|bench|rest|tired|sleepy|nap|cozy)\b/gi, ' __SIT_BENCH__ '],
-  [/\b(rain|drizzle|wet|storm|drop)\b/gi, ' __WEATHER_DRIZZLE__ '],
+  [/\b(beret|hat|sunhat|cap|hood)\b/gi, ' __HAT_BERET__ '],
+  [/\b(sit|bench|rest|seat|wooden seat)\b/gi, ' __SIT_BENCH__ '],
+  [/\b(rain|drizzle|wet|storm|drop|raindrop)\b/gi, ' __WEATHER_DRIZZLE__ '],
   [/\b(petal|blossom|sakura|pink)\b/gi, ' __WEATHER_PETALS__ '],
   [/\b(breeze|windy|clear|fresh)\b/gi, ' __WEATHER_BREEZE__ '],
   [/\b(morning|dawn|sunrise|early|daytime)\b/gi, ' __SKY_MORNING__ '],
   [/\b(golden|sunset|warm|afternoon|amber)\b/gi, ' __SKY_GOLDEN__ '],
   [/\b(twilight|night|evening|dusk|midnight|late)\b/gi, ' __SKY_TWILIGHT__ '],
-  [/\b(love|good girl|cute|sweet|proud|thank|thanks|awesome|amazing|wonderful|nice|adorable|yay|best)\b/gi, ' __SENT_PRAISE__ '],
-  [/\b(okay|gentle|safe|here with you|dont worry|don't worry|calm|warm|hug|pat|soft)\b/gi, ' __SENT_COMFORT__ '],
-  [/\b(haha|hehe|lol|silly|goofy|tease|tickle|boop|gremlin|cheeky|funny|play)\b/gi, ' __SENT_PLAYFUL__ '],
-  [/\b(stop|bad|no!|don't cheat|cheat|annoying|quiet|shut|ugh|rude|scold|fair|rules)\b/gi, ' __SENT_SCOLD__ '],
-  [/\b(sad|lonely|miss|tired|sigh|cry|sorry|bored|alone|down)\b/gi, ' __SENT_SAD__ '],
-  [/\b(bye|goodbye|see you|goodnight|gn|leaving|later|cya)\b/gi, ' __SENT_FAREWELL__ '],
+  [/\b(cat|kitty|kitten|feline|meow)\b/gi, ' __CONCEPT_CAT__ '],
+  [/\b(dog|puppy|pup|hound|woof)\b/gi, ' __CONCEPT_DOG__ '],
+  [/\b(heart|love[\s-]?heart|valentine)\b/gi, ' __CONCEPT_HEART__ '],
+  [/\b(smiley|smile|happy[\s-]?face|face)\b/gi, ' __CONCEPT_SMILEY__ '],
+  [/\b(cup|teacup|mug|tea|coffee)\b/gi, ' __CONCEPT_CUP__ '],
+  [/\b(music|musical|note|melody|song)\b/gi, ' __CONCEPT_MUSIC__ '],
+  [/\b(love you|good girl|so cute|so sweet|proud of you|thank you|thanks|awesome|amazing|wonderful|adorable|best artist)\b/gi, ' __SENT_PRAISE__ '],
+  [/\b(its okay|it's okay|gentle pats|you are safe|here with you|dont worry|don't worry|warm hug)\b/gi, ' __SENT_COMFORT__ '],
+  [/\b(haha|hehe|lol|silly|goofy|tease|tickle|boop|gremlin|cheeky|funny)\b/gi, ' __SENT_PLAYFUL__ '],
+  [/\b(stop doing|bad mi|don't cheat|dont cheat|cheating|cheat|annoying|rude|scold|play fair|follow the rules)\b/gi, ' __SENT_SCOLD__ '],
+  [/\b(sad|lonely|miss you|tired|sigh|cry|alone|feeling down)\b/gi, ' __SENT_SAD__ '],
+  [/\b(bye|goodbye|see you|goodnight|leaving|cya)\b/gi, ' __SENT_FAREWELL__ '],
 ];
 
-/**
- * Pure-TypeScript instant 384-dim text embedding (character n-grams + word hashes + semantic concepts).
- * Works immediately offline in < 0.2ms before MiniLM-L6-v2 is downloaded, and in Node.js tests.
- */
 export function computeFallbackTextEmbedding(rawText: string): Float32Array {
   const vec = new Float32Array(EARS_EMBED_DIM);
   let normalized = rawText
@@ -102,7 +440,6 @@ export function computeFallbackTextEmbedding(rawText: string): Float32Array {
     .trim();
   if (!normalized) return vec;
 
-  // Append lightweight concept tokens for indirect phrasing robustness
   let extra = '';
   for (const [pattern, token] of SEMANTIC_STEM_ALIASES) {
     pattern.lastIndex = 0;
@@ -114,31 +451,31 @@ export function computeFallbackTextEmbedding(rawText: string): Float32Array {
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
     const isConcept = tok.startsWith('__') && tok.endsWith('__');
-    const weight = isConcept ? 2.4 : 1.35;
+    const weight = isConcept ? 2.6 : 1.35;
     const h1 = hashStr32(tok, 2166136261);
     const h2 = hashStr32(tok, 0x9e3779b1);
+    const h3 = hashStr32(tok, 0x7feb352d);
     vec[h1 % EARS_EMBED_DIM] += (h1 & 1 ? 1 : -1) * weight;
-    vec[h2 % EARS_EMBED_DIM] += (h2 & 1 ? 1 : -1) * weight * 0.7;
+    vec[h2 % EARS_EMBED_DIM] += (h2 & 1 ? 1 : -1) * weight * 0.72;
+    vec[h3 % EARS_EMBED_DIM] += (h3 & 1 ? 1 : -1) * weight * 0.45;
 
-    // Word bigrams
     if (i + 1 < tokens.length && !isConcept) {
       const bi = `${tok}_${tokens[i + 1]}`;
       const hb = hashStr32(bi, 0x85ebca6b);
       vec[hb % EARS_EMBED_DIM] += (hb & 1 ? 1 : -1) * 1.1;
     }
 
-    // Character 3-grams and 4-grams
     if (!isConcept && tok.length >= 3) {
       const padded = `<${tok}>`;
       for (let c = 0; c <= padded.length - 3; c++) {
         const tri = padded.slice(c, c + 3);
         const hc = hashStr32(tri, 0xc2b2ae35);
-        vec[hc % EARS_EMBED_DIM] += (hc & 1 ? 1 : -1) * 0.32;
+        vec[hc % EARS_EMBED_DIM] += (hc & 1 ? 1 : -1) * 0.3;
       }
       for (let c = 0; c <= padded.length - 4; c++) {
         const quad = padded.slice(c, c + 4);
         const hq = hashStr32(quad, 0x27d4eb2f);
-        vec[hq % EARS_EMBED_DIM] += (hq & 1 ? 1 : -1) * 0.25;
+        vec[hq % EARS_EMBED_DIM] += (hq & 1 ? 1 : -1) * 0.24;
       }
     }
   }
@@ -146,17 +483,16 @@ export function computeFallbackTextEmbedding(rawText: string): Float32Array {
   return l2Normalize(vec);
 }
 
-/**
- * Pure-TypeScript instant 128-dim visual embedding from a 20x20 ink density grid
- * and 8 geometric stroke features. Works immediately offline before MobileNetV4 loads.
- */
 export function computeFallbackImageEmbedding(
   grid20x20: Float32Array,
   geom8: Float32Array,
 ): Float32Array {
   const vec = new Float32Array(EYES_EMBED_DIM);
 
-  // 8x8 spatial pooling of the 20x20 ink grid -> 64 dims
+  for (let i = 0; i < 400; i++) {
+    vec[i] = (grid20x20[i] ?? 0) * 0.85;
+  }
+
   for (let by = 0; by < 8; by++) {
     const y0 = Math.floor((by * 20) / 8);
     const y1 = Math.max(y0 + 1, Math.floor(((by + 1) * 20) / 8));
@@ -171,70 +507,37 @@ export function computeFallbackImageEmbedding(
           count++;
         }
       }
-      vec[by * 8 + bx] = count > 0 ? sum / count : 0;
+      vec[400 + by * 8 + bx] = (count > 0 ? sum / count : 0) * 1.15;
     }
   }
 
-  // Horizontal and vertical projection profiles (20 + 20 = 40 dims -> bins 64..103)
   for (let y = 0; y < 20; y++) {
     let rowSum = 0;
     for (let x = 0; x < 20; x++) rowSum += grid20x20[y * 20 + x] ?? 0;
-    vec[64 + y] = rowSum / 20;
+    vec[464 + y] = rowSum / 20;
   }
+
   for (let x = 0; x < 20; x++) {
     let colSum = 0;
     for (let y = 0; y < 20; y++) colSum += grid20x20[y * 20 + x] ?? 0;
-    vec[84 + x] = colSum / 20;
+    vec[484 + x] = colSum / 20;
   }
 
-  // Radial ring densities (8 rings -> bins 104..111)
-  const ringSums = new Float32Array(8);
-  const ringCounts = new Float32Array(8);
-  for (let y = 0; y < 20; y++) {
-    for (let x = 0; x < 20; x++) {
-      const dx = (x - 9.5) / 9.5;
-      const dy = (y - 9.5) / 9.5;
-      const r = Math.min(7, Math.floor(Math.hypot(dx, dy) * 5.6));
-      ringSums[r] += grid20x20[y * 20 + x] ?? 0;
-      ringCounts[r] += 1;
-    }
-  }
-  for (let r = 0; r < 8; r++) {
-    vec[104 + r] = ringCounts[r] > 0 ? ringSums[r] / ringCounts[r] : 0;
-  }
-
-  // Diagonal gradients & symmetry cues (8 dims -> bins 112..119)
-  let hSym = 0;
-  let vSym = 0;
-  let diagMain = 0;
-  let diagAnti = 0;
-  let centerMass = 0;
-  let borderMass = 0;
-  for (let y = 0; y < 20; y++) {
-    for (let x = 0; x < 20; x++) {
-      const v = grid20x20[y * 20 + x] ?? 0;
-      const vx = grid20x20[y * 20 + (19 - x)] ?? 0;
-      const vy = grid20x20[(19 - y) * 20 + x] ?? 0;
-      hSym += 1 - Math.abs(v - vx);
-      vSym += 1 - Math.abs(v - vy);
-      if (Math.abs(x - y) <= 2) diagMain += v;
-      if (Math.abs(x + y - 19) <= 2) diagAnti += v;
-      if (x >= 6 && x <= 13 && y >= 6 && y <= 13) centerMass += v;
-      else borderMass += v;
-    }
-  }
-  vec[112] = hSym / 400;
-  vec[113] = vSym / 400;
-  vec[114] = diagMain / 96;
-  vec[115] = diagAnti / 96;
-  vec[116] = centerMass / 64;
-  vec[117] = borderMass / 336;
-  vec[118] = (centerMass / 64) - (borderMass / 336);
-  vec[119] = (diagMain + diagAnti) / 192;
-
-  // Geometric descriptors (8 dims -> bins 120..127)
   for (let i = 0; i < 8; i++) {
-    vec[120 + i] = (geom8[i] ?? 0) * 1.25;
+    vec[504 + i] = (geom8[i] ?? 0) * 1.35;
+  }
+
+  for (let gy = 0; gy < 16; gy++) {
+    const sy = Math.min(19, Math.floor((gy * 20) / 16));
+    const syNext = Math.min(19, sy + 1);
+    for (let gx = 0; gx < 16; gx++) {
+      const sx = Math.min(19, Math.floor((gx * 20) / 16));
+      const sxNext = Math.min(19, sx + 1);
+      const v0 = grid20x20[sy * 20 + sx] ?? 0;
+      const vx = grid20x20[sy * 20 + sxNext] ?? 0;
+      const vy = grid20x20[syNext * 20 + sx] ?? 0;
+      vec[512 + gy * 16 + gx] = (Math.abs(vx - v0) + Math.abs(vy - v0)) * 0.65;
+    }
   }
 
   return l2Normalize(vec);
@@ -245,65 +548,377 @@ interface PendingRpc {
   reject: (err: Error) => void;
 }
 
-/**
- * Singleton ONNX Sensory Controller:
- * - Lazy-loaded, never blocks app startup.
- * - Uses module Web Worker with clean main-thread async fallback if worker fails in iframe.
- * - Auto-loads quietly in background only if models were previously cached.
- */
 class OnnxSensesManager {
   private worker: Worker | null = null;
   private workerFailed = false;
-  private workerMode: 'worker' | 'main_thread' | 'fallback' = 'fallback';
-  private rpcSeq = 1;
+  private nextRpcId = 1;
+  private nextLogId = 1;
   private pending = new Map<number, PendingRpc>();
   private listeners = new Set<() => void>();
-  private earsReadyListeners = new Set<() => void>();
-  private eyesReadyListeners = new Set<() => void>();
-  private mainThreadEars: ((text: string, opts?: Record<string, unknown>) => Promise<unknown>) | null = null;
-  private mainThreadEyes: ((img: unknown, opts?: Record<string, unknown>) => Promise<unknown>) | null = null;
-  private earsLoadPromise: Promise<boolean> | null = null;
-  private eyesLoadPromise: Promise<boolean> | null = null;
+  private onEarsReadyHooks = new Set<() => void>();
+  private onEarsChangedHooks = new Set<() => void>();
+  private snapshotCache: OnnxSensesSnapshot | null = null;
 
-  private state: OnnxSensesSnapshot = {
-    ears: {
-      id: 'ears',
-      label: 'ONNX Ears',
-      modelId: EARS_MODEL_ID,
-      approxSizeMb: 23,
-      status: 'not_downloaded',
-      progress: 0,
-      device: 'fallback',
-      lastLatencyMs: 0,
-      error: null,
-      activeFile: '',
-    },
-    eyes: {
-      id: 'eyes',
-      label: 'ONNX Eyes',
-      modelId: EYES_MODEL_ID,
-      approxSizeMb: 18,
-      status: 'not_downloaded',
-      progress: 0,
-      device: 'fallback',
-      lastLatencyMs: 0,
-      error: null,
-      activeFile: '',
-    },
-    workerMode: 'fallback',
+  private computeBackend: ComputeBackendPref = 'auto';
+  private hardware: HardwareProbeReport = createEmptyHardwareReport();
+  private runtimeLogs: RuntimeLogEntry[] = [];
+
+  private earsVariant: EarsModelVariant = 'bge_base';
+  private eyesVariant: EyesModelVariant = 'clip_b16';
+  private localLlmModel: LocalLlmModelId = 'none';
+
+  private earsState: OnnxSenseState = {
+    id: 'ears',
+    label: 'Dense Ears · BGE-Base (109M)',
+    modelId: EARS_BGE_MODEL_ID,
+    approxSizeMb: 109,
+    status: 'not_downloaded',
+    progress: 0,
+    device: 'fallback',
+    dtype: 'q8',
+    loadTimeMs: 0,
+    lastLatencyMs: 0,
+    lastTokensPerSec: null,
+    error: null,
+    activeFile: '',
   };
 
-  private emit(): void {
-    this.state = {
-      ears: { ...this.state.ears },
-      eyes: { ...this.state.eyes },
-      workerMode: this.workerMode,
-    };
-    this.listeners.forEach((fn) => fn());
+  private eyesState: OnnxSenseState = {
+    id: 'eyes',
+    label: 'Sharp Sketch Eyes · CLIP-B/16 (150M)',
+    modelId: EYES_CLIP_B16_MODEL_ID,
+    approxSizeMb: 150,
+    status: 'not_downloaded',
+    progress: 0,
+    device: 'fallback',
+    dtype: 'q8',
+    loadTimeMs: 0,
+    lastLatencyMs: 0,
+    lastTokensPerSec: null,
+    error: null,
+    activeFile: '',
+  };
+
+  private llmState: OnnxSenseState = {
+    id: 'llm',
+    label: 'Built-In Fast Neural Voice',
+    modelId: 'local-neural-9.2m',
+    approxSizeMb: 0,
+    status: 'not_downloaded',
+    progress: 0,
+    device: 'fallback',
+    dtype: 'fp32',
+    loadTimeMs: 0,
+    lastLatencyMs: 0,
+    lastTokensPerSec: null,
+    error: null,
+    activeFile: '',
+  };
+
+  constructor() {
+    this.restorePrefs();
+    if (typeof window !== 'undefined') {
+      void this.probeHardwareMainThreadQuietly();
+    }
   }
 
-  public getSnapshot(): OnnxSensesSnapshot {
-    return this.state;
+  private pushLog(
+    level: RuntimeLogEntry['level'],
+    category: RuntimeLogEntry['category'],
+    message: string,
+    ts = Date.now(),
+  ): void {
+    this.runtimeLogs.push({
+      id: this.nextLogId++,
+      ts,
+      level,
+      category,
+      message,
+    });
+    if (this.runtimeLogs.length > MAX_RUNTIME_LOGS) {
+      this.runtimeLogs.splice(0, this.runtimeLogs.length - MAX_RUNTIME_LOGS);
+    }
+  }
+
+  private restorePrefs(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = window.localStorage.getItem(PREF_KEY);
+      if (!raw) return;
+      const p = JSON.parse(raw) as Partial<{
+        computeBackend: ComputeBackendPref;
+        earsVariant: EarsModelVariant;
+        eyesVariant: EyesModelVariant;
+        localLlmModel: LocalLlmModelId;
+      }>;
+      if (
+        p.computeBackend === 'auto' ||
+        p.computeBackend === 'experimental_webnn' ||
+        p.computeBackend === 'webgpu' ||
+        p.computeBackend === 'webnn_npu' ||
+        p.computeBackend === 'webnn_gpu' ||
+        p.computeBackend === 'wasm'
+      ) {
+        this.computeBackend = p.computeBackend;
+      }
+      if (p.earsVariant === 'minilm' || p.earsVariant === 'bge_base' || p.earsVariant === 'bge_large') {
+        this.earsVariant = p.earsVariant;
+        this.applyEarsMetadata();
+      }
+      if (p.eyesVariant === 'clip_b32' || p.eyesVariant === 'clip_b16' || p.eyesVariant === 'clip_l14') {
+        this.eyesVariant = p.eyesVariant;
+        this.applyEyesMetadata();
+      }
+      if (
+        p.localLlmModel === 'none' ||
+        p.localLlmModel === 'smollm2' ||
+        p.localLlmModel === 'qwen25' ||
+        p.localLlmModel === 'qwen3' ||
+        p.localLlmModel === 'gemma3'
+      ) {
+        this.localLlmModel = p.localLlmModel;
+        this.applyLlmMetadata();
+      }
+    } catch {
+      /* ignore corrupt prefs */
+    }
+  }
+
+  private loadPrefs(): {
+    earsCached?: boolean;
+    eyesCached?: boolean;
+  } {
+    if (typeof window === 'undefined') return {};
+    try {
+      const raw = window.localStorage.getItem(PREF_KEY);
+      return raw ? (JSON.parse(raw) as { earsCached?: boolean; eyesCached?: boolean }) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private savePrefs(patch: Record<string, unknown>): void {
+    if (typeof window === 'undefined') return;
+    try {
+      const prev = this.loadPrefs();
+      window.localStorage.setItem(
+        PREF_KEY,
+        JSON.stringify({
+          ...prev,
+          computeBackend: this.computeBackend,
+          earsVariant: this.earsVariant,
+          eyesVariant: this.eyesVariant,
+          localLlmModel: this.localLlmModel,
+          ...patch,
+        }),
+      );
+    } catch {
+      /* ignore quota */
+    }
+  }
+
+  private async probeHardwareMainThreadQuietly(): Promise<void> {
+    if (typeof window === 'undefined') return;
+    const ua = navigator.userAgent ?? '';
+    const isAndroid = /android/i.test(ua);
+
+    // 1. WebGPU probe
+    const webgpu: WebGpuProbeInfo = {
+      available: false,
+      vendor: '',
+      architecture: '',
+      device: '',
+      description: '',
+      adapterName: '',
+      isFallbackAdapter: false,
+      shaderF16: false,
+      error: null,
+    };
+    const nav = navigator as Navigator & {
+      gpu?: {
+        requestAdapter?: () => Promise<{
+          info?: {
+            vendor?: string;
+            architecture?: string;
+            device?: string;
+            description?: string;
+          };
+          isFallbackAdapter?: boolean;
+          features?: { has?: (feat: string) => boolean };
+        } | null>;
+      };
+      ml?: {
+        createContext?: (opts: { deviceType: 'npu' | 'gpu' | 'cpu' }) => Promise<{
+          destroy?: () => void;
+        } | null>;
+      };
+    };
+
+    try {
+      if ('gpu' in nav && typeof nav.gpu?.requestAdapter === 'function') {
+        const adapter = await nav.gpu.requestAdapter();
+        if (adapter) {
+          const info = adapter.info ?? {};
+          webgpu.available = true;
+          webgpu.vendor = typeof info.vendor === 'string' ? info.vendor.trim() : '';
+          webgpu.architecture = typeof info.architecture === 'string' ? info.architecture.trim() : '';
+          webgpu.device = typeof info.device === 'string' ? info.device.trim() : '';
+          webgpu.description = typeof info.description === 'string' ? info.description.trim() : '';
+          webgpu.adapterName =
+            [webgpu.vendor, webgpu.architecture, webgpu.device, webgpu.description]
+              .filter(Boolean)
+              .filter((s, i, a) => a.indexOf(s) === i)
+              .join(' · ') || 'WebGPU Adapter';
+          webgpu.isFallbackAdapter = Boolean(
+            (adapter as unknown as { isFallbackAdapter?: boolean }).isFallbackAdapter,
+          );
+          webgpu.shaderF16 = Boolean(adapter.features?.has?.('shader-f16'));
+        } else {
+          webgpu.error = 'requestAdapter() returned null';
+        }
+      } else {
+        webgpu.error = 'navigator.gpu unavailable';
+      }
+    } catch (err) {
+      webgpu.error = err instanceof Error ? err.message : String(err);
+    }
+
+    // 2. WebNN probe
+    const webnn: WebNnProbeInfo = {
+      supported: false,
+      npu: { available: false, error: 'navigator.ml unavailable' },
+      gpu: { available: false, error: 'navigator.ml unavailable' },
+      cpu: { available: false, error: 'navigator.ml unavailable' },
+      androidLiteRtNote: isAndroid,
+    };
+
+    if ('ml' in nav && typeof nav.ml?.createContext === 'function') {
+      webnn.supported = true;
+      const testNn = async (deviceType: 'npu' | 'gpu' | 'cpu'): Promise<WebNnDeviceProbe> => {
+        try {
+          const ctx = await nav.ml!.createContext!({ deviceType });
+          if (!ctx) return { available: false, error: `createContext(${deviceType}) returned null` };
+          if (typeof ctx.destroy === 'function') {
+            try {
+              ctx.destroy();
+            } catch {
+              /* ignore */
+            }
+          }
+          return { available: true, error: null };
+        } catch (err) {
+          return { available: false, error: err instanceof Error ? err.message : String(err) };
+        }
+      };
+      const [npu, gpu, cpu] = await Promise.all([
+        testNn('npu'),
+        testNn('gpu'),
+        testNn('cpu'),
+      ]);
+      webnn.npu = npu;
+      webnn.gpu = gpu;
+      webnn.cpu = cpu;
+    }
+
+    this.hardware = {
+      probedAt: Date.now(),
+      webgpu,
+      webnn,
+      userAgent: ua,
+    };
+
+    this.pushLog(
+      webgpu.available ? 'ok' : 'warn',
+      'HW',
+      webgpu.available
+        ? `Startup WebGPU: ${webgpu.adapterName} (f16=${webgpu.shaderF16 ? 'yes' : 'no'}${webgpu.isFallbackAdapter ? ', software fallback' : ''})`
+        : `Startup WebGPU unavailable (${webgpu.error ?? 'none'})`,
+    );
+    this.pushLog(
+      webnn.supported ? 'info' : 'info',
+      'HW',
+      webnn.supported
+        ? `Startup WebNN: npu ${webnn.npu.available ? '✓' : '✗'} · gpu ${webnn.gpu.available ? '✓' : '✗'} · cpu ${webnn.cpu.available ? '✓' : '✗'}`
+        : `Startup WebNN unavailable (${webnn.npu.error ?? 'not exposed'})`,
+    );
+    this.emit();
+  }
+
+  public async reprobeHardware(): Promise<HardwareProbeReport> {
+    this.pushLog('info', 'HW', 'Re-probing WebGPU & WebNN hardware capabilities...');
+    this.emit();
+    const w = this.ensureWorker();
+    if (w) {
+      try {
+        const res = await this.rpc({ type: 'probe_hardware' });
+        if (res.hardware && typeof res.hardware === 'object') {
+          this.hardware = res.hardware as HardwareProbeReport;
+          this.emit();
+          return this.hardware;
+        }
+      } catch (err) {
+        this.pushLog(
+          'warn',
+          'HW',
+          `Worker probe failed (${err instanceof Error ? err.message : String(err)}), running main-thread probe`,
+        );
+      }
+    }
+    await this.probeHardwareMainThreadQuietly();
+    return this.hardware;
+  }
+
+  public clearRuntimeLogs(): void {
+    this.runtimeLogs = [];
+    this.pushLog('info', 'HW', 'Runtime log cleared.');
+    this.emit();
+  }
+
+  public formatRuntimeLogsForCopy(): string {
+    const hw = this.hardware;
+    const header = [
+      `=== Mi Hardware & Runtime Log ===`,
+      `Compute Backend Pref: ${this.computeBackend}`,
+      `WebGPU: ${hw.webgpu.available ? `Ready (${hw.webgpu.adapterName}, f16=${hw.webgpu.shaderF16 ? 'yes' : 'no'})` : `Unavailable (${hw.webgpu.error ?? 'none'})`}`,
+      `WebNN: ${hw.webnn.supported ? `npu=${hw.webnn.npu.available ? 'yes' : 'no'} gpu=${hw.webnn.gpu.available ? 'yes' : 'no'} cpu=${hw.webnn.cpu.available ? 'yes' : 'no'}` : 'Unavailable'}`,
+      `Models:`,
+      `  - Ears (${this.earsState.modelId}): ${this.earsState.status} | ${formatBackendLabel(this.earsState.device)} | ${this.earsState.dtype} | ${this.earsState.lastLatencyMs}ms`,
+      `  - Eyes (${this.eyesState.modelId}): ${this.eyesState.status} | ${formatBackendLabel(this.eyesState.device)} | ${this.eyesState.dtype} | ${this.eyesState.lastLatencyMs}ms`,
+      `  - Voice LLM (${this.llmState.modelId}): ${this.llmState.status} | ${formatBackendLabel(this.llmState.device)} | ${this.llmState.dtype} | ${this.llmState.lastTokensPerSec ? `${this.llmState.lastTokensPerSec} tok/s` : `${this.llmState.lastLatencyMs}ms`}`,
+      `--- Event Log (${this.runtimeLogs.length}) ---`,
+    ];
+    return [...header, ...this.runtimeLogs.map(formatRuntimeLogLine)].join('\n');
+  }
+
+  private applyEarsMetadata(): void {
+    const opt = EARS_MODEL_OPTIONS.find((o) => o.id === this.earsVariant) ?? EARS_MODEL_OPTIONS[1];
+    this.earsState = {
+      ...this.earsState,
+      label: `Semantic Ears (${opt.shortLabel})`,
+      modelId: opt.modelId,
+      approxSizeMb: opt.approxSizeMb,
+    };
+  }
+
+  private applyEyesMetadata(): void {
+    const opt = EYES_MODEL_OPTIONS.find((o) => o.id === this.eyesVariant) ?? EYES_MODEL_OPTIONS[1];
+    this.eyesState = {
+      ...this.eyesState,
+      label: `Visual Eyes (${opt.shortLabel})`,
+      modelId: opt.modelId,
+      approxSizeMb: opt.approxSizeMb,
+    };
+  }
+
+  private applyLlmMetadata(): void {
+    const opt = LOCAL_LLM_OPTIONS.find((o) => o.id === this.localLlmModel) ?? LOCAL_LLM_OPTIONS[0];
+    this.llmState = {
+      ...this.llmState,
+      label: opt.label,
+      modelId: opt.modelId,
+      approxSizeMb: opt.approxSizeMb,
+      dtype: opt.dtype,
+    };
   }
 
   public subscribe(fn: () => void): () => void {
@@ -314,288 +929,454 @@ class OnnxSensesManager {
   }
 
   public onEarsReady(fn: () => void): () => void {
-    this.earsReadyListeners.add(fn);
+    this.onEarsReadyHooks.add(fn);
     return () => {
-      this.earsReadyListeners.delete(fn);
+      this.onEarsReadyHooks.delete(fn);
     };
   }
 
-  public onEyesReady(fn: () => void): () => void {
-    this.eyesReadyListeners.add(fn);
+  public onEarsChanged(fn: () => void): () => void {
+    this.onEarsChangedHooks.add(fn);
     return () => {
-      this.eyesReadyListeners.delete(fn);
+      this.onEarsChangedHooks.delete(fn);
     };
   }
 
-  /** Called on app startup: never blocks, only auto-warms if previously cached in browser Cache API. */
-  public async initBackgroundIfCached(): Promise<void> {
-    if (typeof window === 'undefined') return;
-    try {
-      const hint = window.localStorage.getItem(CACHED_HINT_KEY);
-      if (!hint) return;
-      const parsed = JSON.parse(hint) as { ears?: boolean; eyes?: boolean };
-      if (parsed.ears) {
-        void this.loadEars();
+  private computeEstimatedRamMb(): number {
+    let total = 37;
+    if (this.earsState.status === 'ready') total += this.earsState.approxSizeMb;
+    if (this.eyesState.status === 'ready') total += this.eyesState.approxSizeMb;
+    if (this.llmState.status === 'ready') total += this.llmState.approxSizeMb;
+    return total;
+  }
+
+  private resolveActiveBackend(): OnnxRuntimeBackend {
+    for (const s of [this.earsState, this.eyesState, this.llmState]) {
+      if (s.status === 'ready' && s.device !== 'fallback') {
+        return s.device;
       }
-      if (parsed.eyes) {
-        void this.loadEyes();
-      }
-    } catch {
-      // ignore storage errors
+    }
+    const chain = buildBackendFallbackChain(this.computeBackend, this.hardware);
+    return chain[0] ?? 'wasm';
+  }
+
+  private emit(): void {
+    this.snapshotCache = {
+      ears: { ...this.earsState },
+      eyes: { ...this.eyesState },
+      llm: { ...this.llmState },
+      computeBackend: this.computeBackend,
+      webgpuAvailable: this.hardware.webgpu.available,
+      gpuAdapterName: this.hardware.webgpu.adapterName,
+      hardware: {
+        ...this.hardware,
+        webgpu: { ...this.hardware.webgpu },
+        webnn: {
+          ...this.hardware.webnn,
+          npu: { ...this.hardware.webnn.npu },
+          gpu: { ...this.hardware.webnn.gpu },
+          cpu: { ...this.hardware.webnn.cpu },
+        },
+      },
+      runtimeLogs: [...this.runtimeLogs],
+      activeBackend: this.resolveActiveBackend(),
+      estimatedLoadedRamMb: this.computeEstimatedRamMb(),
+      earsVariant: this.earsVariant,
+      eyesVariant: this.eyesVariant,
+      localLlmModel: this.localLlmModel,
+      workerMode: this.workerFailed ? 'fallback' : 'worker',
+    };
+    this.listeners.forEach((fn) => fn());
+  }
+
+  public getSnapshot(): OnnxSensesSnapshot {
+    if (!this.snapshotCache) this.emit();
+    return this.snapshotCache!;
+  }
+
+  public isEarsReady(): boolean {
+    return this.earsState.status === 'ready';
+  }
+
+  public isEyesReady(): boolean {
+    return this.eyesState.status === 'ready';
+  }
+
+  public isLlmReady(): boolean {
+    return this.localLlmModel !== 'none' && this.llmState.status === 'ready';
+  }
+
+  public getActiveEyesEncoderId(): string {
+    return this.eyesState.status === 'ready' ? this.eyesVariant : 'fallback';
+  }
+
+  public getActiveEarsEncoderId(): string {
+    return this.earsState.status === 'ready' ? this.earsVariant : 'fallback';
+  }
+
+  public setComputeBackend(pref: ComputeBackendPref): void {
+    if (this.computeBackend === pref) return;
+    this.computeBackend = pref;
+    this.savePrefs({ computeBackend: pref });
+    this.pushLog(
+      'info',
+      'HW',
+      `Compute Backend switched to "${pref}" (planned chain: ${buildBackendFallbackChain(pref, this.hardware).join(' → ') || 'none'})`,
+    );
+
+    const wasEarsReady = this.earsState.status === 'ready';
+    const wasEyesReady = this.eyesState.status === 'ready';
+    const wasLlmReady = this.llmState.status === 'ready';
+    if (this.worker) {
+      if (wasEarsReady) void this.rpc({ type: 'dispose_ears' }).catch(() => {});
+      if (wasEyesReady) void this.rpc({ type: 'dispose_eyes' }).catch(() => {});
+      if (wasLlmReady) void this.rpc({ type: 'unload_llm' }).catch(() => {});
+    }
+    if (wasEarsReady) {
+      this.earsState = { ...this.earsState, status: 'not_downloaded', progress: 0, device: 'fallback', error: null };
+    }
+    if (wasEyesReady) {
+      this.eyesState = { ...this.eyesState, status: 'not_downloaded', progress: 0, device: 'fallback', error: null };
+    }
+    if (wasLlmReady) {
+      this.llmState = { ...this.llmState, status: 'not_downloaded', progress: 0, device: 'fallback', error: null };
+    }
+    this.emit();
+  }
+
+  public setEarsVariant(variant: EarsModelVariant): void {
+    if (this.earsVariant === variant) return;
+    this.earsVariant = variant;
+    const wasReady = this.earsState.status === 'ready';
+    if (this.worker) {
+      void this.rpc({ type: 'dispose_ears' }).catch(() => {});
+    }
+    this.earsState = {
+      ...this.earsState,
+      status: 'not_downloaded',
+      progress: 0,
+      device: 'fallback',
+      error: null,
+      activeFile: '',
+    };
+    this.applyEarsMetadata();
+    this.savePrefs({ earsVariant: variant });
+    this.emit();
+    this.onEarsChangedHooks.forEach((fn) => fn());
+    if (wasReady) {
+      void this.loadEars();
     }
   }
 
-  private writeCachedHint(patch: { ears?: boolean; eyes?: boolean }): void {
-    if (typeof window === 'undefined') return;
-    try {
-      const prevRaw = window.localStorage.getItem(CACHED_HINT_KEY);
-      const prev = prevRaw ? (JSON.parse(prevRaw) as { ears?: boolean; eyes?: boolean }) : {};
-      const next = { ...prev, ...patch };
-      if (!next.ears && !next.eyes) {
-        window.localStorage.removeItem(CACHED_HINT_KEY);
-      } else {
-        window.localStorage.setItem(CACHED_HINT_KEY, JSON.stringify(next));
-      }
-    } catch {
-      // ignore
+  public setEyesVariant(variant: EyesModelVariant): void {
+    if (this.eyesVariant === variant) return;
+    this.eyesVariant = variant;
+    const wasReady = this.eyesState.status === 'ready';
+    if (this.worker) {
+      void this.rpc({ type: 'dispose_eyes' }).catch(() => {});
     }
+    this.eyesState = {
+      ...this.eyesState,
+      status: 'not_downloaded',
+      progress: 0,
+      device: 'fallback',
+      error: null,
+      activeFile: '',
+    };
+    this.applyEyesMetadata();
+    this.savePrefs({ eyesVariant: variant });
+    this.emit();
+    if (wasReady) {
+      void this.loadEyes();
+    }
+  }
+
+  public setLocalLlmModel(model: LocalLlmModelId): void {
+    if (this.localLlmModel === model) return;
+    this.localLlmModel = model;
+    if (this.worker) {
+      void this.rpc({ type: 'unload_llm' }).catch(() => {});
+    }
+    this.llmState = {
+      ...this.llmState,
+      status: 'not_downloaded',
+      progress: 0,
+      device: 'fallback',
+      error: null,
+      activeFile: '',
+      lastTokensPerSec: null,
+    };
+    this.applyLlmMetadata();
+    this.savePrefs({ localLlmModel: model });
+    this.emit();
   }
 
   private ensureWorker(): Worker | null {
+    if (typeof window === 'undefined' || typeof Worker === 'undefined') return null;
+    if (this.workerFailed) return null;
     if (this.worker) return this.worker;
-    if (this.workerFailed || typeof Worker === 'undefined' || typeof window === 'undefined') {
-      return null;
-    }
     try {
-      const worker = new Worker(new URL('./onnxSensesWorker.ts', import.meta.url), {
+      const w = new Worker(new URL('./onnxSensesWorker.ts', import.meta.url), {
         type: 'module',
       });
-      worker.onmessage = (evt: MessageEvent<Record<string, unknown>>) => {
-        const msg = evt.data;
+      w.onmessage = (event: MessageEvent<Record<string, unknown>>) => {
+        const msg = event.data;
+        if (!msg) return;
+        if (msg.type === 'runtime_log') {
+          this.pushLog(
+            (msg.level as RuntimeLogEntry['level']) ?? 'info',
+            (msg.category as RuntimeLogEntry['category']) ?? 'HW',
+            String(msg.message ?? ''),
+            Number(msg.ts) || Date.now(),
+          );
+          this.emit();
+          return;
+        }
         if (msg.type === 'progress') {
-          const sense = msg.sense === 'eyes' ? 'eyes' : 'ears';
-          this.state[sense].status = 'downloading';
-          this.state[sense].progress = Number(msg.progress) || 0;
-          this.state[sense].activeFile = String(msg.file ?? '');
+          const sense = msg.sense as 'ears' | 'eyes' | 'llm';
+          const progress = Number(msg.progress) || 0;
+          const file = String(msg.file ?? '');
+          if (sense === 'ears') {
+            this.earsState = { ...this.earsState, status: 'downloading', progress, activeFile: file };
+          } else if (sense === 'eyes') {
+            this.eyesState = { ...this.eyesState, status: 'downloading', progress, activeFile: file };
+          } else if (sense === 'llm') {
+            this.llmState = { ...this.llmState, status: 'downloading', progress, activeFile: file };
+          }
           this.emit();
           return;
         }
         const id = Number(msg.id);
-        const pending = this.pending.get(id);
-        if (!pending) return;
+        const entry = this.pending.get(id);
+        if (!entry) return;
         this.pending.delete(id);
         if (msg.ok) {
-          pending.resolve(msg);
+          entry.resolve(msg);
         } else {
-          pending.reject(new Error(String(msg.error || 'ONNX worker error')));
+          entry.reject(new Error(String(msg.error ?? 'ONNX worker error')));
         }
       };
-      worker.onerror = () => {
+      w.onerror = () => {
         this.workerFailed = true;
         this.worker = null;
-        this.workerMode = 'main_thread';
-        this.pending.forEach((p) => p.reject(new Error('Worker failed, falling back to main thread')));
+        this.pushLog('error', 'HW', 'ONNX Web Worker crashed; using local TS fallback.');
+        this.pending.forEach((p) => p.reject(new Error('ONNX worker crashed')));
         this.pending.clear();
         this.emit();
       };
-      this.worker = worker;
-      this.workerMode = 'worker';
-      return worker;
+      this.worker = w;
+      void this.rpc({ type: 'probe_hardware' })
+        .then((res) => {
+          if (res.hardware && typeof res.hardware === 'object') {
+            this.hardware = res.hardware as HardwareProbeReport;
+          }
+          this.emit();
+        })
+        .catch(() => {});
+      this.emit();
+      return w;
     } catch {
       this.workerFailed = true;
-      this.workerMode = 'main_thread';
       return null;
     }
   }
 
-  private callWorker(
+  private rpc(
     payload: Record<string, unknown>,
     transfer?: Transferable[],
   ): Promise<Record<string, unknown>> {
     const worker = this.ensureWorker();
     if (!worker) {
-      return Promise.reject(new Error('Worker unavailable'));
+      return Promise.reject(new Error('Web Worker unavailable'));
     }
-    const id = this.rpcSeq++;
+    const id = this.nextRpcId++;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      try {
-        if (transfer && transfer.length > 0) {
-          worker.postMessage({ ...payload, id }, transfer);
-        } else {
-          worker.postMessage({ ...payload, id });
-        }
-      } catch (err) {
-        this.pending.delete(id);
-        reject(err instanceof Error ? err : new Error(String(err)));
+      if (transfer && transfer.length > 0) {
+        worker.postMessage({ ...payload, id }, transfer);
+      } else {
+        worker.postMessage({ ...payload, id });
       }
     });
   }
 
-  private async loadMainThreadSense(sense: 'ears' | 'eyes'): Promise<OnnxBackendDevice> {
-    this.workerMode = 'main_thread';
-    const mod = await import('@huggingface/transformers');
-    mod.env.allowLocalModels = false;
-    mod.env.useBrowserCache = true;
-    const hasGpu =
-      typeof navigator !== 'undefined' &&
-      'gpu' in navigator &&
-      Boolean((navigator as Navigator & { gpu?: unknown }).gpu);
-
-    const progress_callback = (evt: Record<string, unknown>) => {
-      if (typeof evt.progress === 'number') {
-        this.state[sense].status = 'downloading';
-        this.state[sense].progress = Math.max(0, Math.min(100, Math.round(evt.progress)));
-        this.state[sense].activeFile = typeof evt.file === 'string' ? evt.file : '';
-        this.emit();
-      }
-    };
-
-    const tryDevice = async (device: 'webgpu' | 'wasm') => {
-      if (sense === 'ears') {
-        this.mainThreadEars = (await mod.pipeline('feature-extraction', EARS_MODEL_ID, {
-          device,
-          dtype: 'q8',
-          progress_callback,
-        } as Record<string, unknown>)) as unknown as (
-          text: string,
-          opts?: Record<string, unknown>,
-        ) => Promise<unknown>;
-      } else {
-        this.mainThreadEyes = (await mod.pipeline(
-          'image-feature-extraction',
-          EYES_MODEL_ID,
-          {
-            device,
-            dtype: 'q8',
-            progress_callback,
-          } as Record<string, unknown>,
-        )) as unknown as (img: unknown, opts?: Record<string, unknown>) => Promise<unknown>;
-      }
-      return device;
-    };
-
-    if (hasGpu) {
-      try {
-        return await tryDevice('webgpu');
-      } catch {
-        // fallback to wasm
-      }
-    }
-    return await tryDevice('wasm');
+  public warmUpCachedInBackground(): void {
+    if (typeof window === 'undefined') return;
+    const prefs = this.loadPrefs();
+    if (!prefs.earsCached && !prefs.eyesCached) return;
+    window.setTimeout(() => {
+      void (async () => {
+        if (prefs.earsCached) {
+          await this.loadEars();
+        }
+        if (prefs.eyesCached) {
+          await this.loadEyes();
+        }
+      })();
+    }, 1800);
   }
 
   public async loadEars(): Promise<boolean> {
-    if (this.state.ears.status === 'ready') return true;
-    if (this.earsLoadPromise) return this.earsLoadPromise;
-
-    this.state.ears.status = 'downloading';
-    this.state.ears.progress = 2;
-    this.state.ears.error = null;
+    if (this.earsState.status === 'ready') return true;
+    if (this.earsState.status === 'downloading') return false;
+    this.earsState = {
+      ...this.earsState,
+      status: 'downloading',
+      progress: 4,
+      error: null,
+      activeFile: 'initializing worker...',
+    };
     this.emit();
 
-    this.earsLoadPromise = (async () => {
-      try {
-        let device: OnnxBackendDevice = 'wasm';
-        let latencyMs = 0;
-        try {
-          const res = await this.callWorker({ type: 'load_ears' });
-          device = (res.device as OnnxBackendDevice) ?? 'wasm';
-          latencyMs = Number(res.latencyMs) || 0;
-        } catch {
-          const t0 = performance.now();
-          device = await this.loadMainThreadSense('ears');
-          latencyMs = Math.round(performance.now() - t0);
-        }
-
-        this.state.ears.status = 'ready';
-        this.state.ears.progress = 100;
-        this.state.ears.device = device;
-        this.state.ears.lastLatencyMs = latencyMs;
-        this.state.ears.error = null;
-        this.state.ears.activeFile = '';
-        this.writeCachedHint({ ears: true });
-        this.emit();
-        this.earsReadyListeners.forEach((fn) => fn());
-        return true;
-      } catch (err) {
-        this.state.ears.status = 'error';
-        this.state.ears.error =
-          err instanceof Error ? err.message : 'Network error downloading ONNX Ears';
-        this.state.ears.device = 'fallback';
-        this.emit();
-        return false;
-      } finally {
-        this.earsLoadPromise = null;
-      }
-    })();
-
-    return this.earsLoadPromise;
+    try {
+      const res = await this.rpc({
+        type: 'load_ears',
+        earsVariant: this.earsVariant,
+        computeBackend: this.computeBackend,
+      });
+      this.earsState = {
+        ...this.earsState,
+        status: 'ready',
+        progress: 100,
+        device: (res.device as OnnxBackendDevice) ?? 'wasm',
+        dtype: String(res.dtype ?? 'q8'),
+        loadTimeMs: Number(res.loadTimeMs) || Number(res.latencyMs) || 0,
+        lastLatencyMs: Number(res.latencyMs) || 0,
+        error: null,
+        activeFile: '',
+      };
+      this.savePrefs({ earsCached: true });
+      this.emit();
+      this.onEarsReadyHooks.forEach((fn) => fn());
+      return true;
+    } catch (err) {
+      this.earsState = {
+        ...this.earsState,
+        status: 'error',
+        progress: 0,
+        device: 'fallback',
+        error: err instanceof Error ? err.message : 'Download unavailable offline',
+        activeFile: '',
+      };
+      this.emit();
+      return false;
+    }
   }
 
   public async loadEyes(): Promise<boolean> {
-    if (this.state.eyes.status === 'ready') return true;
-    if (this.eyesLoadPromise) return this.eyesLoadPromise;
-
-    this.state.eyes.status = 'downloading';
-    this.state.eyes.progress = 2;
-    this.state.eyes.error = null;
+    if (this.eyesState.status === 'ready') return true;
+    if (this.eyesState.status === 'downloading') return false;
+    this.eyesState = {
+      ...this.eyesState,
+      status: 'downloading',
+      progress: 4,
+      error: null,
+      activeFile: 'initializing worker...',
+    };
     this.emit();
 
-    this.eyesLoadPromise = (async () => {
-      try {
-        let device: OnnxBackendDevice = 'wasm';
-        let latencyMs = 0;
-        try {
-          const res = await this.callWorker({ type: 'load_eyes' });
-          device = (res.device as OnnxBackendDevice) ?? 'wasm';
-          latencyMs = Number(res.latencyMs) || 0;
-        } catch {
-          const t0 = performance.now();
-          device = await this.loadMainThreadSense('eyes');
-          latencyMs = Math.round(performance.now() - t0);
-        }
-
-        this.state.eyes.status = 'ready';
-        this.state.eyes.progress = 100;
-        this.state.eyes.device = device;
-        this.state.eyes.lastLatencyMs = latencyMs;
-        this.state.eyes.error = null;
-        this.state.eyes.activeFile = '';
-        this.writeCachedHint({ eyes: true });
-        this.emit();
-        this.eyesReadyListeners.forEach((fn) => fn());
-        return true;
-      } catch (err) {
-        this.state.eyes.status = 'error';
-        this.state.eyes.error =
-          err instanceof Error ? err.message : 'Network error downloading ONNX Eyes';
-        this.state.eyes.device = 'fallback';
-        this.emit();
-        return false;
-      } finally {
-        this.eyesLoadPromise = null;
-      }
-    })();
-
-    return this.eyesLoadPromise;
+    try {
+      const res = await this.rpc({
+        type: 'load_eyes',
+        eyesVariant: this.eyesVariant,
+        computeBackend: this.computeBackend,
+      });
+      this.eyesState = {
+        ...this.eyesState,
+        status: 'ready',
+        progress: 100,
+        device: (res.device as OnnxBackendDevice) ?? 'wasm',
+        dtype: String(res.dtype ?? 'q8'),
+        loadTimeMs: Number(res.loadTimeMs) || Number(res.latencyMs) || 0,
+        lastLatencyMs: Number(res.latencyMs) || 0,
+        error: null,
+        activeFile: '',
+      };
+      this.savePrefs({ eyesCached: true });
+      this.emit();
+      return true;
+    } catch (err) {
+      this.eyesState = {
+        ...this.eyesState,
+        status: 'error',
+        progress: 0,
+        device: 'fallback',
+        error: err instanceof Error ? err.message : 'Download unavailable offline',
+        activeFile: '',
+      };
+      this.emit();
+      return false;
+    }
   }
 
-  public async downloadAndCacheAll(): Promise<{ earsOk: boolean; eyesOk: boolean }> {
-    const [earsOk, eyesOk] = await Promise.all([this.loadEars(), this.loadEyes()]);
-    return { earsOk, eyesOk };
+  public async loadLocalLlm(model?: LocalLlmModelId): Promise<boolean> {
+    const target = model ?? this.localLlmModel;
+    if (target === 'none') {
+      this.setLocalLlmModel('none');
+      return false;
+    }
+    if (target !== this.localLlmModel) {
+      this.setLocalLlmModel(target);
+    }
+    if (this.llmState.status === 'ready') return true;
+    if (this.llmState.status === 'downloading') return false;
+
+    this.llmState = {
+      ...this.llmState,
+      status: 'downloading',
+      progress: 4,
+      error: null,
+      activeFile: 'initializing offline voice...',
+    };
+    this.emit();
+
+    try {
+      const res = await this.rpc({
+        type: 'load_llm',
+        llmModel: target,
+        computeBackend: this.computeBackend,
+      });
+      this.llmState = {
+        ...this.llmState,
+        status: 'ready',
+        progress: 100,
+        device: (res.device as OnnxBackendDevice) ?? 'wasm',
+        dtype: String(res.dtype ?? this.llmState.dtype),
+        loadTimeMs: Number(res.loadTimeMs) || Number(res.latencyMs) || 0,
+        lastLatencyMs: Number(res.latencyMs) || 0,
+        error: null,
+        activeFile: '',
+      };
+      this.emit();
+      return true;
+    } catch (err) {
+      this.llmState = {
+        ...this.llmState,
+        status: 'error',
+        progress: 0,
+        device: 'fallback',
+        error: err instanceof Error ? err.message : 'Offline voice download failed',
+        activeFile: '',
+      };
+      this.emit();
+      return false;
+    }
+  }
+
+  public async downloadAndCacheAll(): Promise<{ ears: boolean; eyes: boolean }> {
+    const ears = await this.loadEars();
+    const eyes = await this.loadEyes();
+    return { ears, eyes };
   }
 
   public async clearCachedModels(): Promise<void> {
-    try {
-      if (this.worker) {
-        await this.callWorker({ type: 'clear_cache' });
+    if (this.worker) {
+      try {
+        await this.rpc({ type: 'clear_cache' });
+      } catch {
+        /* ignore */
       }
-    } catch {
-      // ignore
     }
-    this.mainThreadEars = null;
-    this.mainThreadEyes = null;
     if (typeof caches !== 'undefined') {
       try {
         const names = await caches.keys();
@@ -605,161 +1386,199 @@ class OnnxSensesManager {
             .map((n) => caches.delete(n)),
         );
       } catch {
-        // ignore
+        /* ignore */
       }
     }
-    this.writeCachedHint({ ears: false, eyes: false });
-    this.state.ears = {
-      ...this.state.ears,
+    this.savePrefs({ earsCached: false, eyesCached: false });
+    this.earsState = {
+      ...this.earsState,
       status: 'not_downloaded',
       progress: 0,
       device: 'fallback',
+      loadTimeMs: 0,
       lastLatencyMs: 0,
       error: null,
       activeFile: '',
     };
-    this.state.eyes = {
-      ...this.state.eyes,
+    this.eyesState = {
+      ...this.eyesState,
       status: 'not_downloaded',
       progress: 0,
       device: 'fallback',
+      loadTimeMs: 0,
       lastLatencyMs: 0,
+      error: null,
+      activeFile: '',
+    };
+    this.llmState = {
+      ...this.llmState,
+      status: 'not_downloaded',
+      progress: 0,
+      device: 'fallback',
+      loadTimeMs: 0,
+      lastLatencyMs: 0,
+      lastTokensPerSec: null,
       error: null,
       activeFile: '',
     };
     this.emit();
   }
 
-  /**
-   * Computes a 384-dim sentence embedding.
-   * Uses ONNX MiniLM-L6-v2 when ready, otherwise instant pure-TS fallback (< 1ms).
-   */
   public async embedText(text: string): Promise<{
     vector: Float32Array;
     backend: 'onnx' | 'fallback';
-    device: OnnxBackendDevice;
     latencyMs: number;
   }> {
     const t0 = performance.now();
-    if (this.state.ears.status === 'ready') {
+    if (this.earsState.status === 'ready') {
       try {
-        if (this.worker) {
-          const res = await this.callWorker({ type: 'embed_text', text });
-          const vec = res.vector as Float32Array;
-          const ms = Number(res.latencyMs) || Math.max(1, Math.round(performance.now() - t0));
-          this.state.ears.lastLatencyMs = ms;
-          this.emit();
-          return {
-            vector: vec,
-            backend: 'onnx',
-            device: this.state.ears.device,
-            latencyMs: ms,
-          };
-        }
-        if (this.mainThreadEars) {
-          const out = (await this.mainThreadEars(text, {
-            pooling: 'mean',
-            normalize: true,
-          })) as { data?: ArrayLike<number> };
-          if (out?.data) {
-            const vec = new Float32Array(EARS_EMBED_DIM);
-            const len = Math.min(EARS_EMBED_DIM, out.data.length);
-            for (let i = 0; i < len; i++) vec[i] = Number(out.data[i]) || 0;
-            const ms = Math.max(1, Math.round(performance.now() - t0));
-            this.state.ears.lastLatencyMs = ms;
-            this.emit();
-            return {
-              vector: l2Normalize(vec),
-              backend: 'onnx',
-              device: this.state.ears.device,
-              latencyMs: ms,
-            };
-          }
-        }
+        const res = await this.rpc({
+          type: 'embed_text',
+          text,
+          earsVariant: this.earsVariant,
+          computeBackend: this.computeBackend,
+        });
+        const vec = res.vector as Float32Array;
+        const ms = Number(res.latencyMs) || Math.max(1, Math.round(performance.now() - t0));
+        this.earsState = {
+          ...this.earsState,
+          device: (res.device as OnnxBackendDevice) ?? this.earsState.device,
+          dtype: String(res.dtype ?? this.earsState.dtype),
+          lastLatencyMs: ms,
+        };
+        this.emit();
+        return { vector: vec, backend: 'onnx', latencyMs: ms };
       } catch {
-        // fall through cleanly to pure-TS fallback
+        // Fallback smoothly
       }
     }
-
-    const vector = computeFallbackTextEmbedding(text);
+    const vec = computeFallbackTextEmbedding(text);
     const ms = Math.max(1, Math.round(performance.now() - t0));
-    return {
-      vector,
-      backend: 'fallback',
-      device: 'fallback',
-      latencyMs: ms,
-    };
+    return { vector: vec, backend: 'fallback', latencyMs: ms };
   }
 
-  /**
-   * Computes a 128-dim visual feature vector from a cropped 224x224 canvas image.
-   * Uses ONNX MobileNetV4 when ready, otherwise instant pure-TS ink+geometry vector.
-   */
   public async embedImage(
     rgba224: Uint8ClampedArray | null,
-    width: number,
-    height: number,
-    fallbackGrid20x20: Float32Array,
-    fallbackGeom8: Float32Array,
+    grid20x20: Float32Array,
+    geom8: Float32Array,
   ): Promise<{
     vector: Float32Array;
     backend: 'onnx' | 'fallback';
-    device: OnnxBackendDevice;
     latencyMs: number;
+    encoderId: string;
   }> {
     const t0 = performance.now();
-    if (this.state.eyes.status === 'ready' && rgba224) {
+    if (rgba224 && this.eyesState.status === 'ready') {
       try {
-        if (this.worker) {
-          const copy = new Uint8ClampedArray(rgba224);
-          const res = await this.callWorker(
-            { type: 'embed_image', rgba: copy, width, height },
-            [copy.buffer],
-          );
-          const vec = res.vector as Float32Array;
-          const ms = Number(res.latencyMs) || Math.max(1, Math.round(performance.now() - t0));
-          this.state.eyes.lastLatencyMs = ms;
-          this.emit();
-          return {
-            vector: vec,
-            backend: 'onnx',
-            device: this.state.eyes.device,
-            latencyMs: ms,
-          };
-        }
-        if (this.mainThreadEyes) {
-          const mod = await import('@huggingface/transformers');
-          const rawImg = new mod.RawImage(rgba224, width, height, 4);
-          const out = (await this.mainThreadEyes(rawImg)) as { data?: ArrayLike<number> };
-          if (out?.data) {
-            const vec = new Float32Array(EYES_EMBED_DIM);
-            for (let i = 0; i < out.data.length; i++) {
-              vec[i % EYES_EMBED_DIM] += Number(out.data[i]) || 0;
-            }
-            const ms = Math.max(1, Math.round(performance.now() - t0));
-            this.state.eyes.lastLatencyMs = ms;
-            this.emit();
-            return {
-              vector: l2Normalize(vec),
-              backend: 'onnx',
-              device: this.state.eyes.device,
-              latencyMs: ms,
-            };
-          }
-        }
+        const copy = new Uint8ClampedArray(rgba224);
+        const res = await this.rpc(
+          {
+            type: 'embed_image',
+            rgba: copy,
+            width: 224,
+            height: 224,
+            eyesVariant: this.eyesVariant,
+            computeBackend: this.computeBackend,
+          },
+          [copy.buffer],
+        );
+        const vec = res.vector as Float32Array;
+        const ms = Number(res.latencyMs) || Math.max(1, Math.round(performance.now() - t0));
+        this.eyesState = {
+          ...this.eyesState,
+          device: (res.device as OnnxBackendDevice) ?? this.eyesState.device,
+          dtype: String(res.dtype ?? this.eyesState.dtype),
+          lastLatencyMs: ms,
+        };
+        this.emit();
+        return { vector: vec, backend: 'onnx', latencyMs: ms, encoderId: this.eyesVariant };
       } catch {
-        // fall through to pure-TS fallback
+        // Fallback smoothly
       }
     }
-
-    const vector = computeFallbackImageEmbedding(fallbackGrid20x20, fallbackGeom8);
+    const vec = computeFallbackImageEmbedding(grid20x20, geom8);
     const ms = Math.max(1, Math.round(performance.now() - t0));
-    return {
-      vector,
-      backend: 'fallback',
-      device: 'fallback',
-      latencyMs: ms,
-    };
+    return { vector: vec, backend: 'fallback', latencyMs: ms, encoderId: 'fallback' };
+  }
+
+  public async scoreClipSketch(
+    rgba224: Uint8ClampedArray | null,
+    labels: string[],
+    grid20x20: Float32Array,
+    geom8: Float32Array,
+    mode: 'sketch' | 'world_scene' = 'sketch',
+  ): Promise<ClipSketchScoreResult> {
+    const t0 = performance.now();
+    if (rgba224 && this.eyesState.status === 'ready' && labels.length > 0) {
+      try {
+        const copy = new Uint8ClampedArray(rgba224);
+        const res = await this.rpc(
+          {
+            type: 'score_clip_sketch',
+            rgba: copy,
+            width: 224,
+            height: 224,
+            labels,
+            mode,
+            eyesVariant: this.eyesVariant,
+            computeBackend: this.computeBackend,
+          },
+          [copy.buffer],
+        );
+        const vec = res.vector as Float32Array;
+        const scores = Array.isArray(res.scores)
+          ? (res.scores as Array<{ label: string; score: number }>)
+          : [];
+        const ms = Number(res.latencyMs) || Math.max(1, Math.round(performance.now() - t0));
+        const dev = (res.device as OnnxBackendDevice) ?? this.eyesState.device;
+        this.eyesState = {
+          ...this.eyesState,
+          device: dev,
+          dtype: String(res.dtype ?? this.eyesState.dtype),
+          lastLatencyMs: ms,
+        };
+        this.emit();
+        return { vector: vec, scores, backend: 'onnx', device: dev, latencyMs: ms };
+      } catch {
+        // Fallback smoothly
+      }
+    }
+    const vec = computeFallbackImageEmbedding(grid20x20, geom8);
+    const ms = Math.max(1, Math.round(performance.now() - t0));
+    return { vector: vec, scores: [], backend: 'fallback', device: 'fallback', latencyMs: ms };
+  }
+
+  public async generateLocalLlmReply(
+    systemPrompt: string,
+    userPrompt: string,
+    maxNewTokens = 56,
+  ): Promise<{ text: string; latencyMs: number; tokensPerSec: number | null; model: string } | null> {
+    if (!this.isLlmReady() || this.localLlmModel === 'none') return null;
+    try {
+      const res = await this.rpc({
+        type: 'generate_llm',
+        llmModel: this.localLlmModel,
+        computeBackend: this.computeBackend,
+        systemPrompt,
+        userPrompt,
+        maxNewTokens,
+      });
+      const text = cleanOfflineLlmSpeech(String(res.text ?? ''));
+      if (!text) return null;
+      const ms = Number(res.latencyMs) || 1;
+      const tps = typeof res.tokensPerSec === 'number' ? res.tokensPerSec : null;
+      this.llmState = {
+        ...this.llmState,
+        device: (res.device as OnnxBackendDevice) ?? this.llmState.device,
+        dtype: String(res.dtype ?? this.llmState.dtype),
+        lastLatencyMs: ms,
+        lastTokensPerSec: tps,
+      };
+      this.emit();
+      return { text, latencyMs: ms, tokensPerSec: tps, model: this.localLlmModel };
+    } catch {
+      return null;
+    }
   }
 }
 

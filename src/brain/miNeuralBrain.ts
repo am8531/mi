@@ -2115,3 +2115,39 @@ export class MiNeuralBrain {
     return true;
   }
 }
+
+export {
+  MiMotorMicroMoE,
+  MiSemanticEarsMoE,
+  MiWorldCognitiveMoE,
+  MiEpisodicMemoryNet,
+  MOTOR_MICRO_IN_DIM,
+  MOTOR_MICRO_H_DIM,
+  MOTOR_MICRO_EXP_H,
+  MOTOR_MICRO_EXPERTS,
+  SEMANTIC_CTX_DIM,
+  SEMANTIC_IN_DIM,
+  SEMANTIC_H_DIM,
+  SEMANTIC_EXP_H,
+  SEMANTIC_EXPERTS,
+  SEMANTIC_TONE_DIM,
+  SEMANTIC_CONCEPT_DIM,
+  SEMANTIC_MEMKEY_DIM,
+  WORLD_COG_IN_DIM,
+  WORLD_COG_H_DIM,
+  WORLD_COG_EXP_H,
+  WORLD_COG_EXPERTS,
+  WORLD_STATE_DIM,
+  WORLD_DRIVES_DIM,
+  EPISODIC_IN_DIM,
+  EPISODIC_H_DIM,
+  EPISODIC_OUT_DIM,
+  EPISODIC_PREF_DIM,
+  EPISODIC_GATE_DIM,
+  type MotorMicroForwardResult,
+  type SemanticEarsForwardResult,
+  type WorldCognitiveForwardResult,
+  type EpisodicMemoryForwardResult,
+} from './miDenseBrain';
+
+

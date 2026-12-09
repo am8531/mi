@@ -1,33 +1,81 @@
 /**
- * Living Neural Eyes — Trainable Visual Cortex & Few-Shot Doodle Memory
- * ----------------------------------------------------------------------
- * Fuses 128-dim visual embedding (ONNX MobileNetV4 or pure-TS fallback) with
- * compact geometric ink features (64-dim 8x8 density + 8 geometric descriptors)
- * into a 200-dim fused visual representation -> trainable Float32Array classifier
- * (200 -> 48 -> up to 32 concept slots, ~11,216 trainable params) + Few-Shot
- * Visual Prototype Memory persisted in IndexedDB.
+ * Living Neural Eyes — CLIP ViT-B/32 Hybrid Visual Cortex & Few-Shot Doodle Memory
+ * --------------------------------------------------------------------------------
+ * Priority 1: User-Taught Visual Prototypes in IndexedDB (512-dim CLIP + local visual signature)
+ * Priority 2: Open-Vocabulary CLIP Zero-Shot (`"a minimalist black and white line drawing of a {label}"`)
+ *             across 45+ doodle concepts + every user-taught word
+ * Priority 3: Instant Local Trainable Float32Array Classifier fallback (584 -> 48 -> 48 concepts)
+ *
+ * Also provides the 25+ built-in hand-drawn procedural stroke library shared with MiSketchNet!
  */
 
-import { computeFallbackImageEmbedding, EYES_EMBED_DIM } from './onnxSenses';
+import {
+  adaptEmbeddingDimension,
+  computeFallbackImageEmbedding,
+  EYES_EMBED_DIM,
+} from './onnxSenses';
 
-export const VISION_FUSED_DIM = EYES_EMBED_DIM + 64 + 8; // 200
+export const VISION_FUSED_DIM = EYES_EMBED_DIM + 64 + 8; // 840 (768 CLIP + 64 grid + 8 geom)
 export const VISION_HIDDEN_DIM = 48;
-export const VISION_MAX_CONCEPTS = 32;
+export const VISION_MAX_CONCEPTS = 48;
 
 export const BUILTIN_DOODLE_CONCEPTS = [
   'heart',
   'star',
-  'sun',
-  'cloud',
   'flower',
-  'tree',
+  'sun',
+  'moon',
+  'cloud',
+  'rain',
   'house',
+  'tree',
   'cat',
+  'dog',
+  'butterfly',
+  'smiley',
+  'rainbow',
   'boat',
+  'fish',
+  'bird',
   'spiral',
+  'cup',
+  'apple',
+  'crown',
+  'music',
+  'umbrella',
+  'balloon',
+  'ghost',
 ] as const;
 
 export type BuiltinDoodleConcept = (typeof BUILTIN_DOODLE_CONCEPTS)[number];
+
+/** 45+ open-vocabulary CLIP doodle prompt concepts (augmented dynamically with user-taught labels) */
+export const CLIP_OPEN_VOCAB_CONCEPTS: readonly string[] = [
+  ...BUILTIN_DOODLE_CONCEPTS,
+  'car',
+  'rocket',
+  'sword',
+  'key',
+  'book',
+  'cake',
+  'pizza',
+  'ice cream',
+  'glasses',
+  'hat',
+  'shoe',
+  'mountain',
+  'fire',
+  'lightning',
+  'leaf',
+  'mushroom',
+  'frog',
+  'duck',
+  'owl',
+  'spider',
+  'diamond',
+  'clock',
+  'bicycle',
+];
 
 export interface ExtractedVisualInput {
   hasInk: boolean;
@@ -45,20 +93,30 @@ export interface VisionPrediction {
   runnerUpLabel: string;
   runnerUpConfidence: number;
   isUserTaught: boolean;
+  source: 'taught' | 'clip' | 'local';
   fusedFeature: Float32Array;
+  clipEmbedding512?: Float32Array;
 }
 
 export interface TaughtDoodlePrototype {
   id: string;
   label: string;
-  fusedFeature: number[]; // 200 floats
+  fusedFeature: number[]; // VISION_FUSED_DIM floats
+  /** Unified 768-dim visual embedding (zero-padded from 512-dim for B/32 & B/16) */
+  clipEmbedding?: number[];
+  /** Legacy 512/768 alias */
+  clipEmbedding512?: number[];
+  /** Encoder ID used when taught (e.g. 'clip_b32', 'clip_b16', 'clip_l14', 'fallback') */
+  encoderId?: string;
   strokes: [number, number][][];
   thumbnailDataUrl: string | null;
+  sampleCount: number;
   createdAt: number;
+  updatedAt?: number;
 }
 
 export interface SerializedVisionBrain {
-  version: 1;
+  version: 2;
   w1: number[];
   b1: number[];
   w2: number[];
@@ -83,6 +141,35 @@ function l2Normalize(vec: Float32Array): Float32Array {
   return vec;
 }
 
+function dotArrays(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  const n = Math.min(a.length, b.length);
+  let s = 0;
+  for (let i = 0; i < n; i++) s += a[i] * b[i];
+  return s;
+}
+
+/**
+ * Compares the encoder-invariant 72-dim spatial ink grid + geometric tail of two fused vectors.
+ * Keeps previously taught drawings working smoothly even if the user switches CLIP Eyes tiers!
+ */
+function cosineTail72(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  if (a.length < 72 || b.length < 72) return 0;
+  const aOff = a.length - 72;
+  const bOff = b.length - 72;
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < 72; i++) {
+    const va = a[aOff + i];
+    const vb = b[bOff + i];
+    dot += va * vb;
+    na += va * va;
+    nb += vb * vb;
+  }
+  const denom = Math.sqrt(na * nb);
+  return denom > 1e-8 ? dot / denom : 0;
+}
+
 function createMulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -95,22 +182,38 @@ function createMulberry32(seed: number): () => number {
 }
 
 /**
- * Generates clean canonical normalized strokes ([0..1]x[0..1]) for all 10 built-in doodles.
- * Shared by Neural Eyes bootstrap AND Neural Sketch Hand synthetic pre-training!
+ * Generates clean canonical normalized strokes ([0..1]x[0..1]) for all 25+ built-in doodles.
+ * Shared by Neural Eyes bootstrap AND MiSketchNet's procedural sketchbook library!
  */
 export function buildSyntheticDoodleStrokes(
   concept: BuiltinDoodleConcept,
   variant = 0,
 ): [number, number][][] {
   const jitter = (idx: number) =>
-    Math.sin(idx * 13.7 + variant * 5.3) * 0.018 * (variant === 0 ? 0 : 1);
-  const scale = 1 - (variant % 3) * 0.06;
-  const shiftX = ((variant % 3) - 1) * 0.03;
-  const shiftY = (((variant + 1) % 3) - 1) * 0.025;
+    Math.sin(idx * 13.7 + variant * 5.3) * 0.014 * (variant === 0 ? 0 : 1);
+  const scale = 1 - (variant % 3) * 0.05;
+  const shiftX = ((variant % 3) - 1) * 0.025;
+  const shiftY = (((variant + 1) % 3) - 1) * 0.02;
   const pt = (x: number, y: number, idx: number): [number, number] => [
     clamp(0.5 + (x - 0.5) * scale + shiftX + jitter(idx), 0.05, 0.95),
     clamp(0.5 + (y - 0.5) * scale + shiftY + jitter(idx + 31), 0.05, 0.95),
   ];
+
+  const circlePts = (
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number,
+    steps = 18,
+    seedOff = 0,
+  ): [number, number][] => {
+    const arr: [number, number][] = [];
+    for (let i = 0; i <= steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      arr.push(pt(cx + Math.cos(a) * rx, cy + Math.sin(a) * ry, seedOff + i));
+    }
+    return arr;
+  };
 
   switch (concept) {
     case 'heart': {
@@ -133,12 +236,7 @@ export function buildSyntheticDoodleStrokes(
       return [s];
     }
     case 'sun': {
-      const circle: [number, number][] = [];
-      for (let i = 0; i <= 20; i++) {
-        const a = (i / 20) * Math.PI * 2;
-        circle.push(pt(0.5 + Math.cos(a) * 0.18, 0.5 + Math.sin(a) * 0.18, i));
-      }
-      const strokes: [number, number][][] = [circle];
+      const strokes: [number, number][][] = [circlePts(0.5, 0.5, 0.18, 0.18, 20, 0)];
       for (let r = 0; r < 8; r++) {
         const a = (r / 8) * Math.PI * 2;
         strokes.push([
@@ -147,6 +245,18 @@ export function buildSyntheticDoodleStrokes(
         ]);
       }
       return strokes;
+    }
+    case 'moon': {
+      const outer: [number, number][] = [];
+      for (let i = 0; i <= 16; i++) {
+        const a = -Math.PI * 0.42 + (i / 16) * Math.PI * 1.35;
+        outer.push(pt(0.52 + Math.cos(a) * 0.28, 0.5 + Math.sin(a) * 0.28, i));
+      }
+      for (let i = 14; i >= 0; i--) {
+        const a = -Math.PI * 0.34 + (i / 14) * Math.PI * 1.18;
+        outer.push(pt(0.61 + Math.cos(a) * 0.22, 0.48 + Math.sin(a) * 0.22, 20 + i));
+      }
+      return [outer];
     }
     case 'cloud': {
       const s: [number, number][] = [
@@ -166,21 +276,34 @@ export function buildSyntheticDoodleStrokes(
       ];
       return [s];
     }
+    case 'rain': {
+      const cloud: [number, number][] = [
+        pt(0.24, 0.46, 1),
+        pt(0.2, 0.36, 2),
+        pt(0.32, 0.26, 3),
+        pt(0.5, 0.22, 4),
+        pt(0.68, 0.28, 5),
+        pt(0.8, 0.38, 6),
+        pt(0.74, 0.47, 7),
+        pt(0.24, 0.46, 8),
+      ];
+      return [
+        cloud,
+        [pt(0.32, 0.55, 10), pt(0.27, 0.72, 11)],
+        [pt(0.48, 0.56, 12), pt(0.43, 0.76, 13)],
+        [pt(0.64, 0.55, 14), pt(0.59, 0.72, 15)],
+        [pt(0.38, 0.72, 16), pt(0.34, 0.85, 17)],
+        [pt(0.56, 0.74, 18), pt(0.52, 0.86, 19)],
+      ];
+    }
     case 'flower': {
       const strokes: [number, number][][] = [];
-      // 5 petals
       for (let p = 0; p < 5; p++) {
         const baseA = -Math.PI / 2 + (p / 5) * Math.PI * 2;
         const cx = 0.5 + Math.cos(baseA) * 0.17;
         const cy = 0.42 + Math.sin(baseA) * 0.17;
-        const petal: [number, number][] = [];
-        for (let i = 0; i <= 10; i++) {
-          const a = (i / 10) * Math.PI * 2;
-          petal.push(pt(cx + Math.cos(a) * 0.095, cy + Math.sin(a) * 0.095, p * 12 + i));
-        }
-        strokes.push(petal);
+        strokes.push(circlePts(cx, cy, 0.095, 0.095, 10, p * 12));
       }
-      // Stem
       strokes.push([pt(0.5, 0.54, 70), pt(0.5, 0.85, 71)]);
       return strokes;
     }
@@ -200,25 +323,11 @@ export function buildSyntheticDoodleStrokes(
       return [trunk, crown];
     }
     case 'house': {
-      const roof: [number, number][] = [
-        pt(0.2, 0.48, 1),
-        pt(0.5, 0.2, 2),
-        pt(0.8, 0.48, 3),
-        pt(0.2, 0.48, 4),
+      return [
+        [pt(0.2, 0.48, 1), pt(0.5, 0.2, 2), pt(0.8, 0.48, 3), pt(0.2, 0.48, 4)],
+        [pt(0.26, 0.48, 5), pt(0.26, 0.82, 6), pt(0.74, 0.82, 7), pt(0.74, 0.48, 8)],
+        [pt(0.44, 0.82, 9), pt(0.44, 0.62, 10), pt(0.56, 0.62, 11), pt(0.56, 0.82, 12)],
       ];
-      const walls: [number, number][] = [
-        pt(0.26, 0.48, 5),
-        pt(0.26, 0.82, 6),
-        pt(0.74, 0.82, 7),
-        pt(0.74, 0.48, 8),
-      ];
-      const door: [number, number][] = [
-        pt(0.44, 0.82, 9),
-        pt(0.44, 0.62, 10),
-        pt(0.56, 0.62, 11),
-        pt(0.56, 0.82, 12),
-      ];
-      return [roof, walls, door];
     }
     case 'cat': {
       const head: [number, number][] = [
@@ -234,25 +343,123 @@ export function buildSyntheticDoodleStrokes(
         pt(0.24, 0.62, 10),
         pt(0.28, 0.46, 11),
       ];
-      const wLeft: [number, number][] = [pt(0.18, 0.58, 12), pt(0.34, 0.6, 13)];
-      const wRight: [number, number][] = [pt(0.66, 0.6, 14), pt(0.82, 0.58, 15)];
-      return [head, wLeft, wRight];
+      return [
+        head,
+        [pt(0.18, 0.58, 12), pt(0.34, 0.6, 13)],
+        [pt(0.66, 0.6, 14), pt(0.82, 0.58, 15)],
+        [pt(0.42, 0.52, 16), pt(0.42, 0.55, 17)],
+        [pt(0.58, 0.52, 18), pt(0.58, 0.55, 19)],
+      ];
+    }
+    case 'dog': {
+      const face = circlePts(0.5, 0.54, 0.21, 0.2, 18, 0);
+      const earL: [number, number][] = [
+        pt(0.32, 0.4, 20),
+        pt(0.2, 0.52, 21),
+        pt(0.22, 0.68, 22),
+        pt(0.31, 0.62, 23),
+      ];
+      const earR: [number, number][] = [
+        pt(0.68, 0.4, 24),
+        pt(0.8, 0.52, 25),
+        pt(0.78, 0.68, 26),
+        pt(0.69, 0.62, 27),
+      ];
+      const snout = circlePts(0.5, 0.59, 0.055, 0.04, 10, 30);
+      return [face, earL, earR, snout];
+    }
+    case 'butterfly': {
+      const body: [number, number][] = [pt(0.5, 0.28, 1), pt(0.5, 0.74, 2)];
+      const wingL: [number, number][] = [
+        pt(0.5, 0.44, 3),
+        pt(0.24, 0.24, 4),
+        pt(0.18, 0.44, 5),
+        pt(0.34, 0.54, 6),
+        pt(0.24, 0.7, 7),
+        pt(0.42, 0.72, 8),
+        pt(0.5, 0.58, 9),
+      ];
+      const wingR: [number, number][] = [
+        pt(0.5, 0.44, 10),
+        pt(0.76, 0.24, 11),
+        pt(0.82, 0.44, 12),
+        pt(0.66, 0.54, 13),
+        pt(0.76, 0.7, 14),
+        pt(0.58, 0.72, 15),
+        pt(0.5, 0.58, 16),
+      ];
+      return [
+        body,
+        wingL,
+        wingR,
+        [pt(0.5, 0.28, 17), pt(0.42, 0.18, 18)],
+        [pt(0.5, 0.28, 19), pt(0.58, 0.18, 20)],
+      ];
+    }
+    case 'smiley': {
+      const head = circlePts(0.5, 0.5, 0.3, 0.3, 24, 0);
+      const smile: [number, number][] = [];
+      for (let i = 0; i <= 10; i++) {
+        const a = Math.PI * 0.18 + (i / 10) * Math.PI * 0.64;
+        smile.push(pt(0.5 + Math.cos(a) * 0.16, 0.52 + Math.sin(a) * 0.14, 30 + i));
+      }
+      return [
+        head,
+        circlePts(0.39, 0.42, 0.025, 0.035, 8, 50),
+        circlePts(0.61, 0.42, 0.025, 0.035, 8, 60),
+        smile,
+      ];
+    }
+    case 'rainbow': {
+      const arcs: [number, number][][] = [];
+      [0.34, 0.27, 0.2].forEach((r, idx) => {
+        const arc: [number, number][] = [];
+        for (let i = 0; i <= 16; i++) {
+          const a = Math.PI + (i / 16) * Math.PI;
+          arc.push(pt(0.5 + Math.cos(a) * r, 0.68 + Math.sin(a) * r, idx * 20 + i));
+        }
+        arcs.push(arc);
+      });
+      return arcs;
     }
     case 'boat': {
-      const hull: [number, number][] = [
-        pt(0.18, 0.62, 1),
-        pt(0.82, 0.62, 2),
-        pt(0.7, 0.78, 3),
-        pt(0.3, 0.78, 4),
-        pt(0.18, 0.62, 5),
+      return [
+        [pt(0.18, 0.62, 1), pt(0.82, 0.62, 2), pt(0.7, 0.78, 3), pt(0.3, 0.78, 4), pt(0.18, 0.62, 5)],
+        [pt(0.5, 0.62, 6), pt(0.5, 0.22, 7), pt(0.74, 0.56, 8), pt(0.5, 0.56, 9)],
       ];
-      const sail: [number, number][] = [
-        pt(0.5, 0.62, 6),
-        pt(0.5, 0.22, 7),
-        pt(0.74, 0.56, 8),
-        pt(0.5, 0.56, 9),
+    }
+    case 'fish': {
+      const body: [number, number][] = [
+        pt(0.22, 0.5, 1),
+        pt(0.38, 0.34, 2),
+        pt(0.6, 0.38, 3),
+        pt(0.72, 0.5, 4),
+        pt(0.84, 0.36, 5),
+        pt(0.84, 0.64, 6),
+        pt(0.72, 0.5, 7),
+        pt(0.6, 0.62, 8),
+        pt(0.38, 0.66, 9),
+        pt(0.22, 0.5, 10),
       ];
-      return [hull, sail];
+      return [body, circlePts(0.36, 0.46, 0.024, 0.024, 8, 20)];
+    }
+    case 'bird': {
+      const body: [number, number][] = [
+        pt(0.24, 0.56, 1),
+        pt(0.38, 0.36, 2),
+        pt(0.58, 0.36, 3),
+        pt(0.72, 0.48, 4),
+        pt(0.62, 0.66, 5),
+        pt(0.34, 0.66, 6),
+        pt(0.24, 0.56, 7),
+      ];
+      const wing: [number, number][] = [
+        pt(0.42, 0.52, 10),
+        pt(0.52, 0.44, 11),
+        pt(0.6, 0.54, 12),
+      ];
+      const beak: [number, number][] = [pt(0.71, 0.46, 14), pt(0.82, 0.5, 15), pt(0.71, 0.53, 16)];
+      return [body, wing, beak];
     }
     case 'spiral': {
       const s: [number, number][] = [];
@@ -262,6 +469,117 @@ export function buildSyntheticDoodleStrokes(
         s.push(pt(0.5 + Math.cos(t) * r, 0.5 + Math.sin(t) * r, i));
       }
       return [s];
+    }
+    case 'cup': {
+      const mug: [number, number][] = [
+        pt(0.28, 0.42, 1),
+        pt(0.68, 0.42, 2),
+        pt(0.65, 0.76, 3),
+        pt(0.31, 0.76, 4),
+        pt(0.28, 0.42, 5),
+      ];
+      const handle: [number, number][] = [
+        pt(0.68, 0.48, 6),
+        pt(0.8, 0.5, 7),
+        pt(0.8, 0.64, 8),
+        pt(0.66, 0.67, 9),
+      ];
+      const steam1: [number, number][] = [pt(0.42, 0.36, 10), pt(0.4, 0.28, 11), pt(0.44, 0.21, 12)];
+      const steam2: [number, number][] = [pt(0.54, 0.36, 13), pt(0.56, 0.28, 14), pt(0.52, 0.21, 15)];
+      return [mug, handle, steam1, steam2];
+    }
+    case 'apple': {
+      const body: [number, number][] = [
+        pt(0.5, 0.36, 1),
+        pt(0.36, 0.32, 2),
+        pt(0.24, 0.46, 3),
+        pt(0.28, 0.7, 4),
+        pt(0.42, 0.8, 5),
+        pt(0.5, 0.76, 6),
+        pt(0.58, 0.8, 7),
+        pt(0.72, 0.7, 8),
+        pt(0.76, 0.46, 9),
+        pt(0.64, 0.32, 10),
+        pt(0.5, 0.36, 11),
+      ];
+      const stem: [number, number][] = [pt(0.5, 0.36, 12), pt(0.52, 0.22, 13)];
+      const leaf: [number, number][] = [
+        pt(0.52, 0.26, 14),
+        pt(0.64, 0.22, 15),
+        pt(0.6, 0.32, 16),
+        pt(0.52, 0.26, 17),
+      ];
+      return [body, stem, leaf];
+    }
+    case 'crown': {
+      return [
+        [
+          pt(0.2, 0.72, 1),
+          pt(0.22, 0.34, 2),
+          pt(0.38, 0.54, 3),
+          pt(0.5, 0.28, 4),
+          pt(0.62, 0.54, 5),
+          pt(0.78, 0.34, 6),
+          pt(0.8, 0.72, 7),
+          pt(0.2, 0.72, 8),
+        ],
+      ];
+    }
+    case 'music': {
+      const head1 = circlePts(0.34, 0.72, 0.08, 0.06, 12, 0);
+      const head2 = circlePts(0.64, 0.66, 0.08, 0.06, 12, 16);
+      const stems: [number, number][] = [
+        pt(0.41, 0.72, 30),
+        pt(0.41, 0.28, 31),
+        pt(0.71, 0.22, 32),
+        pt(0.71, 0.66, 33),
+      ];
+      return [head1, head2, stems];
+    }
+    case 'umbrella': {
+      const dome: [number, number][] = [];
+      for (let i = 0; i <= 14; i++) {
+        const a = Math.PI + (i / 14) * Math.PI;
+        dome.push(pt(0.5 + Math.cos(a) * 0.32, 0.52 + Math.sin(a) * 0.26, i));
+      }
+      dome.push(pt(0.18, 0.52, 16));
+      const handle: [number, number][] = [
+        pt(0.5, 0.52, 20),
+        pt(0.5, 0.78, 21),
+        pt(0.44, 0.84, 22),
+        pt(0.38, 0.79, 23),
+      ];
+      return [dome, handle];
+    }
+    case 'balloon': {
+      const orb = circlePts(0.5, 0.38, 0.2, 0.24, 20, 0);
+      const stringPts: [number, number][] = [
+        pt(0.5, 0.62, 24),
+        pt(0.47, 0.72, 25),
+        pt(0.53, 0.8, 26),
+        pt(0.49, 0.88, 27),
+      ];
+      return [orb, stringPts];
+    }
+    case 'ghost': {
+      const body: [number, number][] = [
+        pt(0.28, 0.76, 1),
+        pt(0.28, 0.42, 2),
+        pt(0.36, 0.24, 3),
+        pt(0.5, 0.2, 4),
+        pt(0.64, 0.24, 5),
+        pt(0.72, 0.42, 6),
+        pt(0.72, 0.76, 7),
+        pt(0.62, 0.68, 8),
+        pt(0.5, 0.78, 9),
+        pt(0.38, 0.68, 10),
+        pt(0.28, 0.76, 11),
+      ];
+      return [
+        body,
+        circlePts(0.42, 0.44, 0.03, 0.04, 8, 20),
+        circlePts(0.58, 0.44, 0.03, 0.04, 8, 30),
+      ];
     }
   }
 }
@@ -312,7 +630,6 @@ export function extractStrokeFeatures(rawStrokes: [number, number][][]): {
     ]),
   );
 
-  // Rasterize normalized strokes into 20x20 grid with soft ink anti-aliasing
   let totalLength = 0;
   let closedSum = 0;
   let sharpTurns = 0;
@@ -389,14 +706,16 @@ export function extractStrokeFeatures(rawStrokes: [number, number][][]): {
   }
 
   const inkCoverage = inkSum / 400;
-  geom[0] = clamp(normalizedStrokes.length / 8, 0, 1); // stroke count
-  geom[1] = closedSum / normalizedStrokes.length; // loop closure
-  geom[2] = clamp(Math.log2(w / h) * 0.35 + 0.5, 0, 1); // aspect ratio
-  geom[3] = hSym / 400; // horizontal symmetry
-  geom[4] = vSym / 400; // vertical symmetry
-  geom[5] = clamp(inkCoverage * 3.2, 0, 1); // ink density
-  geom[6] = totalTurns > 0 ? clamp(sharpTurns / totalTurns, 0, 1) : 0; // corner sharpness
-  geom[7] = clamp(totalLength / 6, 0, 1) * 0.5 + (pointCount > 0 ? (weightedY / pointCount) * 0.5 : 0.25); // length + vertical balance
+  geom[0] = clamp(normalizedStrokes.length / 8, 0, 1);
+  geom[1] = closedSum / normalizedStrokes.length;
+  geom[2] = clamp(Math.log2(w / h) * 0.35 + 0.5, 0, 1);
+  geom[3] = hSym / 400;
+  geom[4] = vSym / 400;
+  geom[5] = clamp(inkCoverage * 3.2, 0, 1);
+  geom[6] = totalTurns > 0 ? clamp(sharpTurns / totalTurns, 0, 1) : 0;
+  geom[7] =
+    clamp(totalLength / 6, 0, 1) * 0.5 +
+    (pointCount > 0 ? (weightedY / pointCount) * 0.5 : 0.25);
 
   return {
     hasInk: inkCoverage > 0.006,
@@ -408,7 +727,7 @@ export function extractStrokeFeatures(rawStrokes: [number, number][][]): {
 }
 
 /**
- * Extracts cropped & padded 224x224 RGBA image (for ONNX MobileNetV4) + 20x20 ink grid
+ * Extracts cropped & padded 224x224 RGBA image (for ONNX CLIP ViT-B/32) + 20x20 ink grid
  * + geometric stroke descriptors directly from an HTMLCanvasElement.
  */
 export function extractCanvasVisualFeatures(
@@ -428,7 +747,6 @@ export function extractCanvasVisualFeatures(
   }
 
   const src = ctx.getImageData(0, 0, w, h).data;
-  // Detect dark ink pixels against paper cream background
   let minX = w;
   let minY = h;
   let maxX = -1;
@@ -465,7 +783,6 @@ export function extractCanvasVisualFeatures(
     };
   }
 
-  // Tight square crop around ink with generous paper margin
   const bw = Math.max(24, maxX - minX);
   const bh = Math.max(24, maxY - minY);
   const side = Math.min(Math.max(w, h), Math.max(bw, bh) * 1.28);
@@ -487,7 +804,6 @@ export function extractCanvasVisualFeatures(
     cctx.drawImage(canvas, sx, sy, side, side, 0, 0, 224, 224);
     rgba224 = cctx.getImageData(0, 0, 224, 224).data;
 
-    // Tiny crisp 72x72 thumbnail for Settings -> Mind taught doodles gallery
     const thumb = document.createElement('canvas');
     thumb.width = 72;
     thumb.height = 72;
@@ -500,7 +816,6 @@ export function extractCanvasVisualFeatures(
     }
   }
 
-  // If stroke list was empty (e.g., canvas loaded from saved image), derive 20x20 grid directly from cropCanvas!
   let grid20x20 = strokeFeat.grid20x20;
   let geom8 = strokeFeat.geom8;
   if (!strokeFeat.hasInk && rgba224) {
@@ -516,7 +831,8 @@ export function extractCanvasVisualFeatures(
         for (let py = py0; py < py1; py += 2) {
           for (let px = px0; px < px1; px += 2) {
             const idx = (py * 224 + px) * 4;
-            const lum = (rgba224[idx] * 0.299 + rgba224[idx + 1] * 0.587 + rgba224[idx + 2] * 0.114) / 255;
+            const lum =
+              (rgba224[idx] * 0.299 + rgba224[idx + 1] * 0.587 + rgba224[idx + 2] * 0.114) / 255;
             dark += clamp((0.88 - lum) / 0.65, 0, 1);
             cnt++;
           }
@@ -538,7 +854,10 @@ export function extractCanvasVisualFeatures(
 
   return {
     hasInk: true,
-    inkCoverage: Math.max(strokeFeat.inkCoverage, inkPixels / Math.max(1, (w / step) * (h / step))),
+    inkCoverage: Math.max(
+      strokeFeat.inkCoverage,
+      inkPixels / Math.max(1, (w / step) * (h / step)),
+    ),
     rgba224,
     grid20x20,
     geom8,
@@ -548,17 +867,18 @@ export function extractCanvasVisualFeatures(
 }
 
 /**
- * Fuses 128-dim ONNX/fallback visual embedding + 64-dim 8x8 pooled ink grid + 8 geometric descriptors
- * into a single L2-normalized 200-dim feature vector.
+ * Fuses 512-dim CLIP/fallback visual embedding + 64-dim 8x8 pooled ink grid + 8 geometric descriptors
+ * into a single L2-normalized 584-dim feature vector.
  */
 export function buildFusedVisualFeature(
-  visualEmbed128: Float32Array,
+  visualEmbed512: Float32Array,
   grid20x20: Float32Array,
   geom8: Float32Array,
 ): Float32Array {
   const fused = new Float32Array(VISION_FUSED_DIM);
-  for (let i = 0; i < EYES_EMBED_DIM; i++) {
-    fused[i] = (visualEmbed128[i] ?? 0) * 1.1;
+  const nVis = Math.min(EYES_EMBED_DIM, visualEmbed512.length);
+  for (let i = 0; i < nVis; i++) {
+    fused[i] = (visualEmbed512[i] ?? 0) * 1.1;
   }
   for (let by = 0; by < 8; by++) {
     const y0 = Math.floor((by * 20) / 8);
@@ -584,11 +904,11 @@ export function buildFusedVisualFeature(
 }
 
 export class MiVisionBrain {
-  // Trainable classifier head: 200 -> 48 -> 32 (~11,216 trainable params)
-  public w1 = new Float32Array(VISION_HIDDEN_DIM * VISION_FUSED_DIM); // 9,600
-  public b1 = new Float32Array(VISION_HIDDEN_DIM); // 48
-  public w2 = new Float32Array(VISION_MAX_CONCEPTS * VISION_HIDDEN_DIM); // 1,536
-  public b2 = new Float32Array(VISION_MAX_CONCEPTS); // 32
+  // Trainable classifier head: 584 -> 48 -> 48 (~30,432 trainable params)
+  public w1 = new Float32Array(VISION_HIDDEN_DIM * VISION_FUSED_DIM);
+  public b1 = new Float32Array(VISION_HIDDEN_DIM);
+  public w2 = new Float32Array(VISION_MAX_CONCEPTS * VISION_HIDDEN_DIM);
+  public b2 = new Float32Array(VISION_MAX_CONCEPTS);
 
   public conceptLabels: string[] = [...BUILTIN_DOODLE_CONCEPTS];
   public frozenLayers = new Set<string>();
@@ -603,18 +923,26 @@ export class MiVisionBrain {
   constructor(seed = 55319) {
     this.buildBuiltinPrototypes();
     this.initWeights(seed);
-    this.bootstrapClassifier(12);
+    this.bootstrapClassifier(6);
   }
 
   public getParamCount(): number {
     return this.w1.length + this.b1.length + this.w2.length + this.b2.length;
   }
 
+  public getClipCandidateLabels(): string[] {
+    const set = new Set<string>(CLIP_OPEN_VOCAB_CONCEPTS);
+    for (const p of this.taughtPrototypes) {
+      if (p.label) set.add(p.label);
+    }
+    return Array.from(set);
+  }
+
   private buildBuiltinPrototypes(): void {
     this.builtinPrototypes.clear();
     for (const concept of BUILTIN_DOODLE_CONCEPTS) {
       const variants: Float32Array[] = [];
-      for (let v = 0; v < 4; v++) {
+      for (let v = 0; v < 3; v++) {
         const strokes = buildSyntheticDoodleStrokes(concept, v);
         const feat = extractStrokeFeatures(strokes);
         const imgVec = computeFallbackImageEmbedding(feat.grid20x20, feat.geom8);
@@ -635,7 +963,7 @@ export class MiVisionBrain {
     this.learningUpdates = 0;
   }
 
-  public bootstrapClassifier(epochs = 12, lr = 0.1): void {
+  public bootstrapClassifier(epochs = 6, lr = 0.1): void {
     const activeCount = this.conceptLabels.length;
     for (let ep = 0; ep < epochs; ep++) {
       for (let c = 0; c < BUILTIN_DOODLE_CONCEPTS.length; c++) {
@@ -726,6 +1054,96 @@ export class MiVisionBrain {
     if (countUpdate) this.learningUpdates += 1;
   }
 
+  /**
+   * 3-Tier Hybrid Doodle Prediction:
+   *  - Priority 1: User-Taught Prototypes in IndexedDB (CLIP 512-dim + local 584-dim cosine similarity)
+   *  - Priority 2: Open-Vocabulary CLIP zero-shot sketch scores (if CLIP is loaded)
+   *  - Priority 3: Local trainable classifier + built-in prototype matching
+   */
+  public predictHybrid(
+    fused: Float32Array,
+    clipEmbedding?: Float32Array,
+    clipZeroShotScores?: Array<{ label: string; score: number }>,
+    activeEncoderId?: string,
+  ): VisionPrediction {
+    const queryClip = clipEmbedding
+      ? adaptEmbeddingDimension(clipEmbedding, EYES_EMBED_DIM)
+      : undefined;
+
+    // Priority 1: Check User-Taught Visual Prototypes first (encoder-aware & 512/768-dim safe!)
+    let bestTaught: { label: string; sim: number } | null = null;
+    let secondTaughtSim = 0;
+    for (const taught of this.taughtPrototypes) {
+      let sim = 0;
+      const rawStoredClip = taught.clipEmbedding ?? taught.clipEmbedding512;
+      const sameEncoder =
+        !activeEncoderId ||
+        !taught.encoderId ||
+        taught.encoderId === activeEncoderId;
+
+      if (queryClip && rawStoredClip && rawStoredClip.length > 0 && sameEncoder) {
+        const storedClip = adaptEmbeddingDimension(rawStoredClip, EYES_EMBED_DIM);
+        const clipSim = dotArrays(queryClip, storedClip);
+        const localSim =
+          taught.fusedFeature.length === VISION_FUSED_DIM
+            ? dotArrays(fused, taught.fusedFeature)
+            : cosineTail72(fused, taught.fusedFeature);
+        sim = clipSim * 0.65 + localSim * 0.35;
+      } else if (taught.fusedFeature.length === VISION_FUSED_DIM && sameEncoder) {
+        sim = dotArrays(fused, taught.fusedFeature);
+      } else if (taught.fusedFeature.length >= 72) {
+        // Cross-encoder switch (e.g. taught on CLIP-B/32 512d, now running CLIP-L/14 768d):
+        // Compare encoder-invariant 8x8 ink grid + 8 geometric descriptors cleanly!
+        sim = cosineTail72(fused, taught.fusedFeature);
+      }
+
+      if (!bestTaught || sim > bestTaught.sim) {
+        if (bestTaught) secondTaughtSim = Math.max(secondTaughtSim, bestTaught.sim);
+        bestTaught = { label: taught.label, sim };
+      } else if (sim > secondTaughtSim) {
+        secondTaughtSim = sim;
+      }
+    }
+
+    if (bestTaught && bestTaught.sim >= 0.78) {
+      const margin = Math.max(0, bestTaught.sim - secondTaughtSim);
+      return {
+        label: bestTaught.label,
+        confidence: clamp(bestTaught.sim * 0.88 + margin * 0.4, 0.55, 0.99),
+        runnerUpLabel: clipZeroShotScores?.[0]?.label ?? 'doodle',
+        runnerUpConfidence: clamp(secondTaughtSim * 0.7, 0.05, 0.8),
+        isUserTaught: true,
+        source: 'taught',
+        fusedFeature: new Float32Array(fused),
+        clipEmbedding512: queryClip,
+      };
+    }
+
+    // Priority 2: Open-Vocabulary CLIP Zero-Shot if available & confident
+    if (clipZeroShotScores && clipZeroShotScores.length > 0 && clipZeroShotScores[0].score >= 0.24) {
+      const top = clipZeroShotScores[0];
+      const runner = clipZeroShotScores[1] ?? { label: 'doodle', score: 0.05 };
+      const conf = clamp(0.42 + top.score * 0.65 + (top.score - runner.score) * 0.35, 0.35, 0.98);
+      return {
+        label: top.label,
+        confidence: conf,
+        runnerUpLabel: runner.label,
+        runnerUpConfidence: clamp(runner.score, 0.02, 0.85),
+        isUserTaught: this.taughtPrototypes.some((p) => p.label === top.label),
+        source: 'clip',
+        fusedFeature: new Float32Array(fused),
+        clipEmbedding512: queryClip,
+      };
+    }
+
+    // Priority 3: Local Trainable Classifier + Built-In / Taught Prototype Similarity
+    const local = this.predict(fused);
+    return {
+      ...local,
+      clipEmbedding512: queryClip,
+    };
+  }
+
   public predict(fused: Float32Array): VisionPrediction {
     const activeCount = this.conceptLabels.length;
     const mlpProbs = this.forwardMlp(fused, activeCount);
@@ -739,23 +1157,21 @@ export class MiVisionBrain {
       const builtins = this.builtinPrototypes.get(label);
       if (builtins) {
         for (const proto of builtins) {
-          let s = 0;
-          for (let i = 0; i < VISION_FUSED_DIM; i++) s += fused[i] * proto[i];
+          const s = dotArrays(fused, proto);
           if (s > bestSim) bestSim = s;
         }
       }
       for (const taught of this.taughtPrototypes) {
         if (taught.label !== label || taught.fusedFeature.length !== VISION_FUSED_DIM) continue;
-        let s = 0;
-        for (let i = 0; i < VISION_FUSED_DIM; i++) s += fused[i] * taught.fusedFeature[i];
+        const s = dotArrays(fused, taught.fusedFeature);
         if (s > bestSim) {
           bestSim = s;
           isTaughtSlot[c] = 1;
         }
       }
       const simPos = Math.max(0, bestSim);
-      // Blend few-shot prototype similarity (58%) + trainable MLP head (42%)
-      scores[c] = simPos * 0.58 + mlpProbs[c] * 0.42 + (isTaughtSlot[c] && simPos > 0.78 ? 0.14 : 0);
+      scores[c] =
+        simPos * 0.62 + mlpProbs[c] * 0.38 + (isTaughtSlot[c] && simPos > 0.72 ? 0.16 : 0);
     }
 
     let bestIdx = 0;
@@ -780,25 +1196,30 @@ export class MiVisionBrain {
       runnerUpLabel: this.conceptLabels[secondIdx] ?? 'star',
       runnerUpConfidence,
       isUserTaught: isTaughtSlot[bestIdx] === 1,
+      source: isTaughtSlot[bestIdx] === 1 ? 'taught' : 'local',
       fusedFeature: new Float32Array(fused),
     };
   }
 
   /**
    * True few-shot on-device visual teaching: adds new concept label if unseen,
-   * runs online gradient updates on W1/W2, and stores the visual prototype + strokes.
+   * increments sampleCount if re-teaching/confirming an existing concept,
+   * runs online gradient updates on W1/W2, and stores visual prototype + CLIP embedding + raw strokes.
    */
   public teachConcept(
     rawLabel: string,
     fused: Float32Array,
     strokes: [number, number][][],
     thumbnailDataUrl: string | null = null,
+    clipEmbedding?: Float32Array,
+    encoderId?: string,
   ): TaughtDoodlePrototype {
-    const label = rawLabel
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9\s-]/g, '')
-      .slice(0, 24) || 'doodle';
+    const label =
+      rawLabel
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9\s-]/g, '')
+        .slice(0, 28) || 'doodle';
 
     let conceptIdx = this.conceptLabels.indexOf(label);
     if (conceptIdx < 0) {
@@ -806,28 +1227,70 @@ export class MiVisionBrain {
         this.conceptLabels.push(label);
         conceptIdx = this.conceptLabels.length - 1;
       } else {
-        // Reuse the oldest user-taught slot beyond built-ins
         conceptIdx = BUILTIN_DOODLE_CONCEPTS.length;
         this.conceptLabels[conceptIdx] = label;
       }
     }
 
-    const proto: TaughtDoodlePrototype = {
-      id: `doodle_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      label,
-      fusedFeature: Array.from(fused),
-      strokes: strokes.slice(0, 24),
-      thumbnailDataUrl,
-      createdAt: Date.now(),
-    };
-    this.taughtPrototypes = [proto, ...this.taughtPrototypes].slice(0, 40);
+    const adaptedClip = clipEmbedding
+      ? Array.from(adaptEmbeddingDimension(clipEmbedding, EYES_EMBED_DIM))
+      : undefined;
+    const existing = this.taughtPrototypes.find((p) => p.label === label);
+    const now = Date.now();
+    const proto: TaughtDoodlePrototype = existing
+      ? {
+          ...existing,
+          fusedFeature: Array.from(fused),
+          clipEmbedding: adaptedClip ?? existing.clipEmbedding,
+          clipEmbedding512: adaptedClip ?? existing.clipEmbedding512,
+          encoderId: encoderId ?? existing.encoderId,
+          strokes: strokes.length > 0 ? strokes.slice(0, 24) : existing.strokes,
+          thumbnailDataUrl: thumbnailDataUrl ?? existing.thumbnailDataUrl,
+          sampleCount: (existing.sampleCount || 1) + 1,
+          updatedAt: now,
+        }
+      : {
+          id: `doodle_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          label,
+          fusedFeature: Array.from(fused),
+          clipEmbedding: adaptedClip,
+          clipEmbedding512: adaptedClip,
+          encoderId,
+          strokes: strokes.slice(0, 24),
+          thumbnailDataUrl,
+          sampleCount: 1,
+          createdAt: now,
+          updatedAt: now,
+        };
+
+    if (existing) {
+      this.taughtPrototypes = [
+        proto,
+        ...this.taughtPrototypes.filter((p) => p.id !== existing.id),
+      ].slice(0, 48);
+    } else {
+      this.taughtPrototypes = [proto, ...this.taughtPrototypes].slice(0, 48);
+    }
 
     const activeCount = this.conceptLabels.length;
-    for (let step = 0; step < 14; step++) {
+    for (let step = 0; step < 12; step++) {
       this.trainStepInternal(fused, conceptIdx, activeCount, 0.14, step === 0);
     }
 
     return proto;
+  }
+
+  public renameTaughtPrototype(id: string, newRawLabel: string): void {
+    const label = newRawLabel
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9\s-]/g, '')
+      .slice(0, 28);
+    if (!label) return;
+    this.taughtPrototypes = this.taughtPrototypes.map((p) =>
+      p.id === id ? { ...p, label, updatedAt: Date.now() } : p,
+    );
+    this.retrainFromPrototypes();
   }
 
   public deleteTaughtPrototype(id: string): void {
@@ -836,7 +1299,6 @@ export class MiVisionBrain {
   }
 
   public retrainFromPrototypes(): void {
-    // Rebuild active label list from built-ins + remaining taught prototypes
     const nextLabels: string[] = [...BUILTIN_DOODLE_CONCEPTS];
     for (const p of this.taughtPrototypes) {
       if (!nextLabels.includes(p.label) && nextLabels.length < VISION_MAX_CONCEPTS) {
@@ -844,7 +1306,7 @@ export class MiVisionBrain {
       }
     }
     this.conceptLabels = nextLabels;
-    this.bootstrapClassifier(10, 0.1);
+    this.bootstrapClassifier(6, 0.1);
     this.learningUpdates += 1;
   }
 
@@ -881,7 +1343,7 @@ export class MiVisionBrain {
 
   public serialize(): SerializedVisionBrain {
     return {
-      version: 1,
+      version: 2,
       w1: Array.from(this.w1),
       b1: Array.from(this.b1),
       w2: Array.from(this.w2),
@@ -914,7 +1376,12 @@ export class MiVisionBrain {
         : [...BUILTIN_DOODLE_CONCEPTS];
     this.frozenLayers = new Set(Array.isArray(d.frozenLayers) ? d.frozenLayers : []);
     this.learningUpdates = Number(d.learningUpdates) || 0;
-    this.taughtPrototypes = Array.isArray(d.taughtPrototypes) ? d.taughtPrototypes : [];
+    this.taughtPrototypes = Array.isArray(d.taughtPrototypes)
+      ? d.taughtPrototypes.map((p) => ({
+          ...p,
+          sampleCount: p.sampleCount ?? 1,
+        }))
+      : [];
     return true;
   }
 
@@ -924,6 +1391,6 @@ export class MiVisionBrain {
     this.conceptLabels = [...BUILTIN_DOODLE_CONCEPTS];
     this.undoStack = [];
     this.initWeights(55319);
-    this.bootstrapClassifier(12);
+    this.bootstrapClassifier(6);
   }
 }

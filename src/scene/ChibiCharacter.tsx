@@ -8,6 +8,15 @@ import { worldStore, useWorldStore } from '../store/worldStore';
 import { clampToIsland, computeAvoidanceStep } from '../utils/navigation';
 import { soundEngine } from '../audio/soundEngine';
 import { miBrainRuntime } from '../brain/miBrainRuntime';
+import { miCortexRuntime } from '../brain/miCortexRuntime';
+import { miWorldModel } from '../brain/miWorldModel';
+import {
+  FIRST_PERSON_CAPTURE_SIZE,
+  flipRgbaRowsVertically,
+  miFirstPersonVision,
+  projectBoxToCanvas224,
+  type ProjectedWorldBox,
+} from '../brain/miFirstPersonVision';
 import {
   getCharmHeartBoilFrames,
   getMoodSparkTexture,
@@ -42,6 +51,33 @@ const _camFwd = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 const _upVec = new THREE.Vector3(0, 1, 0);
 const _hitboxRaycaster = new THREE.Raycaster();
+const _eyeWorldPos = new THREE.Vector3();
+const _eyeForward = new THREE.Vector3();
+const _cornerWorld = new THREE.Vector3();
+const _toCorner = new THREE.Vector3();
+
+// Precomputed linear -> sRGB 8-bit LUT so WebGLRenderTarget readback matches viewport brightness
+const LINEAR_TO_SRGB_LUT = new Uint8Array(256);
+for (let i = 0; i < 256; i++) {
+  const lin = i / 255;
+  const srgb = lin <= 0.0031308 ? lin * 12.92 : 1.055 * Math.pow(lin, 1 / 2.4) - 0.055;
+  LINEAR_TO_SRGB_LUT[i] = Math.max(0, Math.min(255, Math.round(srgb * 255)));
+}
+
+function getWorldObjectHalfExtents(id: string, category: string): [number, number, number] {
+  if (id === 'gazebo') return [1.1, 0.95, 1.1];
+  if (id === 'tree') return [0.9, 1.35, 0.9];
+  if (id === 'carousel') return [0.68, 0.65, 0.68];
+  if (id === 'easel') return [0.55, 0.72, 0.45];
+  if (id === 'bench') return [0.85, 0.48, 0.45];
+  if (id === 'lamp') return [0.35, 1.15, 0.35];
+  if (id === 'garden') return [0.85, 0.25, 0.7];
+  if (id === 'puddle') return [0.75, 0.14, 0.65];
+  if (id === 'mailbox') return [0.28, 0.55, 0.28];
+  if (category === 'creature') return [0.24, 0.22, 0.24];
+  if (category === 'drawing') return [0.65, 0.28, 0.65];
+  return [0.32, 0.32, 0.32];
+}
 
 const WALK_SPEED_VALUES: Record<WalkSpeedOption, number> = {
   relaxed: 1.65,
@@ -79,18 +115,85 @@ export function ChibiCharacter() {
   const isThinking = useWorldStore((s) => s.isThinking);
   const petPipSeq = useWorldStore((s) => s.petPipSeq);
   const heartBurstSeq = useWorldStore((s) => s.heartBurstSeq);
-  const { camera, size } = useThree();
+  const { camera, gl, scene, size } = useThree();
 
   // Instantiate MiCharacterRig once and dispose cleanly on unmount
   const miRig = useMemo(() => new MiCharacterRig(), []);
 
+  // Dedicated First-Person Head-Mounted Eye Camera (FOV 72, aspect 1, near 0.08, far 60)
+  // Positioned forward of Mi's eyes inside headPivot; rotated Y=Math.PI because Mi's face
+  // points along headPivot local +Z while Three.js cameras look down local -Z.
+  const miEyeCamera = useMemo(() => {
+    const cam = new THREE.PerspectiveCamera(72, 1, 0.08, 60);
+    cam.name = 'mi_first_person_eye_camera';
+    cam.position.set(0, 0.28, 0.28);
+    cam.rotation.set(0, Math.PI, 0);
+    return cam;
+  }, []);
+
+  const eyeRenderTarget = useMemo(
+    () =>
+      new THREE.WebGLRenderTarget(FIRST_PERSON_CAPTURE_SIZE, FIRST_PERSON_CAPTURE_SIZE, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat,
+        type: THREE.UnsignedByteType,
+        depthBuffer: true,
+        stencilBuffer: false,
+      }),
+    [],
+  );
+  const eyeRawPixels = useMemo(
+    () => new Uint8Array(FIRST_PERSON_CAPTURE_SIZE * FIRST_PERSON_CAPTURE_SIZE * 4),
+    [],
+  );
+  const eyeFlippedPixels = useMemo(
+    () => new Uint8ClampedArray(FIRST_PERSON_CAPTURE_SIZE * FIRST_PERSON_CAPTURE_SIZE * 4),
+    [],
+  );
+
+  // Subtle hand-drawn dashed charcoal-ink 3D Focus Line + target ring (default Off)
+  const focusLineGroupRef = useRef<THREE.Group>(null);
+  const focusRingRef = useRef<THREE.Mesh>(null);
+  const focusLineObj = useMemo(() => {
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+    const mat = new THREE.LineDashedMaterial({
+      color: '#2b2633',
+      dashSize: 0.14,
+      gapSize: 0.09,
+      transparent: true,
+      opacity: 0.72,
+      toneMapped: false,
+    });
+    const line = new THREE.Line(geom, mat);
+    line.frustumCulled = false;
+    return line;
+  }, []);
+
+  const lastVisionStreamMsRef = useRef(0);
+  const lastAutoClipMsRef = useRef(0);
+  const pendingGlanceReasonRef = useRef<string | null>(null);
+  const scheduledArrivalGlanceAtRef = useRef(0);
+  const wasMovingForVisionRef = useRef(false);
+  const lastPropCountRef = useRef(worldStore.getState().props.length);
+
   useEffect(() => {
     // Contact shadow lies flat on the floor — prevent it from intercepting clicks meant for open floor
     miRig.contactShadow.raycast = () => {};
+    miRig.headPivot.add(miEyeCamera);
+    miFirstPersonVision.bindGlanceTrigger((reason) => {
+      pendingGlanceReasonRef.current = reason;
+    });
     return () => {
+      miFirstPersonVision.bindGlanceTrigger(null);
+      miRig.headPivot.remove(miEyeCamera);
+      eyeRenderTarget.dispose();
+      focusLineObj.geometry.dispose();
+      (focusLineObj.material as THREE.Material).dispose();
       miRig.dispose();
     };
-  }, [miRig]);
+  }, [miRig, miEyeCamera, eyeRenderTarget, focusLineObj]);
 
   // Keep Mi's touch hitboxes raycastable by R3F while completely invisible (0 pixels, 0 depth writes)
   // Disabled automatically in drawMode so sketching near Mi's feet is never blocked
@@ -1057,9 +1160,212 @@ export function ChibiCharacter() {
     const screenY = ((-_proj.y + 1) / 2) * size.height;
     const inFront = _proj.z < 1.0 && _proj.z > -1.0;
     worldStore.updateSpeechAnchor(screenX, screenY, inFront);
+
+    // 8. Clean First-Person Vision (`miEyeCamera`) + 3D Focus Line (Zero Self-Occlusion)
+    const nowMs = performance.now();
+    const isMovingNow = anim.isMoving;
+    if (wasMovingForVisionRef.current && !isMovingNow) {
+      scheduledArrivalGlanceAtRef.current = nowMs + 500;
+    }
+    wasMovingForVisionRef.current = isMovingNow;
+
+    const currentPropCount = storeState.props.length;
+    if (currentPropCount !== lastPropCountRef.current) {
+      lastPropCountRef.current = currentPropCount;
+      scheduledArrivalGlanceAtRef.current = nowMs + 500;
+    }
+
+    const visionStreamOpen = miFirstPersonVision.isVisionStreamNeeded();
+    const dueManual = pendingGlanceReasonRef.current !== null;
+    const dueArrival =
+      scheduledArrivalGlanceAtRef.current > 0 && nowMs >= scheduledArrivalGlanceAtRef.current;
+    const duePeriodicClip = nowMs - lastAutoClipMsRef.current >= 9000;
+    const dueStreamFrame = visionStreamOpen && nowMs - lastVisionStreamMsRef.current >= 140;
+
+    const shouldRunClip = dueManual || dueArrival || duePeriodicClip;
+    const shouldCaptureEye = dueStreamFrame || shouldRunClip;
+
+    if (shouldCaptureEye && rootRef.current) {
+      lastVisionStreamMsRef.current = nowMs;
+      let clipReason = 'periodic';
+      if (dueManual) {
+        clipReason = pendingGlanceReasonRef.current ?? 'manual';
+        pendingGlanceReasonRef.current = null;
+      } else if (dueArrival) {
+        clipReason = 'arrival';
+        scheduledArrivalGlanceAtRef.current = 0;
+      }
+      if (shouldRunClip) {
+        lastAutoClipMsRef.current = nowMs;
+      }
+
+      // Sync exact headPivot + miEyeCamera world matrices before hiding Mi
+      rootRef.current.updateWorldMatrix(true, true);
+      miEyeCamera.updateMatrixWorld(true);
+      miEyeCamera.updateProjectionMatrix();
+
+      // Hide ALL of Mi (meshes, puff hands, shadow, FX sprites) + 3D Focus Line before offscreen render
+      const prevRootVisible = rootRef.current.visible;
+      const prevFocusVisible = focusLineGroupRef.current ? focusLineGroupRef.current.visible : false;
+      rootRef.current.visible = false;
+      if (focusLineGroupRef.current) focusLineGroupRef.current.visible = false;
+
+      const prevTarget = gl.getRenderTarget();
+      gl.setRenderTarget(eyeRenderTarget);
+      gl.clear();
+      gl.render(scene, miEyeCamera);
+      gl.readRenderTargetPixels(
+        eyeRenderTarget,
+        0,
+        0,
+        FIRST_PERSON_CAPTURE_SIZE,
+        FIRST_PERSON_CAPTURE_SIZE,
+        eyeRawPixels,
+      );
+      gl.setRenderTarget(prevTarget);
+
+      // Immediately restore visibility before the main user frame renders (zero flicker!)
+      rootRef.current.visible = prevRootVisible;
+      if (focusLineGroupRef.current) focusLineGroupRef.current.visible = prevFocusVisible;
+
+      // Vertical Y-flip (WebGL bottom-to-top -> top-to-bottom 2D canvas / CLIP RawImage) + linear->sRGB
+      flipRgbaRowsVertically(
+        eyeRawPixels,
+        FIRST_PERSON_CAPTURE_SIZE,
+        FIRST_PERSON_CAPTURE_SIZE,
+        eyeFlippedPixels,
+      );
+      for (let p = 0; p < eyeFlippedPixels.length; p += 4) {
+        eyeFlippedPixels[p] = LINEAR_TO_SRGB_LUT[eyeFlippedPixels[p]];
+        eyeFlippedPixels[p + 1] = LINEAR_TO_SRGB_LUT[eyeFlippedPixels[p + 1]];
+        eyeFlippedPixels[p + 2] = LINEAR_TO_SRGB_LUT[eyeFlippedPixels[p + 2]];
+        eyeFlippedPixels[p + 3] = 255;
+      }
+
+      // Project all live 3D world objects through miEyeCamera into 224x224 bounding boxes
+      miEyeCamera.getWorldPosition(_eyeWorldPos);
+      miEyeCamera.getWorldDirection(_eyeForward);
+
+      const perceived = miWorldModel.getPerceivedObjects();
+      const { primaryFocus, lightingLabel, memoryMatchLabel } =
+        miCortexRuntime.resolvePrimaryAttentionFocus();
+      const projectedBoxes: ProjectedWorldBox[] = [];
+      const cornerNdc: Array<{ x: number; y: number; z: number; inFront: boolean }> = [];
+
+      for (let i = 0; i < perceived.length; i++) {
+        const obj = perceived[i];
+        if (!obj.visible || obj.distance > 18) continue;
+        const [hx, hy, hz] = getWorldObjectHalfExtents(obj.id, obj.category);
+        const [ox, oy, oz] = obj.position;
+        cornerNdc.length = 0;
+
+        for (let sx = -1; sx <= 1; sx += 2) {
+          for (let sy = -1; sy <= 1; sy += 2) {
+            for (let sz = -1; sz <= 1; sz += 2) {
+              _cornerWorld.set(ox + sx * hx, Math.max(0.02, oy + sy * hy), oz + sz * hz);
+              _toCorner.copy(_cornerWorld).sub(_eyeWorldPos);
+              const inFrontOfEye = _toCorner.dot(_eyeForward) > 0.12;
+              _cornerWorld.project(miEyeCamera);
+              cornerNdc.push({
+                x: _cornerWorld.x,
+                y: _cornerWorld.y,
+                z: _cornerWorld.z,
+                inFront: inFrontOfEye && _cornerWorld.z >= -1 && _cornerWorld.z <= 1,
+              });
+            }
+          }
+        }
+
+        const proj = projectBoxToCanvas224(
+          cornerNdc,
+          FIRST_PERSON_CAPTURE_SIZE,
+          FIRST_PERSON_CAPTURE_SIZE,
+        );
+        if (!proj.inView) continue;
+
+        const isTaught = Boolean(obj.taughtNickname) || obj.category === 'drawing';
+        const salPct = miCortexRuntime.computeObjectSaliencePct(
+          i,
+          obj.distance,
+          obj.relativeDir,
+          obj.liveState,
+          isTaught,
+        );
+        projectedBoxes.push({
+          objectId: obj.id,
+          label: obj.taughtNickname || obj.canonicalName,
+          canonicalName: obj.canonicalName,
+          taughtNickname: obj.taughtNickname,
+          category: obj.category,
+          distance: obj.distance,
+          relativeDir: obj.relativeDir,
+          liveState: obj.liveState,
+          saliencePct: salPct,
+          isPrimaryFocus: primaryFocus?.objectId === obj.id,
+          isTaught,
+          worldPos: obj.position,
+          rect: proj.rect,
+        });
+      }
+
+      // Ensure at least one visible box is marked primaryFocus if primaryFocus is behind Mi
+      if (projectedBoxes.length > 0 && !projectedBoxes.some((b) => b.isPrimaryFocus)) {
+        let bestIdx = 0;
+        for (let i = 1; i < projectedBoxes.length; i++) {
+          if (projectedBoxes[i].saliencePct > projectedBoxes[bestIdx].saliencePct) bestIdx = i;
+        }
+        projectedBoxes[bestIdx].isPrimaryFocus = true;
+      }
+
+      miFirstPersonVision.publishRenderedFrame({
+        flippedRgba: eyeFlippedPixels,
+        projectedBoxes,
+        primaryFocus,
+        lightingLabel,
+        memoryMatchLabel,
+      });
+
+      if (shouldRunClip) {
+        void miCortexRuntime.runFirstPersonClipGlance(
+          new Uint8ClampedArray(eyeFlippedPixels),
+          clipReason,
+        );
+      }
+    }
+
+    // 9. Update subtle dashed charcoal-ink 3D Focus Line (visible ONLY when toggled On)
+    if (focusLineGroupRef.current) {
+      const showFocusLine = miFirstPersonVision.isFocusLineEnabled();
+      const focusTarget = miFirstPersonVision.getSnapshot().primaryFocus;
+      if (showFocusLine && focusTarget) {
+        miEyeCamera.getWorldPosition(_eyeWorldPos);
+        const posAttr = focusLineObj.geometry.getAttribute('position') as THREE.BufferAttribute;
+        posAttr.setXYZ(0, _eyeWorldPos.x, _eyeWorldPos.y, _eyeWorldPos.z);
+        posAttr.setXYZ(
+          1,
+          focusTarget.worldPos[0],
+          Math.max(0.18, focusTarget.worldPos[1]),
+          focusTarget.worldPos[2],
+        );
+        posAttr.needsUpdate = true;
+        focusLineObj.computeLineDistances();
+        if (focusRingRef.current) {
+          focusRingRef.current.position.set(
+            focusTarget.worldPos[0],
+            Math.max(0.18, focusTarget.worldPos[1]),
+            focusTarget.worldPos[2],
+          );
+          focusRingRef.current.quaternion.copy(camera.quaternion);
+        }
+        focusLineGroupRef.current.visible = true;
+      } else {
+        focusLineGroupRef.current.visible = false;
+      }
+    }
   });
 
   return (
+    <>
     <group
       ref={rootRef}
       position={[0, 0, -0.6]}
@@ -1167,5 +1473,22 @@ export function ChibiCharacter() {
         ))}
       </group>
     </group>
+
+    {/* Toggleable hand-drawn dashed charcoal-ink 3D Focus Line + tiny target ring (hidden during miEyeCamera render) */}
+    <group ref={focusLineGroupRef} visible={false}>
+      <primitive object={focusLineObj} />
+      <mesh ref={focusRingRef}>
+        <ringGeometry args={[0.14, 0.18, 24]} />
+        <meshBasicMaterial
+          color="#b34b68"
+          transparent
+          opacity={0.85}
+          side={THREE.DoubleSide}
+          depthTest={false}
+          toneMapped={false}
+        />
+      </mesh>
+    </group>
+    </>
   );
 }

@@ -1,3 +1,4 @@
+import { useState, type FormEvent } from 'react';
 import {
   Bookmark,
   Check,
@@ -6,11 +7,12 @@ import {
   RotateCcw,
   Sparkles,
   Star,
+  Tag,
   Trash2,
 } from 'lucide-react';
 import type { BrushSize, InkColor } from '../types';
 import { worldStore, useWorldStore } from '../store/worldStore';
-import { actionRunner } from '../ai/actionRunner';
+import { miCortexRuntime } from '../brain/miCortexRuntime';
 import { soundEngine } from '../audio/soundEngine';
 
 const INK_SWATCHES: { color: InkColor; label: string }[] = [
@@ -35,10 +37,20 @@ export function DrawToolbar() {
   const inkColor = useWorldStore((s) => s.inkColor);
   const brushSize = useWorldStore((s) => s.brushSize);
   const eraserMode = useWorldStore((s) => s.eraserMode);
+  const [drawLabel, setDrawLabel] = useState('');
 
   if (!drawMode) return null;
 
   const currentBridge = () => worldStore.canvases[activeCanvas];
+
+  const handleTeachFromToolbar = (e: FormEvent) => {
+    e.preventDefault();
+    const label = drawLabel.trim();
+    if (!label) return;
+    soundEngine.unlock();
+    void miCortexRuntime.teachCurrentCanvasByLabel(label, activeCanvas);
+    setDrawLabel('');
+  };
 
   return (
     <div
@@ -234,12 +246,11 @@ export function DrawToolbar() {
 
           <button
             type="button"
+            data-testid="show-mi-drawing-btn"
             onClick={() => {
               soundEngine.unlock();
               worldStore.setDrawMode(false);
-              actionRunner.handleTurn(
-                `look at what i drew on the ${activeCanvas}`,
-              );
+              void miCortexRuntime.showDrawingToMi(activeCanvas);
             }}
             className="px-2.5 py-1.5 rounded-lg ink-btn-active text-[11px] font-medium flex items-center gap-1 whitespace-nowrap cursor-pointer"
           >
@@ -258,6 +269,32 @@ export function DrawToolbar() {
           </button>
         </div>
       </div>
+
+      {/* Row 3: Optional direct "Label this drawing" + Teach button inside Draw Mode */}
+      <form
+        onSubmit={handleTeachFromToolbar}
+        className="flex items-center gap-1.5 border-t border-[#242329]/12 pt-1.5"
+      >
+        <Tag className="w-3.5 h-3.5 text-[#313466] shrink-0" />
+        <input
+          type="text"
+          data-testid="draw-toolbar-label-input"
+          value={drawLabel}
+          onChange={(e) => setDrawLabel(e.target.value)}
+          placeholder="Label this drawing (optional)..."
+          aria-label="Label this drawing"
+          maxLength={28}
+          className="flex-1 min-w-0 px-2 py-1 rounded-md bg-white border border-[#242329]/25 font-sketch-mono text-[11px] text-[#242329] placeholder:text-[#86838f] focus:outline-none"
+        />
+        <button
+          type="submit"
+          data-testid="draw-toolbar-teach-btn"
+          disabled={!drawLabel.trim()}
+          className="px-2.5 py-1 rounded-md bg-[#242329] text-[#f8f7f3] hover:bg-[#313466] disabled:opacity-35 font-sketch-mono text-[10px] font-semibold whitespace-nowrap cursor-pointer shrink-0"
+        >
+          Teach
+        </button>
+      </form>
     </div>
   );
 }

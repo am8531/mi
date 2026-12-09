@@ -1,21 +1,41 @@
-import { useState, type FormEvent } from 'react';
-import { Plus, Settings, Trash2, X } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Check, Pencil, Plus, RefreshCw, Settings, Trash2, X } from 'lucide-react';
 import { worldStore, useWorldStore } from '../store/worldStore';
+import { miCortexRuntime, useCortexSnapshot } from '../brain/miCortexRuntime';
+import { miWorldModel } from '../brain/miWorldModel';
+import type { StoredWorldMemory } from '../brain/brainStorage';
 
-type NotebookTab = 'memories' | 'diary' | 'sketches';
+type NotebookTab = 'memories' | 'diary' | 'sketches' | 'taught';
 
 /**
  * Monochrome paper-and-ink slide-over Notebook Drawer:
- * Inspect Pip's Memories & Learned Rules, read Diary Entries, and save/load Sketches.
+ * Inspect Mi's Memories & Learned Rules, read Diary Entries, save/load Sketches,
+ * and manage Taught Drawings + Taught World Nicknames/Facts (`Notes -> Taught`).
  */
 export function NotebookModal() {
   const activeDrawer = useWorldStore((s) => s.activeDrawer);
   const memories = useWorldStore((s) => s.memories);
   const diary = useWorldStore((s) => s.diary);
   const sketches = useWorldStore((s) => s.sketches);
+  const cortex = useCortexSnapshot();
 
   const [tab, setTab] = useState<NotebookTab>('memories');
   const [newRule, setNewRule] = useState('');
+  const [worldMemories, setWorldMemories] = useState<StoredWorldMemory[]>(() =>
+    miWorldModel.getTaughtMemories(),
+  );
+  const [editingDoodleId, setEditingDoodleId] = useState<string | null>(null);
+  const [editingDoodleLabel, setEditingDoodleLabel] = useState('');
+  const [editingMemId, setEditingMemId] = useState<string | null>(null);
+  const [editingMemText, setEditingMemText] = useState('');
+  const [trainStatus, setTrainStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    setWorldMemories(miWorldModel.getTaughtMemories());
+    return miWorldModel.subscribe(() => {
+      setWorldMemories(miWorldModel.getTaughtMemories());
+    });
+  }, []);
 
   if (activeDrawer !== 'notebook') return null;
 
@@ -24,6 +44,11 @@ export function NotebookModal() {
     if (!newRule.trim()) return;
     worldStore.addMemory(newRule.trim(), 'rule');
     setNewRule('');
+  };
+
+  const handleTrainMemories = () => {
+    const res = miCortexRuntime.trainOnAllTaughtMemories();
+    setTrainStatus(`Trained ${res.stepsRun} online steps · loss ${res.avgLoss.toFixed(4)}`);
   };
 
   return (
@@ -36,7 +61,7 @@ export function NotebookModal() {
         aria-label="Notebook"
         data-testid="notebook-drawer"
         onClick={(e) => e.stopPropagation()}
-        className="w-[min(420px,94vw)] h-full bg-[#f8f7f3] border-l-[1.5px] border-[#242329] shadow-[-10px_0_32px_rgba(24,24,32,0.14)] flex flex-col"
+        className="w-[min(430px,94vw)] h-full bg-[#f8f7f3] border-l-[1.5px] border-[#242329] shadow-[-10px_0_32px_rgba(24,24,32,0.14)] flex flex-col"
       >
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3.5 border-b border-[#242329]/16">
@@ -45,7 +70,7 @@ export function NotebookModal() {
               notebook
             </h2>
             <p className="font-sketch-mono text-[11px] text-[#6c6a74]">
-              memories · diary · saved sketches
+              memories · diary · sketches · taught
             </p>
           </div>
           <div className="flex items-center gap-1">
@@ -74,19 +99,21 @@ export function NotebookModal() {
         <div
           role="tablist"
           aria-label="Notebook sections"
-          className="grid grid-cols-3 gap-1 p-2 border-b border-[#242329]/16 bg-[#f1efe9]"
+          className="grid grid-cols-4 gap-1 p-2 border-b border-[#242329]/16 bg-[#f1efe9]"
         >
           {(
             [
               ['memories', 'Memories'],
               ['diary', 'Diary'],
               ['sketches', 'Sketches'],
+              ['taught', 'Taught'],
             ] as [NotebookTab, string][]
           ).map(([id, label]) => (
             <button
               key={id}
               type="button"
               role="tab"
+              data-testid={`notebook-tab-${id}`}
               aria-selected={tab === id}
               onClick={() => setTab(id)}
               className={`py-2 px-1 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
@@ -264,6 +291,223 @@ export function NotebookModal() {
                   ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {tab === 'taught' && (
+            <div data-testid="notebook-taught-panel" className="space-y-4">
+              {/* Train Brain on Taught Memories CTA */}
+              <div className="p-3 rounded-lg bg-white border border-[#242329]/25 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-[#242329]">
+                      Personal Memory Consolidation
+                    </div>
+                    <div className="font-sketch-mono text-[10px] text-[#6c6a74]">
+                      {cortex.visionTaughtDoodles.length} drawings · {worldMemories.length} nicknames &amp; facts
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="train-taught-memories-btn"
+                    onClick={handleTrainMemories}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#242329] text-[#f8f7f3] hover:bg-[#313466] font-sketch-mono text-[10px] inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Train Brain on Taught Memories</span>
+                  </button>
+                </div>
+                {trainStatus && (
+                  <p className="font-sketch-mono text-[10px] text-[#265c3e]">
+                    {trainStatus}
+                  </p>
+                )}
+              </div>
+
+              {/* Taught Drawings Gallery */}
+              <section className="space-y-2">
+                <h3 className="font-sketch-mono text-[11px] font-semibold text-[#313466] uppercase tracking-wide">
+                  Taught Drawings ({cortex.visionTaughtDoodles.length})
+                </h3>
+                {cortex.visionTaughtDoodles.length === 0 ? (
+                  <p className="font-sketch-mono text-xs text-[#6c6a74] italic">
+                    draw anything and use the Teach Mi bar (or say &ldquo;that&apos;s a heart&rdquo;) to build Mi&apos;s personal visual library.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {cortex.visionTaughtDoodles.map((d) => {
+                      const isEditing = editingDoodleId === d.id;
+                      return (
+                        <div
+                          key={d.id}
+                          data-testid={`taught-drawing-card-${d.label}`}
+                          className="rounded-lg bg-white border border-[#242329]/28 overflow-hidden flex flex-col"
+                        >
+                          <div className="aspect-square bg-[#f8f7f3] p-2 flex items-center justify-center border-b border-[#242329]/14">
+                            {d.thumbnailDataUrl ? (
+                              <img
+                                src={d.thumbnailDataUrl}
+                                alt={d.label}
+                                className="w-full h-full object-contain"
+                              />
+                            ) : (
+                              <span className="font-sketch-mono text-[10px] text-[#6c6a74]">
+                                {d.label}
+                              </span>
+                            )}
+                          </div>
+                          <div className="p-2 space-y-1.5">
+                            {isEditing ? (
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="text"
+                                  value={editingDoodleLabel}
+                                  onChange={(e) => setEditingDoodleLabel(e.target.value)}
+                                  maxLength={24}
+                                  className="flex-1 min-w-0 px-1.5 py-0.5 rounded bg-[#f8f7f3] border border-[#242329]/30 font-sketch-mono text-[10px]"
+                                />
+                                <button
+                                  type="button"
+                                  aria-label="Save drawing label"
+                                  onClick={() => {
+                                    if (editingDoodleLabel.trim()) {
+                                      miCortexRuntime.renameTaughtDoodle(d.id, editingDoodleLabel);
+                                    }
+                                    setEditingDoodleId(null);
+                                  }}
+                                  className="p-1 rounded bg-[#242329] text-white cursor-pointer"
+                                >
+                                  <Check className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center justify-between gap-1">
+                                <div className="min-w-0">
+                                  <div className="font-sketch-mono text-[11px] font-semibold text-[#242329] truncate">
+                                    {d.label}
+                                  </div>
+                                  <div className="font-sketch-mono text-[9px] text-[#6c6a74]">
+                                    {d.sampleCount ?? 1} {(d.sampleCount ?? 1) === 1 ? 'sample' : 'samples'}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-0.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    aria-label={`Edit ${d.label}`}
+                                    onClick={() => {
+                                      setEditingDoodleId(d.id);
+                                      setEditingDoodleLabel(d.label);
+                                    }}
+                                    className="p-1 rounded hover:bg-[#e5e2da] text-[#43414c] cursor-pointer"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={`Delete ${d.label}`}
+                                    onClick={() => miCortexRuntime.deleteTaughtDoodle(d.id)}
+                                    className="p-1 rounded hover:bg-[#faecea] text-[#8f3636] cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              {/* Taught World Nicknames & Facts */}
+              <section className="space-y-2">
+                <h3 className="font-sketch-mono text-[11px] font-semibold text-[#313466] uppercase tracking-wide">
+                  Taught World Nicknames &amp; Facts ({worldMemories.length})
+                </h3>
+                {worldMemories.length === 0 ? (
+                  <p className="font-sketch-mono text-xs text-[#6c6a74] italic">
+                    say &ldquo;call the tree Barnaby&rdquo; or &ldquo;remember that I like rain&rdquo; in chat to teach Mi about her world.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {worldMemories.map((mem) => {
+                      const isEditing = editingMemId === mem.id;
+                      return (
+                        <div
+                          key={mem.id}
+                          data-testid={`taught-world-memory-${mem.id}`}
+                          className="p-2.5 rounded-lg bg-white border border-[#242329]/22 flex items-start justify-between gap-2"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <span className="font-sketch-mono text-[9px] text-[#313466] uppercase">
+                              {mem.kind === 'nickname'
+                                ? `nickname · ${mem.objectId ?? 'world'}`
+                                : 'taught fact'}
+                            </span>
+                            {isEditing ? (
+                              <div className="flex items-center gap-1 mt-1">
+                                <input
+                                  type="text"
+                                  value={editingMemText}
+                                  onChange={(e) => setEditingMemText(e.target.value)}
+                                  className="flex-1 min-w-0 px-2 py-1 rounded bg-[#f8f7f3] border border-[#242329]/30 font-sketch-mono text-[11px]"
+                                />
+                                <button
+                                  type="button"
+                                  aria-label="Save memory edit"
+                                  onClick={() => {
+                                    if (editingMemText.trim()) {
+                                      void miWorldModel.updateTaughtMemory(mem.id, {
+                                        text: editingMemText.trim(),
+                                        ...(mem.kind === 'nickname'
+                                          ? { label: editingMemText.trim().slice(0, 32) }
+                                          : {}),
+                                      });
+                                    }
+                                    setEditingMemId(null);
+                                  }}
+                                  className="p-1.5 rounded bg-[#242329] text-white cursor-pointer"
+                                >
+                                  <Check className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ) : (
+                              <p className="font-sketch-mono text-xs text-[#242329] break-words">
+                                {mem.text}
+                              </p>
+                            )}
+                          </div>
+                          {!isEditing && (
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                aria-label={`Edit ${mem.text}`}
+                                onClick={() => {
+                                  setEditingMemId(mem.id);
+                                  setEditingMemText(mem.text);
+                                }}
+                                className="p-1 rounded hover:bg-[#e5e2da] text-[#43414c] cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Delete ${mem.text}`}
+                                onClick={() => miWorldModel.deleteTaughtMemory(mem.id)}
+                                className="p-1 rounded hover:bg-[#faecea] text-[#8f3636] cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
             </div>
           )}
         </div>

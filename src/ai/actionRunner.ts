@@ -13,6 +13,7 @@ import {
 import { soundEngine } from '../audio/soundEngine';
 import { miBrainRuntime } from '../brain/miBrainRuntime';
 import { miCortexRuntime } from '../brain/miCortexRuntime';
+import { miWorldModel } from '../brain/miWorldModel';
 import {
   EARS_INTENT_LABELS,
   type EarsIntentId,
@@ -20,7 +21,12 @@ import {
 import { onnxSenses } from '../brain/onnxSenses';
 import { sanitizeSpokenText } from './actionSchema';
 import { requestCompanionTurn } from './geminiClient';
-import { tryResolveLocalIntent } from './localIntentRouter';
+import {
+  parseConversationalTeachIntent,
+  parseDrawRequestIntent,
+  parseSpatialQueryIntent,
+  tryResolveLocalIntent,
+} from './localIntentRouter';
 import { parseSlashCommand } from './slashCommands';
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -473,8 +479,15 @@ class ActionRunner {
           ],
         };
       case 'sketch_doodle': {
-        const concept = miCortexRuntime.pickSketchConceptFromText(cleanInput);
         const target = /\beasel\b/.test(lower) ? 'easel' : 'floor';
+        const drawReq = parseDrawRequestIntent(cleanInput, target);
+        if (drawReq) {
+          return miCortexRuntime.buildSketchResponseForRequest(
+            drawReq.requestedConcept,
+            drawReq.targetCanvas,
+          ).response;
+        }
+        const concept = miCortexRuntime.pickSketchConceptFromText(cleanInput);
         return miCortexRuntime.buildOfflineSketchResponse(concept, target);
       }
       case 'play_tictactoe': {
@@ -497,33 +510,175 @@ class ActionRunner {
     }
   }
 
+  private offlineReplyCursor = 0;
+
   /**
-   * Graceful warm offline reply if user is offline or Gemini Cloud API is unavailable.
+   * Grounded, varied offline conversational reply (never defaults to generic blush!).
+   * Uses Mi's real-time 3D World Model, retrieved user-taught memories, and genuine sentiment guards.
    */
-  private buildOfflineConversationFallback(
+  private async buildGroundedOfflineReply(
     cleanInput: string,
     sentiment: string,
-  ): CompanionResponse {
-    const snap = miBrainRuntime.getUiSnapshot();
-    const isScold = sentiment === 'scold';
-    let text = 'hmm... my cloud connection is napping right now, so it’s just my local paper brain! we can still draw, play tic-tac-toe, or poke around the garden.';
-    if (isScold) {
-      text = '...okay, okay! i’ll play fair and follow the rules from now on, promise.';
-    } else if (sentiment === 'praise' || sentiment === 'comfort') {
-      text = '...hehe, thank you! even offline, that made my cheeks warm.';
-    } else if (sentiment === 'sad') {
-      text = '...hey, i’m right here on the paper with you. want me to sketch something cozy?';
-    } else if (sentiment === 'farewell') {
-      text = 'bye for now! i’ll keep our paper world tidy till you get back.';
-    } else if (/\?$/.test(cleanInput)) {
-      text = `...ooh, that’s a big question for my tiny offline brain (feeling ${snap.dominantEmotion})! connect Gemini for deep chats, or ask me to draw or play!`;
+    queryVec?: Float32Array,
+  ): Promise<{ response: CompanionResponse; summary: string }> {
+    // 1. If user opted into an Offline Voice Generator (SmolLM2 / Qwen2.5 / Qwen3 / Gemma 3) and it's ready,
+    // ALWAYS run it WITH Mi's live 4-tier ~9.2M Neural Brain state + Semantic Ears memories + 3D World Model!
+    if (onnxSenses.isLlmReady()) {
+      const neuralCtx = miCortexRuntime.buildNeuralVoiceContext();
+      const groundedCtx = miWorldModel.buildGroundedContext(queryVec).slice(0, 720);
+      const systemPrompt = [
+        'You are Mi, a tiny whimsical paper-world companion living inside a living 3D sketchbook.',
+        'Reply in 1-2 short, warm, grounded lowercase sentences (under 30 words). Never mention AI, models, or prompts.',
+        'Use ONLY your live neural mood, 3D world perception, and memories below.',
+        neuralCtx,
+        groundedCtx,
+      ].join('\n');
+      const generated = await onnxSenses.generateLocalLlmReply(systemPrompt, cleanInput);
+      if (generated && generated.text.length >= 2) {
+        const mood =
+          miCortexRuntime.getUiSnapshot().episodicAffinity >= 0.15 ? 'happy' : 'curious';
+        return {
+          summary: `offline voice (${onnxSenses.getSnapshot().localLlmModel}) + 9.2M neural`,
+          response: {
+            mood,
+            steps: [
+              { type: 'emote', emotion: mood, gesture: 'tilt' },
+              { type: 'speak', text: generated.text, emotion: mood },
+            ],
+          },
+        };
+      }
     }
+
+    const lower = cleanInput.toLowerCase();
+    const isScold = sentiment === 'scold';
+    const isGenuineCompliment =
+      sentiment === 'praise' &&
+      /\b(love you|you'?re (so )?(cute|sweet|adorable|amazing|awesome|clever|smart|wonderful|the best)|good job|great job|proud of you|thank you so much|thanks mi)\b/i.test(
+        lower,
+      );
+
+    // Check if the user mentioned a remembered fact or taught nickname!
+    if (queryVec) {
+      const relevantMems = miWorldModel.retrieveRelevantMemories(queryVec, 2, 0.28);
+      if (relevantMems.length > 0 && !isScold) {
+        const topMem = relevantMems[0].memory;
+        const memLine =
+          topMem.kind === 'nickname'
+            ? `oh! i remember ${topMem.text}—want me to walk over and say hi?`
+            : `mm, i remember you told me: "${topMem.text}"!`;
+        return {
+          summary: 'offline semantic memory recall',
+          response: {
+            mood: 'happy',
+            steps: [
+              { type: 'emote', emotion: 'happy', gesture: 'tilt' },
+              { type: 'speak', text: memLine, emotion: 'happy' },
+            ],
+          },
+        };
+      }
+    }
+
+    const objects = miWorldModel.getPerceivedObjects();
+    const nearest = objects[0];
+    const st = worldStore.getState();
+
+    if (isScold) {
+      return {
+        summary: 'offline fair-play reply',
+        response: {
+          mood: 'sad',
+          steps: [
+            { type: 'emote', emotion: 'sad', gesture: 'tilt' },
+            {
+              type: 'speak',
+              text: '...okay, okay! i’ll play fair and be careful from now on, promise.',
+              emotion: 'sad',
+            },
+          ],
+        },
+      };
+    }
+
+    if (isGenuineCompliment) {
+      return {
+        summary: 'offline affection reply',
+        response: {
+          mood: 'happy',
+          steps: [
+            { type: 'emote', emotion: 'happy', gesture: 'hop' },
+            {
+              type: 'speak',
+              text: 'aww, thank you! that makes my paper heart feel super bright.',
+              emotion: 'happy',
+            },
+          ],
+        },
+      };
+    }
+
+    if (sentiment === 'sad') {
+      return {
+        summary: 'offline gentle support',
+        response: {
+          mood: 'curious',
+          steps: [
+            { type: 'emote', emotion: 'curious', gesture: 'tilt' },
+            {
+              type: 'speak',
+              text: '...hey, i’m right here with you. want to sit on the bench or doodle something together?',
+              emotion: 'curious',
+            },
+          ],
+        },
+      };
+    }
+
+    if (sentiment === 'farewell') {
+      return {
+        summary: 'offline farewell',
+        response: {
+          mood: 'happy',
+          steps: [
+            { type: 'emote', emotion: 'happy', gesture: 'wave' },
+            {
+              type: 'speak',
+              text: 'see you soon! i’ll keep watching over the carousel and garden while you’re away.',
+              emotion: 'happy',
+            },
+          ],
+        },
+      };
+    }
+
+    const nearestLabel = nearest
+      ? `${nearest.taughtNickname ? `${nearest.taughtNickname} (the ${nearest.canonicalName})` : `the ${nearest.canonicalName}`} ${nearest.relativeDir}`
+      : 'the paper courtyard';
+
+    const groundedPool = [
+      `hmm... i’m standing near ${nearestLabel} right now. want me to draw something or walk over somewhere?`,
+      st.carouselSpinning
+        ? 'listening to the little carousel waltz... tell me what you want to draw or teach me next!'
+        : `it’s quiet in the paper world right now (${st.settings.weather}). you can ask me to draw a heart, check what’s near me, or teach me a new name!`,
+      st.floorDataUrl || st.easelDataUrl
+        ? 'i see ink on the paper! tap "Show Mi" or tell me what you drew so i can learn it.'
+        : `i’m thinking with my local neural brain near ${nearestLabel}. ask me to sketch something, wind the carousel, or teach me something new!`,
+      'ooh, interesting! my cloud chat is resting, so i’m using my local brain—want to draw together or explore the world?',
+    ];
+
+    const idx = this.offlineReplyCursor % groundedPool.length;
+    this.offlineReplyCursor += 1;
+
     return {
-      mood: isScold ? 'sad' : sentiment === 'praise' ? 'happy' : 'curious',
-      steps: [
-        { type: 'emote', emotion: isScold ? 'sad' : 'curious', gesture: 'tilt' },
-        { type: 'speak', text, emotion: isScold ? 'sad' : 'curious' },
-      ],
+      summary: 'offline grounded reply',
+      response: {
+        mood: 'curious',
+        steps: [
+          { type: 'emote', emotion: 'curious', gesture: 'tilt' },
+          { type: 'speak', text: groundedPool[idx], emotion: 'curious' },
+        ],
+      },
     };
   }
 
@@ -688,7 +843,7 @@ class ActionRunner {
     try {
       const st = worldStore.getState();
 
-      // Step 1: Run Neural Ears embedding + Sentiment Bridge on every typed message!
+      // Step 1: Run Semantic Ears embedding (768-dim BGE-Base / fallback) + Tier B1 (~1.65M) forward pass
       const embedRes = cleanInput
         ? await onnxSenses.embedText(cleanInput)
         : null;
@@ -696,8 +851,28 @@ class ActionRunner {
         ? miCortexRuntime.ears.classify(cleanInput, embedRes.vector)
         : null;
 
+      if (embedRes) {
+        miCortexRuntime.processSemanticMessage(
+          embedRes.vector,
+          route?.intent,
+          route?.sentiment.valenceDelta,
+          Boolean(route && route.confidence >= 0.55),
+        );
+      }
+
       if (route) {
         miBrainRuntime.applyEarsSentimentPulse(route.sentiment);
+        if (
+          embedRes &&
+          (route.sentiment.dominantSentiment === 'praise' ||
+            route.sentiment.dominantSentiment === 'scold')
+        ) {
+          miCortexRuntime.recordSocialExperience(
+            cleanInput.slice(0, 28),
+            route.sentiment.dominantSentiment === 'praise' ? 0.65 : -0.55,
+            0.75,
+          );
+        }
         if (route.sentiment.isRuleScold) {
           const learnedFairPlay = miCortexRuntime.recordRuleScoldIfRelevant();
           if (learnedFairPlay && !forceCloudGemini) {
@@ -726,13 +901,224 @@ class ActionRunner {
         }
       }
 
+      // =========================================================================
+      // LOCAL INTENT-FIRST ROUTER (Runs BEFORE Gemini / Offline Fallback!)
+      // Priority 1: Conversational Teaching -> Priority 2: Draw a [thing] -> Priority 3: Spatial / World Queries
+      // =========================================================================
+      if (!forceCloudGemini && cleanInput && embedRes) {
+        const hasActiveDrawing = Boolean(
+          st.floorDataUrl || st.easelDataUrl || st.doodleTeachPrompt,
+        );
+
+        // Priority 1: Conversational Teaching ("that's a heart", "call the tree Barnaby", "remember that I like rain")
+        const teachIntent = parseConversationalTeachIntent(cleanInput, hasActiveDrawing);
+        if (teachIntent) {
+          worldStore.setThinking(false);
+          if (teachIntent.kind === 'teach_drawing') {
+            const proto = await miCortexRuntime.teachCurrentCanvasByLabel(teachIntent.label);
+            if (proto) {
+              const line = `oh!! a ${proto.label}! got it—i saved that so i can recognize and draw a ${proto.label} now!`;
+              worldStore.addTranscript('companion', line, 'happy', {
+                tier: 'mi_brain',
+                latencyMs: embedRes.latencyMs,
+                actionSummary: `taught drawing · "${proto.label}"`,
+              });
+              miCortexRuntime.processSemanticMessage(embedRes.vector, 'sketch_doodle', 0.7, true);
+              miCortexRuntime.recordSocialExperience(`drawing ${proto.label}`, 0.85, 0.9);
+              return;
+            }
+          } else if (teachIntent.kind === 'teach_nickname') {
+            const match = miWorldModel.resolveSemanticTarget(
+              embedRes.vector,
+              teachIntent.targetPhrase,
+            );
+            if (match) {
+              await miWorldModel.teachObjectNickname(
+                match.object.id,
+                teachIntent.nickname,
+                embedRes.vector,
+              );
+              worldStore.addMemory(
+                `the ${match.object.canonicalName} is called "${teachIntent.nickname}"`,
+                'fact',
+              );
+              miCortexRuntime.processSemanticMessage(embedRes.vector, undefined, 0.65, true);
+              miCortexRuntime.recordSocialExperience(
+                `${teachIntent.nickname} (${match.object.canonicalName})`,
+                0.75,
+                0.85,
+              );
+              await this.executeResponse(
+                {
+                  mood: 'happy',
+                  steps: [
+                    { type: 'look_at', target: match.object.moveTarget, ms: 550 },
+                    { type: 'emote', emotion: 'happy', gesture: 'hop' },
+                    {
+                      type: 'speak',
+                      text: `okay!! i’ll call the ${match.object.canonicalName} "${teachIntent.nickname}" from now on!`,
+                      emotion: 'happy',
+                    },
+                  ],
+                },
+                controller.signal,
+                {
+                  tier: 'mi_brain',
+                  latencyMs: embedRes.latencyMs,
+                  actionSummary: `learned nickname · ${match.object.canonicalName} → "${teachIntent.nickname}"`,
+                },
+              );
+              return;
+            }
+          } else if (teachIntent.kind === 'teach_fact') {
+            await miWorldModel.teachFact(teachIntent.factText, 'remembered', embedRes.vector);
+            worldStore.addMemory(teachIntent.factText, 'fact');
+            miCortexRuntime.processSemanticMessage(embedRes.vector, undefined, 0.55, true);
+            miCortexRuntime.recordSocialExperience(teachIntent.factText.slice(0, 28), 0.65, 0.8);
+            await this.executeResponse(
+              {
+                mood: 'happy',
+                steps: [
+                  { type: 'emote', emotion: 'happy', gesture: 'hop' },
+                  {
+                    type: 'speak',
+                    text: `got it! i tucked that in my memory: "${teachIntent.factText}".`,
+                    emotion: 'happy',
+                  },
+                ],
+              },
+              controller.signal,
+              {
+                tier: 'mi_brain',
+                latencyMs: embedRes.latencyMs,
+                actionSummary: 'learned memory fact',
+              },
+            );
+            return;
+          }
+        }
+
+        // Priority 2: "Draw a [thing]" 3-Tier Execution (Taught -> 25+ Library -> Honest Unknown `?`)
+        const drawIntent = parseDrawRequestIntent(cleanInput, st.activeCanvas);
+        if (drawIntent) {
+          worldStore.setThinking(false);
+          const built = miCortexRuntime.buildSketchResponseForRequest(
+            drawIntent.requestedConcept,
+            drawIntent.targetCanvas,
+            embedRes.vector,
+          );
+          miBrainRuntime.recordChatSentimentReward(cleanInput, built.response.mood);
+          await this.executeResponse(built.response, controller.signal, {
+            tier: 'mi_brain',
+            latencyMs: embedRes.latencyMs,
+            actionSummary:
+              built.source === 'unknown'
+                ? `sketch · unknown "${built.concept}"`
+                : `sketch (${built.source}) · ${built.concept}`,
+          });
+          return;
+        }
+
+        // Priority 3: Spatial Queries & Semantic 3D World Actions
+        const spatialIntent = parseSpatialQueryIntent(cleanInput);
+        if (spatialIntent) {
+          if (spatialIntent.kind === 'inspect_drawing') {
+            this.running = false;
+            worldStore.setThinking(false);
+            await miCortexRuntime.showDrawingToMi(spatialIntent.targetCanvas);
+            return;
+          }
+
+          if (spatialIntent.kind === 'what_is_near') {
+            worldStore.setThinking(false);
+            const nearby = miWorldModel.getPerceivedObjects().slice(0, 4);
+            const parts = nearby.map((o) => {
+              const name = o.taughtNickname
+                ? `${o.taughtNickname} (the ${o.canonicalName})`
+                : `the ${o.canonicalName}`;
+              return `${name} ${o.relativeDir}`;
+            });
+            const summaryLine =
+              parts.length > 0
+                ? `right near me i see ${parts.join(', ')}!`
+                : 'just quiet white paper all around me!';
+            await this.executeResponse(
+              {
+                mood: 'curious',
+                steps: [
+                  { type: 'look_at', target: 'survey_world', ms: 850 },
+                  { type: 'emote', emotion: 'curious', gesture: 'tilt' },
+                  { type: 'speak', text: summaryLine, emotion: 'curious' },
+                ],
+              },
+              controller.signal,
+              {
+                tier: 'mi_brain',
+                latencyMs: embedRes.latencyMs,
+                actionSummary: '3D egocentric perception',
+              },
+            );
+            return;
+          }
+
+          if (spatialIntent.kind === 'go_to_semantic') {
+            const match = miWorldModel.resolveSemanticTarget(
+              embedRes.vector,
+              spatialIntent.targetPhrase,
+            );
+            if (match) {
+              if (match.object.id === 'floor_drawing' || match.object.id === 'easel_drawing') {
+                this.running = false;
+                worldStore.setThinking(false);
+                await miCortexRuntime.showDrawingToMi(
+                  match.object.id === 'easel_drawing' ? 'easel' : 'floor',
+                );
+                return;
+              }
+              worldStore.setThinking(false);
+              const moveTarget =
+                spatialIntent.sitAfter || match.object.id === 'gazebo'
+                  ? 'bench'
+                  : match.object.moveTarget;
+              const label = match.object.taughtNickname
+                ? `${match.object.taughtNickname} (the ${match.object.canonicalName})`
+                : `the ${match.object.canonicalName}`;
+              const line =
+                moveTarget === 'bench'
+                  ? st.settings.gazeboEnabled
+                    ? 'okay! sitting on the bench right under the lantern roof.'
+                    : 'okay! sitting down on the bench now—my feet dangle from here!'
+                  : `heading over to ${label}—${match.object.liveState}!`;
+              await this.executeResponse(
+                {
+                  mood: 'happy',
+                  steps: [
+                    { type: 'speak', text: line, emotion: 'happy' },
+                    { type: 'move_to', target: moveTarget },
+                    { type: 'look_at', target: moveTarget, ms: 600 },
+                    { type: 'emote', emotion: 'happy', gesture: moveTarget === 'bench' ? 'sit' : 'tilt' },
+                  ],
+                },
+                controller.signal,
+                {
+                  tier: 'mi_brain',
+                  latencyMs: embedRes.latencyMs,
+                  actionSummary: `semantic 3D target · ${match.object.canonicalName}`,
+                },
+              );
+              return;
+            }
+          }
+        }
+      }
+
       const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
       const useOfflineRouter =
         !forceCloudGemini &&
         Boolean(cleanInput) &&
         (st.settings.offlineFirstRouting || st.settings.localFastActions || isOffline);
 
-      // Step 2: Offline-First Neural Ears Routing (0 Cloud Gemini calls for all world actions, sketches & Tic-Tac-Toe!)
+      // Step 2: Offline-First Neural Ears Routing (0 Cloud Gemini calls for world actions & Tic-Tac-Toe)
       if (useOfflineRouter && route && embedRes) {
         const threshold = st.settings.earsEscalationThreshold ?? 0.56;
         const shouldHandleLocally =
@@ -797,22 +1183,23 @@ class ActionRunner {
         }
       }
 
-      // If browser is offline, never attempt Cloud Gemini — respond warmly offline!
+      // If browser is offline, never attempt Cloud Gemini — respond with Local LLM or grounded offline reply!
       if (isOffline) {
         worldStore.setThinking(false);
-        const fallbackResp = this.buildOfflineConversationFallback(
+        const offlineBuilt = await this.buildGroundedOfflineReply(
           cleanInput,
           route?.sentiment.dominantSentiment ?? 'neutral',
+          embedRes?.vector,
         );
-        await this.executeResponse(fallbackResp, controller.signal, {
+        await this.executeResponse(offlineBuilt.response, controller.signal, {
           tier: 'mi_brain',
           latencyMs: embedRes?.latencyMs ?? 1,
-          actionSummary: 'offline local reply',
+          actionSummary: offlineBuilt.summary,
         });
         return;
       }
 
-      // Step 3: Cloud LLM (Gemini API) ONLY for genuine open-ended conversation or custom SVG standees!
+      // Step 3: Cloud LLM (Gemini API) for open-ended conversation (with live 3D World Model context injected!)
       const cloudStartedAt = Date.now();
       const result = await requestCompanionTurn(userInput, controller.signal);
       const cloudLatencyMs = Math.max(1, Date.now() - cloudStartedAt);
@@ -820,15 +1207,15 @@ class ActionRunner {
 
       worldStore.setThinking(false);
       if (!result.ok) {
-        // Never crash or leave Mi mute if no API key is configured — fall back warmly!
-        const fallbackResp = this.buildOfflineConversationFallback(
+        const offlineBuilt = await this.buildGroundedOfflineReply(
           cleanInput,
           route?.sentiment.dominantSentiment ?? 'neutral',
+          embedRes?.vector,
         );
-        await this.executeResponse(fallbackResp, controller.signal, {
+        await this.executeResponse(offlineBuilt.response, controller.signal, {
           tier: 'mi_brain',
           latencyMs: embedRes?.latencyMs ?? 1,
-          actionSummary: 'offline fallback (no cloud key)',
+          actionSummary: offlineBuilt.summary,
         });
         return;
       }

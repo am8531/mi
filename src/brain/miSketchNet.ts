@@ -25,12 +25,59 @@ import {
   type BuiltinDoodleConcept,
 } from './miVisionBrain';
 
-export const SKETCH_MAX_CONCEPTS = 32;
+import { computeFallbackTextEmbedding } from './onnxSenses';
+
+export const SKETCH_MAX_CONCEPTS = 48;
 export const SKETCH_EMBED_DIM = 16;
 export const SKETCH_IN_DIM = 32; // 6 state + 16 concept + 4 affect + 6 OU
 export const SKETCH_H_DIM = 64;
 export const SKETCH_CAT_DIM = SKETCH_IN_DIM + SKETCH_H_DIM; // 96
 export const SKETCH_OUT_DIM = 4; // dx, dy, penUp, end
+
+export const SKETCH_SYNONYMS: Record<string, BuiltinDoodleConcept> = {
+  kitty: 'cat',
+  kitten: 'cat',
+  meow: 'cat',
+  feline: 'cat',
+  puppy: 'dog',
+  pup: 'dog',
+  hound: 'dog',
+  blossom: 'flower',
+  rose: 'flower',
+  daisy: 'flower',
+  tulip: 'flower',
+  face: 'smiley',
+  smile: 'smiley',
+  'happy face': 'smiley',
+  tea: 'cup',
+  teacup: 'cup',
+  mug: 'cup',
+  coffee: 'cup',
+  note: 'music',
+  'music note': 'music',
+  melody: 'music',
+  sailboat: 'boat',
+  ship: 'boat',
+  'paper boat': 'boat',
+  raindrop: 'rain',
+  drizzle: 'rain',
+  crescent: 'moon',
+  sunshine: 'sun',
+  home: 'house',
+  cottage: 'house',
+  spooky: 'ghost',
+  tiara: 'crown',
+  swirl: 'spiral',
+  parasol: 'umbrella',
+  love: 'heart',
+};
+
+export interface SketchConceptMatch {
+  matched: boolean;
+  concept: string;
+  requested: string;
+  source: 'taught' | 'builtin' | 'unknown';
+}
 
 export interface SketchRegion {
   cx: number; // 0..1
@@ -177,7 +224,7 @@ export class MiSketchNet {
 
   constructor(seed = 77123) {
     this.initWeights(seed);
-    this.runBootstrapSync(3);
+    this.runBootstrapSync(1);
   }
 
   public getParamCount(): number {
@@ -445,6 +492,168 @@ export class MiSketchNet {
     return record;
   }
 
+  public renameLearnedConcept(oldLabel: string, newLabel: string): void {
+    const oldClean = oldLabel.trim().toLowerCase();
+    const nextClean =
+      newLabel
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9\s-]/g, '')
+        .slice(0, 24) || 'doodle';
+    const existing = this.learnedConcepts.find((c) => c.label === oldClean);
+    if (!existing) return;
+    existing.label = nextClean;
+    existing.updatedAt = Date.now();
+    if (existing.slotIndex >= BUILTIN_DOODLE_CONCEPTS.length && existing.slotIndex < this.conceptLabels.length) {
+      this.conceptLabels[existing.slotIndex] = nextClean;
+    } else if (!this.conceptLabels.includes(nextClean) && this.conceptLabels.length < SKETCH_MAX_CONCEPTS) {
+      this.conceptLabels.push(nextClean);
+      existing.slotIndex = this.conceptLabels.length - 1;
+    }
+  }
+
+  public deleteLearnedConcept(label: string): void {
+    const clean = label.trim().toLowerCase();
+    this.learnedConcepts = this.learnedConcepts.filter((c) => c.label !== clean);
+  }
+
+  /**
+   * 3-Tier Draw Concept Resolver:
+   *  - Priority 1: User-taught sketches (exact match on raw taught strokes)
+   *  - Priority 2: 25+ built-in procedural concepts + synonyms + 768-dim semantic similarity
+   *  - Priority 3: Honest unknown (`matched: false`, never silently falls back to a random star!)
+   */
+  public resolveConceptMatch(
+    rawText: string,
+    queryVec?: Float32Array,
+  ): SketchConceptMatch {
+    const cleaned = rawText
+      .trim()
+      .toLowerCase()
+      .replace(/^(a|an|the|some|tiny|little|cute|small|big|pretty|nice|quick)\s+/g, '')
+      .replace(/[^a-z0-9\s-]/g, '')
+      .trim();
+
+    if (!cleaned) {
+      return { matched: false, concept: 'something', requested: 'something', source: 'unknown' };
+    }
+
+    // Priority 1: User-taught concepts
+    for (const learned of this.learnedConcepts) {
+      const lbl = learned.label.toLowerCase();
+      if (cleaned === lbl || cleaned.includes(lbl) || lbl.includes(cleaned)) {
+        return { matched: true, concept: learned.label, requested: cleaned, source: 'taught' };
+      }
+    }
+
+    // Priority 2A: Exact built-in 25+ concept match (handles simple plurals too)
+    const singular = cleaned.endsWith('es')
+      ? cleaned.slice(0, -2)
+      : cleaned.endsWith('s') && cleaned.length > 3
+        ? cleaned.slice(0, -1)
+        : cleaned;
+    for (const c of BUILTIN_DOODLE_CONCEPTS) {
+      if (cleaned === c || singular === c || new RegExp(`\\b${c}s?\\b`, 'i').test(cleaned)) {
+        return { matched: true, concept: c, requested: cleaned, source: 'builtin' };
+      }
+    }
+
+    // Priority 2B: Explicit synonyms map
+    for (const [syn, target] of Object.entries(SKETCH_SYNONYMS)) {
+      if (cleaned === syn || singular === syn || new RegExp(`\\b${syn}s?\\b`, 'i').test(cleaned)) {
+        return { matched: true, concept: target, requested: cleaned, source: 'builtin' };
+      }
+    }
+
+    // Priority 2C: 768-dim semantic cosine match against built-in + taught concepts (strict threshold)
+    const qv = queryVec ?? computeFallbackTextEmbedding(cleaned);
+    let bestConcept: string | null = null;
+    let bestSim = 0;
+    let bestSource: 'taught' | 'builtin' = 'builtin';
+
+    for (const learned of this.learnedConcepts) {
+      const cv = computeFallbackTextEmbedding(learned.label);
+      let dot = 0;
+      const n = Math.min(qv.length, cv.length);
+      for (let i = 0; i < n; i++) dot += qv[i] * cv[i];
+      if (dot > bestSim) {
+        bestSim = dot;
+        bestConcept = learned.label;
+        bestSource = 'taught';
+      }
+    }
+
+    for (const c of BUILTIN_DOODLE_CONCEPTS) {
+      const cv = computeFallbackTextEmbedding(c);
+      let dot = 0;
+      const n = Math.min(qv.length, cv.length);
+      for (let i = 0; i < n; i++) dot += qv[i] * cv[i];
+      if (dot > bestSim) {
+        bestSim = dot;
+        bestConcept = c;
+        bestSource = 'builtin';
+      }
+    }
+
+    if (bestConcept && bestSim >= 0.54) {
+      return { matched: true, concept: bestConcept, requested: cleaned, source: bestSource };
+    }
+
+    // Priority 3: Honest unknown!
+    return { matched: false, concept: cleaned, requested: cleaned, source: 'unknown' };
+  }
+
+  /**
+   * Generates a cute tentative `?` + tiny squiggle when Mi honestly doesn't know how to draw a concept yet.
+   */
+  public generateTentativeUnknownOps(
+    _emotion: MiEmotionId,
+    affect4D: AffectiveCore4D,
+    ouNoise: number[],
+    region?: Partial<SketchRegion>,
+  ): DrawOperation[] {
+    const cx = clamp(region?.cx ?? 0.5 + (ouNoise[0] ?? 0) * 0.06, 0.22, 0.78);
+    const cy = clamp(region?.cy ?? 0.5 + (ouNoise[1] ?? 0) * 0.06, 0.22, 0.78);
+    const scale = clamp(region?.scale ?? 0.34, 0.16, 0.55);
+    const color = region?.color ?? '#3b5f8a';
+    const width = region?.width ?? 3.2;
+
+    const mapPt = (nx: number, ny: number): [number, number] => [
+      Number(clamp(cx + (nx - 0.5) * scale, 0.08, 0.92).toFixed(4)),
+      Number(clamp(cy + (ny - 0.5) * scale, 0.08, 0.92).toFixed(4)),
+    ];
+
+    const wobble = clamp(affect4D.arousal * 0.015, 0.005, 0.02);
+    const hookPts: [number, number][] = [
+      mapPt(0.36, 0.32),
+      mapPt(0.41, 0.21),
+      mapPt(0.52, 0.18),
+      mapPt(0.63, 0.24),
+      mapPt(0.64, 0.36),
+      mapPt(0.54, 0.46),
+      mapPt(0.49 + wobble, 0.54),
+      mapPt(0.5, 0.64),
+    ];
+    const dotPts: [number, number][] = [
+      mapPt(0.49, 0.75),
+      mapPt(0.51, 0.76),
+      mapPt(0.5, 0.78),
+    ];
+    const squigglePts: [number, number][] = [
+      mapPt(0.28, 0.86),
+      mapPt(0.39, 0.82),
+      mapPt(0.5, 0.87),
+      mapPt(0.61, 0.82),
+      mapPt(0.72, 0.86),
+    ];
+
+    return [
+      { op: 'polyline', points: hookPts, color, width },
+      { op: 'polyline', points: dotPts, color, width: width + 1.2 },
+      { op: 'polyline', points: squigglePts, color: '#8a8279', width: 2.2 },
+    ];
+  }
+
   private getBaseStrokesForConcept(label: string): { slotIdx: number; strokes: [number, number][][] } {
     const lower = label.trim().toLowerCase();
     const learned = this.learnedConcepts.find((c) => c.label === lower);
@@ -458,7 +667,16 @@ export class MiSketchNet {
         strokes: buildSyntheticDoodleStrokes(BUILTIN_DOODLE_CONCEPTS[builtinIdx], 0),
       };
     }
-    // Fallback to a star if unknown
+    const synTarget = SKETCH_SYNONYMS[lower];
+    if (synTarget) {
+      const synIdx = BUILTIN_DOODLE_CONCEPTS.indexOf(synTarget);
+      if (synIdx >= 0) {
+        return {
+          slotIdx: synIdx,
+          strokes: buildSyntheticDoodleStrokes(synTarget, 0),
+        };
+      }
+    }
     return {
       slotIdx: 1,
       strokes: buildSyntheticDoodleStrokes('star', 0),

@@ -8,9 +8,11 @@ import { GiftDrawer } from './ui/GiftDrawer';
 import { NotebookModal } from './ui/NotebookModal';
 import { SettingsModal } from './ui/SettingsModal';
 import { InputDock } from './ui/InputDock';
+import { MiMindInspector } from './components/MiMindInspector';
 import { idleController } from './ai/idleController';
 import { miBrainRuntime } from './brain/miBrainRuntime';
 import { miCortexRuntime } from './brain/miCortexRuntime';
+import { miFirstPersonVision } from './brain/miFirstPersonVision';
 import { soundEngine } from './audio/soundEngine';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { useWorldStore, worldStore } from './store/worldStore';
@@ -49,6 +51,8 @@ export default function App() {
           worldStore.setZenMode(false);
         } else if (st.activeDrawer !== 'none') {
           worldStore.setActiveDrawer('none');
+        } else if (miFirstPersonVision.getSnapshot().inspectorOpen) {
+          miFirstPersonVision.setInspectorOpen(false);
         }
         return;
       }
@@ -121,6 +125,7 @@ export default function App() {
         <>
           <SpeechBubble />
           <UserSubtitle />
+          {!drawMode && <MiMindInspector />}
           <DrawToolbar />
           <GiftDrawer />
           <NotebookModal />

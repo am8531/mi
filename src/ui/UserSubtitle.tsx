@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
+  Brain,
   CloudFog,
   CloudRain,
   EyeOff,
@@ -18,7 +19,15 @@ import {
 import type { GardenWeather, TimeOfDay } from '../types';
 import { worldStore, useWorldStore } from '../store/worldStore';
 import { actionRunner } from '../ai/actionRunner';
-import { resolveLiveAiStateBadge, type LiveAiStateBadge } from '../ai/slashCommands';
+import {
+  buildGroundedStatusPill,
+  type GroundedPillBadge,
+} from '../brain/miMindStream';
+import {
+  miFirstPersonVision,
+  useFirstPersonVision,
+} from '../brain/miFirstPersonVision';
+import { miWorldModel } from '../brain/miWorldModel';
 import { soundEngine } from '../audio/soundEngine';
 
 const TIME_OPTIONS: {
@@ -62,10 +71,11 @@ export function UserSubtitle() {
   const mailboxLetters = useWorldStore((s) => s.mailboxLetters);
   const hoveredLabel = useWorldStore((s) => s.hoveredLabel);
   const showAiStateCard = useWorldStore((s) => s.settings.showAiStateCard);
+  const visionSnap = useFirstPersonVision();
 
-  const [aiBadge, setAiBadge] = useState<LiveAiStateBadge>({
-    category: 'Exploring',
-    detail: 'Looking around quietly',
+  const [aiBadge, setAiBadge] = useState<GroundedPillBadge>({
+    category: 'Observing',
+    detail: 'Scanning the quiet clearing',
   });
 
   useEffect(() => {
@@ -73,12 +83,16 @@ export function UserSubtitle() {
     const sync = () => {
       const st = worldStore.getState();
       const anim = worldStore.anim;
-      const next = resolveLiveAiStateBadge({
+      const vSnap = miFirstPersonVision.getSnapshot();
+      const perceived = miWorldModel.getPerceivedObjects();
+      const taught = miWorldModel.getTaughtMemories();
+      const next = buildGroundedStatusPill({
         isThinking: st.isThinking,
         isDrawing: anim.isDrawing,
         isWindingCarousel: anim.isWindingCarousel || st.carouselWinding,
         isSwingingNet: anim.isSwingingNet,
         carouselSpinning: st.carouselSpinning,
+        carouselTimeLeftSec: Math.max(0, Math.round(st.carouselEnergy * 35)),
         isSitting: anim.isSitting && !anim.isMoving,
         isWalking: anim.isMoving,
         isNapping: anim.isNapping,
@@ -87,6 +101,10 @@ export function UserSubtitle() {
         hasCaughtButterfly: Boolean(st.caughtButterfly),
         caughtButterflyGrey: st.caughtButterfly?.greyProgress ?? 0,
         mood: st.mood,
+        primaryFocus: vSnap.primaryFocus,
+        topClip: vSnap.clipInterpretations[0] ?? null,
+        perceivedObjects: perceived,
+        recentTaughtLabel: taught.length > 0 ? taught[taught.length - 1].label : null,
       });
       setAiBadge((prev) =>
         prev.category === next.category && prev.detail === next.detail ? prev : next,
@@ -263,21 +281,41 @@ export function UserSubtitle() {
         </button>
       </div>
 
-      {/* Ep 1 Live AI State Card (minimalist paper-ink badge beneath top-right controls) */}
+      {/* Grounded Top-Right Thought Pill — clicking toggles "Inside Mi's Head" inspector */}
       {showAiStateCard && !drawMode && activeDrawer === 'none' && (
-        <div
+        <button
+          type="button"
           data-testid="live-ai-state-card"
-          aria-label={`Mi status: ${aiBadge.category}, ${aiBadge.detail}`}
-          className="fixed top-[62px] right-3 z-20 pointer-events-none px-3 py-1.5 rounded-lg ink-card flex items-center gap-2 max-w-[calc(100vw-24px)]"
+          aria-expanded={visionSnap.inspectorOpen}
+          aria-label={`Inside Mi's Head — ${aiBadge.category}: ${aiBadge.detail}`}
+          onClick={() => {
+            soundEngine.unlock();
+            miFirstPersonVision.toggleInspector();
+          }}
+          title="Click to open Inside Mi's Head"
+          className={`fixed top-[62px] right-3 z-20 px-3 py-1.5 rounded-lg flex items-center gap-1.5 max-w-[min(360px,calc(100vw-24px))] cursor-pointer transition-colors ${
+            visionSnap.inspectorOpen
+              ? 'bg-[#2b2633] text-[#faf6ef] border border-[#2b2633] shadow-[2px_2px_0_rgba(43,38,51,0.22)]'
+              : 'bg-[#faf6ef] text-[#2b2633] border border-[#2b2633]/40 hover:border-[#313466] shadow-[2px_2px_0_rgba(43,38,51,0.12)]'
+          }`}
         >
-          <span className="font-sketch-mono text-[11px] font-semibold text-[#242329] whitespace-nowrap">
+          <Brain
+            className={`w-3.5 h-3.5 shrink-0 ${
+              visionSnap.inspectorOpen ? 'text-[#f3c6d3]' : 'text-[#313466]'
+            }`}
+          />
+          <span className="font-sketch-mono text-[11px] font-semibold whitespace-nowrap">
             {aiBadge.category}
           </span>
-          <span className="text-[#242329]/30 text-[10px]">·</span>
-          <span className="font-sketch-mono text-[11px] text-[#575460] truncate">
+          <span className="opacity-40 text-[10px]">·</span>
+          <span
+            className={`font-sketch-mono text-[11px] truncate ${
+              visionSnap.inspectorOpen ? 'text-[#ece5d8]' : 'text-[#575460]'
+            }`}
+          >
             {aiBadge.detail}
           </span>
-        </div>
+        </button>
       )}
 
       {/* Tin Mailbox Postcard Card when user clicks the 3D mailbox */}

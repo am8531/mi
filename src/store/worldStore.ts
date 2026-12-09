@@ -82,6 +82,8 @@ export interface DoodleTeachPrompt {
   confidence: number;
   strokes: [number, number][][];
   fusedFeature: number[];
+  clipEmbedding512?: number[];
+  source?: 'taught' | 'clip' | 'local';
   thumbnailDataUrl: string | null;
 }
 
@@ -178,6 +180,9 @@ class WorldStore {
   private lastGroundPokeAt = 0;
   public onUserWorldAction:
     | ((kind: 'lamp' | 'weather' | 'beret' | 'toy_play' | 'landmark', detail?: string) => void)
+    | null = null;
+  public onWorldEvent:
+    | ((description: string, category: 'drawing' | 'world' | 'creature' | 'teaching' | 'social') => void)
     | null = null;
   public onExportMindData: (() => unknown) | null = null;
   public onImportMindData: ((raw: unknown) => void) | null = null;
@@ -466,6 +471,7 @@ class WorldStore {
       },
       true,
     );
+    this.onWorldEvent?.(`Updated drawing on the ${target} canvas`, 'drawing');
   }
 
   public clearCanvasDirtyFlags(): void {
@@ -1191,6 +1197,7 @@ class WorldStore {
     if (actor === 'user') {
       this.recordPhysicalEvent('[user wound the red-and-white carousel music box]');
     }
+    this.onWorldEvent?.(`${actor === 'user' ? 'User' : 'Mi'} wound the red-and-white carousel music box`, 'world');
 
     // Tactile ratchet clicks while Mi cranks the miniature carousel handle
     [220, 620, 1020, 1420, 1780].forEach((delay) => {
@@ -1266,6 +1273,10 @@ class WorldStore {
     });
     this.recordPhysicalEvent(
       `[${source} toggled octagonal lantern gazebo -> ${nextEnabled ? 'on' : 'off'}]`,
+    );
+    this.onWorldEvent?.(
+      `Octagonal lantern gazebo was turned ${nextEnabled ? 'on' : 'off'} over the bench`,
+      'world',
     );
   }
 
@@ -1344,6 +1355,7 @@ class WorldStore {
       durationMs: 3600,
     });
     this.recordPhysicalEvent('[Mi swung the butterfly net and caught a colorful butterfly]');
+    this.onWorldEvent?.('Mi caught a colorful butterfly in the net', 'creature');
 
     // If kept caught in the net, the butterfly slowly loses its color and fades grey (Ep 8 story loop)
     this.caughtGreyTimer = window.setInterval(() => {
@@ -1412,6 +1424,7 @@ class WorldStore {
       durationMs: 4600,
     });
     this.recordPhysicalEvent('[Mi released the butterfly; butterflies now trust her more]');
+    this.onWorldEvent?.('Mi released the butterfly so it could fly free', 'creature');
   }
 
   public notifyButterflyPerched(anchor: 'hat' | 'hand'): void {
@@ -1453,6 +1466,7 @@ class WorldStore {
       durationMs: 4000,
     });
     this.recordPhysicalEvent(`[user spawned origami butterflies -> ${nextCount} fluttering]`);
+    this.onWorldEvent?.(`More origami butterflies appeared (${nextCount} fluttering)`, 'creature');
   }
 
   public spawnBallWithIdentity(): WorldProp {
@@ -1500,6 +1514,12 @@ class WorldStore {
     this.recordPhysicalEvent(
       `[user spawned ${prop.name} (generation ${nextGen}, original=${!reaction.isReplacement})]`,
     );
+    this.onWorldEvent?.(
+      reaction.isReplacement
+        ? `User spawned replacement ball #${nextGen} (not the original #1 ball)`
+        : 'User spawned the original white ball (#1)',
+      'world',
+    );
     return prop;
   }
 
@@ -1526,6 +1546,7 @@ class WorldStore {
       durationMs: 4400,
     });
     this.recordPhysicalEvent('[user removed the ball from the paper world]');
+    this.onWorldEvent?.('User removed the ball from the world', 'world');
   }
 
   public bloomFlowerGarden(source: 'user' | 'slash' | 'companion' = 'user'): void {
@@ -1563,6 +1584,10 @@ class WorldStore {
     });
     this.recordPhysicalEvent(
       `[${source} watered the 2x2 flower garden -> ${nextFlowers}/4 flowers blooming]`,
+    );
+    this.onWorldEvent?.(
+      `Flower garden was watered (${nextFlowers}/4 flowers blooming)`,
+      'world',
     );
 
     this.wateringTimer = window.setTimeout(() => {

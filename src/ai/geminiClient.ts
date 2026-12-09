@@ -1,6 +1,8 @@
 import type { CompanionResponse } from '../types';
 import { worldStore } from '../store/worldStore';
 import { miBrainRuntime } from '../brain/miBrainRuntime';
+import { miWorldModel } from '../brain/miWorldModel';
+import { onnxSenses } from '../brain/onnxSenses';
 import { FALLBACK_ERROR_PHRASES, parseCompanionResponse } from './actionSchema';
 
 export interface CompanionTurnResult {
@@ -153,7 +155,13 @@ export async function requestCompanionTurn(
     }));
 
   const effectiveAiStudioModel = s.customAiStudioModel.trim() || s.model;
-  const somaticContext = miBrainRuntime.buildSomaticContextBlock();
+  const queryVec = userInput.trim()
+    ? (await onnxSenses.embedText(userInput)).vector
+    : undefined;
+  const somaticContext = [
+    miBrainRuntime.buildSomaticContextBlock(),
+    miWorldModel.buildGroundedContext(queryVec),
+  ].join('\n\n');
 
   const payload = {
     model: effectiveAiStudioModel,

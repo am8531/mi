@@ -607,8 +607,24 @@ export class MiEarsBrain {
       scores.scold = Math.max(scores.scold, 0.72);
     }
 
+    // Strictly guard praise & comfort so ordinary commands/draw requests/chat NEVER falsely trigger blush!
+    const hasExplicitPraise =
+      /\b(love you|i love|good girl|so cute|adorable|sweetheart|so sweet|thank you|thanks|proud of you|amazing job|wonderful|youre the best|you're the best|best artist|great job|nice job|pretty|clever girl)\b/i.test(
+        lower,
+      );
+    const hasExplicitComfort =
+      /\b(its okay|it's okay|don't worry|dont worry|you are safe|gentle pat|warm hug|hug you|i'm here for you|im here for you)\b/i.test(
+        lower,
+      );
+    if (!hasExplicitPraise && scores.praise < 0.58) {
+      scores.praise *= 0.32;
+    }
+    if (!hasExplicitComfort && scores.comfort < 0.58) {
+      scores.comfort *= 0.32;
+    }
+
     let bestCluster: SentimentClusterId | 'neutral' = 'neutral';
-    let bestScore = 0.24;
+    let bestScore = 0.34;
     for (const key of Object.keys(scores) as SentimentClusterId[]) {
       if (scores[key] > bestScore) {
         bestScore = scores[key];
@@ -616,7 +632,7 @@ export class MiEarsBrain {
       }
     }
 
-    const strength = clamp((bestScore - 0.18) / 0.65, 0, 1);
+    const strength = bestCluster === 'neutral' ? 0 : clamp((bestScore - 0.24) / 0.62, 0, 1);
     let valenceDelta = 0;
     let arousalDelta = 0;
     let trustDelta = 0;

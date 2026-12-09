@@ -33,7 +33,9 @@ import {
   EMBODIED_ACTIONS,
   EXPERT_COUNT,
   EXPERT_META,
+  MiMotorMicroMoE,
   MiNeuralBrain,
+  MOTOR_MICRO_IN_DIM,
   OU_CHANNELS,
   OU_OFFSET,
   SENSORY_DIM,
@@ -57,6 +59,9 @@ import {
 export interface BrainUiSnapshot {
   bootstrapping: boolean;
   paramCount: number;
+  motorMicroParamCount: number;
+  motorMicroActiveExperts: [number, number];
+  motorMicroForwardMs: number;
   totalLearningUpdates: number;
   totalStepsLived: number;
   lastForwardMs: number;
@@ -77,6 +82,7 @@ export interface BrainUiSnapshot {
   undoDepth: number;
   weightRevision: number;
   topActions: Array<{ id: EmbodiedActionId; label: string; prob: number }>;
+  topActions4: Array<{ id: EmbodiedActionId; label: string; prob: number }>;
   learnedHabits: string[];
   lastActionId: EmbodiedActionId | null;
   lastActionLabel: string;
@@ -134,6 +140,7 @@ function normAngleCos(
  */
 class MiBrainRuntime {
   public readonly brain = new MiNeuralBrain();
+  public readonly motorMicro = new MiMotorMicroMoE();
   private started = false;
   private bootstrapping = true;
   private reflexTimer: number | null = null;
@@ -195,12 +202,16 @@ class MiBrainRuntime {
   private lastRig: NeuralRigChannels = { ...worldStore.anim.neuralRig };
   private lastExpr: NeuralExpressionChannels = { ...worldStore.anim.neuralExpr };
   private sensoryBuf = new Float32Array(SENSORY_DIM);
+  private motorMicroBuf = new Float32Array(MOTOR_MICRO_IN_DIM);
   private prevUserDrawing = false;
 
   // External hooks wired by ActionRunner / CortexRuntime / App
   private executeBeat: BeatExecutor | null = null;
   private isRunnerBusy: BusyChecker | null = null;
   private spontaneousSketchBuilder: (() => CompanionResponse | null) | null = null;
+  private onSocialExperienceHook:
+    | ((topic: string, affinity: number, salience?: number) => void)
+    | null = null;
   private lastSpontaneousSketchAtMs = 0;
 
   // Throttled UI subscribers (~4Hz when Mind panel is open, zero work if nobody listens)
@@ -214,6 +225,12 @@ class MiBrainRuntime {
 
   public bindSpontaneousSketchBuilder(fn: () => CompanionResponse | null): void {
     this.spontaneousSketchBuilder = fn;
+  }
+
+  public bindSocialExperienceHook(
+    fn: (topic: string, affinity: number, salience?: number) => void,
+  ): void {
+    this.onSocialExperienceHook = fn;
   }
 
   /**
@@ -362,6 +379,9 @@ class MiBrainRuntime {
     return {
       bootstrapping: this.bootstrapping,
       paramCount: this.brain.paramCount,
+      motorMicroParamCount: this.motorMicro.getParamCount(),
+      motorMicroActiveExperts: this.motorMicro.lastActiveExperts,
+      motorMicroForwardMs: this.motorMicro.lastForwardMs,
       totalLearningUpdates: this.brain.totalLearningUpdates,
       totalStepsLived: this.brain.totalStepsLived,
       lastForwardMs: Number(this.lastForwardMs.toFixed(2)),
@@ -405,6 +425,7 @@ class MiBrainRuntime {
       undoDepth: this.brain.getUndoDepth(),
       weightRevision: this.weightRevision,
       topActions: this.brain.getTopActions(this.lastProbs, 3),
+      topActions4: this.brain.getTopActions(this.lastProbs, 4),
       learnedHabits: this.brain.getLearnedHabitsSummary(),
       lastActionId: this.lastActionId,
       lastActionLabel: this.lastActionId ? ACTION_LABELS[this.lastActionId] : 'observing quietly',
@@ -667,6 +688,7 @@ class MiBrainRuntime {
         withinRecentAction ? this.lastActionSnapshot!.action : 'emote_affection',
         wasLonelyOrSulky ? 'gentle pat melted mood (+tender)' : 'gentle head pat (+trust)',
       );
+      this.onSocialExperienceHook?.('head pat', 0.85, 0.9);
       if (!this.isRunnerBusy?.()) {
         this.scheduleImmediateSalientDecision(380);
       }
@@ -745,6 +767,7 @@ class MiBrainRuntime {
       const line = pickTouchReactionLine('rapid_poke', 'sulky', 'sulky');
       if (line) worldStore.setSpeech(line, line, 4500);
       this.applyLiveReward(-0.78, 'emote_pout', 'rapid poking -> sulky attitude');
+      this.onSocialExperienceHook?.('rapid poke', -0.75, 0.85);
       this.scheduleImmediateSalientDecision(240);
       return;
     }
@@ -896,6 +919,7 @@ class MiBrainRuntime {
     note: string,
   ): void {
     this.brain.applyReward(reward, targetAction);
+    this.motorMicro.reinforceOnline(reward);
     this.lastRewardNote = note;
     this.updatesSinceSave += 1;
     if (this.updatesSinceSave >= 3) {
@@ -1260,6 +1284,13 @@ class MiBrainRuntime {
 
     const t0 = performance.now();
     const out = this.brain.forward(this.sensoryBuf, shouldStepGru, true);
+    // Run Tier A MiMotorMicroMoE (~235K Sparse Top-2, <0.25ms) for subtle micro-expression & posture polish
+    const mb = this.motorMicroBuf;
+    for (let i = 0; i < 32; i++) mb[i] = this.sensoryBuf[i];
+    for (let i = 0; i < 16; i++) mb[32 + i] = this.sensoryBuf[37 + i] ?? 0;
+    for (let i = 0; i < 10; i++) mb[48 + i] = this.sensoryBuf[62 + i] ?? 0;
+    for (let i = 0; i < 6; i++) mb[58 + i] = this.sensoryBuf[OU_OFFSET + i] ?? 0;
+    const micro = this.motorMicro.forward(mb);
     this.lastForwardMs = performance.now() - t0;
     this.lastProbs.set(out.actionProbs);
     this.lastExpertWeights.set(out.expertWeights);
@@ -1282,8 +1313,24 @@ class MiBrainRuntime {
     this.secondaryEmotion = resolved.secondary;
     this.attitudeStance = resolved.attitude;
 
+    // Blend tiny bounded Tier-A micro-refinements gently into rig & expression channels
+    const blendedRig: NeuralRigChannels = {
+      ...out.rig,
+      headTiltRollZ: clamp(out.rig.headTiltRollZ + micro.rigDelta17[2] * 0.035, -0.32, 0.32),
+      eyeDartX: clamp(out.rig.eyeDartX + micro.rigDelta17[3] * 0.05, -0.85, 0.85),
+      eyeDartY: clamp(out.rig.eyeDartY + micro.rigDelta17[4] * 0.04, -0.65, 0.65),
+      handHeightOffset: clamp(out.rig.handHeightOffset + micro.rigDelta17[12] * 0.025, -0.16, 0.2),
+      walkStrideCadence: clamp(out.rig.walkStrideCadence + micro.rigDelta17[10] * 0.04, 0.65, 1.45),
+    };
+    const blendedExpr: NeuralExpressionChannels = {
+      ...out.expr,
+      browTilt: clamp(out.expr.browTilt + micro.exprDelta7[2] * 0.05, -1, 1),
+      mouthCurve: clamp(out.expr.mouthCurve + micro.exprDelta7[3] * 0.04, -1, 1),
+      blinkRateScale: clamp(out.expr.blinkRateScale + micro.exprDelta7[6] * 0.06, 0.45, 1.85),
+    };
+
     // Write 24 continuous MoE Rig & Expression channels directly to 3D animation ref
-    this.writeRigToAnim(out.rig, out.expr, out.reflex);
+    this.writeRigToAnim(blendedRig, blendedExpr, out.reflex);
 
     const anim = worldStore.anim;
 
@@ -1740,6 +1787,7 @@ class MiBrainRuntime {
     this.emitUiSnapshot();
     await clearMiMindStorage();
     this.brain.resetToNewborn();
+    this.motorMicro.resetToNewborn();
     this.bootstrapping = false;
     this.weightRevision += 1;
     this.lastActionId = null;
