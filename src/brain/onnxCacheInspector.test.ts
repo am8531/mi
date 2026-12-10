@@ -230,16 +230,22 @@ test('getValidQuantizationsForModel & getDefaultQuantizationForModel respect Gem
     getValidQuantizationsForModel('llm', 'onnx-community/Qwen3-0.6B-ONNX', ['q4f16', 'q4']),
     ['q4f16', 'q4'],
   );
-  // Ears/Eyes default curated list
+  // Ears/Eyes default curated list includes q8, q4, fp32, fp16
   assert.deepEqual(getValidQuantizationsForModel('ears', 'Xenova/bge-base-en-v1.5'), [
     'q8',
     'q4',
+    'fp32',
     'fp16',
   ]);
-  // Fallback to curated list if probe returns nothing matching
+  // Intersects with probed list when valid dtypes match
   assert.deepEqual(
     getValidQuantizationsForModel('eyes', 'Xenova/clip-vit-base-patch16', ['fp32']),
-    ['q8', 'q4', 'fp16'],
+    ['fp32'],
+  );
+  // Fallback to curated list if probe returns nothing matching
+  assert.deepEqual(
+    getValidQuantizationsForModel('eyes', 'Xenova/clip-vit-base-patch16', ['bnb4']),
+    ['q8', 'q4', 'fp32', 'fp16'],
   );
 
   // Defaults
@@ -262,8 +268,8 @@ test('getValidQuantizationsForModel & getDefaultQuantizationForModel respect Gem
   );
 });
 
-test('planBackendsForSingleQuantization enforces single-quant lock and hang-free routing', () => {
-  // Ears q8 in Auto -> fast, hang-free WASM only
+test('planBackendsForSingleQuantization enforces single-quant lock and smart WASM/WebGPU routing', () => {
+  // Ears q8 in Auto -> directly on locally-bundled WASM only
   const earsQ8 = planBackendsForSingleQuantization({
     kind: 'ears',
     modelId: 'Xenova/bge-base-en-v1.5',
@@ -277,6 +283,66 @@ test('planBackendsForSingleQuantization enforces single-quant lock and hang-free
   assert.deepEqual(earsQ8.chain, ['wasm']);
   assert.equal(earsQ8.canFallbackToWasmSameFile, true);
   assert.equal(earsQ8.blockedReason, null);
+
+  // Eyes q8 in Auto -> directly on locally-bundled WASM only
+  const eyesQ8 = planBackendsForSingleQuantization({
+    kind: 'eyes',
+    modelId: 'Xenova/clip-vit-base-patch16',
+    dtype: 'q8',
+    computeBackend: 'auto',
+    webgpuAvailable: true,
+    shaderF16: true,
+    webnnNpuAvailable: false,
+    webnnGpuAvailable: false,
+  });
+  assert.deepEqual(eyesQ8.chain, ['wasm']);
+  assert.equal(eyesQ8.canFallbackToWasmSameFile, true);
+  assert.equal(eyesQ8.blockedReason, null);
+
+  // Ears fp32 with WebGPU Ready -> WebGPU first, automatic WASM fallback
+  const earsFp32Gpu = planBackendsForSingleQuantization({
+    kind: 'ears',
+    modelId: 'Xenova/bge-base-en-v1.5',
+    dtype: 'fp32',
+    computeBackend: 'auto',
+    webgpuAvailable: true,
+    shaderF16: false,
+    webnnNpuAvailable: false,
+    webnnGpuAvailable: false,
+  });
+  assert.deepEqual(earsFp32Gpu.chain, ['webgpu', 'wasm']);
+  assert.equal(earsFp32Gpu.canFallbackToWasmSameFile, true);
+  assert.equal(earsFp32Gpu.blockedReason, null);
+
+  // Eyes q4 with WebGPU Ready -> WebGPU first, automatic WASM fallback
+  const eyesQ4Gpu = planBackendsForSingleQuantization({
+    kind: 'eyes',
+    modelId: 'Xenova/clip-vit-base-patch16',
+    dtype: 'q4',
+    computeBackend: 'auto',
+    webgpuAvailable: true,
+    shaderF16: true,
+    webnnNpuAvailable: false,
+    webnnGpuAvailable: false,
+  });
+  assert.deepEqual(eyesQ4Gpu.chain, ['webgpu', 'wasm']);
+  assert.equal(eyesQ4Gpu.canFallbackToWasmSameFile, true);
+  assert.equal(eyesQ4Gpu.blockedReason, null);
+
+  // Ears fp32 when WebGPU unavailable -> WASM fallback directly
+  const earsFp32Cpu = planBackendsForSingleQuantization({
+    kind: 'ears',
+    modelId: 'Xenova/bge-base-en-v1.5',
+    dtype: 'fp32',
+    computeBackend: 'auto',
+    webgpuAvailable: false,
+    shaderF16: false,
+    webnnNpuAvailable: false,
+    webnnGpuAvailable: false,
+  });
+  assert.deepEqual(earsFp32Cpu.chain, ['wasm']);
+  assert.equal(earsFp32Cpu.canFallbackToWasmSameFile, true);
+  assert.equal(earsFp32Cpu.blockedReason, null);
 
   // Ears fp16 without shader-f16 -> blocked with 1-tap switch suggestion to q8 (NEVER silent swap!)
   const earsFp16Blocked = planBackendsForSingleQuantization({

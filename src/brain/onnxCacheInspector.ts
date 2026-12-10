@@ -379,7 +379,7 @@ export function selectSafeDtypes(params: {
   return prioritized;
 }
 
-export type QuantizationDtype = 'q8' | 'q4' | 'q4f16' | 'fp16';
+export type QuantizationDtype = 'q8' | 'q4' | 'fp32' | 'q4f16' | 'fp16';
 
 export interface QuantizationMeta {
   id: QuantizationDtype;
@@ -396,16 +396,25 @@ export const QUANTIZATION_META: Record<QuantizationDtype, QuantizationMeta> = {
     shortLabel: 'q8',
     label: 'q8 (8-bit · Recommended for Ears & Eyes)',
     description:
-      '~25% size, high accuracy, fast & rock-solid on CPU/WASM (avoids WebGPU fp16 compile hangs).',
+      '~25% size, high accuracy; runs directly on locally-bundled single-thread WASM (/ort/).',
     runsOnWasm: true,
     requiresWebGpuF16: false,
   },
   q4: {
     id: 'q4',
     shortLabel: 'q4',
-    label: 'q4 (4-bit · Recommended for Gemma 3 & Compact LLMs)',
+    label: 'q4 (4-bit · Fast WebGPU + WASM Fallback)',
     description:
-      '~12% size, lowest RAM, works reliably on BOTH WebGPU and WASM CPU.',
+      '~12% size, lowest RAM; uses WebGPU when Ready with automatic bundled WASM fallback.',
+    runsOnWasm: true,
+    requiresWebGpuF16: false,
+  },
+  fp32: {
+    id: 'fp32',
+    shortLabel: 'fp32',
+    label: 'fp32 (32-bit · Full Precision WebGPU / WASM)',
+    description:
+      'Full precision; initializes fast on WebGPU (~4s on S25 Ultra) with automatic WASM fallback.',
     runsOnWasm: true,
     requiresWebGpuF16: false,
   },
@@ -430,7 +439,7 @@ export const QUANTIZATION_META: Record<QuantizationDtype, QuantizationMeta> = {
 };
 
 export function isQuantizationDtype(val: string): val is QuantizationDtype {
-  return val === 'q8' || val === 'q4' || val === 'q4f16' || val === 'fp16';
+  return val === 'q8' || val === 'q4' || val === 'fp32' || val === 'q4f16' || val === 'fp16';
 }
 
 /**
@@ -452,7 +461,7 @@ export function getValidQuantizationsForModel(
       curated = ['q4f16', 'q4', 'q8'];
     }
   } else {
-    curated = ['q8', 'q4', 'fp16'];
+    curated = ['q8', 'q4', 'fp32', 'fp16'];
   }
 
   if (probedDtypes && probedDtypes.length > 0) {
@@ -579,6 +588,17 @@ export function planBackendsForSingleQuantization(params: {
           'WebGPU adapter unavailable. Switch Compute Backend to Auto or WASM.',
       };
     }
+    if ((kind === 'ears' || kind === 'eyes') && dtype === 'q8') {
+      return {
+        chain: ['wasm'],
+        skippedReasons: [
+          `Routed ${kind} (q8) to locally-bundled WASM (/ort/) to avoid WebGPU q8 kernel crashes.`,
+        ],
+        canFallbackToWasmSameFile: true,
+        suggestedSwitchDtype: null,
+        blockedReason: null,
+      };
+    }
     if (meta.requiresWebGpuF16 && !shaderF16) {
       return {
         chain: [],
@@ -600,10 +620,35 @@ export function planBackendsForSingleQuantization(params: {
   // Auto Mode: smart hang-free default backends
   if (computeBackend === 'auto') {
     if (kind === 'ears' || kind === 'eyes') {
-      // q8 / q4 on Ears & Eyes default to fast, rock-solid WASM (~15-30ms on Snapdragon, zero fp16 WebGPU compile hang)
-      if (dtype === 'q8' || dtype === 'q4') {
+      // q8 on Ears & Eyes loads directly on locally-bundled WASM (/ort/, numThreads=1, proxy=false)
+      if (dtype === 'q8') {
         skippedReasons.push(
-          `Auto mode routes ${kind} (${dtype}) to WASM CPU for fast, hang-free execution.`,
+          `Auto mode routes ${kind} (q8) directly to locally-bundled WASM (/ort/, 1-thread).`,
+        );
+        return {
+          chain: ['wasm'],
+          skippedReasons,
+          canFallbackToWasmSameFile: true,
+          suggestedSwitchDtype: null,
+          blockedReason: null,
+        };
+      }
+      // fp32 / q4 on Ears & Eyes use WebGPU when Ready, with automatic fallback to bundled WASM
+      if (dtype === 'fp32' || dtype === 'q4') {
+        if (webgpuAvailable) {
+          skippedReasons.push(
+            `Auto mode routes ${kind} (${dtype}) to WebGPU with automatic bundled WASM fallback.`,
+          );
+          return {
+            chain: ['webgpu', 'wasm'],
+            skippedReasons,
+            canFallbackToWasmSameFile: true,
+            suggestedSwitchDtype: null,
+            blockedReason: null,
+          };
+        }
+        skippedReasons.push(
+          `WebGPU unavailable — routing ${kind} (${dtype}) to locally-bundled WASM (/ort/).`,
         );
         return {
           chain: ['wasm'],

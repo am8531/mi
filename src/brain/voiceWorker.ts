@@ -20,6 +20,14 @@ import {
   extractLocalLlmReplyText,
   type VoiceChatMessage,
 } from './voicePromptAndParser';
+import {
+  configureLocalOrtWasm,
+  fetchWithStallGuard,
+  formatSessionInitStage,
+  formatWarmupCompleteStage,
+  formatWeightsReadyStage,
+  NETWORK_STALL_TIMEOUT_MS,
+} from './ortLoadGuard';
 
 // Dedicated, isolated Offline Voice LLM Web Worker.
 // Keeps heavy LLM weights, KV caches, and WebAssembly heaps 100% isolated from Ears (BGE) & Eyes (CLIP)
@@ -29,24 +37,16 @@ env.useWasmCache = true;
 env.allowLocalModels = false;
 env.cacheKey = TRANSFORMERS_CACHE_NAME;
 
+// Point ONNX Runtime Web strictly at locally-bundled /ort/ assets with single-thread,
+// non-proxied execution (zero CDN fetches in APK, zero nested sub-worker deadlocks in Android WebView).
+configureLocalOrtWasm(
+  env as unknown as Parameters<typeof configureLocalOrtWasm>[0],
+  typeof self !== 'undefined' ? self.location?.origin : undefined,
+);
+
 const WORKER_UA =
   typeof globalThis.navigator !== 'undefined' ? (globalThis.navigator.userAgent ?? '') : '';
 const IS_MOBILE_WEBVIEW = /android|iphone|ipad|mobile/i.test(WORKER_UA);
-
-if (IS_MOBILE_WEBVIEW) {
-  try {
-    const onnxBackends = (
-      env as unknown as {
-        backends?: { onnx?: { wasm?: { numThreads?: number } } };
-      }
-    ).backends?.onnx?.wasm;
-    if (onnxBackends) {
-      onnxBackends.numThreads = 1;
-    }
-  } catch {
-    /* ignore if backend config is frozen */
-  }
-}
 
 export const VOICE_LLM_MODEL_CONFIGS = {
   smollm2_135m: {
@@ -160,7 +160,6 @@ class SuggestedSwitchError extends Error {
   }
 }
 
-const COMPILE_WATCHDOG_MS = 30_000;
 let cachedHardwareReport: HardwareProbeReport | null = null;
 const forcedWasmModels = new Set<string>();
 
@@ -175,20 +174,11 @@ let activeModelId: string | null = null;
 
 const nativeFetch = globalThis.fetch.bind(globalThis);
 env.fetch = (input: string | URL, init?: RequestInit) => {
-  const ctrl = activeAbortController;
-  if (!ctrl) return nativeFetch(input, init);
-  if (ctrl.signal.aborted) {
-    return Promise.reject(new DOMException('Download cancelled by user', 'AbortError'));
-  }
-  const mergedInit: RequestInit = { ...init };
-  if (mergedInit.signal && typeof AbortSignal !== 'undefined' && 'any' in AbortSignal) {
-    mergedInit.signal = (
-      AbortSignal as unknown as { any: (signals: AbortSignal[]) => AbortSignal }
-    ).any([mergedInit.signal, ctrl.signal]);
-  } else {
-    mergedInit.signal = ctrl.signal;
-  }
-  return nativeFetch(input, mergedInit);
+  return fetchWithStallGuard(nativeFetch, input, init, {
+    userSignal: activeAbortController?.signal ?? null,
+    stallTimeoutMs: NETWORK_STALL_TIMEOUT_MS,
+    origin: typeof self !== 'undefined' ? self.location?.origin : undefined,
+  });
 };
 
 let gpuOpQueue: Promise<unknown> = Promise.resolve();
@@ -378,42 +368,26 @@ async function probeHardware(forceRefresh = false): Promise<HardwareProbeReport>
   return cachedHardwareReport;
 }
 
-function createCompileWatchdog(ctrl: AbortController, label: string) {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let rejectFn: ((err: Error) => void) | null = null;
-  let armed = false;
-
-  const racePromise = new Promise<never>((_resolve, reject) => {
-    rejectFn = reject;
+function raceWithUserAbort<T>(ctrl: AbortController, promise: Promise<T>): Promise<T> {
+  if (ctrl.signal.aborted) {
+    return Promise.reject(new DOMException('Download cancelled by user', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new DOMException('Download cancelled by user', 'AbortError'));
+    };
+    ctrl.signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => {
+        ctrl.signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        ctrl.signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
   });
-
-  const arm = () => {
-    if (armed) return;
-    armed = true;
-    timer = setTimeout(() => {
-      try {
-        ctrl.abort();
-      } catch {
-        /* ignore */
-      }
-      rejectFn?.(new Error(`${label} compile timed out after ${COMPILE_WATCHDOG_MS / 1000}s`));
-    }, COMPILE_WATCHDOG_MS);
-  };
-
-  const disarm = () => {
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
-  };
-
-  return {
-    arm,
-    disarm,
-    race<T>(promise: Promise<T>): Promise<T> {
-      return Promise.race([promise, racePromise]);
-    },
-  };
 }
 
 function createProgressCallback(
@@ -546,9 +520,17 @@ async function ensureLlmLoaded(
       }
 
       const t0 = performance.now();
-      const watchdog = createCompileWatchdog(ctrl, `Offline Voice (${device}/${dtype})`);
       const initialPhase = fromCache ? 'loading_cache' : 'downloading';
-      const prog = createProgressCallback(initialPhase, () => watchdog.arm());
+      let stage1And2Logged = false;
+      const logInitStagesOnce = () => {
+        if (stage1And2Logged) return;
+        stage1And2Logged = true;
+        postLog('info', 'LLM', formatWeightsReadyStage(fromCache));
+        postLog('info', 'LLM', formatSessionInitStage(device, dtype));
+      };
+      const prog = createProgressCallback(initialPhase, () => {
+        logInitStagesOnce();
+      });
 
       postProgress({
         phase: initialPhase,
@@ -562,7 +544,9 @@ async function ensureLlmLoaded(
         'LLM',
         `${fromCache ? 'Loading from local cache' : 'Downloading'} ${cfg.modelId} in isolated Voice Worker on ${device} (dtype=${dtype}${IS_MOBILE_WEBVIEW ? ', 1-thread mobile WASM' : ''})...`,
       );
-      if (fromCache) watchdog.arm();
+      if (fromCache) {
+        logInitStagesOnce();
+      }
 
       let partial: GenericPipeline | null = null;
       try {
@@ -574,18 +558,22 @@ async function ensureLlmLoaded(
           } as Record<string, unknown>)) as unknown as GenericPipeline;
 
           prog.enterCompiling();
+          logInitStagesOnce();
+          const tWarm0 = performance.now();
           await pipe('hi', {
             max_new_tokens: 1,
             do_sample: false,
             return_full_text: false,
           });
+          const warmupMs = Math.max(1, Math.round(performance.now() - tWarm0));
+          postLog('info', 'LLM', formatWarmupCompleteStage(warmupMs));
           return pipe;
         };
 
-        partial = await watchdog.race(
+        partial = await raceWithUserAbort(
+          ctrl,
           device === 'webgpu' ? enqueueGpuOp(initAndWarmup) : initAndWarmup(),
         );
-        watchdog.disarm();
 
         llmPipe = partial;
         loadedLlmModel = modelKey;
@@ -611,7 +599,6 @@ async function ensureLlmLoaded(
         }
         return { device, dtype, loadTimeMs, fromCache };
       } catch (err) {
-        watchdog.disarm();
         lastErr = err;
         await safeDispose(partial);
         if (isAbortError(err)) {

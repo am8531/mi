@@ -1,10 +1,6 @@
 /// <reference lib="webworker" />
 
 import {
-  AutoProcessor,
-  AutoTokenizer,
-  CLIPTextModelWithProjection,
-  CLIPVisionModelWithProjection,
   env,
   ModelRegistry,
   pipeline,
@@ -27,28 +23,28 @@ import {
   type ModelSenseKind,
   type QuantizationDtype,
 } from './onnxCacheInspector';
+import {
+  configureLocalOrtWasm,
+  fetchWithStallGuard,
+  formatSessionInitStage,
+  formatWarmupCompleteStage,
+  formatWeightsReadyStage,
+  NETWORK_STALL_TIMEOUT_MS,
+} from './ortLoadGuard';
 
-// Enable full offline caching in Transformers.js v4 (model weights + WASM/MJS runtime binaries)
+// Enable full offline caching in Transformers.js v4 (model weights + local /ort/ WASM runtime)
 // NEVER pair `allowLocalModels = false` with `local_files_only: true` (throws invalid config error).
 env.useBrowserCache = true;
 env.useWasmCache = true;
 env.allowLocalModels = false;
 env.cacheKey = TRANSFORMERS_CACHE_NAME;
 
-if (/android|iphone|ipad|mobile/i.test(globalThis.navigator?.userAgent ?? '')) {
-  try {
-    const onnxWasm = (
-      env as unknown as {
-        backends?: { onnx?: { wasm?: { numThreads?: number } } };
-      }
-    ).backends?.onnx?.wasm;
-    if (onnxWasm) {
-      onnxWasm.numThreads = 1;
-    }
-  } catch {
-    /* ignore if backend config is frozen */
-  }
-}
+// Point ONNX Runtime Web strictly at locally-bundled /ort/ assets with single-thread,
+// non-proxied execution (zero CDN fetches in APK, zero nested sub-worker deadlocks in Android WebView).
+configureLocalOrtWasm(
+  env as unknown as Parameters<typeof configureLocalOrtWasm>[0],
+  typeof self !== 'undefined' ? self.location?.origin : undefined,
+);
 
 export const EARS_MODEL_IDS = {
   minilm: 'Xenova/all-MiniLM-L6-v2',
@@ -75,7 +71,6 @@ export type EyesModelVariant = keyof typeof EYES_MODEL_IDS;
 
 const WORKER_EARS_TARGET_DIM = 1024;
 const WORKER_EYES_TARGET_DIM = 768;
-const COMPILE_WATCHDOG_MS = 25_000;
 
 interface WebGpuProbeInfo {
   available: boolean;
@@ -160,6 +155,27 @@ type GenericPipeline = ((
     };
   };
 
+type ClipZeroShotPipeline = ((
+  image: unknown,
+  candidateLabels: string[],
+  options?: Record<string, unknown>,
+) => Promise<Array<{ label: string; score: number }>>) &
+  DisposableObj & {
+    processor?: (images: unknown) => Promise<{ pixel_values: unknown }>;
+    tokenizer?: (
+      texts: string[],
+      options?: Record<string, unknown>,
+    ) => Record<string, unknown>;
+    model?: ((inputs: Record<string, unknown>) => Promise<{
+      image_embeds?: { data?: ArrayLike<number>; dims?: number[] };
+      text_embeds?: { data?: ArrayLike<number>; dims?: number[] };
+      logits_per_image?: unknown;
+    }>) & {
+      dispose?: () => Promise<void> | void;
+      config?: { model_type?: string };
+    };
+  };
+
 class SuggestedSwitchError extends Error {
   public readonly suggestedSwitchDtype: QuantizationDtype | null;
   constructor(message: string, suggestedSwitchDtype: QuantizationDtype | null) {
@@ -180,20 +196,17 @@ let earsDevice: OnnxDevice = 'wasm';
 let earsDtype: QuantizationDtype = 'q8';
 let earsBackendUsed: ComputeBackendPref = 'auto';
 
-// CLIP Vision + Text dual encoders
-let clipProcessor: Awaited<ReturnType<typeof AutoProcessor.from_pretrained>> | null = null;
-let clipVisionModel: Awaited<ReturnType<typeof CLIPVisionModelWithProjection.from_pretrained>> | null = null;
-let clipTokenizer: Awaited<ReturnType<typeof AutoTokenizer.from_pretrained>> | null = null;
-let clipTextModel: Awaited<ReturnType<typeof CLIPTextModelWithProjection.from_pretrained>> | null = null;
-let clipZeroShotPipe: GenericPipeline | null = null;
+// Single CLIP zero-shot pipeline + cached normalized text-prompt embeddings (zero Dual-CLIP double loading!)
+let clipZeroShotPipe: ClipZeroShotPipeline | null = null;
+let clipDummyPixelValues: unknown | null = null;
+let clipDummyTextInputs: Record<string, unknown> | null = null;
 let loadedEyesVariant: EyesModelVariant | null = null;
-let clipMode: 'dual' | 'zero_shot' = 'dual';
 let eyesDevice: OnnxDevice = 'wasm';
 let eyesDtype: QuantizationDtype = 'q8';
 let eyesBackendUsed: ComputeBackendPref = 'auto';
-const clipTextCache = new Map<string, Float32Array>();
+const clipTextCache = new Map<string, { native: Float32Array; adapted768: Float32Array }>();
 
-// Per-role URL-matched AbortController plumbing so Ears, Eyes & Voice download AND cancel independently!
+// Per-role URL-matched AbortController plumbing so Ears & Eyes download AND cancel independently!
 const activeModelIds: Record<ModelSenseKind, string | null> = {
   ears: null,
   eyes: null,
@@ -222,21 +235,11 @@ env.fetch = (input: string | URL, init?: RequestInit) => {
   const urlStr = typeof input === 'string' ? input : input.toString();
   const matchedSense = matchSenseForUrl(urlStr);
   const ctrl = matchedSense ? abortControllers[matchedSense] : null;
-  if (!ctrl) {
-    return nativeFetch(input, init);
-  }
-  if (ctrl.signal.aborted) {
-    return Promise.reject(new DOMException('Download cancelled by user', 'AbortError'));
-  }
-  const mergedInit: RequestInit = { ...init };
-  if (mergedInit.signal && typeof AbortSignal !== 'undefined' && 'any' in AbortSignal) {
-    mergedInit.signal = (
-      AbortSignal as unknown as { any: (signals: AbortSignal[]) => AbortSignal }
-    ).any([mergedInit.signal, ctrl.signal]);
-  } else {
-    mergedInit.signal = ctrl.signal;
-  }
-  return nativeFetch(input, mergedInit);
+  return fetchWithStallGuard(nativeFetch, input, init, {
+    userSignal: ctrl?.signal ?? null,
+    stallTimeoutMs: NETWORK_STALL_TIMEOUT_MS,
+    origin: typeof self !== 'undefined' ? self.location?.origin : undefined,
+  });
 };
 
 // Short WebGPU-only mutex: serializes ONLY WebGPU shader compilation / WebGPU session.run()
@@ -303,17 +306,13 @@ async function disposeEars(): Promise<void> {
 }
 
 async function disposeEyes(): Promise<void> {
-  const oldVis = clipVisionModel;
-  const oldTxt = clipTextModel;
   const oldZs = clipZeroShotPipe;
-  clipProcessor = null;
-  clipVisionModel = null;
-  clipTokenizer = null;
-  clipTextModel = null;
   clipZeroShotPipe = null;
+  clipDummyPixelValues = null;
+  clipDummyTextInputs = null;
   loadedEyesVariant = null;
   clipTextCache.clear();
-  await Promise.all([safeDispose(oldVis), safeDispose(oldTxt), safeDispose(oldZs)]);
+  await safeDispose(oldZs);
 }
 
 async function probeWebGPU(): Promise<WebGpuProbeInfo> {
@@ -507,68 +506,30 @@ function postProgress(params: {
 }
 
 /**
- * Compile Watchdog (25 seconds): starts counting ONLY once `arm()` is triggered
- * (when file downloads hit 100% / enter ONNX session compilation, or immediately when
- * loading from local disk cache). Slow network downloads never trip this timer!
+ * Races an in-flight ONNX load against explicit user cancellation ONLY.
+ * Local WASM/WebGPU session initialization is NEVER prematurely killed by a fixed compile timer;
+ * network stalls are handled strictly inside `fetchWithStallGuard` (20s zero-bytes guard).
  */
-interface CompileWatchdog {
-  arm: () => void;
-  disarm: () => void;
-  race: <T>(promise: Promise<T>) => Promise<T>;
-}
-
-function createCompileWatchdog(
-  ctrl: AbortController,
-  label: string,
-  timeoutMs = COMPILE_WATCHDOG_MS,
-): CompileWatchdog {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let armed = false;
-  let settled = false;
-  let rejectFn: ((err: Error) => void) | null = null;
-
-  const onAbort = () => {
-    if (settled) return;
-    settled = true;
-    if (timer) clearTimeout(timer);
-    rejectFn?.(new DOMException('Download cancelled by user', 'AbortError'));
-  };
-  ctrl.signal.addEventListener('abort', onAbort, { once: true });
-
-  const arm = () => {
-    if (armed || settled) return;
-    armed = true;
-    timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      rejectFn?.(
-        new Error(
-          `${label} compile timed out after ${Math.round(timeoutMs / 1000)}s (ONNX session init stalled).`,
-        ),
-      );
-    }, timeoutMs);
-  };
-
-  const disarm = () => {
-    settled = true;
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
-    ctrl.signal.removeEventListener('abort', onAbort);
-  };
-
-  const race = <T>(promise: Promise<T>): Promise<T> => {
-    const guard = new Promise<never>((_, reject) => {
-      rejectFn = reject;
-      if (ctrl.signal.aborted) {
-        onAbort();
-      }
-    });
-    return Promise.race([promise, guard]);
-  };
-
-  return { arm, disarm, race };
+function raceWithUserAbort<T>(ctrl: AbortController, promise: Promise<T>): Promise<T> {
+  if (ctrl.signal.aborted) {
+    return Promise.reject(new DOMException('Download cancelled by user', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new DOMException('Download cancelled by user', 'AbortError'));
+    };
+    ctrl.signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => {
+        ctrl.signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        ctrl.signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 function createProgressCallback(
@@ -894,9 +855,17 @@ async function ensureEarsLoaded(
       }
 
       const t0 = performance.now();
-      const watchdog = createCompileWatchdog(ctrl, `Ears (${device}/${dtype})`);
       const initialPhase = fromCache ? 'loading_cache' : 'downloading';
-      const prog = createProgressCallback('ears', initialPhase, () => watchdog.arm());
+      let stage1And2Logged = false;
+      const logInitStagesOnce = () => {
+        if (stage1And2Logged) return;
+        stage1And2Logged = true;
+        postLog('info', 'EARS', formatWeightsReadyStage(fromCache));
+        postLog('info', 'EARS', formatSessionInitStage(device, dtype));
+      };
+      const prog = createProgressCallback('ears', initialPhase, () => {
+        logInitStagesOnce();
+      });
 
       postProgress({
         sense: 'ears',
@@ -912,7 +881,7 @@ async function ensureEarsLoaded(
         `${fromCache ? 'Loading from local cache' : 'Downloading'} ${modelId} on ${device} (dtype=${dtype})...`,
       );
       if (fromCache) {
-        watchdog.arm();
+        logInitStagesOnce();
       }
 
       let partial: GenericPipeline | null = null;
@@ -925,17 +894,21 @@ async function ensureEarsLoaded(
           } as Record<string, unknown>)) as unknown as GenericPipeline;
 
           prog.enterCompiling();
+          logInitStagesOnce();
+          const tWarm0 = performance.now();
           await pipe('hi', {
             pooling: variant === 'minilm' ? 'mean' : 'cls',
             normalize: true,
           });
+          const warmupMs = Math.max(1, Math.round(performance.now() - tWarm0));
+          postLog('info', 'EARS', formatWarmupCompleteStage(warmupMs));
           return pipe;
         };
 
-        partial = await watchdog.race(
+        partial = await raceWithUserAbort(
+          ctrl,
           device === 'webgpu' ? enqueueGpuOp(initAndWarmup) : initAndWarmup(),
         );
-        watchdog.disarm();
 
         earsPipe = partial;
         loadedEarsVariant = variant;
@@ -951,7 +924,6 @@ async function ensureEarsLoaded(
         await maybeReplaceOlderQuantizations('EARS', modelId, dtype, replaceOlderQuantization);
         return { device, dtype, loadTimeMs, fromCache };
       } catch (err) {
-        watchdog.disarm();
         lastErr = err;
         await safeDispose(partial);
         if (isAbortError(err)) {
@@ -989,11 +961,94 @@ async function ensureEarsLoaded(
   }
 }
 
+function extractBatchNormalizedVectors(
+  tensor: { data?: ArrayLike<number>; dims?: number[] } | undefined,
+  expectedCount: number,
+): Float32Array[] {
+  if (!tensor?.data || expectedCount <= 0) return [];
+  const data = tensor.data;
+  const totalLen = data.length;
+  if (totalLen === 0) return [];
+  const dim =
+    Array.isArray(tensor.dims) && tensor.dims.length >= 2
+      ? Number(tensor.dims[tensor.dims.length - 1])
+      : Math.floor(totalLen / expectedCount);
+  if (!Number.isFinite(dim) || dim <= 0 || dim * expectedCount > totalLen) {
+    return [];
+  }
+  const out: Float32Array[] = [];
+  for (let row = 0; row < expectedCount; row++) {
+    const vec = new Float32Array(dim);
+    const offset = row * dim;
+    for (let j = 0; j < dim; j++) {
+      vec[j] = Number(data[offset + j]) || 0;
+    }
+    out.push(l2Normalize(vec));
+  }
+  return out;
+}
+
+async function ensureClipTextEmbeddings(
+  pipe: ClipZeroShotPipeline,
+  prompts: string[],
+): Promise<boolean> {
+  if (!pipe.model || !pipe.tokenizer || !clipDummyPixelValues) {
+    return false;
+  }
+  const missing: string[] = [];
+  const seen = new Set<string>();
+  for (const p of prompts) {
+    if (!clipTextCache.has(p) && !seen.has(p)) {
+      seen.add(p);
+      missing.push(p);
+    }
+  }
+  if (missing.length === 0) return true;
+
+  const isSiglip = pipe.model.config?.model_type === 'siglip';
+  const textInputs = pipe.tokenizer(missing, {
+    padding: isSiglip ? 'max_length' : true,
+    truncation: true,
+  });
+  const out = await pipe.model({
+    ...textInputs,
+    pixel_values: clipDummyPixelValues,
+  });
+  const rows = extractBatchNormalizedVectors(out.text_embeds, missing.length);
+  if (rows.length !== missing.length) {
+    return false;
+  }
+  for (let i = 0; i < missing.length; i++) {
+    const native = rows[i];
+    const adapted768 = new Float32Array(adaptToFixedDim(native, WORKER_EYES_TARGET_DIM, true));
+    clipTextCache.set(missing[i], { native, adapted768 });
+  }
+  return true;
+}
+
+async function runClipImageTower(
+  pipe: ClipZeroShotPipeline,
+  rawImg: RawImage,
+): Promise<{ native: Float32Array; adapted768: Float32Array } | null> {
+  if (!pipe.model || !pipe.processor || !clipDummyTextInputs) {
+    return null;
+  }
+  const { pixel_values } = await pipe.processor(rawImg);
+  const out = await pipe.model({
+    ...clipDummyTextInputs,
+    pixel_values,
+  });
+  const flat = extractFlatVector(out.image_embeds ?? out);
+  if (flat.length === 0) return null;
+  const native = l2Normalize(new Float32Array(flat));
+  const adapted768 = new Float32Array(adaptToFixedDim(native, WORKER_EYES_TARGET_DIM, true));
+  return { native, adapted768 };
+}
+
 /**
- * Loads CLIP Visual Eyes strictly using the user-selected quantization (`dtype`).
- * - NEVER passes `local_files_only: true`
- * - NEVER silently switches quantization behind the user's back
- * - Runs independently from Ears & Voice
+ * Loads CLIP Visual Eyes using ONE single `zero-shot-image-classification` pipeline
+ * strictly at the user-selected quantization (`dtype`), caching normalized text-prompt
+ * embeddings once so subsequent glances only encode the image tower in ~20-40ms.
  */
 async function ensureEyesLoaded(
   variant: EyesModelVariant = 'clip_b16',
@@ -1010,7 +1065,7 @@ async function ensureEyesLoaded(
 
   if (
     !forceWasm &&
-    ((clipVisionModel && clipProcessor) || clipZeroShotPipe) &&
+    clipZeroShotPipe &&
     loadedEyesVariant === variant &&
     eyesBackendUsed === backendPref &&
     eyesDtype === dtype
@@ -1055,9 +1110,17 @@ async function ensureEyesLoaded(
       }
 
       const t0 = performance.now();
-      const watchdog = createCompileWatchdog(ctrl, `Eyes (${device}/${dtype})`);
       const initialPhase = fromCache ? 'loading_cache' : 'downloading';
-      const prog = createProgressCallback('eyes', initialPhase, () => watchdog.arm());
+      let stage1And2Logged = false;
+      const logInitStagesOnce = () => {
+        if (stage1And2Logged) return;
+        stage1And2Logged = true;
+        postLog('info', 'EYES', formatWeightsReadyStage(fromCache));
+        postLog('info', 'EYES', formatSessionInitStage(device, dtype));
+      };
+      const prog = createProgressCallback('eyes', initialPhase, () => {
+        logInitStagesOnce();
+      });
 
       postProgress({
         sense: 'eyes',
@@ -1073,45 +1136,50 @@ async function ensureEyesLoaded(
         `${fromCache ? 'Loading from local cache' : 'Downloading'} ${modelId} on ${device} (dtype=${dtype})...`,
       );
       if (fromCache) {
-        watchdog.arm();
+        logInitStagesOnce();
       }
 
-      let vis: Awaited<ReturnType<typeof CLIPVisionModelWithProjection.from_pretrained>> | null =
-        null;
-      let txt: Awaited<ReturnType<typeof CLIPTextModelWithProjection.from_pretrained>> | null =
-        null;
+      let zsPartial: ClipZeroShotPipeline | null = null;
       try {
-        const baseOpts = { progress_callback: prog.callback } as Record<string, unknown>;
-        const modelOpts = {
-          device,
-          dtype,
-          progress_callback: prog.callback,
-        } as Record<string, unknown>;
-
-        const initDualAndWarmup = async () => {
-          const proc = await AutoProcessor.from_pretrained(modelId, baseOpts);
-          vis = await CLIPVisionModelWithProjection.from_pretrained(modelId, modelOpts);
-          const tok = await AutoTokenizer.from_pretrained(modelId, baseOpts);
-          txt = await CLIPTextModelWithProjection.from_pretrained(modelId, modelOpts);
+        const initSingleClipAndWarmup = async () => {
+          const pipe = (await pipeline('zero-shot-image-classification', modelId, {
+            device,
+            dtype,
+            progress_callback: prog.callback,
+          } as Record<string, unknown>)) as unknown as ClipZeroShotPipeline;
 
           prog.enterCompiling();
-          const warmVisIn = await proc(dummyImg);
-          await vis(warmVisIn);
-          const warmTxtIn = tok(['dot'], { padding: true, truncation: true });
-          await txt(warmTxtIn);
-          return { proc, vis, tok, txt };
+          logInitStagesOnce();
+
+          const tWarm0 = performance.now();
+          let dummyPixels: unknown | null = null;
+          let dummyText: Record<string, unknown> | null = null;
+          if (pipe.processor && pipe.tokenizer && pipe.model) {
+            const isSiglip = pipe.model.config?.model_type === 'siglip';
+            const procOut = await pipe.processor(dummyImg);
+            dummyPixels = procOut.pixel_values;
+            dummyText = pipe.tokenizer(['.'], {
+              padding: isSiglip ? 'max_length' : true,
+              truncation: true,
+            });
+            await pipe.model({ ...dummyText, pixel_values: dummyPixels });
+          } else {
+            await pipe(dummyImg, ['dot']);
+          }
+          const warmupMs = Math.max(1, Math.round(performance.now() - tWarm0));
+          postLog('info', 'EYES', formatWarmupCompleteStage(warmupMs));
+          return { pipe, dummyPixels, dummyText };
         };
 
-        const built = await watchdog.race(
-          device === 'webgpu' ? enqueueGpuOp(initDualAndWarmup) : initDualAndWarmup(),
+        const built = await raceWithUserAbort(
+          ctrl,
+          device === 'webgpu' ? enqueueGpuOp(initSingleClipAndWarmup) : initSingleClipAndWarmup(),
         );
-        watchdog.disarm();
+        zsPartial = built.pipe;
 
-        clipProcessor = built.proc;
-        clipVisionModel = built.vis;
-        clipTokenizer = built.tok;
-        clipTextModel = built.txt;
-        clipMode = 'dual';
+        clipZeroShotPipe = built.pipe;
+        clipDummyPixelValues = built.dummyPixels;
+        clipDummyTextInputs = built.dummyText;
         loadedEyesVariant = variant;
         eyesDevice = device;
         eyesDtype = dtype;
@@ -1121,14 +1189,13 @@ async function ensureEyesLoaded(
         postLog(
           'ok',
           'EYES',
-          `Confirmed dual CLIP ${modelId} on ${device} (${dtype})${fromCache ? ' [local cache]' : ''} in ${loadTimeMs}ms`,
+          `Confirmed CLIP ${modelId} on ${device} (${dtype})${fromCache ? ' [local cache]' : ''} in ${loadTimeMs}ms`,
         );
         await maybeReplaceOlderQuantizations('EYES', modelId, dtype, replaceOlderQuantization);
         return { device, dtype, loadTimeMs, fromCache };
       } catch (err) {
-        watchdog.disarm();
         lastErr = err;
-        await Promise.all([safeDispose(vis), safeDispose(txt)]);
+        await safeDispose(zsPartial);
         if (isAbortError(err)) {
           postLog('warn', 'EYES', 'Load cancelled by user.');
           throw err;
@@ -1148,60 +1215,7 @@ async function ensureEyesLoaded(
           postLog('error', 'EYES', promptMsg);
           throw new SuggestedSwitchError(promptMsg, plan.suggestedSwitchDtype ?? 'q8');
         }
-
-        // Secondary zero-shot fallback on same device & exact same dtype
-        postLog(
-          'warn',
-          'EYES',
-          `Dual CLIP on ${device} (${dtype}) failed (${msg}), trying zero-shot...`,
-        );
-        const zsWatchdog = createCompileWatchdog(ctrl, `Eyes zero-shot (${device}/${dtype})`);
-        let zsPartial: GenericPipeline | null = null;
-        try {
-          const initZs = async () => {
-            const p = (await pipeline('zero-shot-image-classification', modelId, {
-              device,
-              dtype,
-              progress_callback: prog.callback,
-            } as Record<string, unknown>)) as unknown as GenericPipeline;
-            prog.enterCompiling();
-            await p(dummyImg, ['dot']);
-            return p;
-          };
-          zsWatchdog.arm();
-          zsPartial = await zsWatchdog.race(device === 'webgpu' ? enqueueGpuOp(initZs) : initZs());
-          zsWatchdog.disarm();
-
-          clipZeroShotPipe = zsPartial;
-          clipMode = 'zero_shot';
-          loadedEyesVariant = variant;
-          eyesDevice = device;
-          eyesDtype = dtype;
-          eyesBackendUsed = backendPref;
-          const loadTimeMs = Math.max(1, Math.round(performance.now() - t0));
-          postLog(
-            'ok',
-            'EYES',
-            `Confirmed zero-shot CLIP ${modelId} on ${device} (${dtype}) in ${loadTimeMs}ms`,
-          );
-          await maybeReplaceOlderQuantizations('EYES', modelId, dtype, replaceOlderQuantization);
-          return { device, dtype, loadTimeMs, fromCache };
-        } catch (err2) {
-          zsWatchdog.disarm();
-          lastErr = err2;
-          await safeDispose(zsPartial);
-          if (isAbortError(err2)) throw err2;
-          const msg2 = err2 instanceof Error ? err2.message : String(err2);
-          if (device === 'webgpu' && isWebGpuRuntimeError(err2)) {
-            forcedWasmModels.add(quarantineKey);
-            if (!plan.canFallbackToWasmSameFile) {
-              const promptMsg = `WebGPU failed on ${dtype} (${msg2}) — switch quantization to ${plan.suggestedSwitchDtype ?? 'q8'} for CPU?`;
-              postLog('error', 'EYES', promptMsg);
-              throw new SuggestedSwitchError(promptMsg, plan.suggestedSwitchDtype ?? 'q8');
-            }
-          }
-          postLog('warn', 'EYES', `${device} (${dtype}) failed: ${msg2}`);
-        }
+        postLog('warn', 'EYES', `${device} (${dtype}) failed: ${msg}`);
       }
     }
 
@@ -1215,19 +1229,6 @@ async function ensureEyesLoaded(
     if (abortControllers.eyes === ctrl) abortControllers.eyes = null;
     if (activeModelIds.eyes === modelId) activeModelIds.eyes = null;
   }
-}
-
-async function getClipTextEmbedding(prompt: string): Promise<Float32Array> {
-  const cached = clipTextCache.get(prompt);
-  if (cached) return cached;
-  if (!clipTokenizer || !clipTextModel) return new Float32Array(WORKER_EYES_TARGET_DIM);
-  const textInputs = clipTokenizer([prompt], { padding: true, truncation: true });
-  const out = await clipTextModel(textInputs);
-  const vec = new Float32Array(
-    adaptToFixedDim(extractFlatVector(out), WORKER_EYES_TARGET_DIM, true),
-  );
-  clipTextCache.set(prompt, vec);
-  return vec;
 }
 
 async function clearTransformersCache(): Promise<void> {
@@ -1412,29 +1413,25 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       const rawImg = new RawImage(rgba, w, h, 4);
 
       const runEmbedImg = async (): Promise<{ fixed: Float32Array; nativeDim: number }> => {
-        if (clipMode === 'dual' && clipProcessor && clipVisionModel) {
-          const inputs = await clipProcessor(rawImg);
-          const out = await clipVisionModel(inputs);
-          const flat = extractFlatVector(out);
-          return {
-            nativeDim: flat.length || 512,
-            fixed: new Float32Array(adaptToFixedDim(flat, WORKER_EYES_TARGET_DIM, true)),
-          };
+        if (clipZeroShotPipe) {
+          const imgEmbed = await runClipImageTower(clipZeroShotPipe, rawImg);
+          if (imgEmbed) {
+            return {
+              nativeDim: imgEmbed.native.length || 512,
+              fixed: imgEmbed.adapted768,
+            };
+          }
+          const probeLabels = ['heart', 'star', 'flower', 'sun', 'house', 'cat', 'tree', 'cloud'];
+          const res = await clipZeroShotPipe(rawImg, probeLabels);
+          const rawVec = new Float32Array(WORKER_EYES_TARGET_DIM);
+          if (Array.isArray(res)) {
+            res.forEach((r, idx) => {
+              rawVec[idx % WORKER_EYES_TARGET_DIM] = Number(r.score) || 0;
+            });
+          }
+          return { nativeDim: 512, fixed: new Float32Array(l2Normalize(rawVec)) };
         }
-        const probeLabels = ['heart', 'star', 'flower', 'sun', 'house', 'cat', 'tree', 'cloud'];
-        const res = await (
-          clipZeroShotPipe as unknown as (
-            img: unknown,
-            labels: string[],
-          ) => Promise<Array<{ label: string; score: number }>>
-        )(rawImg, probeLabels);
-        const rawVec = new Float32Array(WORKER_EYES_TARGET_DIM);
-        if (Array.isArray(res)) {
-          res.forEach((r, idx) => {
-            rawVec[idx % WORKER_EYES_TARGET_DIM] = Number(r.score) || 0;
-          });
-        }
-        return { nativeDim: 512, fixed: new Float32Array(l2Normalize(rawVec)) };
+        return { nativeDim: 512, fixed: new Float32Array(WORKER_EYES_TARGET_DIM) };
       };
 
       let result: { fixed: Float32Array; nativeDim: number };
@@ -1500,51 +1497,52 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         let imageVec = new Float32Array(WORKER_EYES_TARGET_DIM);
         const scores: Array<{ label: string; score: number }> = [];
 
-        if (clipMode === 'dual' && clipProcessor && clipVisionModel && clipTokenizer && clipTextModel) {
-          const imgInputs = await clipProcessor(rawImg);
-          const imgOut = await clipVisionModel(imgInputs);
-          imageVec = new Float32Array(
-            adaptToFixedDim(extractFlatVector(imgOut), WORKER_EYES_TARGET_DIM, true),
-          );
-
-          const logits: number[] = [];
-          for (const label of labels) {
-            const prompt = `${promptPrefix}${label}`;
-            const tVec = await getClipTextEmbedding(prompt);
-            let dot = 0;
-            for (let i = 0; i < WORKER_EYES_TARGET_DIM; i++) dot += imageVec[i] * tVec[i];
-            logits.push(dot * 18.0);
-          }
-          let maxL = -Infinity;
-          for (const l of logits) if (l > maxL) maxL = l;
-          let expSum = 0;
-          const exps = logits.map((l) => {
-            const e = Math.exp(Math.max(-25, Math.min(25, l - maxL)));
-            expSum += e;
-            return e;
-          });
-          const inv = expSum > 1e-10 ? 1 / expSum : 1 / Math.max(1, labels.length);
-          for (let i = 0; i < labels.length; i++) {
-            scores.push({ label: labels[i], score: exps[i] * inv });
-          }
-          scores.sort((a, b) => b.score - a.score);
-        } else if (clipZeroShotPipe) {
+        if (clipZeroShotPipe) {
           const prompts = labels.map((l) => `${promptPrefix}${l}`);
-          const res = await (
-            clipZeroShotPipe as unknown as (
-              img: unknown,
-              labels: string[],
-            ) => Promise<Array<{ label: string; score: number }>>
-          )(rawImg, prompts);
-          if (Array.isArray(res)) {
-            for (const item of res) {
-              const cleanLabel = String(item.label ?? '')
-                .replace(/^a minimalist black and white line drawing of a\s+/i, '')
-                .replace(/^a paper sketchbook 3D scene with\s+/i, '')
-                .trim();
-              scores.push({ label: cleanLabel, score: Number(item.score) || 0 });
+          // Fast path: cache normalized text-prompt embeddings once so every subsequent glance
+          // only runs the image tower in ~20-40ms!
+          const textReady = await ensureClipTextEmbeddings(clipZeroShotPipe, prompts);
+          const imgEmbed = textReady ? await runClipImageTower(clipZeroShotPipe, rawImg) : null;
+
+          if (textReady && imgEmbed) {
+            imageVec = new Float32Array(imgEmbed.adapted768);
+            const imgNative = imgEmbed.native;
+            const logits: number[] = [];
+            for (let i = 0; i < prompts.length; i++) {
+              const tEntry = clipTextCache.get(prompts[i]);
+              const tVec = tEntry?.native;
+              let dot = 0;
+              if (tVec) {
+                const len = Math.min(imgNative.length, tVec.length);
+                for (let k = 0; k < len; k++) dot += imgNative[k] * tVec[k];
+              }
+              logits.push(dot * 22.0);
+            }
+            let maxL = -Infinity;
+            for (const l of logits) if (l > maxL) maxL = l;
+            let expSum = 0;
+            const exps = logits.map((l) => {
+              const e = Math.exp(Math.max(-25, Math.min(25, l - maxL)));
+              expSum += e;
+              return e;
+            });
+            const inv = expSum > 1e-10 ? 1 / expSum : 1 / Math.max(1, labels.length);
+            for (let i = 0; i < labels.length; i++) {
+              scores.push({ label: labels[i], score: exps[i] * inv });
             }
             scores.sort((a, b) => b.score - a.score);
+          } else {
+            const res = await clipZeroShotPipe(rawImg, prompts);
+            if (Array.isArray(res)) {
+              for (const item of res) {
+                const cleanLabel = String(item.label ?? '')
+                  .replace(/^a minimalist black and white line drawing of a\s+/i, '')
+                  .replace(/^a paper sketchbook 3D scene with\s+/i, '')
+                  .trim();
+                scores.push({ label: cleanLabel, score: Number(item.score) || 0 });
+              }
+              scores.sort((a, b) => b.score - a.score);
+            }
           }
         }
         return { imageVec, scores };
