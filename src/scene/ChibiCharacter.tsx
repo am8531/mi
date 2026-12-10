@@ -256,6 +256,7 @@ export function ChibiCharacter() {
   const sparkTex = useMemo(() => getMoodSparkTexture(), []);
 
   const headingRef = useRef(0);
+  const prevHeadYawRef = useRef(0);
   const walkCycleRef = useRef(0);
   const lastStepBeatRef = useRef(0);
   const lastBoilIdxRef = useRef(-1);
@@ -839,7 +840,19 @@ export function ChibiCharacter() {
       -0.45,
       0.45,
     );
-    const clampedPitch = THREE.MathUtils.clamp(targetHeadPitch + moodPitch, -0.32, 0.52);
+    const nowPerfMs = performance.now();
+    const hasPitchOverride =
+      anim.headPitchOverride !== null && nowPerfMs < anim.headPitchOverrideUntil;
+    if (anim.headPitchOverride !== null && !hasPitchOverride) {
+      anim.headPitchOverride = null;
+    }
+    const clampedPitch = hasPitchOverride
+      ? THREE.MathUtils.clamp(anim.headPitchOverride!, -0.35, 0.56)
+      : THREE.MathUtils.clamp(targetHeadPitch + moodPitch, -0.32, 0.52);
+
+    const effectiveGazeY = hasPitchOverride
+      ? THREE.MathUtils.clamp(-anim.headPitchOverride! * 0.9, -0.45, 0.45)
+      : computedGazeY;
 
     idleGlanceCurrentRef.current[0] = THREE.MathUtils.damp(
       idleGlanceCurrentRef.current[0],
@@ -849,7 +862,7 @@ export function ChibiCharacter() {
     );
     idleGlanceCurrentRef.current[1] = THREE.MathUtils.damp(
       idleGlanceCurrentRef.current[1],
-      computedGazeY,
+      effectiveGazeY,
       16.0,
       dt,
     );
@@ -1164,22 +1177,26 @@ export function ChibiCharacter() {
     // 8. Clean First-Person Vision (`miEyeCamera`) + 3D Focus Line (Zero Self-Occlusion)
     const nowMs = performance.now();
     const isMovingNow = anim.isMoving;
+    const headTurning = Math.abs(targetHeadYaw - prevHeadYawRef.current) > 0.08;
+    prevHeadYawRef.current = THREE.MathUtils.damp(prevHeadYawRef.current, targetHeadYaw, 4, dt);
+
     if (wasMovingForVisionRef.current && !isMovingNow) {
-      scheduledArrivalGlanceAtRef.current = nowMs + 500;
+      scheduledArrivalGlanceAtRef.current = nowMs + 300;
     }
     wasMovingForVisionRef.current = isMovingNow;
 
     const currentPropCount = storeState.props.length;
     if (currentPropCount !== lastPropCountRef.current) {
       lastPropCountRef.current = currentPropCount;
-      scheduledArrivalGlanceAtRef.current = nowMs + 500;
+      scheduledArrivalGlanceAtRef.current = nowMs + 300;
     }
 
     const visionStreamOpen = miFirstPersonVision.isVisionStreamNeeded();
     const dueManual = pendingGlanceReasonRef.current !== null;
     const dueArrival =
       scheduledArrivalGlanceAtRef.current > 0 && nowMs >= scheduledArrivalGlanceAtRef.current;
-    const duePeriodicClip = nowMs - lastAutoClipMsRef.current >= 9000;
+    const periodicCadenceMs = isMovingNow || headTurning ? 2200 : 4000;
+    const duePeriodicClip = nowMs - lastAutoClipMsRef.current >= periodicCadenceMs;
     const dueStreamFrame = visionStreamOpen && nowMs - lastVisionStreamMsRef.current >= 140;
 
     const shouldRunClip = dueManual || dueArrival || duePeriodicClip;

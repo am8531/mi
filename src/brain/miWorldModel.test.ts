@@ -415,10 +415,41 @@ describe('Intent-First Local Parsers (Teach, Draw, Spatial)', () => {
     assert.equal(parseDrawRequestIntent('draw a tic-tac-toe grid', 'floor'), null);
   });
 
-  it('parses spatial & drawing inspection queries', () => {
+  it('parses spatial & drawing inspection queries (ground, board, behind, up, where-is)', () => {
     assert.deepEqual(parseSpatialQueryIntent('what is near you?'), {
       kind: 'what_is_near',
+      direction: 'all',
     });
+    assert.deepEqual(parseSpatialQueryIntent('look at the ground'), {
+      kind: 'look_ground',
+    });
+    assert.deepEqual(parseSpatialQueryIntent("what's by your feet?"), {
+      kind: 'look_ground',
+    });
+    assert.deepEqual(parseSpatialQueryIntent("what's behind you?"), {
+      kind: 'what_is_near',
+      direction: 'behind',
+    });
+    assert.deepEqual(parseSpatialQueryIntent('look up'), {
+      kind: 'what_is_near',
+      direction: 'up',
+    });
+    assert.deepEqual(parseSpatialQueryIntent('look at the board'), {
+      kind: 'inspect_object',
+      targetPhrase: 'board',
+      isFindQuery: false,
+    });
+    assert.deepEqual(parseSpatialQueryIntent("what's on the drawing board?"), {
+      kind: 'inspect_object',
+      targetPhrase: 'drawing board',
+      isFindQuery: false,
+    });
+    assert.deepEqual(parseSpatialQueryIntent('where is the carousel?'), {
+      kind: 'inspect_object',
+      targetPhrase: 'carousel',
+      isFindQuery: true,
+    });
+
     const inspect = parseSpatialQueryIntent('look at what I drew');
     assert.ok(inspect && inspect.kind === 'inspect_drawing');
 
@@ -435,5 +466,28 @@ describe('Intent-First Local Parsers (Teach, Draw, Spatial)', () => {
       targetPhrase: 'spinny red thing',
       sitAfter: false,
     });
+  });
+
+  it('maps board/drawing board/sketchpad to easel and builds live spatial Ears sentence', () => {
+    const model = new MiWorldModel();
+    for (const phrase of ['board', 'drawing board', 'sketchpad', 'canvas']) {
+      const m = model.resolveSemanticTarget(computeFallbackTextEmbedding(phrase), phrase);
+      assert.ok(m, `Expected match for ${phrase}`);
+      assert.ok(
+        m.object.id === 'easel' || m.object.id === 'easel_drawing',
+        `Expected easel for "${phrase}", got ${m.object.id}`,
+      );
+    }
+
+    const spatial = model.buildLiveSpatialSentence();
+    assert.ok(spatial.sentence.length > 10);
+    assert.ok(spatial.caption.length > 3);
+
+    // Tier B1 Semantic Ears MoE gate probs should show differentiated routing (not flat 17%)
+    const semantic = new MiSemanticEarsMoE();
+    const out = semantic.forward(computeFallbackTextEmbedding(spatial.sentence));
+    const maxP = Math.max(...Array.from(out.gateProbs));
+    const minP = Math.min(...Array.from(out.gateProbs));
+    assert.ok(maxP - minP > 0.05, `Expected differentiated Tier B1 routing, got spread ${maxP - minP}`);
   });
 });

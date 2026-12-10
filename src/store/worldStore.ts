@@ -122,6 +122,7 @@ export interface WorldStoreState {
 
   // Interactive Garden-Atelier world micro-states
   walkRipple: { x: number; z: number; seq: number } | null;
+  inspectRipple: { x: number; y: number; z: number; seq: number } | null;
   gardenBloomLevel: number;
   lanternBoosted: boolean;
   treeShakeSeq: number;
@@ -194,6 +195,8 @@ class WorldStore {
     velocity: [0, 0],
     facingAngle: 0,
     lookTarget: null,
+    headPitchOverride: null,
+    headPitchOverrideUntil: 0,
     gazeQueue: [],
     isMoving: false,
     isSitting: false,
@@ -278,6 +281,8 @@ class WorldStore {
 
   // Timestamp (performance.now()) of last pointer interaction on Mi so floor click never steals pokes
   public lastCharacterPointerAt = -10000;
+  // Timestamp (performance.now()) of last 3D triple-tap inspect so trailing click never steals speech
+  public lastTripleTapAt = -10000;
 
   // Canvas imperative bridges registered by FloorCanvas and EaselProp
   public canvases: Record<CanvasTarget, CanvasBridge | null> = {
@@ -328,6 +333,7 @@ class WorldStore {
       statusError: null,
 
       walkRipple: null,
+      inspectRipple: null,
       gardenBloomLevel: 1,
       lanternBoosted: false,
       treeShakeSeq: 0,
@@ -727,11 +733,22 @@ class WorldStore {
     }
   }
 
+  public triggerInspectRipple(x: number, y: number, z: number): void {
+    this.lastTripleTapAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const seq = (this.state.inspectRipple?.seq ?? 0) + 1;
+    this.setState({
+      inspectRipple: { x, y, z, seq },
+      lastActivityAt: Date.now(),
+    });
+  }
+
   /**
    * Clicking open courtyard ground gently catches Pip's glance and creates a soft shimmer ring
    * WITHOUT forcing her to walk to the tapped spot!
    */
   public pokeGround(x: number, z: number): void {
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowPerf - this.lastTripleTapAt < 650) return;
     const clamped = clampToIsland(x, z, 8.8);
     const now = Date.now();
     if (now - this.lastGroundPokeAt > 8000) {

@@ -81,6 +81,7 @@ export interface MindStreamSnapshot {
   thoughts: ThoughtStreamEntry[];
   moodTrail: MoodTrailPoint[];
   pulses: InputPulseState;
+  earsCaption: string;
   episodicPulse: EpisodicPulseEvent | null;
   deepReflectionEnabled: boolean;
   lastNotableEventAt: number;
@@ -249,11 +250,12 @@ class MiMindStreamManager {
   private thoughts: ThoughtStreamEntry[] = [];
   private moodTrail: MoodTrailPoint[] = [];
   private pulses: InputPulseState = {
-    ears: 0,
-    eyes: 0,
-    world: 0,
-    drives: 0,
+    ears: Date.now(),
+    eyes: Date.now(),
+    world: Date.now(),
+    drives: Date.now(),
   };
+  private earsCaption = 'scanning clearing';
   private episodicPulse: EpisodicPulseEvent | null = null;
   private deepReflectionEnabled = false;
   private lastNotableEventAt = 0;
@@ -283,6 +285,7 @@ class MiMindStreamManager {
       thoughts: [...this.thoughts],
       moodTrail: [...this.moodTrail],
       pulses: { ...this.pulses },
+      earsCaption: this.earsCaption,
       episodicPulse: this.episodicPulse ? { ...this.episodicPulse } : null,
       deepReflectionEnabled: this.deepReflectionEnabled,
       lastNotableEventAt: this.lastNotableEventAt,
@@ -308,6 +311,14 @@ class MiMindStreamManager {
 
   public pulseInput(channel: keyof InputPulseState): void {
     this.pulses[channel] = Date.now();
+    this.snapshotCache = null;
+    if (this.listeners.size > 0) this.emit();
+  }
+
+  public setEarsCaption(caption: string): void {
+    const clean = caption.trim().slice(0, 48);
+    if (clean) this.earsCaption = clean;
+    this.pulses.ears = Date.now();
     this.snapshotCache = null;
     if (this.listeners.size > 0) this.emit();
   }

@@ -180,6 +180,7 @@ class MiFirstPersonVisionHub {
   private inspectorOpen = false;
   private activeTab: MindInspectorTab = 'vision';
   private glanceCallback: ((reason: string) => void) | null = null;
+  private glanceWaiters: Array<(snap: FirstPersonVisionSnapshot) => void> = [];
   private snapshotCache: FirstPersonVisionSnapshot | null = null;
 
   public subscribe(fn: () => void): () => void {
@@ -259,6 +260,42 @@ class MiFirstPersonVisionHub {
     }
   }
 
+  /**
+   * Triggers a fresh miEyeCamera -> CLIP glance and awaits completion (or fast timeout)
+   * so Look-Before-You-Speak queries always inspect the live scene before replying.
+   */
+  public requestImmediateGlanceAsync(
+    reason = 'perceive',
+    timeoutMs = 1100,
+  ): Promise<FirstPersonVisionSnapshot> {
+    if (!this.glanceCallback) {
+      return Promise.resolve(this.getSnapshot());
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (snap: FirstPersonVisionSnapshot) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(snap);
+      };
+      const timer = setTimeout(() => {
+        const idx = this.glanceWaiters.indexOf(done);
+        if (idx >= 0) this.glanceWaiters.splice(idx, 1);
+        done(this.getSnapshot());
+      }, timeoutMs);
+      this.glanceWaiters.push(done);
+      this.glanceCallback!(reason);
+    });
+  }
+
+  public notifyGlanceCompleted(): void {
+    if (this.glanceWaiters.length === 0) return;
+    const snap = this.getSnapshot();
+    const waiters = this.glanceWaiters.splice(0, this.glanceWaiters.length);
+    for (const fn of waiters) fn(snap);
+  }
+
   public setGlancing(active: boolean): void {
     if (this.isGlancing === active) return;
     this.isGlancing = active;
@@ -319,6 +356,7 @@ class MiFirstPersonVisionHub {
     }
     this.isGlancing = false;
     this.emit();
+    this.notifyGlanceCompleted();
   }
 }
 

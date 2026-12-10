@@ -35,6 +35,21 @@ env.useWasmCache = true;
 env.allowLocalModels = false;
 env.cacheKey = TRANSFORMERS_CACHE_NAME;
 
+if (/android|iphone|ipad|mobile/i.test(globalThis.navigator?.userAgent ?? '')) {
+  try {
+    const onnxWasm = (
+      env as unknown as {
+        backends?: { onnx?: { wasm?: { numThreads?: number } } };
+      }
+    ).backends?.onnx?.wasm;
+    if (onnxWasm) {
+      onnxWasm.numThreads = 1;
+    }
+  } catch {
+    /* ignore if backend config is frozen */
+  }
+}
+
 export const EARS_MODEL_IDS = {
   minilm: 'Xenova/all-MiniLM-L6-v2',
   bge_base: 'Xenova/bge-base-en-v1.5',
@@ -47,25 +62,6 @@ export const EYES_MODEL_IDS = {
   clip_l14: 'Xenova/clip-vit-large-patch14',
 } as const;
 
-export const LOCAL_LLM_MODEL_CONFIGS = {
-  smollm2: {
-    modelId: 'HuggingFaceTB/SmolLM2-360M-Instruct',
-    disableThinking: false,
-  },
-  qwen25: {
-    modelId: 'onnx-community/Qwen2.5-0.5B-Instruct',
-    disableThinking: false,
-  },
-  qwen3: {
-    modelId: 'onnx-community/Qwen3-0.6B-ONNX',
-    disableThinking: true,
-  },
-  gemma3: {
-    modelId: 'onnx-community/gemma-3-1b-it-ONNX-GQA',
-    disableThinking: false,
-  },
-} as const;
-
 export type OnnxDevice = 'webgpu' | 'webnn-npu' | 'webnn-gpu' | 'wasm';
 export type ComputeBackendPref =
   | 'auto'
@@ -76,7 +72,6 @@ export type ComputeBackendPref =
   | 'wasm';
 export type EarsModelVariant = keyof typeof EARS_MODEL_IDS;
 export type EyesModelVariant = keyof typeof EYES_MODEL_IDS;
-export type LocalLlmModelId = 'none' | keyof typeof LOCAL_LLM_MODEL_CONFIGS;
 
 const WORKER_EARS_TARGET_DIM = 1024;
 const WORKER_EYES_TARGET_DIM = 768;
@@ -125,11 +120,8 @@ interface WorkerRequest {
     | 'embed_text'
     | 'embed_image'
     | 'score_clip_sketch'
-    | 'load_llm'
-    | 'generate_llm'
     | 'dispose_ears'
     | 'dispose_eyes'
-    | 'unload_llm'
     | 'cancel_load'
     | 'delete_model_cache'
     | 'delete_model_dtype'
@@ -149,10 +141,6 @@ interface WorkerRequest {
   height?: number;
   labels?: string[];
   mode?: 'sketch' | 'world_scene';
-  llmModel?: Exclude<LocalLlmModelId, 'none'>;
-  systemPrompt?: string;
-  userPrompt?: string;
-  maxNewTokens?: number;
 }
 
 type DisposableObj = {
@@ -204,13 +192,6 @@ let eyesDevice: OnnxDevice = 'wasm';
 let eyesDtype: QuantizationDtype = 'q8';
 let eyesBackendUsed: ComputeBackendPref = 'auto';
 const clipTextCache = new Map<string, Float32Array>();
-
-// Optional frozen local small LLM
-let llmPipe: GenericPipeline | null = null;
-let loadedLlmModel: Exclude<LocalLlmModelId, 'none'> | null = null;
-let llmDevice: OnnxDevice = 'wasm';
-let llmDtype: QuantizationDtype = 'q4';
-let llmBackendUsed: ComputeBackendPref = 'auto';
 
 // Per-role URL-matched AbortController plumbing so Ears, Eyes & Voice download AND cancel independently!
 const activeModelIds: Record<ModelSenseKind, string | null> = {
@@ -333,13 +314,6 @@ async function disposeEyes(): Promise<void> {
   loadedEyesVariant = null;
   clipTextCache.clear();
   await Promise.all([safeDispose(oldVis), safeDispose(oldTxt), safeDispose(oldZs)]);
-}
-
-async function disposeLlm(): Promise<void> {
-  const old = llmPipe;
-  llmPipe = null;
-  loadedLlmModel = null;
-  await safeDispose(old);
 }
 
 async function probeWebGPU(): Promise<WebGpuProbeInfo> {
@@ -1256,170 +1230,8 @@ async function getClipTextEmbedding(prompt: string): Promise<Float32Array> {
   return vec;
 }
 
-/**
- * Loads Offline Voice LLM strictly using the user-selected quantization (`dtype`).
- * - NEVER passes `local_files_only: true`
- * - NEVER silently switches quantization behind the user's back
- * - WebGPU-first with same-file WASM fallback if compatible (e.g. `q4`/`q8`),
- *   or clean 1-tap switch prompt for WebGPU-only `q4f16`.
- */
-async function ensureLlmLoaded(
-  modelKey: Exclude<LocalLlmModelId, 'none'>,
-  backendPref: ComputeBackendPref = 'auto',
-  requestedDtype?: QuantizationDtype,
-  replaceOlderQuantization = true,
-  forceWasm = false,
-): Promise<{ device: OnnxDevice; dtype: QuantizationDtype; loadTimeMs: number; fromCache: boolean }> {
-  const hw = cachedHardwareReport ?? (await probeHardware(true));
-  const cfg = LOCAL_LLM_MODEL_CONFIGS[modelKey];
-  const dtype: QuantizationDtype =
-    requestedDtype ??
-    getDefaultQuantizationForModel('llm', cfg.modelId, hw.webgpu.available, hw.webgpu.shaderF16);
-
-  if (
-    !forceWasm &&
-    llmPipe &&
-    loadedLlmModel === modelKey &&
-    llmBackendUsed === backendPref &&
-    llmDtype === dtype
-  ) {
-    return { device: llmDevice, dtype: llmDtype, loadTimeMs: 0, fromCache: true };
-  }
-
-  await disposeLlm();
-
-  const quarantineKey = `llm:${cfg.modelId}:${dtype}`;
-  const useForceWasm = forceWasm || forcedWasmModels.has(quarantineKey);
-  const plan = planBackendsForSingleQuantization({
-    kind: 'llm',
-    modelId: cfg.modelId,
-    dtype,
-    computeBackend: backendPref,
-    webgpuAvailable: hw.webgpu.available,
-    shaderF16: hw.webgpu.shaderF16,
-    webnnNpuAvailable: hw.webnn.supported && hw.webnn.npu.available,
-    webnnGpuAvailable: hw.webnn.supported && hw.webnn.gpu.available,
-    forceWasm: useForceWasm,
-  });
-  for (const r of plan.skippedReasons) postLog('info', 'LLM', r);
-
-  if (plan.chain.length === 0) {
-    const msg = plan.blockedReason ?? `No compatible backend for Offline Voice (${dtype}).`;
-    postLog('warn', 'LLM', msg);
-    throw new SuggestedSwitchError(msg, plan.suggestedSwitchDtype);
-  }
-
-  const fromCache = await isCachedOnDiskForDtype('text-generation', cfg.modelId, dtype);
-  const ctrl = new AbortController();
-  abortControllers.llm = ctrl;
-  activeModelIds.llm = cfg.modelId;
-
-  let lastErr: unknown = null;
-  try {
-    for (const device of plan.chain) {
-      if (ctrl.signal.aborted) {
-        throw new DOMException('Download cancelled by user', 'AbortError');
-      }
-
-      const t0 = performance.now();
-      const watchdog = createCompileWatchdog(ctrl, `Offline Voice (${device}/${dtype})`);
-      const initialPhase = fromCache ? 'loading_cache' : 'downloading';
-      const prog = createProgressCallback('llm', initialPhase, () => watchdog.arm());
-
-      postProgress({
-        sense: 'llm',
-        phase: initialPhase,
-        progress: fromCache ? 18 : 4,
-        statusText: fromCache
-          ? 'Loading from local cache...'
-          : 'Downloading from Hugging Face...',
-      });
-      postLog(
-        'info',
-        'LLM',
-        `${fromCache ? 'Loading from local cache' : 'Downloading'} ${cfg.modelId} on ${device} (dtype=${dtype})...`,
-      );
-      if (fromCache) {
-        watchdog.arm();
-      }
-
-      let partial: GenericPipeline | null = null;
-      try {
-        const initAndWarmup = async () => {
-          const pipe = (await pipeline('text-generation', cfg.modelId, {
-            device,
-            dtype,
-            progress_callback: prog.callback,
-          } as Record<string, unknown>)) as unknown as GenericPipeline;
-
-          prog.enterCompiling();
-          await pipe('hi', {
-            max_new_tokens: 1,
-            do_sample: false,
-            return_full_text: false,
-          });
-          return pipe;
-        };
-
-        partial = await watchdog.race(
-          device === 'webgpu' ? enqueueGpuOp(initAndWarmup) : initAndWarmup(),
-        );
-        watchdog.disarm();
-
-        llmPipe = partial;
-        loadedLlmModel = modelKey;
-        llmDevice = device;
-        llmDtype = dtype;
-        llmBackendUsed = backendPref;
-        const loadTimeMs = Math.max(1, Math.round(performance.now() - t0));
-        postLog(
-          'ok',
-          'LLM',
-          `Confirmed ${cfg.modelId} on ${device} (${dtype})${fromCache ? ' [local cache]' : ''} in ${loadTimeMs}ms`,
-        );
-        await maybeReplaceOlderQuantizations('LLM', cfg.modelId, dtype, replaceOlderQuantization);
-        return { device, dtype, loadTimeMs, fromCache };
-      } catch (err) {
-        watchdog.disarm();
-        lastErr = err;
-        await safeDispose(partial);
-        if (isAbortError(err)) {
-          postLog('warn', 'LLM', 'Load cancelled by user.');
-          throw err;
-        }
-        const msg = err instanceof Error ? err.message : String(err);
-        if (device === 'webgpu' && isWebGpuRuntimeError(err)) {
-          forcedWasmModels.add(quarantineKey);
-          if (plan.canFallbackToWasmSameFile) {
-            postLog(
-              'warn',
-              'LLM',
-              `WebGPU failed on ${dtype} (${msg}) — retrying exact cached file on WASM CPU`,
-            );
-            continue;
-          }
-          const promptMsg = `WebGPU failed on ${dtype} (${msg}) — switch quantization to ${plan.suggestedSwitchDtype ?? 'q4'} for CPU?`;
-          postLog('error', 'LLM', promptMsg);
-          throw new SuggestedSwitchError(promptMsg, plan.suggestedSwitchDtype ?? 'q4');
-        }
-        postLog('warn', 'LLM', `${device} (${dtype}) failed: ${msg}`);
-      }
-    }
-
-    const finalMsg = lastErr instanceof Error ? lastErr.message : 'Failed to load Offline Voice LLM';
-    postLog('error', 'LLM', `Load failed: ${finalMsg}`);
-    throw new SuggestedSwitchError(
-      finalMsg,
-      plan.canFallbackToWasmSameFile ? null : plan.suggestedSwitchDtype,
-    );
-  } finally {
-    if (abortControllers.llm === ctrl) abortControllers.llm = null;
-    if (activeModelIds.llm === cfg.modelId) activeModelIds.llm = null;
-  }
-}
-
 async function clearTransformersCache(): Promise<void> {
-  await Promise.all([disposeEars(), disposeEyes(), disposeLlm()]);
+  await Promise.all([disposeEars(), disposeEyes()]);
   if (typeof caches !== 'undefined') {
     try {
       const names = await caches.keys();
@@ -1784,120 +1596,6 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       return;
     }
 
-    if (req.type === 'load_llm') {
-      if (!req.llmModel) throw new Error('Missing llmModel');
-      const loaded = await ensureLlmLoaded(
-        req.llmModel,
-        req.computeBackend ?? 'auto',
-        req.dtype,
-        req.replaceOlderQuantization ?? true,
-      );
-      self.postMessage({
-        id: req.id,
-        ok: true,
-        device: loaded.device,
-        dtype: loaded.dtype,
-        loadTimeMs: loaded.loadTimeMs,
-        latencyMs: loaded.loadTimeMs,
-        fromCache: loaded.fromCache,
-        llmModel: req.llmModel,
-      });
-      return;
-    }
-
-    if (req.type === 'generate_llm') {
-      if (!req.llmModel) throw new Error('Missing llmModel');
-      const t0 = performance.now();
-      const pref = req.computeBackend ?? llmBackendUsed;
-      const targetDtype = req.dtype ?? llmDtype;
-      let loaded = await ensureLlmLoaded(req.llmModel, pref, targetDtype, false);
-      const cfg = LOCAL_LLM_MODEL_CONFIGS[req.llmModel];
-      const messages = [
-        {
-          role: 'system',
-          content:
-            req.systemPrompt ??
-            'You are Mi, a gentle minimalist character living in a quiet paper world. Reply briefly in 1-2 short cozy lowercase sentences.',
-        },
-        { role: 'user', content: req.userPrompt ?? '' },
-      ];
-
-      const runGen = async () => {
-        let inputPayload: unknown = messages;
-        if (cfg.disableThinking && llmPipe?.tokenizer?.apply_chat_template) {
-          try {
-            const templated = llmPipe.tokenizer.apply_chat_template(messages, {
-              tokenize: false,
-              add_generation_prompt: true,
-              enable_thinking: false,
-            });
-            if (typeof templated === 'string' && templated.length > 0) {
-              inputPayload = templated;
-            }
-          } catch {
-            // Fallback to passing messages directly
-          }
-        }
-        return (await llmPipe!(inputPayload, {
-          max_new_tokens: req.maxNewTokens ?? 56,
-          temperature: 0.7,
-          do_sample: true,
-          return_full_text: false,
-        })) as Array<{ generated_text?: unknown }>;
-      };
-
-      let out: Array<{ generated_text?: unknown }>;
-      try {
-        out = await (loaded.device === 'webgpu' ? enqueueGpuOp(runGen) : runGen());
-      } catch (err) {
-        if (
-          loaded.device === 'webgpu' &&
-          isWebGpuRuntimeError(err) &&
-          QUANTIZATION_META[loaded.dtype]?.runsOnWasm
-        ) {
-          const msg = err instanceof Error ? err.message : String(err);
-          postLog(
-            'warn',
-            'LLM',
-            `WebGPU generation crash (${msg}) — retrying exact ${loaded.dtype} file on WASM`,
-          );
-          forcedWasmModels.add(`llm:${cfg.modelId}:${loaded.dtype}`);
-          loaded = await ensureLlmLoaded(req.llmModel, pref, loaded.dtype, false, true);
-          out = await runGen();
-        } else {
-          throw err;
-        }
-      }
-
-      let replyText = '';
-      const gen = out?.[0]?.generated_text;
-      if (typeof gen === 'string') {
-        replyText = gen;
-      } else if (Array.isArray(gen)) {
-        const last = gen[gen.length - 1] as { content?: string } | undefined;
-        replyText = String(last?.content ?? '');
-      }
-      const cleanText = stripThinkingAndFormat(replyText);
-      const ms = Math.max(1, Math.round(performance.now() - t0));
-      const estTokens = Math.max(1, Math.round(cleanText.split(/\s+/).filter(Boolean).length * 1.35));
-      const tokensPerSec = Number(((estTokens / ms) * 1000).toFixed(1));
-      postLog(
-        'info',
-        'LLM',
-        `Generated ${estTokens} tok on ${loaded.device}/${loaded.dtype} (${tokensPerSec} tok/s, ${ms}ms)`,
-      );
-      self.postMessage({
-        id: req.id,
-        ok: true,
-        device: loaded.device,
-        dtype: loaded.dtype,
-        latencyMs: ms,
-        tokensPerSec,
-        text: cleanText,
-      });
-      return;
-    }
-
     if (req.type === 'dispose_ears') {
       await disposeEars();
       postLog('info', 'EARS', 'Unloaded Semantic Ears from RAM/GPU (disk cache preserved).');
@@ -1912,13 +1610,6 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       return;
     }
 
-    if (req.type === 'unload_llm') {
-      await disposeLlm();
-      postLog('info', 'LLM', 'Unloaded Offline Voice LLM from RAM/GPU (disk cache preserved).');
-      self.postMessage({ id: req.id, ok: true });
-      return;
-    }
-
     if (req.type === 'delete_model_cache') {
       const targetId = req.modelId ?? '';
       if (loadedEarsVariant && EARS_MODEL_IDS[loadedEarsVariant] === targetId) {
@@ -1926,9 +1617,6 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       }
       if (loadedEyesVariant && EYES_MODEL_IDS[loadedEyesVariant] === targetId) {
         await disposeEyes();
-      }
-      if (loadedLlmModel && LOCAL_LLM_MODEL_CONFIGS[loadedLlmModel].modelId === targetId) {
-        await disposeLlm();
       }
       const del = await deleteModelFromTransformersCache(targetId);
       const cacheReport = await inspectTransformersCache();
@@ -1952,13 +1640,6 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       }
       if (loadedEyesVariant && EYES_MODEL_IDS[loadedEyesVariant] === targetId && eyesDtype === targetDtype) {
         await disposeEyes();
-      }
-      if (
-        loadedLlmModel &&
-        LOCAL_LLM_MODEL_CONFIGS[loadedLlmModel].modelId === targetId &&
-        llmDtype === targetDtype
-      ) {
-        await disposeLlm();
       }
       const del = await deleteSingleQuantizationFromCache(targetId, targetDtype);
       const cacheReport = await inspectTransformersCache();

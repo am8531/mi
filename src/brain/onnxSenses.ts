@@ -27,7 +27,16 @@ import {
   type TransformersCacheReport,
 } from './onnxCacheInspector';
 
+import {
+  buildCompactVoiceMessages,
+  cleanOfflineLlmSpeech,
+  estimateTokenCount,
+  type CompactVoicePromptInput,
+} from './voicePromptAndParser';
+
 export {
+  buildCompactVoiceMessages,
+  cleanOfflineLlmSpeech,
   cleanPartialOrphanedCache,
   deleteModelFromTransformersCache,
   deleteSingleQuantizationFromCache,
@@ -37,6 +46,7 @@ export {
   isModelDtypeCached,
   QUANTIZATION_META,
   type CachedModelSummary,
+  type CompactVoicePromptInput,
   type QuantizationDtype,
   type StorageEstimateInfo,
   type TransformersCacheReport,
@@ -68,7 +78,13 @@ export type OnnxBackendDevice = OnnxRuntimeBackend | 'fallback';
 
 export type EarsModelVariant = 'minilm' | 'bge_base' | 'bge_large';
 export type EyesModelVariant = 'clip_b32' | 'clip_b16' | 'clip_l14';
-export type LocalLlmModelId = 'none' | 'smollm2' | 'qwen25' | 'qwen3' | 'gemma3';
+export type LocalLlmModelId =
+  | 'none'
+  | 'smollm2_135m'
+  | 'smollm2'
+  | 'qwen25'
+  | 'qwen3'
+  | 'gemma3';
 
 export interface WebGpuProbeInfo {
   available: boolean;
@@ -106,7 +122,7 @@ export interface RuntimeLogEntry {
   id: number;
   ts: number;
   level: 'info' | 'ok' | 'warn' | 'error';
-  category: 'HW' | 'EARS' | 'EYES' | 'LLM' | 'CACHE';
+  category: 'HW' | 'EARS' | 'EYES' | 'LLM' | 'VOICE' | 'CACHE';
   message: string;
 }
 
@@ -195,51 +211,92 @@ export const EYES_MODEL_OPTIONS: ReadonlyArray<{
 
 export const LOCAL_LLM_OPTIONS: ReadonlyArray<{
   id: LocalLlmModelId;
+  shortLabel: string;
   label: string;
   modelId: string;
   approxSizeMb: number;
   dtype: string;
   description: string;
+  androidBadge: string;
+  androidTone: 'safe' | 'caution' | 'desktop';
+  androidWarning?: string;
 }> = [
   {
     id: 'none',
+    shortLabel: 'Neural',
     label: 'Built-In Fast Neural Voice (Lightest · Instant)',
     modelId: 'local-neural-9.2m',
     approxSizeMb: 0,
     dtype: 'fp32',
-    description: 'Zero extra download — instant grounded replies from Mi’s ~9.2M 4-tier brain & 3D World Model.',
+    description:
+      'Zero extra download — instant grounded replies from Mi’s ~9.2M 4-tier brain & 3D World Model.',
+    androidBadge: 'Instant · Zero RAM Overhead',
+    androidTone: 'safe',
+  },
+  {
+    id: 'smollm2_135m',
+    shortLabel: 'SmolLM2-135M',
+    label: '+ SmolLM2-135M Voice (q4 · ~95 MB · Ultra-Light APK)',
+    modelId: 'HuggingFaceTB/SmolLM2-135M-Instruct',
+    approxSizeMb: 95,
+    dtype: 'q4',
+    description:
+      'Ultra-light crash-free local voice running in an isolated worker alongside Mi’s 9.2M brain, Ears & Eyes.',
+    androidBadge: 'Ultra-Light APK (Crash-Free)',
+    androidTone: 'safe',
   },
   {
     id: 'smollm2',
-    label: '+ SmolLM2-360M Voice (q4 · ~220 MB)',
+    shortLabel: 'SmolLM2-360M',
+    label: '+ SmolLM2-360M Voice (q4 · ~220 MB · Stable APK)',
     modelId: 'HuggingFaceTB/SmolLM2-360M-Instruct',
     approxSizeMb: 220,
     dtype: 'q4',
-    description: 'Compact frozen local voice running alongside Mi’s 9.2M neural brain, Ears & Eyes.',
+    description:
+      'Compact frozen local voice running in an isolated worker alongside Mi’s 9.2M neural brain, Ears & Eyes.',
+    androidBadge: 'Best for Android APK (Stable)',
+    androidTone: 'safe',
   },
   {
     id: 'qwen25',
+    shortLabel: 'Qwen2.5-0.5B',
     label: '+ Qwen2.5-0.5B Voice (q4f16/q4 · ~480 MB)',
     modelId: 'onnx-community/Qwen2.5-0.5B-Instruct',
     approxSizeMb: 480,
     dtype: 'q4f16',
-    description: 'Warm, crisp offline conversational voice grounded in Mi’s 3D world & memories.',
+    description:
+      'Warm, crisp offline conversational voice grounded in Mi’s 3D world & memories.',
+    androidBadge: 'High-RAM APK',
+    androidTone: 'caution',
+    androidWarning: 'Needs high WebView memory headroom on Android APKs; try SmolLM2-135M/360M if reloaded.',
   },
   {
     id: 'qwen3',
-    label: '+ Qwen3-0.6B Voice (Recommended · S25 Ultra · ~520 MB)',
+    shortLabel: 'Qwen3-0.6B',
+    label: '+ Qwen3-0.6B Voice (Desktop / Chrome · ~520 MB)',
     modelId: 'onnx-community/Qwen3-0.6B-ONNX',
     approxSizeMb: 520,
     dtype: 'q4f16',
-    description: 'Next-gen Qwen3 voice with thinking stripped cleanly for cozy comic speech bubbles.',
+    description:
+      'Next-gen Qwen3 voice with thinking stripped cleanly for cozy comic speech bubbles.',
+    androidBadge: 'Desktop / Chrome Only (May OOM Android WebView)',
+    androidTone: 'desktop',
+    androidWarning:
+      'Android WebView enforces a strict per-renderer RAM cap; Qwen3-0.6B may reload Android APKs. Use SmolLM2-135M or SmolLM2-360M on mobile APK.',
   },
   {
     id: 'gemma3',
-    label: '+ Gemma 3 1B Voice (Flagship · 12GB RAM · ~850 MB)',
+    shortLabel: 'Gemma 3 1B',
+    label: '+ Gemma 3 1B Voice (Desktop / Chrome · ~850 MB)',
     modelId: 'onnx-community/gemma-3-1b-it-ONNX-GQA',
     approxSizeMb: 850,
     dtype: 'q4',
-    description: 'Flagship 1B local voice (safe q4 on WebGPU/WASM to prevent bf16 overflow) for rich dialogue.',
+    description:
+      'Flagship 1B local voice (safe q4 on WebGPU/WASM to prevent bf16 overflow) for rich dialogue.',
+    androidBadge: 'Desktop / Chrome Only (May OOM Android WebView)',
+    androidTone: 'desktop',
+    androidWarning:
+      'Gemma 3 1B exceeds most Android WebView memory limits and is recommended for Desktop Chrome / Edge only.',
   },
 ];
 
@@ -307,6 +364,7 @@ export interface ClipSketchScoreResult {
 }
 
 const PREF_KEY = 'mi_onnx_model_prefs_v3';
+const VOICE_CRASH_GUARD_KEY = 'mi_voice_loading_crash_guard';
 const MAX_RUNTIME_LOGS = 60;
 
 /**
@@ -425,25 +483,10 @@ export function adaptEmbeddingDimension(
   return l2Normalize(out);
 }
 
-export function cleanOfflineLlmSpeech(raw: string): string {
-  let s = raw
-    .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
-    .replace(/<think>[\s\S]*$/gi, ' ')
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/^(?:mi|assistant|model)\s*:\s*/i, '')
-    .trim();
-  if (s.startsWith('"') && s.endsWith('"') && s.length > 2) {
-    s = s.slice(1, -1).trim();
-  }
-  return s.slice(0, 220);
-}
-
 const SEMANTIC_STEM_ALIASES: ReadonlyArray<[RegExp, string]> = [
-  [/\b(carousel|spinny|spinning|merry[\s-]?go[\s-]?round|music[\s-]?box|striped|red[\s-]?and[\s-]?white|crank|wind[\s-]?up|waltz)\b/gi, ' __OBJ_CAROUSEL__ '],
-  [/\b(gazebo|pavilion|lantern[\s-]?roof|canopy|octagonal|roof|pergola|shelter)\b/gi, ' __OBJ_GAZEBO__ __SIT_BENCH__ '],
-  [/\b(dark|dim|gloomy|shadow|cant see|can't see|hard to see|turn on light|lantern|lamp|streetlamp|glow|bright)\b/gi, ' __LIGHT_LAMP__ '],
+  [/\b(carousel|spinny|spinny\s+thing|spinning|merry[\s-]?go[\s-]?round|music[\s-]?box|striped|red[\s-]?and[\s-]?white|crank|wind[\s-]?up|waltz)\b/gi, ' __OBJ_CAROUSEL__ '],
+  [/\b(gazebo|pavilion|lanterns?|lantern[\s-]?roof|canopy|octagonal|roof|pergola|shelter)\b/gi, ' __OBJ_GAZEBO__ __SIT_BENCH__ '],
+  [/\b(dark|dim|gloomy|shadow|cant see|can't see|hard to see|turn on light|lamp|streetlamp|glow|bright)\b/gi, ' __LIGHT_LAMP__ '],
   [/\b(chime|wind[\s-]?chime|tree|sakura|branch|shiny tubes|ring|ting)\b/gi, ' __CHIME_TREE__ '],
   [/\b(boat|puddle|splash|sail|sailboat|water|pond|origami)\b/gi, ' __BOAT_PUDDLE__ '],
   [/\b(sprout|plant|seedling|pot|watering|watering[\s-]?can)\b/gi, ' __SPROUT_PLANT__ '],
@@ -453,7 +496,8 @@ const SEMANTIC_STEM_ALIASES: ReadonlyArray<[RegExp, string]> = [
   [/\b(book|story|read|page|notebook|flip|sketchbook)\b/gi, ' __BOOK_STORY__ '],
   [/\b(sun|sky|cloud|moon|stars|horizon|crescent)\b/gi, ' __SUN_SKY__ '],
   [/\b(mail|letter|mailbox|postbox|post|message|note)\b/gi, ' __MAIL_NOTE__ '],
-  [/\b(easel|canvas|painting|frame|stand)\b/gi, ' __OBJ_EASEL__ '],
+  [/\b(easel|board|drawing\s+board|sketchpad|canvas|painting|frame|stand)\b/gi, ' __OBJ_EASEL__ '],
+  [/\b(floor|ground|feet|boots|under\s+you|down\s+there)\b/gi, ' __OBJ_GROUND__ '],
   [/\b(draw|sketch|doodle|paint|scribble|illustrate)\b/gi, ' __SKETCH_DRAW__ '],
   [/\b(tic[\s-]?tac[\s-]?toe|noughts|crosses|xo|3x3|grid game)\b/gi, ' __TICTACTOE__ '],
   [/\b(beret|hat|sunhat|cap|hood)\b/gi, ' __HAT_BERET__ '],
@@ -599,9 +643,12 @@ interface PendingRpc {
 class OnnxSensesManager {
   private worker: Worker | null = null;
   private workerFailed = false;
+  private voiceWorker: Worker | null = null;
+  private voiceWorkerFailed = false;
   private nextRpcId = 1;
   private nextLogId = 1;
   private pending = new Map<number, PendingRpc>();
+  private voicePending = new Map<number, PendingRpc>();
   private listeners = new Set<() => void>();
   private onEarsReadyHooks = new Set<() => void>();
   private onEarsChangedHooks = new Set<() => void>();
@@ -707,10 +754,49 @@ class OnnxSensesManager {
   constructor() {
     this.restorePrefs();
     if (typeof window !== 'undefined') {
+      this.checkVoiceCrashGuardOnStartup();
       void this.requestStoragePersistenceOnce();
       void this.probeHardwareMainThreadQuietly();
       void this.refreshCacheInspection();
     }
+  }
+
+  private checkVoiceCrashGuardOnStartup(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      const crashedModel = window.localStorage.getItem(VOICE_CRASH_GUARD_KEY);
+      if (crashedModel) {
+        window.localStorage.removeItem(VOICE_CRASH_GUARD_KEY);
+        this.pushLog(
+          'warn',
+          'LLM',
+          `Crash-Loop Sentinel: "${crashedModel}" exceeded Android WebView / browser memory cap during last load. Skipped auto-load to keep Mi crash-free — switch to SmolLM2-135M, SmolLM2-360M, or Built-In Fast Neural Voice.`,
+        );
+      }
+    } catch {
+      /* ignore storage restrictions */
+    }
+  }
+
+  private setVoiceCrashGuard(modelLabel: string | null): void {
+    if (typeof window === 'undefined') return;
+    try {
+      if (modelLabel) {
+        window.localStorage.setItem(VOICE_CRASH_GUARD_KEY, modelLabel);
+      } else {
+        window.localStorage.removeItem(VOICE_CRASH_GUARD_KEY);
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  public logVoiceReply(source: string, tokenCount: number, detail?: string): void {
+    const cleanSource = source.trim() || 'Neural';
+    const tokStr = `${Math.max(1, Math.round(tokenCount))} tok`;
+    const suffix = detail ? ` · ${detail}` : '';
+    this.pushLog('ok', 'VOICE', `[VOICE: ${cleanSource}] ${tokStr}${suffix}`);
+    this.emit();
   }
 
   private async requestStoragePersistenceOnce(): Promise<void> {
@@ -791,6 +877,7 @@ class OnnxSensesManager {
       }
       if (
         p.localLlmModel === 'none' ||
+        p.localLlmModel === 'smollm2_135m' ||
         p.localLlmModel === 'smollm2' ||
         p.localLlmModel === 'qwen25' ||
         p.localLlmModel === 'qwen3' ||
@@ -1346,7 +1433,9 @@ class OnnxSensesManager {
     if (this.worker) {
       if (wasEarsReady) void this.rpc({ type: 'dispose_ears' }).catch(() => {});
       if (wasEyesReady) void this.rpc({ type: 'dispose_eyes' }).catch(() => {});
-      if (wasLlmReady) void this.rpc({ type: 'unload_llm' }).catch(() => {});
+    }
+    if (this.voiceWorker && wasLlmReady) {
+      void this.voiceRpc({ type: 'unload_llm' }).catch(() => {});
     }
     if (wasEarsReady) {
       this.earsState = {
@@ -1443,8 +1532,8 @@ class OnnxSensesManager {
   public setLocalLlmModel(model: LocalLlmModelId): void {
     if (this.localLlmModel === model) return;
     this.localLlmModel = model;
-    if (this.worker) {
-      void this.rpc({ type: 'unload_llm' }).catch(() => {});
+    if (this.voiceWorker) {
+      void this.voiceRpc({ type: 'unload_llm' }).catch(() => {});
     }
     const opt = LOCAL_LLM_OPTIONS.find((o) => o.id === model) ?? LOCAL_LLM_OPTIONS[0];
     const defaultDtype: QuantizationDtype =
@@ -1533,8 +1622,8 @@ class OnnxSensesManager {
     if (this.localLlmModel === 'none') return;
     if (this.llmState.selectedDtype === dtype) return;
     if (!this.llmState.availableDtypes.includes(dtype)) return;
-    if (this.llmState.status === 'ready' && this.worker) {
-      void this.rpc({ type: 'unload_llm' }).catch(() => {});
+    if (this.llmState.status === 'ready' && this.voiceWorker) {
+      void this.voiceRpc({ type: 'unload_llm' }).catch(() => {});
     }
     this.llmState = {
       ...this.llmState,
@@ -1561,11 +1650,17 @@ class OnnxSensesManager {
     const state = kind === 'ears' ? this.earsState : kind === 'eyes' ? this.eyesState : this.llmState;
     if (kind === 'llm' && this.localLlmModel === 'none') return state.availableDtypes;
     try {
-      const res = await this.rpc({
-        type: 'probe_available_dtypes',
-        kind,
-        modelId: state.modelId,
-      });
+      const res =
+        kind === 'llm'
+          ? await this.voiceRpc({
+              type: 'probe_available_dtypes',
+              modelId: state.modelId,
+            })
+          : await this.rpc({
+              type: 'probe_available_dtypes',
+              kind,
+              modelId: state.modelId,
+            });
       if (Array.isArray(res.dtypes) && res.dtypes.length > 0) {
         const valid = (res.dtypes as string[]).filter(isQuantizationDtype);
         if (valid.length > 0) {
@@ -1706,6 +1801,132 @@ class OnnxSensesManager {
     }
   }
 
+  private ensureVoiceWorker(): Worker | null {
+    if (typeof window === 'undefined' || typeof Worker === 'undefined') return null;
+    if (this.voiceWorkerFailed) return null;
+    if (this.voiceWorker) return this.voiceWorker;
+    try {
+      const w = new Worker(new URL('./voiceWorker.ts', import.meta.url), {
+        type: 'module',
+      });
+      w.onmessage = (event: MessageEvent<Record<string, unknown>>) => {
+        const msg = event.data;
+        if (!msg) return;
+        if (msg.type === 'runtime_log') {
+          this.pushLog(
+            (msg.level as RuntimeLogEntry['level']) ?? 'info',
+            (msg.category as RuntimeLogEntry['category']) ?? 'LLM',
+            String(msg.message ?? ''),
+            Number(msg.ts) || Date.now(),
+          );
+          this.emit();
+          return;
+        }
+        if (msg.type === 'progress') {
+          const phase: 'loading_cache' | 'downloading' | 'compiling' =
+            msg.phase === 'compiling'
+              ? 'compiling'
+              : msg.phase === 'loading_cache'
+                ? 'loading_cache'
+                : 'downloading';
+          const progress = Number(msg.progress) || 0;
+          const loadedBytes = Number(msg.loadedBytes) || 0;
+          const totalBytes = Number(msg.totalBytes) || 0;
+          const file = String(msg.file ?? '');
+          const statusText = String(msg.statusText ?? '');
+          const activeLabel =
+            phase === 'compiling'
+              ? 'Compiling / Initializing...'
+              : phase === 'loading_cache'
+                ? statusText || 'Loading from local cache...'
+                : file || statusText;
+
+          if (
+            this.llmState.status === 'downloading' ||
+            this.llmState.status === 'loading_cache' ||
+            this.llmState.status === 'compiling'
+          ) {
+            this.llmState = {
+              ...this.llmState,
+              status: phase,
+              progress,
+              loadedBytes,
+              totalBytes,
+              compileStartedAt:
+                phase === 'compiling'
+                  ? (this.llmState.compileStartedAt ?? Date.now())
+                  : null,
+              activeFile: activeLabel,
+            };
+            this.emit();
+          }
+          return;
+        }
+        const id = Number(msg.id);
+        const entry = this.voicePending.get(id);
+        if (!entry) return;
+        this.voicePending.delete(id);
+        if (msg.ok) {
+          entry.resolve(msg);
+        } else {
+          const err = new Error(String(msg.error ?? 'Voice worker error')) as Error & {
+            aborted?: boolean;
+            suggestedSwitchDtype?: QuantizationDtype | null;
+          };
+          if (msg.aborted) {
+            err.name = 'AbortError';
+            err.aborted = true;
+          }
+          if (typeof msg.suggestedSwitchDtype === 'string' && isQuantizationDtype(msg.suggestedSwitchDtype)) {
+            err.suggestedSwitchDtype = msg.suggestedSwitchDtype;
+          }
+          entry.reject(err);
+        }
+      };
+      w.onerror = () => {
+        this.voiceWorker = null;
+        this.setVoiceCrashGuard(null);
+        this.pushLog(
+          'error',
+          'LLM',
+          'Isolated Voice Worker stopped (OOM/crash) — Ears & Eyes remain unaffected; Built-In Fast Neural Voice active.',
+        );
+        this.voicePending.forEach((p) => p.reject(new Error('Voice worker crashed')));
+        this.voicePending.clear();
+        this.llmLoadPromise = null;
+        this.llmState = {
+          ...this.llmState,
+          status: 'error',
+          progress: 0,
+          loadedBytes: 0,
+          totalBytes: 0,
+          device: 'fallback',
+          compileStartedAt: null,
+          error: 'Voice worker ran out of memory — try SmolLM2-135M or Built-In Fast Neural Voice.',
+          activeFile: '',
+        };
+        this.emit();
+      };
+      this.voiceWorker = w;
+      return w;
+    } catch {
+      this.voiceWorkerFailed = true;
+      return null;
+    }
+  }
+
+  private voiceRpc(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const worker = this.ensureVoiceWorker();
+    if (!worker) {
+      return Promise.reject(new Error('Voice Web Worker unavailable'));
+    }
+    const id = this.nextRpcId++;
+    return new Promise((resolve, reject) => {
+      this.voicePending.set(id, { resolve, reject });
+      worker.postMessage({ ...payload, id });
+    });
+  }
+
   private rpc(
     payload: Record<string, unknown>,
     transfer?: Transferable[],
@@ -1732,7 +1953,47 @@ class OnnxSensesManager {
     return Boolean(e.aborted || e.name === 'AbortError' || msg.includes('cancelled') || msg.includes('aborted'));
   }
 
-  private respawnWorkerAfterCancel(cancelledSense: 'ears' | 'eyes' | 'llm'): void {
+  private respawnVoiceWorkerAfterCancel(): void {
+    const oldVoice = this.voiceWorker;
+    if (oldVoice) {
+      try {
+        oldVoice.terminate();
+      } catch {
+        /* ignore */
+      }
+      this.voiceWorker = null;
+    }
+    this.setVoiceCrashGuard(null);
+    const abortErr = new Error('Download cancelled by user') as Error & { aborted?: boolean };
+    abortErr.name = 'AbortError';
+    abortErr.aborted = true;
+    this.voicePending.forEach((p) => p.reject(abortErr));
+    this.voicePending.clear();
+    this.llmLoadPromise = null;
+    this.loadGen.llm += 1;
+    this.llmState = {
+      ...this.llmState,
+      status: 'not_downloaded',
+      progress: 0,
+      loadedBytes: 0,
+      totalBytes: 0,
+      device: 'fallback',
+      compileStartedAt: null,
+      suggestedSwitchDtype: null,
+      error: null,
+      activeFile: '',
+    };
+    this.pushLog(
+      'warn',
+      'LLM',
+      'Cancelled Voice LLM compile — respawned isolated Voice Worker (Ears & Eyes kept live in RAM).',
+    );
+    this.reconcileStatesFromCacheReport(true);
+    this.emit();
+    void this.refreshCacheInspection(true);
+  }
+
+  private respawnWorkerAfterCancel(cancelledSense: 'ears' | 'eyes'): void {
     const oldWorker = this.worker;
     if (oldWorker) {
       try {
@@ -1748,7 +2009,6 @@ class OnnxSensesManager {
     this.pending.forEach((p) => p.reject(abortErr));
     this.pending.clear();
 
-    // Reset any other previously-loaded RAM sessions back to cached_on_disk so they reload cleanly on demand
     const resetLoadedToDisk = (st: OnnxSenseState): OnnxSenseState =>
       st.status === 'ready' ||
       st.status === 'compiling' ||
@@ -1770,18 +2030,15 @@ class OnnxSensesManager {
 
     this.earsLoadPromise = null;
     this.eyesLoadPromise = null;
-    this.llmLoadPromise = null;
     this.loadGen.ears += 1;
     this.loadGen.eyes += 1;
-    this.loadGen.llm += 1;
     this.earsState = resetLoadedToDisk(this.earsState);
     this.eyesState = resetLoadedToDisk(this.eyesState);
-    this.llmState = resetLoadedToDisk(this.llmState);
 
     this.pushLog(
       'warn',
-      cancelledSense === 'ears' ? 'EARS' : cancelledSense === 'eyes' ? 'EYES' : 'LLM',
-      'Cancelled compiling session — respawned ONNX Web Worker cleanly (disk cache preserved).',
+      cancelledSense === 'ears' ? 'EARS' : 'EYES',
+      'Cancelled compiling session — respawned Senses Web Worker cleanly (disk cache preserved).',
     );
     this.reconcileStatesFromCacheReport(true);
     this.emit();
@@ -1793,8 +2050,35 @@ class OnnxSensesManager {
       sense === 'ears' ? this.earsState : sense === 'eyes' ? this.eyesState : this.llmState;
     const wasStuckCompiling = state.status === 'compiling' || state.status === 'loading_cache';
 
-    // Immediately invalidate this sense's in-flight load generation & reset UI card
     this.loadGen[sense] += 1;
+    if (sense === 'llm') {
+      this.setVoiceCrashGuard(null);
+      this.llmLoadPromise = null;
+      this.llmState = {
+        ...this.llmState,
+        status: 'not_downloaded',
+        progress: 0,
+        loadedBytes: 0,
+        totalBytes: 0,
+        device: 'fallback',
+        compileStartedAt: null,
+        suggestedSwitchDtype: null,
+        error: null,
+        activeFile: '',
+      };
+      if (wasStuckCompiling && this.voiceWorker) {
+        this.respawnVoiceWorkerAfterCancel();
+        return;
+      }
+      if (this.voiceWorker) {
+        this.voiceWorker.postMessage({ type: 'cancel_load', sense: 'llm' });
+      }
+      this.reconcileStatesFromCacheReport(true);
+      this.emit();
+      void this.refreshCacheInspection(true);
+      return;
+    }
+
     if (sense === 'ears') {
       this.earsLoadPromise = null;
       this.earsState = {
@@ -1809,7 +2093,7 @@ class OnnxSensesManager {
         error: null,
         activeFile: '',
       };
-    } else if (sense === 'eyes') {
+    } else {
       this.eyesLoadPromise = null;
       this.eyesState = {
         ...this.eyesState,
@@ -1823,24 +2107,9 @@ class OnnxSensesManager {
         error: null,
         activeFile: '',
       };
-    } else {
-      this.llmLoadPromise = null;
-      this.llmState = {
-        ...this.llmState,
-        status: 'not_downloaded',
-        progress: 0,
-        loadedBytes: 0,
-        totalBytes: 0,
-        device: 'fallback',
-        compileStartedAt: null,
-        suggestedSwitchDtype: null,
-        error: null,
-        activeFile: '',
-      };
     }
 
     if (wasStuckCompiling && this.worker) {
-      // ONNX Runtime / WebGPU shader compile cannot be interrupted by fetch AbortController — terminate & respawn cleanly!
       this.respawnWorkerAfterCancel(sense);
       return;
     }
@@ -2078,14 +2347,16 @@ class OnnxSensesManager {
       };
       this.emit();
 
+      this.setVoiceCrashGuard(this.llmState.modelId || target);
       try {
-        const res = await this.rpc({
+        const res = await this.voiceRpc({
           type: 'load_llm',
           llmModel: target,
           dtype: requestedDtype,
           replaceOlderQuantization: this.replaceOlderQuantization,
           computeBackend: this.computeBackend,
         });
+        this.setVoiceCrashGuard(null);
         if (myGen !== this.loadGen.llm) return false;
         this.llmState = {
           ...this.llmState,
@@ -2107,6 +2378,7 @@ class OnnxSensesManager {
         void this.refreshCacheInspection();
         return true;
       } catch (err) {
+        this.setVoiceCrashGuard(null);
         if (myGen !== this.loadGen.llm) return false;
         const cancelled = this.isCancelledError(err);
         const suggested =
@@ -2133,6 +2405,7 @@ class OnnxSensesManager {
         await this.refreshCacheInspection(cancelled);
         return false;
       } finally {
+        this.setVoiceCrashGuard(null);
         if (myGen === this.loadGen.llm) {
           this.llmLoadPromise = null;
         }
@@ -2190,9 +2463,9 @@ class OnnxSensesManager {
   }
 
   public async unloadLocalLlm(): Promise<void> {
-    if (this.worker) {
+    if (this.voiceWorker) {
       try {
-        await this.rpc({ type: 'unload_llm' });
+        await this.voiceRpc({ type: 'unload_llm' });
       } catch {
         /* ignore */
       }
@@ -2224,6 +2497,13 @@ class OnnxSensesManager {
    */
   public async deleteCachedModel(modelId: string): Promise<{ deletedCount: number; freedBytes: number }> {
     let result = { deletedCount: 0, freedBytes: 0 };
+    if (this.voiceWorker && this.llmState.modelId === modelId) {
+      try {
+        await this.voiceRpc({ type: 'unload_llm' });
+      } catch {
+        /* ignore */
+      }
+    }
     if (this.worker) {
       try {
         const res = await this.rpc({ type: 'delete_model_cache', modelId });
@@ -2301,6 +2581,13 @@ class OnnxSensesManager {
     dtype: string,
   ): Promise<{ deletedCount: number; freedBytes: number }> {
     let result = { deletedCount: 0, freedBytes: 0 };
+    if (this.voiceWorker && this.llmState.modelId === modelId && this.llmState.dtype === dtype) {
+      try {
+        await this.voiceRpc({ type: 'unload_llm' });
+      } catch {
+        /* ignore */
+      }
+    }
     if (this.worker && isQuantizationDtype(dtype)) {
       try {
         const res = await this.rpc({ type: 'delete_model_dtype', modelId, dtype });
@@ -2384,6 +2671,13 @@ class OnnxSensesManager {
   }
 
   public async clearCachedModels(): Promise<void> {
+    if (this.voiceWorker) {
+      try {
+        await this.voiceRpc({ type: 'unload_llm' });
+      } catch {
+        /* ignore */
+      }
+    }
     if (this.worker) {
       try {
         await this.rpc({ type: 'clear_cache' });
@@ -2581,26 +2875,47 @@ class OnnxSensesManager {
     return { vector: vec, scores: [], backend: 'fallback', device: 'fallback', latencyMs: ms };
   }
 
+  public getActiveLlmShortLabel(): string {
+    const opt = LOCAL_LLM_OPTIONS.find((o) => o.id === this.localLlmModel);
+    return opt?.shortLabel ?? 'Neural';
+  }
+
   public async generateLocalLlmReply(
-    systemPrompt: string,
-    userPrompt: string,
-    maxNewTokens = 56,
-  ): Promise<{ text: string; latencyMs: number; tokensPerSec: number | null; model: string } | null> {
+    promptOrCompact: string | (CompactVoicePromptInput & { maxNewTokens?: number }),
+    userPrompt?: string,
+    maxNewTokens = 26,
+  ): Promise<{
+    text: string;
+    tokenCount: number;
+    latencyMs: number;
+    tokensPerSec: number | null;
+    model: string;
+    modelLabel: string;
+  } | null> {
     if (!this.isLlmReady() || this.localLlmModel === 'none') return null;
     try {
-      const res = await this.rpc({
+      const payload: Record<string, unknown> = {
         type: 'generate_llm',
         llmModel: this.localLlmModel,
         dtype: this.llmState.selectedDtype,
         computeBackend: this.computeBackend,
-        systemPrompt,
-        userPrompt,
-        maxNewTokens,
-      });
+      };
+      if (typeof promptOrCompact === 'string') {
+        payload.systemPrompt = promptOrCompact;
+        payload.userPrompt = userPrompt ?? '';
+        payload.maxNewTokens = maxNewTokens;
+      } else {
+        payload.messages = buildCompactVoiceMessages(promptOrCompact);
+        payload.maxNewTokens = promptOrCompact.maxNewTokens ?? 26;
+      }
+
+      const res = await this.voiceRpc(payload);
       const text = cleanOfflineLlmSpeech(String(res.text ?? ''));
       if (!text) return null;
       const ms = Number(res.latencyMs) || 1;
       const tps = typeof res.tokensPerSec === 'number' ? res.tokensPerSec : null;
+      const tokenCount = Number(res.tokenCount) || Math.max(1, estimateTokenCount(text));
+      const modelLabel = this.getActiveLlmShortLabel();
       this.llmState = {
         ...this.llmState,
         device: (res.device as OnnxBackendDevice) ?? this.llmState.device,
@@ -2609,7 +2924,14 @@ class OnnxSensesManager {
         lastTokensPerSec: tps,
       };
       this.emit();
-      return { text, latencyMs: ms, tokensPerSec: tps, model: this.localLlmModel };
+      return {
+        text,
+        tokenCount,
+        latencyMs: ms,
+        tokensPerSec: tps,
+        model: this.localLlmModel,
+        modelLabel,
+      };
     } catch {
       return null;
     }

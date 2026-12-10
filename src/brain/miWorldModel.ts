@@ -76,7 +76,7 @@ const STATIC_WORLD_OBJECTS: readonly StaticObjectDef[] = [
     position: [LANDMARKS.carousel.x, 0.65, LANDMARKS.carousel.z],
     moveTarget: 'carousel',
     semanticDescription:
-      'carousel music box spinny red and white striped merry go round crank toy that plays waltz music',
+      'carousel music box spinny thing red and white striped merry-go-round merry go round crank toy that plays waltz music',
   },
   {
     id: 'easel',
@@ -85,7 +85,7 @@ const STATIC_WORLD_OBJECTS: readonly StaticObjectDef[] = [
     position: [LANDMARKS.easelCenter.x, 1.35, LANDMARKS.easelCenter.z],
     moveTarget: 'easel',
     semanticDescription:
-      'wooden painting easel canvas stand drawing board easel sketch frame',
+      'wooden painting easel canvas stand board drawing board sketchpad painting sketch frame',
   },
   {
     id: 'bench',
@@ -184,7 +184,7 @@ const STATIC_WORLD_OBJECTS: readonly StaticObjectDef[] = [
     position: [LANDMARKS.floorCenter.x, 0.08, LANDMARKS.floorCenter.z],
     moveTarget: 'floor',
     semanticDescription:
-      'big floor sketchbook paper canvas drawing doodle sketch on the ground',
+      'big floor sketchbook paper canvas drawing doodle sketch on the floor ground by feet',
   },
   {
     id: 'easel_drawing',
@@ -193,7 +193,7 @@ const STATIC_WORLD_OBJECTS: readonly StaticObjectDef[] = [
     position: [LANDMARKS.easelCenter.x, 1.45, LANDMARKS.easelCenter.z],
     moveTarget: 'easel',
     semanticDescription:
-      'easel canvas painting drawing doodle artwork on the stand',
+      'easel canvas board drawing board sketchpad painting drawing doodle artwork on the stand',
   },
   {
     id: 'butterflies',
@@ -716,7 +716,27 @@ export class MiWorldModel {
       }
     }
 
-    // Priority 2: Direct reference to a drawing label ("check the heart I drew")
+    // Priority 2: Direct synonym match for easel / drawing board / canvas / sketchpad
+    if (/\b(drawing\s+board|sketchpad|easel|board|painting|canvas)\b/i.test(lower) && !/\bfloor\b/i.test(lower)) {
+      const obj = objects.find((o) => o.id === 'easel_drawing') ?? objects.find((o) => o.id === 'easel');
+      if (obj) return { object: obj, score: 0.94, matchedBy: 'exact' };
+    }
+
+    // Priority 2b: Direct synonym match for common world landmarks
+    if (/\b(spinny\s+thing|merry[\s-]*go[\s-]*round|carousel)\b/i.test(lower)) {
+      const obj = objects.find((o) => o.id === 'carousel');
+      if (obj) return { object: obj, score: 0.94, matchedBy: 'exact' };
+    }
+    if (/\b(lantern\s*roof|pavilion|gazebo|lanterns)\b/i.test(lower)) {
+      const obj = objects.find((o) => o.id === 'gazebo');
+      if (obj) return { object: obj, score: 0.92, matchedBy: 'exact' };
+    }
+    if (/\b(puddle|pond|water|paper\s+boat|boat)\b/i.test(lower)) {
+      const obj = objects.find((o) => o.id === 'puddle');
+      if (obj) return { object: obj, score: 0.92, matchedBy: 'exact' };
+    }
+
+    // Priority 2c: Direct reference to a drawing label ("check the heart I drew")
     if (/\b(drew|drawing|sketch|doodle|picture|artwork)\b/i.test(lower)) {
       const floorLbl = this.drawingLabels.floor?.label;
       const easelLbl = this.drawingLabels.easel?.label;
@@ -728,7 +748,7 @@ export class MiWorldModel {
         const obj = objects.find((o) => o.id === 'floor_drawing');
         if (obj) return { object: obj, score: 0.95, matchedBy: 'exact' };
       }
-      if (/\beasel\b/i.test(lower)) {
+      if (/\b(easel|board|canvas|sketchpad)\b/i.test(lower)) {
         const obj = objects.find((o) => o.id === 'easel_drawing');
         if (obj) return { object: obj, score: 0.9, matchedBy: 'exact' };
       }
@@ -736,13 +756,14 @@ export class MiWorldModel {
       if (floorObj) return { object: floorObj, score: 0.85, matchedBy: 'exact' };
     }
 
-    // Priority 3: 768-dim BGE-Base / semantic cosine similarity across all world objects
+    // Priority 3: 1024-dim / 768-dim BGE / semantic cosine similarity across all world objects
+    const qAdapted = adaptEmbeddingDimension(queryVec, EARS_EMBED_DIM);
     let best: SemanticObjectMatch | null = null;
     for (const obj of objects) {
       const objVec =
         this.objectEmbeddings.get(obj.id) ??
         computeFallbackTextEmbedding(`${obj.canonicalName} ${obj.taughtNickname ?? ''} ${obj.semanticDescription}`);
-      let sim = dotVec(queryVec, objVec);
+      let sim = dotVec(qAdapted, adaptEmbeddingDimension(objVec, EARS_EMBED_DIM));
 
       // Gentle lexical overlap tie-breaker for crisp accuracy offline
       const words = obj.canonicalName.toLowerCase().split(/\s+/);
@@ -757,6 +778,144 @@ export class MiWorldModel {
 
     if (best && best.score >= 0.24) return best;
     return null;
+  }
+
+  /**
+   * Returns ground-level objects near Mi (floor drawings with ink, balls/props,
+   * puddle & paper boat, flower garden, potted sprout, storybooks, bench base).
+   */
+  public getGroundLevelObjects(maxDist = 5.5): WorldObjectPerception[] {
+    const st = worldStore.getState();
+    const groundIds = new Set(['puddle', 'garden', 'sprout', 'books', 'bench', 'carousel']);
+    const all = this.getPerceivedObjects();
+    return all.filter((o) => {
+      if (o.distance > maxDist) return false;
+      if (o.id === 'floor_drawing') {
+        return Boolean(st.floorDataUrl || this.drawingLabels.floor);
+      }
+      if (o.category === 'prop') return true;
+      return groundIds.has(o.id);
+    });
+  }
+
+  /**
+   * Produces a compact, factual Sight tag for Look-Before-You-Speak & Offline Voice LLM prompts.
+   */
+  public buildSightFactTag(opts?: {
+    targetObject?: WorldObjectPerception | null;
+    groundOnly?: boolean;
+    direction?: 'all' | 'behind' | 'up';
+    drawingInfo?: {
+      canvas: 'floor' | 'easel';
+      hasInk: boolean;
+      label: string | null;
+      taught: boolean;
+    } | null;
+    clipLabel?: string | null;
+  }): string {
+    const st = worldStore.getState();
+    if (opts?.drawingInfo) {
+      const { canvas, hasInk, label, taught } = opts.drawingInfo;
+      const surface = canvas === 'easel' ? 'easel board' : 'floor paper';
+      if (!hasInk) return `${surface} is blank`;
+      if (label) {
+        return `${surface} has drawing of a ${label}${taught ? ' (taught by user)' : ''}`;
+      }
+      return `${surface} has fresh ink doodles`;
+    }
+    if (opts?.groundOnly) {
+      const ground = this.getGroundLevelObjects(4.8).slice(0, 3);
+      if (ground.length === 0) {
+        return 'smooth cream paper ground by boots, nothing else nearby';
+      }
+      return ground
+        .map((o) => {
+          const name = o.taughtNickname ? `${o.taughtNickname} (${o.canonicalName})` : o.canonicalName;
+          return `${name} ${o.distance.toFixed(1)}m ${o.relativeDir}`;
+        })
+        .join(', ');
+    }
+    if (opts?.direction === 'up') {
+      const phase = getCircadianPhase(worldStore.anim.circadianHour);
+      return `paper sky (${phase}, ${st.settings.weather}), drifting clouds, ${st.butterflyCount} butterflies`;
+    }
+    if (opts?.direction === 'behind') {
+      const behind = this.getPerceivedObjects()
+        .filter((o) => o.relativeDir === 'behind me' && o.category !== 'sky')
+        .slice(0, 3);
+      if (behind.length === 0) return 'open cream paper clearing behind me';
+      return behind
+        .map((o) => `${o.taughtNickname ?? o.canonicalName} ${o.distance.toFixed(1)}m behind`)
+        .join(', ');
+    }
+    if (opts?.targetObject) {
+      const o = opts.targetObject;
+      const name = o.taughtNickname ? `${o.taughtNickname} (${o.canonicalName})` : o.canonicalName;
+      return `${name} ${o.distance.toFixed(1)}m ${o.relativeDir}, ${o.liveState}`;
+    }
+    const near = this.getPerceivedObjects()
+      .filter((o) => o.category !== 'sky')
+      .slice(0, 3);
+    const clipPart = opts?.clipLabel ? `; eyes see ${opts.clipLabel}` : '';
+    if (near.length === 0) return `open paper clearing${clipPart}`;
+    return (
+      near
+        .map((o) => `${o.taughtNickname ?? o.canonicalName} ${o.distance.toFixed(1)}m ${o.relativeDir}`)
+        .join(', ') + clipPart
+    );
+  }
+
+  /**
+   * Builds a live spatial-semantic sentence & tiny UI caption encoded continuously
+   * through Ears (BGE) -> Tier B1 (Semantic MoE) so Ears stays genuinely active.
+   */
+  public buildLiveSpatialSentence(): { sentence: string; caption: string } {
+    const st = worldStore.getState();
+    const objects = this.getPerceivedObjects().filter((o) => o.category !== 'sky');
+    const nearest = objects[0];
+    const second = objects[1];
+    const ahead = objects.find((o) => o.relativeDir === 'ahead' && o.id !== nearest?.id);
+    const ground = this.getGroundLevelObjects(4.2)[0];
+    const mood = worldStore.anim.dominantEmotion || st.mood || 'curious';
+
+    const n1 = nearest ? nearest.taughtNickname ?? nearest.canonicalName : 'paper clearing';
+    const n2 = second ? second.taughtNickname ?? second.canonicalName : null;
+
+    const shortName = (raw: string) =>
+      raw
+        .replace(/^(painting|paper boat|flower|potted|garden|stacked|ink|lantern)\s+/i, '')
+        .split(/\s+/)
+        .slice(0, 2)
+        .join(' ');
+
+    const caption =
+      nearest && n2
+        ? `near ${shortName(n1)} & ${shortName(n2)}`
+        : nearest
+          ? `near ${shortName(n1)} (${nearest.distance.toFixed(1)}m)`
+          : 'scanning clearing';
+
+    const parts: string[] = [];
+    if (nearest) {
+      parts.push(
+        `${worldStore.anim.isSitting ? 'Sitting' : worldStore.anim.isMoving ? 'Walking' : 'Standing'} ${nearest.distance.toFixed(1)}m from ${n1}`,
+      );
+    }
+    if (ahead) {
+      parts.push(`ahead is ${ahead.taughtNickname ?? ahead.canonicalName}`);
+    }
+    if (ground) {
+      parts.push(`on ground is ${ground.taughtNickname ?? ground.canonicalName}`);
+    }
+    if (st.carouselSpinning) {
+      parts.push('carousel playing waltz');
+    }
+    parts.push(`feeling ${mood}`);
+
+    return {
+      sentence: parts.join('; '),
+      caption,
+    };
   }
 
   /**

@@ -649,12 +649,14 @@ export function MiMindInspector() {
 
       // Draw animated dashed routing lines Col 1 -> active B1
       for (const inp of inputs) {
-        const firedRecently = now - sSnap.pulses[inp.key] < 2400;
+        const pulseWindow = inp.key === 'ears' || inp.key === 'eyes' ? 6000 : 2800;
+        const firedRecently = now - sSnap.pulses[inp.key] < pulseWindow;
+        const freshPulse = now - sSnap.pulses[inp.key] < 900;
         for (const n of b1Nodes) {
           if (!n.active) continue;
           ctx.save();
           ctx.strokeStyle = firedRecently ? inp.color : 'rgba(43, 38, 51, 0.16)';
-          ctx.lineWidth = firedRecently ? 1.4 : 0.8;
+          ctx.lineWidth = freshPulse ? 1.85 : firedRecently ? 1.35 : 0.8;
           ctx.setLineDash([4, 4]);
           ctx.lineDashOffset = -phase;
           ctx.beginPath();
@@ -714,17 +716,21 @@ export function MiMindInspector() {
 
       // Draw Col 1 Input Boxes
       for (const inp of inputs) {
-        const active = now - sSnap.pulses[inp.key] < 2400;
-        ctx.fillStyle = active ? '#ffffff' : '#f4efe6';
+        const pulseWindow = inp.key === 'ears' || inp.key === 'eyes' ? 6000 : 2800;
+        const active = now - sSnap.pulses[inp.key] < pulseWindow;
+        const freshGlance = inp.key === 'eyes' && now - sSnap.pulses.eyes < 900;
+        ctx.fillStyle = freshGlance ? '#faedf1' : active ? '#ffffff' : '#f4efe6';
         ctx.strokeStyle = active ? inp.color : 'rgba(43, 38, 51, 0.28)';
-        ctx.lineWidth = active ? 1.6 : 1;
+        ctx.lineWidth = freshGlance ? 2.2 : active ? 1.6 : 1;
         ctx.beginPath();
         ctx.roundRect(6, inp.y, 68, 22, 5);
         ctx.fill();
         ctx.stroke();
 
         ctx.fillStyle = active ? inp.color : INK;
-        ctx.font = '600 8.5px ui-monospace, SFMono-Regular, monospace';
+        ctx.font = freshGlance
+          ? '700 8.5px ui-monospace, SFMono-Regular, monospace'
+          : '600 8.5px ui-monospace, SFMono-Regular, monospace';
         ctx.fillText(inp.label, 11, inp.y + 14);
       }
 
@@ -1219,6 +1225,17 @@ export function MiMindInspector() {
                 height={216}
                 className="w-full h-auto rounded-md border border-[#2b2633]/18 bg-[#faf6ef]"
               />
+              <div
+                data-testid="ears-live-caption"
+                className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#faf6ef] border border-[#2b2633]/14 font-sketch-mono text-[9px] text-[#313466]"
+              >
+                <span className="truncate">
+                  Ears (BGE) · {stream.earsCaption}
+                </span>
+                <span className="shrink-0 text-[#6c6876] tabular-nums">
+                  {vision.lastClipAt ? `Eyes · ${vision.lastClipLatencyMs}ms` : 'Eyes · live'}
+                </span>
+              </div>
             </div>
 
             {/* 2D Mood Compass + Core Drives */}

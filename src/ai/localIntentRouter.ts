@@ -721,25 +721,7 @@ export function tryResolveLocalIntent(
     }
   }
 
-  // 10. Look around / survey world
-  if (/\b(look\s+around|survey|look\s+at\s+the\s+sky|look\s+up)\b/i.test(lower)) {
-    const isSky = /\b(sky|up)\b/i.test(lower);
-    return {
-      mood: 'curious',
-      steps: [
-        { type: 'look_at', target: isSky ? 'sky' : 'survey_world', ms: 900 },
-        {
-          type: 'speak',
-          text: isSky
-            ? 'big quiet paper sky... two little clouds drifting.'
-            : 'tree, lamp, bench, boat, books... and you!',
-          emotion: 'curious',
-        },
-      ],
-    };
-  }
-
-  // 11. Quick playful gestures
+  // 10. Quick playful gestures (Note: look around / look up / look at ground are routed via live SpatialQueryIntent!)
   if (/^(wave|say\s+hi|hi|hello|hey|yo|hi\s+mi|hello\s+mi|hey\s+mi)[!.\s?]*$/i.test(clean)) {
     return {
       mood: 'happy',
@@ -811,7 +793,9 @@ export interface DrawRequestIntent {
 }
 
 export type SpatialQueryIntent =
-  | { kind: 'what_is_near' }
+  | { kind: 'look_ground' }
+  | { kind: 'what_is_near'; direction: 'all' | 'behind' | 'up' }
+  | { kind: 'inspect_object'; targetPhrase: string; isFindQuery: boolean }
   | { kind: 'inspect_drawing'; targetCanvas?: CanvasTarget; hint?: string }
   | { kind: 'go_to_semantic'; targetPhrase: string; sitAfter?: boolean };
 
@@ -932,25 +916,25 @@ export function parseDrawRequestIntent(
  */
 export function parseSpatialQueryIntent(rawInput: string): SpatialQueryIntent | null {
   const clean = rawInput.trim();
-  if (!clean || clean.length > 130) return null;
+  if (!clean || clean.length > 140) return null;
   const lower = clean.toLowerCase();
 
-  // 1. Egocentric awareness query
+  // 1. Look at ground / feet / floor ("look at the ground", "what is on the ground", "what's under you", "what's by your feet")
   if (
-    /\b(what(?:'s| is)\s+(?:near|around|next\s+to|close\s+to|behind|in\s+front\s+of)\s+you|what\s+(?:do|can)\s+you\s+see|where\s+are\s+you|look\s+around\s+and\s+tell)\b/i.test(
+    /\b(look\s+(?:at\s+the\s+|down\s+at\s+the\s+)?(?:ground|floor)|look\s+down(?:\s+at\s+(?:your\s+)?feet)?|look\s+at\s+(?:your\s+)?feet|what(?:'s| is)\s+(?:on\s+the\s+(?:ground|floor)|under\s+(?:you|your\s+feet)|by\s+your\s+feet|at\s+your\s+feet|down\s+there))\b/i.test(
       lower,
     )
   ) {
-    return { kind: 'what_is_near' };
+    return { kind: 'look_ground' };
   }
 
-  // 2. Inspecting the user's drawing
+  // 2. Inspecting the user's drawing explicitly
   if (
     /\b(look\s+at\s+(?:what\s+i\s+drew|my\s+drawing|my\s+doodle|the\s+drawing|the\s+sketch)|what\s+did\s+i\s+draw|guess\s+what\s+i\s+drew|check\s+(?:out\s+)?(?:what\s+i\s+drew|my\s+drawing|the\s+[a-z0-9\s-]{2,20}\s+i\s+drew))\b/i.test(
       lower,
     )
   ) {
-    const targetCanvas: CanvasTarget | undefined = /\beasel\b/i.test(lower)
+    const targetCanvas: CanvasTarget | undefined = /\b(easel|board|sketchpad|canvas)\b/i.test(lower)
       ? 'easel'
       : /\bfloor\b/i.test(lower)
         ? 'floor'
@@ -958,20 +942,72 @@ export function parseSpatialQueryIntent(rawInput: string): SpatialQueryIntent | 
     return { kind: 'inspect_drawing', targetCanvas, hint: clean };
   }
 
-  // 3. Semantic navigation / sit under lantern roof / go look at <description>
+  // 3. What's on the board / easel / canvas / sketchpad?
+  const onBoardMatch = clean.match(
+    /\bwhat(?:'s| is)\s+on\s+(?:the\s+)?(drawing\s+board|board|easel|canvas|sketchpad|painting)[!?\s.]*$/i,
+  );
+  if (onBoardMatch && onBoardMatch[1]) {
+    return { kind: 'inspect_object', targetPhrase: onBoardMatch[1].trim(), isFindQuery: false };
+  }
+
+  // 4. Directional / egocentric awareness queries (behind, up/sky, look around / what do you see)
+  if (/\b(what(?:'s| is)\s+behind\s+you|look\s+behind\s+you|anything\s+behind\s+you)\b/i.test(lower)) {
+    return { kind: 'what_is_near', direction: 'behind' };
+  }
+  if (
+    /\b(look\s+up|look\s+at\s+the\s+sky|what(?:'s| is)\s+(?:up\s+there|in\s+the\s+sky|above\s+you))\b/i.test(
+      lower,
+    )
+  ) {
+    return { kind: 'what_is_near', direction: 'up' };
+  }
+  if (
+    /\b(what(?:'s| is)\s+(?:near|around|next\s+to|close\s+to|in\s+front\s+of)\s+you|what\s+(?:do|can)\s+you\s+see|where\s+are\s+you|look\s+around(?:\s+and\s+tell)?)\b/i.test(
+      lower,
+    )
+  ) {
+    return { kind: 'what_is_near', direction: 'all' };
+  }
+
+  // 5. Find specific object ("where is the carousel?", "where's the ball?", "find the tree")
+  const findMatch = clean.match(
+    /^(?:please\s+|hey\s+mi,?\s+|mi,?\s+)?(?:where(?:'s|\s+is|\s+are)|can\s+you\s+find|find)\s+(?:the\s+|my\s+|that\s+)?(.{2,44}?)[.!?\s]*$/i,
+  );
+  if (findMatch && findMatch[1]) {
+    const phrase = findMatch[1].trim().replace(/[.!?]+$/, '').trim();
+    if (phrase.length >= 2 && !/^(you|i|we|this|it)$/i.test(phrase)) {
+      return { kind: 'inspect_object', targetPhrase: phrase, isFindQuery: true };
+    }
+  }
+
+  // 6. Inspect specific object ("look at the board", "look at the tree", "check the ball", "check out the carousel")
+  const inspectMatch = clean.match(
+    /^(?:please\s+|hey\s+mi,?\s+|mi,?\s+)?(?:can\s+you\s+)?(?:look\s+at|check\s+out|check|inspect)\s+(?:the\s+|that\s+|this\s+)?(.{2,48}?)[.!?\s]*$/i,
+  );
+  if (inspectMatch && inspectMatch[1]) {
+    const phrase = inspectMatch[1].trim().replace(/[.!?]+$/, '').trim();
+    if (phrase.length >= 2 && !/^(me|you|that|this|it)$/i.test(phrase)) {
+      return { kind: 'inspect_object', targetPhrase: phrase, isFindQuery: false };
+    }
+  }
+
+  // 7. Semantic navigation / sit under lantern roof / go to <description>
   const sitMatch = clean.match(
-    /^(?:please\s+)?(?:go\s+)?sit\s+(?:down\s+)?(?:under|by|near|at|on)\s+(?:the\s+)?(.{2,44})[.!?]*$/i,
+    /^(?:please\s+)?(?:go\s+)?sit\s+(?:down\s+)?(?:under|by|near|at|on)\s+(?:the\s+)?(.{2,44}?)[.!?\s]*$/i,
   );
   if (sitMatch && sitMatch[1]) {
-    return { kind: 'go_to_semantic', targetPhrase: sitMatch[1].trim(), sitAfter: true };
+    const phrase = sitMatch[1].trim().replace(/[.!?]+$/, '').trim();
+    if (phrase.length >= 2) {
+      return { kind: 'go_to_semantic', targetPhrase: phrase, sitAfter: true };
+    }
   }
 
   const goMatch = clean.match(
-    /^(?:please\s+)?(?:go\s+(?:look\s+at|check\s+out|check|visit|see|to)|walk\s+(?:over\s+)?to|head\s+(?:over\s+)?to|check\s+out|look\s+at)\s+(?:the\s+)?(.{2,48})[.!?]*$/i,
+    /^(?:please\s+)?(?:go\s+(?:look\s+at|check\s+out|check|visit|see|to)|walk\s+(?:over\s+)?to|head\s+(?:over\s+)?to)\s+(?:the\s+)?(.{2,48}?)[.!?\s]*$/i,
   );
   if (goMatch && goMatch[1]) {
-    const phrase = goMatch[1].trim();
-    if (!/^(me|you|that|this|it)$/i.test(phrase)) {
+    const phrase = goMatch[1].trim().replace(/[.!?]+$/, '').trim();
+    if (phrase.length >= 2 && !/^(me|you|that|this|it)$/i.test(phrase)) {
       return { kind: 'go_to_semantic', targetPhrase: phrase, sitAfter: false };
     }
   }

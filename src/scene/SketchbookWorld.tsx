@@ -24,11 +24,14 @@ import {
   getToonGradientMap,
   isSoftwareWebGL,
 } from './StudioMaterials';
-import { ISLAND_RADIUS, LANDMARKS } from '../utils/navigation';
+import { clampToIsland, ISLAND_RADIUS, LANDMARKS } from '../utils/navigation';
 import { sampleAperiodicWave } from '../utils/organicMotion';
 import { sampleCircadianVisuals } from '../utils/circadian';
+import { createTripleTapDetector } from '../utils/tripleTapDetector';
 import { useWorldStore, worldStore } from '../store/worldStore';
 import { miBrainRuntime } from '../brain/miBrainRuntime';
+import { miWorldModel } from '../brain/miWorldModel';
+import { actionRunner } from '../ai/actionRunner';
 import { soundEngine } from '../audio/soundEngine';
 import type { GardenWeather, TimeOfDay } from '../types';
 
@@ -442,6 +445,7 @@ function FloatingPaperIsland() {
     const st = worldStore.getState();
     if (st.drawMode || st.isDraggingProp) return;
     if (performance.now() - worldStore.lastCharacterPointerAt < 350) return;
+    if (performance.now() - worldStore.lastTripleTapAt < 650) return;
     if (e.delta > 5) return;
     e.stopPropagation();
     soundEngine.unlock();
@@ -1802,6 +1806,211 @@ function SketchyPaperClouds() {
   );
 }
 
+/**
+ * Hand-drawn expanding charcoal-ink triple-ring ripple spawned on 3D triple-tap inspect.
+ * Pre-allocates geometry/materials once and animates with zero GC inside useFrame.
+ */
+function TripleRingInspectRipple() {
+  const inspectRipple = useWorldStore((s) => s.inspectRipple);
+  const groupRef = useRef<THREE.Group>(null);
+  const ringRefs = useRef<Array<THREE.Mesh | null>>([null, null, null]);
+  const matRefs = useRef<Array<THREE.MeshBasicMaterial | null>>([null, null, null]);
+  const startTimeRef = useRef(-10);
+  const prevSeqRef = useRef(0);
+  const posRef = useRef<[number, number, number]>([0, 0.02, 0]);
+
+  const ringGeo = useMemo(() => new THREE.RingGeometry(0.18, 0.225, 36), []);
+
+  useEffect(() => {
+    return () => {
+      ringGeo.dispose();
+    };
+  }, [ringGeo]);
+
+  useFrame((state) => {
+    const t = state.clock.elapsedTime;
+    if (inspectRipple && inspectRipple.seq !== prevSeqRef.current) {
+      prevSeqRef.current = inspectRipple.seq;
+      startTimeRef.current = t;
+      posRef.current[0] = inspectRipple.x;
+      posRef.current[1] = Math.max(0.02, Math.min(inspectRipple.y + 0.015, 0.14));
+      posRef.current[2] = inspectRipple.z;
+      if (groupRef.current) {
+        groupRef.current.position.set(posRef.current[0], posRef.current[1], posRef.current[2]);
+      }
+    }
+
+    const elapsed = t - startTimeRef.current;
+    const totalDur = 1.4;
+    const active = elapsed >= 0 && elapsed < totalDur;
+    if (groupRef.current) {
+      groupRef.current.visible = active;
+    }
+    if (!active) return;
+
+    for (let i = 0; i < 3; i++) {
+      const delay = i * 0.18;
+      const ringDur = 0.98;
+      const local = (elapsed - delay) / ringDur;
+      const mesh = ringRefs.current[i];
+      const mat = matRefs.current[i];
+      if (!mesh || !mat) continue;
+      if (local <= 0 || local >= 1) {
+        mesh.visible = false;
+        continue;
+      }
+      mesh.visible = true;
+      const easeOut = 1 - Math.pow(1 - local, 2.2);
+      const scale = 0.42 + easeOut * (2.6 + i * 0.42);
+      mesh.scale.setScalar(scale);
+      mat.opacity = (1 - local) * (0.72 - i * 0.12);
+    }
+  });
+
+  return (
+    <group ref={groupRef} visible={false} rotation={[-Math.PI / 2, 0, 0]}>
+      {[0, 1, 2].map((idx) => (
+        <mesh
+          key={idx}
+          geometry={ringGeo}
+          ref={(el) => {
+            ringRefs.current[idx] = el;
+          }}
+        >
+          <meshBasicMaterial
+            ref={(el) => {
+              matRefs.current[idx] = el;
+            }}
+            color="#242329"
+            transparent
+            opacity={0}
+            depthWrite={false}
+            side={THREE.DoubleSide}
+          />
+        </mesh>
+      ))}
+    </group>
+  );
+}
+
+/**
+ * Listens strictly on the WebGL canvas DOM element for 3 rapid taps within 2s & 48px
+ * (ignoring UI overlays, draw mode, drag gestures, and active drawers), raycasts into
+ * the 3D scene + ground plane, spawns the charcoal-ink ripple, and sends Mi to inspect.
+ */
+function TripleTapInspectController() {
+  const { gl, camera, scene } = useThree();
+
+  useEffect(() => {
+    const dom = gl.domElement;
+    if (!dom) return;
+
+    const detector = createTripleTapDetector();
+    const raycaster = new THREE.Raycaster();
+    const ndc = new THREE.Vector2();
+    const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const groundHit = new THREE.Vector3();
+
+    const shouldIgnoreEvent = (e: PointerEvent): boolean => {
+      if (e.target !== dom) return true;
+      if (e.button !== 0 && e.pointerType === 'mouse') return true;
+      const st = worldStore.getState();
+      if (st.drawMode || st.isDraggingProp || st.activeDrawer !== 'none') return true;
+      return false;
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (shouldIgnoreEvent(e)) return;
+      detector.onPointerDown(e.clientX, e.clientY, e.pointerId, performance.now());
+    };
+
+    const onPointerCancel = () => {
+      detector.reset();
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (shouldIgnoreEvent(e)) {
+        detector.reset();
+        return;
+      }
+      const triple = detector.onPointerUp(e.clientX, e.clientY, e.pointerId, performance.now());
+      if (!triple.triggered) return;
+
+      const rect = dom.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      ndc.x = ((triple.x - rect.left) / rect.width) * 2 - 1;
+      ndc.y = -((triple.y - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(ndc, camera);
+
+      const [miX, , miZ] = worldStore.anim.position;
+      let hitX = 0;
+      let hitY = 0;
+      let hitZ = 0;
+      let gotHit = false;
+
+      // Raycast 3D world props first (ignoring Mi's own character meshes)
+      const hits = raycaster.intersectObjects(scene.children, true);
+      for (let i = 0; i < hits.length; i++) {
+        const h = hits[i];
+        if (!h.object.visible) continue;
+        // Skip sprites / sky / Mi's body radius
+        if (h.object.type === 'Sprite') continue;
+        const p = h.point;
+        if (p.y > 4.0 || p.y < -0.3) continue;
+        if (Math.hypot(p.x, p.z) > ISLAND_RADIUS + 0.4) continue;
+        if (p.y > 0.12 && Math.hypot(p.x - miX, p.z - miZ) < 0.55) continue;
+        hitX = p.x;
+        hitY = Math.max(0, p.y);
+        hitZ = p.z;
+        gotHit = true;
+        break;
+      }
+
+      if (!gotHit) {
+        if (!raycaster.ray.intersectPlane(groundPlane, groundHit)) return;
+        const clamped = clampToIsland(groundHit.x, groundHit.z, ISLAND_RADIUS - 0.8);
+        hitX = clamped.x;
+        hitY = 0;
+        hitZ = clamped.z;
+      }
+
+      const clampedFinal = clampToIsland(hitX, hitZ, ISLAND_RADIUS - 0.6);
+      hitX = clampedFinal.x;
+      hitZ = clampedFinal.z;
+
+      // Match nearest 3D world object within 1.35m (excluding sky)
+      const perceived = miWorldModel.getPerceivedObjects();
+      let matchedObjId: string | null = null;
+      let bestDist = 1.35;
+      for (let i = 0; i < perceived.length; i++) {
+        const obj = perceived[i];
+        if (obj.category === 'sky') continue;
+        const d = Math.hypot(obj.position[0] - hitX, obj.position[2] - hitZ);
+        if (d < bestDist) {
+          bestDist = d;
+          matchedObjId = obj.id;
+        }
+      }
+
+      worldStore.triggerInspectRipple(hitX, hitY, hitZ);
+      soundEngine.playSoftChime(580);
+      void actionRunner.handleTripleTapInspect([hitX, hitY, hitZ], matchedObjId);
+    };
+
+    dom.addEventListener('pointerdown', onPointerDown, { passive: true });
+    dom.addEventListener('pointerup', onPointerUp, { passive: true });
+    dom.addEventListener('pointercancel', onPointerCancel, { passive: true });
+    return () => {
+      dom.removeEventListener('pointerdown', onPointerDown);
+      dom.removeEventListener('pointerup', onPointerUp);
+      dom.removeEventListener('pointercancel', onPointerCancel);
+    };
+  }, [gl, camera, scene]);
+
+  return null;
+}
+
 export function SketchbookWorld() {
   const [swWebGL] = useState(() => isSoftwareWebGL());
   const timeOfDay = useWorldStore((s) => s.settings.timeOfDay);
@@ -1832,12 +2041,14 @@ export function SketchbookWorld() {
         <SoftwareWebGLPacer enabled={swWebGL} />
         <LiveRendererControls />
         <CameraSensoryBridge />
+        <TripleTapInspectController />
         <AtmosphereLighting shadowsEnabled={shadowsEnabled && !swWebGL} />
         <SketchyInkSunAndMoon />
         <SketchyPaperClouds />
 
         <FloatingPaperIsland />
         <WalkRippleIndicator />
+        <TripleRingInspectRipple />
 
         <MinimalistInkBench />
         <MinimalistInkMailbox />

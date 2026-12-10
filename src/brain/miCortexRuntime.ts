@@ -556,6 +556,9 @@ class MiCortexRuntime {
   private saveTimer: number | null = null;
   private denseSaveTimer: number | null = null;
   private worldCogTimer: number | null = null;
+  private spatialSemanticTimer: number | null = null;
+  private spatialPulseBusy = false;
+  private lastEventSpatialPulseAt = 0;
   private lastClipSceneVec = new Float32Array(EYES_EMBED_DIM);
   private lastSceneGlanceAt: number | null = null;
   private lastEmittedEmotion = '';
@@ -617,6 +620,11 @@ class MiCortexRuntime {
               ? 'FEEL'
               : 'DECIDE';
       miMindStream.pushThought(tag, description, category, true);
+      const now = Date.now();
+      if (now - this.lastEventSpatialPulseAt >= 800) {
+        this.lastEventSpatialPulseAt = now;
+        void this.triggerSpatialSemanticPulse(`event:${category}`);
+      }
     };
 
     // Subscribe to ONNX & WorldModel status changes
@@ -698,10 +706,15 @@ class MiCortexRuntime {
       this.worldCogTimer = window.setInterval(() => {
         this.tickWorldCognitiveAsync();
       }, 520);
+      // Continuous 3s spatial-semantic stream so Ears (BGE) & Tier B1 stay genuinely active!
+      this.spatialSemanticTimer = window.setInterval(() => {
+        void this.triggerSpatialSemanticPulse('periodic');
+      }, 3000);
     }
 
     // Never block app startup: only warm cached ONNX models lazily in Web Worker
     onnxSenses.warmUpCachedInBackground();
+    void this.triggerSpatialSemanticPulse('startup');
     this.emit();
   }
 
@@ -902,6 +915,39 @@ class MiCortexRuntime {
   }
 
   /**
+   * Continuous & event-driven spatial-semantic pulse:
+   * Encodes Mi's live egocentric 3D world summary through Ears (BGE / fallback) -> Tier B1 (Semantic MoE)
+   * -> Tier B3 (Episodic) -> Tier B2 (World-Cog) so Ears & Tier B1 stay continuously alive and differentiated!
+   */
+  public async triggerSpatialSemanticPulse(_reason = 'periodic'): Promise<void> {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (this.spatialPulseBusy) return;
+    this.spatialPulseBusy = true;
+    try {
+      const { sentence, caption } = miWorldModel.buildLiveSpatialSentence();
+      const embedRes = await onnxSenses.embedText(sentence);
+      const ctx64 = this.buildSemanticContext64();
+      this.semanticEars.forward(embedRes.vector, ctx64);
+      this.episodicMemory.forward(
+        this.semanticEars.lastMemKey256,
+        this.worldCognitive.lastHidden256,
+      );
+      this.worldCognitive.forward(
+        this.lastClipSceneVec,
+        this.semanticEars.lastState256,
+        miWorldModel.encodeEgocentricVector96(),
+        this.buildDrives32(),
+      );
+      miMindStream.setEarsCaption(caption);
+      this.emit();
+    } catch {
+      // Non-fatal background semantic stream tick
+    } finally {
+      this.spatialPulseBusy = false;
+    }
+  }
+
+  /**
    * Trains Tier B3 (~1.09M Associative Episodic & Social Memory Net) online whenever
    * the user teaches a drawing/fact, pats/pokes Mi, or plays together.
    */
@@ -1029,6 +1075,10 @@ class MiCortexRuntime {
    */
   private tickWorldCognitiveAsync(): void {
     if (typeof document !== 'undefined' && document.hidden) return;
+    // Gentle 0.94 exponential decay of Tier B1 working memory between pulses
+    for (let i = 0; i < this.semanticEars.lastState256.length; i++) {
+      this.semanticEars.lastState256[i] *= 0.94;
+    }
     const world96 = miWorldModel.encodeEgocentricVector96();
     const drives32 = this.buildDrives32();
     this.worldCognitive.forward(
@@ -1251,6 +1301,7 @@ class MiCortexRuntime {
       this.emit();
     } finally {
       miFirstPersonVision.setGlancing(false);
+      miFirstPersonVision.notifyGlanceCompleted();
     }
   }
 
@@ -1556,6 +1607,99 @@ class MiCortexRuntime {
     worldStore.triggerGesture('tilt');
 
     await this.inspectAndReactToDoodle(target, true);
+  }
+
+  /**
+   * Silent Look-Before-You-Speak canvas inspection:
+   * Evaluates ink on the easel or floor canvas via User-Taught Prototypes + CLIP Zero-Shot + Local Vision MLP,
+   * updates `miWorldModel.setDrawingPerception` and `doodleTeachPrompt`, and returns the exact result
+   * without speaking on its own so `actionRunner` can craft a single unified spoken reply.
+   */
+  public async inspectCanvasSilently(canvas: CanvasTarget): Promise<{
+    hasInk: boolean;
+    label: string | null;
+    confidence: number;
+    source: 'taught' | 'clip' | 'local' | null;
+  }> {
+    const bridge = worldStore.canvases[canvas];
+    if (!bridge) {
+      const existing = miWorldModel.getDrawingPerception(canvas);
+      const hasUrl = Boolean(
+        canvas === 'easel' ? worldStore.getState().easelDataUrl : worldStore.getState().floorDataUrl,
+      );
+      return {
+        hasInk: hasUrl || Boolean(existing),
+        label: existing?.label ?? null,
+        confidence: existing?.confidence ?? 0,
+        source: existing ? (existing.taught ? 'taught' : 'local') : null,
+      };
+    }
+
+    const canvasEl = bridge.getCanvasElement();
+    const recentStrokes = bridge.getRecentUserStrokes();
+    const extracted = extractCanvasVisualFeatures(canvasEl, recentStrokes);
+    if (!extracted.hasInk) {
+      miWorldModel.setDrawingPerception(canvas, null);
+      return { hasInk: false, label: null, confidence: 0, source: null };
+    }
+
+    const imgRes = await onnxSenses.embedImage(
+      extracted.rgba224,
+      extracted.grid20x20,
+      extracted.geom8,
+    );
+    const fused = buildFusedVisualFeature(imgRes.vector, extracted.grid20x20, extracted.geom8);
+
+    let clipScores: Array<{ label: string; score: number }> | undefined;
+    if (onnxSenses.isEyesReady()) {
+      const candidateSet = new Set<string>([
+        ...CLIP_OPEN_VOCAB_CONCEPTS,
+        ...this.vision.taughtPrototypes.map((p) => p.label),
+      ]);
+      const zs = await onnxSenses.scoreClipSketch(
+        extracted.rgba224,
+        Array.from(candidateSet),
+        extracted.grid20x20,
+        extracted.geom8,
+      );
+      if (zs && zs.scores.length > 0) {
+        clipScores = zs.scores;
+      }
+    }
+
+    const pred = this.vision.predictHybrid(
+      fused,
+      imgRes.vector,
+      clipScores,
+      onnxSenses.getActiveEyesEncoderId(),
+    );
+    this.visionLastGuess = `${pred.label} (${Math.round(pred.confidence * 100)}%)`;
+    this.lastClipSceneVec.set(imgRes.vector);
+    miWorldModel.setDrawingPerception(
+      canvas,
+      pred.label,
+      pred.confidence,
+      pred.source === 'taught',
+    );
+    worldStore.setDoodleTeachPrompt({
+      canvas,
+      guess: pred.label,
+      confidence: pred.confidence,
+      strokes: extracted.normalizedStrokes,
+      fusedFeature: Array.from(fused),
+      clipEmbedding512: Array.from(imgRes.vector),
+      source: pred.source,
+      thumbnailDataUrl: extracted.thumbnailDataUrl,
+    });
+    miMindStream.pulseInput('eyes');
+    this.emit();
+
+    return {
+      hasInk: true,
+      label: pred.label,
+      confidence: pred.confidence,
+      source: pred.source,
+    };
   }
 
   /**

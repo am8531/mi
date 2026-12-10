@@ -691,7 +691,7 @@ export function OfflineCortexCard({
                 <td className="py-1 px-1.5 truncate max-w-[110px]">
                   {cortex.onnx.localLlmModel === 'none'
                     ? 'Neural Voice 9.2M'
-                    : activeLlmOpt.id.toUpperCase()}
+                    : activeLlmOpt.shortLabel}
                 </td>
                 <td className="py-1 px-1.5">
                   {cortex.onnx.localLlmModel === 'none'
@@ -961,6 +961,33 @@ export function OfflineCortexCard({
               />
             )}
           </div>
+
+          {/* Android APK Stability Badge */}
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span
+              data-testid="llm-android-stability-badge"
+              className={`px-1.5 py-0.5 rounded border font-sketch-mono text-[8.8px] font-medium ${
+                activeLlmOpt.androidTone === 'safe'
+                  ? 'bg-[#e8f4ec] text-[#265c3e] border-[#265c3e]/30'
+                  : activeLlmOpt.androidTone === 'caution'
+                    ? 'bg-[#fbf1df] text-[#805224] border-[#805224]/30'
+                    : 'bg-[#faecea] text-[#8f3636] border-[#8f3636]/30'
+              }`}
+            >
+              {activeLlmOpt.androidBadge}
+            </span>
+            {cortex.onnx.localLlmModel !== 'none' && (
+              <span className="font-sketch-mono text-[8.8px] text-[#6c6a74]">
+                Isolated Voice Worker
+              </span>
+            )}
+          </div>
+
+          {activeLlmOpt.androidWarning && (
+            <p className="font-sketch-mono text-[8.8px] text-[#805224] bg-[#fbf6ec] border border-[#805224]/20 rounded px-1.5 py-1 leading-snug">
+              {activeLlmOpt.androidWarning}
+            </p>
+          )}
 
           {cortex.onnx.localLlmModel !== 'none' ? (
             <QuantizationSelectorRow

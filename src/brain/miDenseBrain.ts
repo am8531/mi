@@ -660,12 +660,12 @@ export class MiSemanticEarsMoE {
       this.ln1Buf[h] = silu(this.ln1Buf[h]);
     }
 
-    // 2. Sparse Top-2 Gating Network (512 -> 6)
+    // 2. Sparse Top-2 Gating Network (512 -> 6) with crisp logit contrast
     for (let e = 0; e < SEMANTIC_EXPERTS; e++) {
       let s = this.bGate[e];
       const off = e * SEMANTIC_H_DIM;
       for (let h = 0; h < SEMANTIC_H_DIM; h++) s += this.wGate[off + h] * this.ln1Buf[h];
-      this.gateLogits[e] = s;
+      this.gateLogits[e] = s * 2.8;
     }
     softmax(this.gateLogits, this.gateProbs);
     this.lastGateProbs.set(this.gateProbs);
@@ -701,11 +701,11 @@ export class MiSemanticEarsMoE {
       }
     }
 
-    // 4. Post-MoE LayerNorm
+    // 4. Post-MoE LayerNorm + smooth working-memory latch
     layerNormInPlace(this.moeSumBuf, this.ln2G, this.ln2B, this.hiddenOut);
 
     for (let i = 0; i < WORLD_SEMANTIC_SLICE; i++) {
-      this.lastState256[i] = this.hiddenOut[i];
+      this.lastState256[i] = this.lastState256[i] * 0.25 + this.hiddenOut[i] * 0.75;
     }
 
     // 5. Output Heads: Intent(31), Tone(32), Concept(256), Valence(16), Memory-Key(256)
@@ -745,7 +745,7 @@ export class MiSemanticEarsMoE {
       for (let h = 0; h < SEMANTIC_H_DIM; h++) s += this.wMemKey[off + h] * this.hiddenOut[h];
       const v = Math.tanh(s);
       this.memKeyOut[mk] = v;
-      this.lastMemKey256[mk] = v;
+      this.lastMemKey256[mk] = this.lastMemKey256[mk] * 0.25 + v * 0.75;
     }
 
     const latencyMs = Math.max(

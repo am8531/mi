@@ -392,6 +392,8 @@ export interface CompanionAnimationState {
   velocity: [number, number];
   facingAngle: number;
   lookTarget: [number, number, number] | null;
+  headPitchOverride: number | null;
+  headPitchOverrideUntil: number;
   gazeQueue: { target: [number, number, number] | null; holdSec: number; tilt?: number }[];
   isMoving: boolean;
   isSitting: boolean;

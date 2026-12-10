@@ -64,6 +64,7 @@ const KNOWN_FRIENDLY_NAMES: Record<string, string> = {
   'Xenova/clip-vit-base-patch32': 'CLIP-B/32 151M (Standard Eyes)',
   'Xenova/clip-vit-base-patch16': 'CLIP-B/16 150M (Sharp Eyes)',
   'Xenova/clip-vit-large-patch14': 'CLIP-L/14 428M (Flagship Eyes)',
+  'HuggingFaceTB/SmolLM2-135M-Instruct': 'SmolLM2-135M Voice',
   'HuggingFaceTB/SmolLM2-360M-Instruct': 'SmolLM2-360M Voice',
   'onnx-community/Qwen2.5-0.5B-Instruct': 'Qwen2.5-0.5B Voice',
   'onnx-community/Qwen3-0.6B-ONNX': 'Qwen3-0.6B Voice',
@@ -475,7 +476,7 @@ export function getDefaultQuantizationForModel(
   if (kind === 'ears' || kind === 'eyes') {
     return 'q8';
   }
-  if (lowerId.includes('gemma-3')) {
+  if (lowerId.includes('gemma-3') || lowerId.includes('smollm2')) {
     return 'q4';
   }
   return webgpuAvailable && shaderF16 ? 'q4f16' : 'q4';
