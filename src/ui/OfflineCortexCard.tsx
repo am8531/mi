@@ -1,17 +1,22 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Cpu,
   Download,
   Ear,
   Eye,
   Grid3X3,
+  HardDrive,
   MessageSquare,
   PenTool,
   RefreshCw,
+  Sparkles,
   Terminal,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react';
 import { useBrainSnapshot } from '../brain/miBrainRuntime';
@@ -42,13 +47,26 @@ function formatSenseBadge(sense: OnnxSenseState): {
     const dev = formatBackendLabel(sense.device);
     const ms = sense.lastLatencyMs > 0 ? ` · ${sense.lastLatencyMs}ms` : '';
     return {
-      text: `Cached Offline · ${dev}${ms}`,
+      text: `Active in Memory · ${dev} · ${sense.dtype}${ms}`,
       tone: 'bg-[#e8f4ec] text-[#265c3e] border-[#265c3e]/30',
+    };
+  }
+  if (sense.status === 'cached_on_disk') {
+    const mb = sense.cachedSizeMb > 0 ? ` · ${sense.cachedSizeMb.toFixed(1)} MB` : '';
+    return {
+      text: `Cached on Disk${mb}`,
+      tone: 'bg-[#e8f0fa] text-[#264b7a] border-[#264b7a]/30',
+    };
+  }
+  if (sense.status === 'loading_cache') {
+    return {
+      text: 'Loading from local cache...',
+      tone: 'bg-[#e8f0fa] text-[#264b7a] border-[#264b7a]/30',
     };
   }
   if (sense.status === 'downloading') {
     return {
-      text: `Downloading ${sense.progress}%`,
+      text: `Downloading ${Math.round(sense.progress)}%`,
       tone: 'bg-[#eef1fa] text-[#313466] border-[#313466]/30',
     };
   }
@@ -58,10 +76,33 @@ function formatSenseBadge(sense: OnnxSenseState): {
       tone: 'bg-[#faecea] text-[#8f3636] border-[#8f3636]/30',
     };
   }
+  if (sense.isPartialCache) {
+    return {
+      text: `Partial · ${sense.cachedSizeMb.toFixed(1)} MB`,
+      tone: 'bg-[#fbf1df] text-[#805224] border-[#805224]/30',
+    };
+  }
   return {
     text: 'Not Downloaded',
     tone: 'bg-[#f4f2ec] text-[#5e5c66] border-[#242329]/20',
   };
+}
+
+function formatTableBackend(sense: OnnxSenseState, fallbackText: string): string {
+  if (sense.status === 'ready') return formatBackendLabel(sense.device);
+  if (sense.status === 'cached_on_disk') return 'Cached on Disk';
+  if (sense.status === 'loading_cache') return 'Loading Cache';
+  if (sense.status === 'downloading') return 'Downloading';
+  return fallbackText;
+}
+
+function formatBytesMb(bytes: number): string {
+  return (bytes / (1024 * 1024)).toFixed(1);
+}
+
+function formatQuotaLabel(quotaMb: number): string {
+  if (quotaMb >= 1024) return `${(quotaMb / 1024).toFixed(1)} GB`;
+  return `${quotaMb.toFixed(0)} MB`;
 }
 
 function fmtParams(n: number): string {
@@ -69,13 +110,122 @@ function fmtParams(n: number): string {
   return `~${Math.round(n / 1_000)}K`;
 }
 
+function SenseProgressBar({ sense }: { sense: OnnxSenseState }) {
+  if (sense.status !== 'downloading' && sense.status !== 'loading_cache') {
+    return null;
+  }
+  const isCacheLoad = sense.status === 'loading_cache';
+  const pct = Math.max(4, Math.min(100, Math.round(sense.progress)));
+  const hasByteTotals = !isCacheLoad && sense.totalBytes > 0;
+
+  return (
+    <div className="space-y-0.5">
+      <div className="h-1.5 w-full rounded-full bg-[#e5e2da] overflow-hidden">
+        <div
+          className={`h-full transition-all duration-200 ${
+            isCacheLoad ? 'bg-[#264b7a]' : 'bg-[#313466]'
+          }`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      <div className="flex items-center justify-between gap-2 font-sketch-mono text-[9px] text-[#5c5766]">
+        <span className="truncate">
+          {isCacheLoad
+            ? 'Loading from local cache...'
+            : sense.activeFile || 'Downloading model weights...'}
+        </span>
+        <span className="tabular-nums shrink-0">
+          {isCacheLoad
+            ? `${pct}%`
+            : hasByteTotals
+              ? `${formatBytesMb(sense.loadedBytes)} / ${formatBytesMb(sense.totalBytes)} MB (${pct}%)`
+              : `${pct}%`}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function SenseActionButton({
+  sense,
+  testId,
+  onLoad,
+  onUnload,
+  onCancel,
+}: {
+  sense: OnnxSenseState;
+  testId: string;
+  onLoad: () => void;
+  onUnload: () => void;
+  onCancel: () => void;
+}) {
+  if (sense.status === 'ready') {
+    return (
+      <button
+        type="button"
+        data-testid={testId}
+        onClick={onUnload}
+        className="px-2 py-1 rounded bg-[#f4f2ec] border border-[#242329]/25 text-[#242329] hover:bg-[#e5e2da] font-sketch-mono text-[10px] shrink-0 cursor-pointer"
+      >
+        Unload
+      </button>
+    );
+  }
+  if (sense.status === 'downloading') {
+    return (
+      <button
+        type="button"
+        data-testid={testId}
+        onClick={onCancel}
+        className="px-2 py-1 rounded bg-[#faecea] border border-[#8f3636]/35 text-[#8f3636] hover:bg-[#f4dad6] font-sketch-mono text-[10px] inline-flex items-center gap-1 shrink-0 cursor-pointer"
+      >
+        <X className="w-2.5 h-2.5" />
+        <span>Cancel</span>
+      </button>
+    );
+  }
+  if (sense.status === 'loading_cache') {
+    return (
+      <button
+        type="button"
+        data-testid={testId}
+        disabled
+        className="px-2 py-1 rounded bg-[#e8f0fa] border border-[#264b7a]/30 text-[#264b7a] opacity-80 font-sketch-mono text-[10px] shrink-0"
+      >
+        Loading...
+      </button>
+    );
+  }
+  if (sense.status === 'cached_on_disk') {
+    return (
+      <button
+        type="button"
+        data-testid={testId}
+        onClick={onLoad}
+        className="px-2 py-1 rounded bg-[#264b7a] text-[#f8f7f3] hover:bg-[#1e3c63] font-sketch-mono text-[10px] shrink-0 cursor-pointer"
+      >
+        Load from Cache
+      </button>
+    );
+  }
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      onClick={onLoad}
+      className="px-2 py-1 rounded bg-[#313466] text-[#f8f7f3] hover:bg-[#242329] font-sketch-mono text-[10px] shrink-0 cursor-pointer"
+    >
+      Download
+    </button>
+  );
+}
+
 /**
  * Flagship Mobile Brain Edition Dashboard inside Settings -> Mind -> Overview:
- * - Compute Backend selector (Auto WebGPU->WASM, WebGPU Only, WASM CPU)
+ * - Compute Backend selector (Auto WebGPU->WASM, WebGPU Only, WASM CPU, WebNN)
  * - ~9.3M+ 4-Tier Custom Trainable Neural Brain live status (Tier A Motor, B1 Semantic, B2 World-Cog, B3 Episodic)
- * - 3-Tier Semantic Ears (MiniLM 22M / BGE-Base 109M / BGE-Large 335M)
- * - 3-Tier Visual Eyes (CLIP-B/32 / CLIP-B/16 / CLIP-L/14)
- * - 5-Option Offline Voice Generator (ALWAYS runs WITH 9.2M Neural + Ears + Eyes)
+ * - 3-Tier Semantic Ears, 3-Tier Visual Eyes, 5-Option Offline Voice Generator with honest 3-state cache lifecycle
+ * - Expandable "Manage Downloaded Models" storage panel inspecting real `transformers-cache`
  */
 export function OfflineCortexCard() {
   const moe = useBrainSnapshot();
@@ -88,10 +238,22 @@ export function OfflineCortexCard() {
   const [showSlangList, setShowSlangList] = useState(false);
   const [copiedLog, setCopiedLog] = useState(false);
   const [reprobing, setReprobing] = useState(false);
+  const [showStorageManager, setShowStorageManager] = useState(false);
+  const [refreshingCache, setRefreshingCache] = useState(false);
+  const [confirmDeleteModelId, setConfirmDeleteModelId] = useState<string | null>(null);
+  const [deletingModelId, setDeletingModelId] = useState<string | null>(null);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [cleaningPartial, setCleaningPartial] = useState(false);
+
+  // Run read-only disk-cache inspection whenever Settings -> Mind opens (ZERO network calls)
+  useEffect(() => {
+    void onnxSenses.refreshCacheInspection();
+  }, []);
 
   const earsBadge = formatSenseBadge(cortex.onnx.ears);
   const eyesBadge = formatSenseBadge(cortex.onnx.eyes);
   const llmBadge = formatSenseBadge(cortex.onnx.llm);
+  const cacheReport = cortex.onnx.cacheReport;
 
   const activeEarsOpt =
     EARS_MODEL_OPTIONS.find((o) => o.id === cortex.onnx.earsVariant) ??
@@ -109,7 +271,21 @@ export function OfflineCortexCard() {
   );
   const topExpert = EXPERT_META[topExpertIdx] ?? EXPERT_META[0];
 
-  const handleDownloadAll = async () => {
+  const sensesBusy =
+    busyDownload ||
+    cortex.onnx.ears.status === 'downloading' ||
+    cortex.onnx.ears.status === 'loading_cache' ||
+    cortex.onnx.eyes.status === 'downloading' ||
+    cortex.onnx.eyes.status === 'loading_cache';
+
+  const bothSensesReady =
+    cortex.onnx.ears.status === 'ready' && cortex.onnx.eyes.status === 'ready';
+
+  const bothSensesOnDiskOrReady =
+    (cortex.onnx.ears.status === 'cached_on_disk' || cortex.onnx.ears.status === 'ready') &&
+    (cortex.onnx.eyes.status === 'cached_on_disk' || cortex.onnx.eyes.status === 'ready');
+
+  const handleDownloadOrLoadAll = async () => {
     setBusyDownload(true);
     try {
       await onnxSenses.downloadAndCacheAll();
@@ -118,9 +294,37 @@ export function OfflineCortexCard() {
     }
   };
 
-  const handleLoadLocalLlm = async () => {
-    if (cortex.onnx.localLlmModel === 'none') return;
-    await onnxSenses.loadLocalLlm(cortex.onnx.localLlmModel);
+  const handleRefreshCache = async () => {
+    setRefreshingCache(true);
+    try {
+      await onnxSenses.refreshCacheInspection();
+    } finally {
+      setRefreshingCache(false);
+    }
+  };
+
+  const handleConfirmDeleteModel = async (modelId: string) => {
+    setDeletingModelId(modelId);
+    try {
+      await onnxSenses.deleteCachedModel(modelId);
+    } finally {
+      setDeletingModelId(null);
+      setConfirmDeleteModelId(null);
+    }
+  };
+
+  const handleCleanPartial = async () => {
+    setCleaningPartial(true);
+    try {
+      await onnxSenses.cleanPartialCachedFiles();
+    } finally {
+      setCleaningPartial(false);
+    }
+  };
+
+  const handleClearAllModels = async () => {
+    setConfirmClearAll(false);
+    await onnxSenses.clearCachedModels();
   };
 
   const handleAskSketchNow = () => {
@@ -147,6 +351,16 @@ export function OfflineCortexCard() {
       setReprobing(false);
     }
   };
+
+  const isModelLoadedInRam = (modelId: string): boolean =>
+    (cortex.onnx.ears.status === 'ready' && cortex.onnx.ears.modelId === modelId) ||
+    (cortex.onnx.eyes.status === 'ready' && cortex.onnx.eyes.modelId === modelId) ||
+    (cortex.onnx.localLlmModel !== 'none' &&
+      cortex.onnx.llm.status === 'ready' &&
+      cortex.onnx.llm.modelId === modelId);
+
+  const partialOrOrphanCount =
+    cacheReport.partialModelIds.length + cacheReport.orphanedUrls.length;
 
   return (
     <div
@@ -233,7 +447,7 @@ export function OfflineCortexCard() {
         </div>
       </div>
 
-      {/* Compute Backend Selector (Auto WebGPU -> WASM Fallback / WebGPU Only / WASM CPU) */}
+      {/* Compute Backend Selector */}
       <div
         data-testid="onnx-compute-backend-box"
         className="p-2 rounded-lg bg-white border border-[#242329]/14 space-y-1.5"
@@ -278,7 +492,7 @@ export function OfflineCortexCard() {
         </select>
       </div>
 
-      {/* Dedicated Runtime & Hardware Log Card (WebGPU + WebNN Matrix, Active Model Table, 60-Entry Log) */}
+      {/* Dedicated Runtime & Hardware Log Card */}
       <div
         data-testid="runtime-hardware-log-card"
         className="p-2.5 rounded-lg bg-[#faf6ef] border border-[#2b2633]/24 space-y-2"
@@ -343,7 +557,14 @@ export function OfflineCortexCard() {
                 {cortex.onnx.hardware.webgpu.available ? 'Ready' : 'Unavailable'}
               </span>
             </div>
-            <div className="text-[#5c5766] truncate" title={cortex.onnx.hardware.webgpu.adapterName || cortex.onnx.hardware.webgpu.error || ''}>
+            <div
+              className="text-[#5c5766] truncate"
+              title={
+                cortex.onnx.hardware.webgpu.adapterName ||
+                cortex.onnx.hardware.webgpu.error ||
+                ''
+              }
+            >
               {cortex.onnx.hardware.webgpu.available
                 ? `${cortex.onnx.hardware.webgpu.adapterName} · f16: ${cortex.onnx.hardware.webgpu.shaderF16 ? 'yes' : 'no'}`
                 : cortex.onnx.hardware.webgpu.error ?? 'No adapter detected'}
@@ -387,11 +608,14 @@ export function OfflineCortexCard() {
               <tr>
                 <td className="py-1 px-1.5 truncate max-w-[110px]">{activeEarsOpt.shortLabel}</td>
                 <td className="py-1 px-1.5">
-                  {cortex.onnx.ears.status === 'ready'
-                    ? formatBackendLabel(cortex.onnx.ears.device)
-                    : 'TS Fallback'}
+                  {formatTableBackend(cortex.onnx.ears, 'TS Fallback')}
                 </td>
-                <td className="py-1 px-1.5">{cortex.onnx.ears.dtype}</td>
+                <td className="py-1 px-1.5">
+                  {cortex.onnx.ears.status === 'cached_on_disk' &&
+                  cortex.onnx.ears.cachedDtypes.length > 0
+                    ? cortex.onnx.ears.cachedDtypes.join('/')
+                    : cortex.onnx.ears.dtype}
+                </td>
                 <td className="py-1 px-1.5 text-right">
                   {cortex.onnx.ears.lastLatencyMs > 0
                     ? `${cortex.onnx.ears.lastLatencyMs}ms`
@@ -403,11 +627,14 @@ export function OfflineCortexCard() {
               <tr>
                 <td className="py-1 px-1.5 truncate max-w-[110px]">{activeEyesOpt.shortLabel}</td>
                 <td className="py-1 px-1.5">
-                  {cortex.onnx.eyes.status === 'ready'
-                    ? formatBackendLabel(cortex.onnx.eyes.device)
-                    : 'TS Fallback'}
+                  {formatTableBackend(cortex.onnx.eyes, 'TS Fallback')}
                 </td>
-                <td className="py-1 px-1.5">{cortex.onnx.eyes.dtype}</td>
+                <td className="py-1 px-1.5">
+                  {cortex.onnx.eyes.status === 'cached_on_disk' &&
+                  cortex.onnx.eyes.cachedDtypes.length > 0
+                    ? cortex.onnx.eyes.cachedDtypes.join('/')
+                    : cortex.onnx.eyes.dtype}
+                </td>
                 <td className="py-1 px-1.5 text-right">
                   {cortex.onnx.eyes.lastLatencyMs > 0
                     ? `${cortex.onnx.eyes.lastLatencyMs}ms`
@@ -425,11 +652,14 @@ export function OfflineCortexCard() {
                 <td className="py-1 px-1.5">
                   {cortex.onnx.localLlmModel === 'none'
                     ? 'Local JS'
-                    : cortex.onnx.llm.status === 'ready'
-                      ? formatBackendLabel(cortex.onnx.llm.device)
-                      : 'Not Loaded'}
+                    : formatTableBackend(cortex.onnx.llm, 'Not Loaded')}
                 </td>
-                <td className="py-1 px-1.5">{cortex.onnx.llm.dtype}</td>
+                <td className="py-1 px-1.5">
+                  {cortex.onnx.llm.status === 'cached_on_disk' &&
+                  cortex.onnx.llm.cachedDtypes.length > 0
+                    ? cortex.onnx.llm.cachedDtypes.join('/')
+                    : cortex.onnx.llm.dtype}
+                </td>
                 <td className="py-1 px-1.5 text-right">
                   {cortex.onnx.llm.lastTokensPerSec
                     ? `${cortex.onnx.llm.lastTokensPerSec} tok/s`
@@ -489,6 +719,7 @@ export function OfflineCortexCard() {
               </span>
             </div>
             <span
+              data-testid="ears-status-badge"
               className={`px-1.5 py-0.5 rounded border font-sketch-mono text-[9px] font-medium shrink-0 ${earsBadge.tone}`}
             >
               {earsBadge.text}
@@ -517,23 +748,16 @@ export function OfflineCortexCard() {
                 </option>
               ))}
             </select>
+            <SenseActionButton
+              sense={cortex.onnx.ears}
+              testId="ears-action-btn"
+              onLoad={() => void onnxSenses.loadEars()}
+              onUnload={() => void onnxSenses.unloadEars()}
+              onCancel={() => onnxSenses.cancelActiveLoad('ears')}
+            />
           </div>
 
-          {cortex.onnx.ears.status === 'downloading' && (
-            <div className="space-y-0.5">
-              <div className="h-1.5 w-full rounded-full bg-[#e5e2da] overflow-hidden">
-                <div
-                  className="h-full bg-[#313466] transition-all duration-200"
-                  style={{ width: `${Math.max(4, cortex.onnx.ears.progress)}%` }}
-                />
-              </div>
-              {cortex.onnx.ears.activeFile && (
-                <div className="font-sketch-mono text-[9px] text-[#6c6a74] truncate">
-                  {cortex.onnx.ears.activeFile}
-                </div>
-              )}
-            </div>
-          )}
+          <SenseProgressBar sense={cortex.onnx.ears} />
 
           {cortex.onnx.ears.error && (
             <p className="font-sketch-mono text-[9px] text-[#8f3636] break-words">
@@ -559,6 +783,7 @@ export function OfflineCortexCard() {
               </span>
             </div>
             <span
+              data-testid="eyes-status-badge"
               className={`px-1.5 py-0.5 rounded border font-sketch-mono text-[9px] font-medium shrink-0 ${eyesBadge.tone}`}
             >
               {eyesBadge.text}
@@ -587,23 +812,16 @@ export function OfflineCortexCard() {
                 </option>
               ))}
             </select>
+            <SenseActionButton
+              sense={cortex.onnx.eyes}
+              testId="eyes-action-btn"
+              onLoad={() => void onnxSenses.loadEyes()}
+              onUnload={() => void onnxSenses.unloadEyes()}
+              onCancel={() => onnxSenses.cancelActiveLoad('eyes')}
+            />
           </div>
 
-          {cortex.onnx.eyes.status === 'downloading' && (
-            <div className="space-y-0.5">
-              <div className="h-1.5 w-full rounded-full bg-[#e5e2da] overflow-hidden">
-                <div
-                  className="h-full bg-[#313466] transition-all duration-200"
-                  style={{ width: `${Math.max(4, cortex.onnx.eyes.progress)}%` }}
-                />
-              </div>
-              {cortex.onnx.eyes.activeFile && (
-                <div className="font-sketch-mono text-[9px] text-[#6c6a74] truncate">
-                  {cortex.onnx.eyes.activeFile}
-                </div>
-              )}
-            </div>
-          )}
+          <SenseProgressBar sense={cortex.onnx.eyes} />
 
           {cortex.onnx.eyes.error && (
             <p className="font-sketch-mono text-[9px] text-[#8f3636] break-words">
@@ -626,6 +844,7 @@ export function OfflineCortexCard() {
             </div>
             {cortex.onnx.localLlmModel !== 'none' && (
               <span
+                data-testid="llm-status-badge"
                 className={`px-1.5 py-0.5 rounded border font-sketch-mono text-[9px] font-medium shrink-0 ${llmBadge.tone}`}
               >
                 {llmBadge.text}
@@ -650,19 +869,13 @@ export function OfflineCortexCard() {
               ))}
             </select>
             {cortex.onnx.localLlmModel !== 'none' && (
-              <button
-                type="button"
-                data-testid="load-local-llm-btn"
-                disabled={cortex.onnx.llm.status === 'downloading'}
-                onClick={() => void handleLoadLocalLlm()}
-                className="px-2 py-1 rounded bg-[#313466] text-[#f8f7f3] hover:bg-[#242329] disabled:opacity-45 font-sketch-mono text-[10px] shrink-0 cursor-pointer"
-              >
-                {cortex.onnx.llm.status === 'ready'
-                  ? 'Loaded'
-                  : cortex.onnx.llm.status === 'downloading'
-                    ? `${cortex.onnx.llm.progress}%`
-                    : 'Download'}
-              </button>
+              <SenseActionButton
+                sense={cortex.onnx.llm}
+                testId="load-local-llm-btn"
+                onLoad={() => void onnxSenses.loadLocalLlm(cortex.onnx.localLlmModel)}
+                onUnload={() => void onnxSenses.unloadLocalLlm()}
+                onCancel={() => onnxSenses.cancelActiveLoad('llm')}
+              />
             )}
           </div>
 
@@ -670,21 +883,7 @@ export function OfflineCortexCard() {
             {activeLlmOpt.description}
           </p>
 
-          {cortex.onnx.llm.status === 'downloading' && (
-            <div className="space-y-0.5">
-              <div className="h-1.5 w-full rounded-full bg-[#e5e2da] overflow-hidden">
-                <div
-                  className="h-full bg-[#313466] transition-all duration-200"
-                  style={{ width: `${Math.max(4, cortex.onnx.llm.progress)}%` }}
-                />
-              </div>
-              {cortex.onnx.llm.activeFile && (
-                <div className="font-sketch-mono text-[9px] text-[#6c6a74] truncate">
-                  {cortex.onnx.llm.activeFile}
-                </div>
-              )}
-            </div>
-          )}
+          <SenseProgressBar sense={cortex.onnx.llm} />
 
           {cortex.onnx.llm.error && (
             <p className="font-sketch-mono text-[9px] text-[#8f3636] break-words">
@@ -694,36 +893,323 @@ export function OfflineCortexCard() {
         </div>
       </div>
 
-      {/* Download / Clear ONNX Cache Controls */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-        <button
-          type="button"
-          data-testid="download-onnx-btn"
-          disabled={
-            busyDownload ||
-            cortex.onnx.ears.status === 'downloading' ||
-            cortex.onnx.eyes.status === 'downloading'
-          }
-          onClick={() => void handleDownloadAll()}
-          className="py-1.5 px-2.5 rounded-lg bg-[#242329] text-[#f8f7f3] hover:bg-[#313466] disabled:opacity-45 text-[11px] font-sketch-mono flex items-center justify-center gap-1.5 cursor-pointer"
-        >
-          <Download className="w-3.5 h-3.5 shrink-0" />
-          <span>Download &amp; Cache Senses</span>
-        </button>
-        <button
-          type="button"
-          data-testid="clear-onnx-btn"
-          onClick={() => void onnxSenses.clearCachedModels()}
-          className="py-1.5 px-2.5 rounded-lg ink-btn text-[11px] font-sketch-mono flex items-center justify-center gap-1.5 cursor-pointer"
-        >
-          <Trash2 className="w-3.5 h-3.5 shrink-0" />
-          <span>Clear Cached Models</span>
-        </button>
+      {/* Primary Action + Expandable "Downloaded Models (X MB)" Storage Manager */}
+      <div className="space-y-2">
+        <div className="flex flex-col gap-1.5">
+          <button
+            type="button"
+            data-testid="download-onnx-btn"
+            disabled={sensesBusy || bothSensesReady}
+            onClick={() => void handleDownloadOrLoadAll()}
+            className="w-full py-1.5 px-2.5 rounded-lg bg-[#242329] text-[#f8f7f3] hover:bg-[#313466] disabled:opacity-45 text-[11px] font-sketch-mono flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {bothSensesReady
+                ? 'Ears & Eyes Active'
+                : bothSensesOnDiskOrReady
+                  ? 'Load Cached Senses'
+                  : 'Download & Cache Senses'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="toggle-downloaded-models-btn"
+            aria-expanded={showStorageManager}
+            onClick={() => {
+              setShowStorageManager((v) => {
+                const next = !v;
+                if (next) void onnxSenses.refreshCacheInspection();
+                return next;
+              });
+            }}
+            className="w-full py-1.5 px-2.5 rounded-lg ink-btn text-[11px] font-sketch-mono flex items-center justify-between gap-1.5 cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              <HardDrive className="w-3.5 h-3.5 shrink-0 text-[#313466]" />
+              <span>
+                Downloaded Models ({cacheReport.totalCacheMb.toFixed(1)} MB)
+              </span>
+            </span>
+            {showStorageManager ? (
+              <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+            )}
+          </button>
+        </div>
+
+        {/* Expandable "Manage Downloaded Models" Storage Panel */}
+        {showStorageManager && (
+          <div
+            data-testid="downloaded-models-manager"
+            className="p-2.5 rounded-lg bg-[#faf6ef] border border-[#2b2633]/25 space-y-2.5"
+          >
+            {/* Header + Refresh */}
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <HardDrive className="w-3.5 h-3.5 text-[#313466] shrink-0" />
+                <span className="text-[11px] font-semibold text-[#2b2633]">
+                  Manage Downloaded Models
+                </span>
+                {cortex.onnx.storagePersisted && (
+                  <span className="px-1.5 py-0.5 rounded bg-[#e8f4ec] border border-[#265c3e]/25 font-sketch-mono text-[8.5px] text-[#265c3e]">
+                    Persistent
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                data-testid="refresh-cache-btn"
+                disabled={refreshingCache}
+                onClick={() => void handleRefreshCache()}
+                className="px-1.5 py-0.5 rounded bg-white border border-[#2b2633]/25 hover:bg-[#ebe4d7] disabled:opacity-50 font-sketch-mono text-[9px] text-[#2b2633] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-2.5 h-2.5 ${refreshingCache ? 'animate-spin' : ''}`}
+                />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            {/* Real Browser Storage Estimate + transformers-cache size */}
+            <div
+              data-testid="storage-estimate-summary"
+              className="p-2 rounded bg-white border border-[#2b2633]/15 space-y-1 font-sketch-mono text-[9px]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1 text-[#2b2633]">
+                <span>
+                  transformers-cache:{' '}
+                  <strong className="tabular-nums">
+                    {cacheReport.totalCacheMb.toFixed(1)} MB
+                  </strong>{' '}
+                  ({cacheReport.models.length}{' '}
+                  {cacheReport.models.length === 1 ? 'model' : 'models'}
+                  {cacheReport.runtimeMb > 0
+                    ? ` + ${cacheReport.runtimeMb.toFixed(1)} MB WASM`
+                    : ''}
+                  )
+                </span>
+                {cacheReport.storageEstimate.supported && (
+                  <span className="text-[#5c5766] tabular-nums">
+                    Browser: {cacheReport.storageEstimate.usageMb.toFixed(1)} MB /{' '}
+                    {formatQuotaLabel(cacheReport.storageEstimate.quotaMb)}
+                  </span>
+                )}
+              </div>
+              {cacheReport.storageEstimate.supported &&
+                cacheReport.storageEstimate.quotaBytes > 0 && (
+                  <div className="h-1.5 w-full rounded-full bg-[#e8e3d9] overflow-hidden">
+                    <div
+                      className="h-full bg-[#313466] transition-all duration-200"
+                      style={{
+                        width: `${Math.max(
+                          2,
+                          Math.min(
+                            100,
+                            (cacheReport.storageEstimate.usageBytes /
+                              cacheReport.storageEstimate.quotaBytes) *
+                              100,
+                          ),
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                )}
+            </div>
+
+            {/* Per-Model Disk Cache List (includes ALL cached models, even older/unselected ones) */}
+            {cacheReport.models.length === 0 ? (
+              <div
+                data-testid="downloaded-models-empty"
+                className="p-2.5 rounded bg-white border border-[#2b2633]/12 font-sketch-mono text-[9.5px] text-[#6c6876] text-center"
+              >
+                No ONNX models stored in transformers-cache yet.
+              </div>
+            ) : (
+              <div
+                data-testid="downloaded-models-list"
+                className="space-y-1.5 max-h-56 overflow-y-auto sketch-scroll pr-0.5"
+              >
+                {cacheReport.models.map((m) => {
+                  const loaded = isModelLoadedInRam(m.modelId);
+                  const isConfirming = confirmDeleteModelId === m.modelId;
+                  const isDeleting = deletingModelId === m.modelId;
+                  const statusLabel = loaded
+                    ? 'Loaded in RAM'
+                    : m.status === 'cached'
+                      ? 'Cached'
+                      : 'Partial';
+                  const statusTone = loaded
+                    ? 'bg-[#e8f4ec] text-[#265c3e] border-[#265c3e]/30'
+                    : m.status === 'cached'
+                      ? 'bg-[#e8f0fa] text-[#264b7a] border-[#264b7a]/30'
+                      : 'bg-[#fbf1df] text-[#805224] border-[#805224]/30';
+
+                  return (
+                    <div
+                      key={m.modelId}
+                      data-testid={`cached-model-row-${m.modelId}`}
+                      className="p-2 rounded bg-white border border-[#2b2633]/16 space-y-1"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[10.5px] font-semibold text-[#242329] truncate">
+                            {m.friendlyName}
+                          </div>
+                          <div className="font-sketch-mono text-[8.5px] text-[#6c6a74] truncate">
+                            {m.modelId}
+                          </div>
+                        </div>
+                        <span
+                          className={`px-1.5 py-0.5 rounded border font-sketch-mono text-[8.5px] font-medium shrink-0 ${statusTone}`}
+                        >
+                          {statusLabel}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+                        <div className="flex flex-wrap items-center gap-1 font-sketch-mono text-[9px] text-[#43414c] tabular-nums">
+                          <span className="font-semibold text-[#242329]">
+                            {m.sizeMb.toFixed(1)} MB
+                          </span>
+                          <span>
+                            · {m.fileCount} {m.fileCount === 1 ? 'file' : 'files'}
+                          </span>
+                          {m.dtypes.length > 0 && (
+                            <span className="inline-flex items-center gap-1">
+                              {m.dtypes.map((d) => (
+                                <span
+                                  key={d}
+                                  className="px-1 py-0.2 rounded bg-[#f4f2ec] border border-[#242329]/15 text-[8.5px] text-[#313466]"
+                                >
+                                  {d}
+                                </span>
+                              ))}
+                            </span>
+                          )}
+                        </div>
+
+                        {isConfirming ? (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              data-testid={`confirm-delete-model-${m.modelId}`}
+                              disabled={isDeleting}
+                              onClick={() => void handleConfirmDeleteModel(m.modelId)}
+                              className="px-1.5 py-0.5 rounded bg-[#8f3636] text-white hover:bg-[#732828] disabled:opacity-50 font-sketch-mono text-[9px] cursor-pointer"
+                            >
+                              {isDeleting ? 'Deleting...' : 'Confirm'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isDeleting}
+                              onClick={() => setConfirmDeleteModelId(null)}
+                              className="px-1.5 py-0.5 rounded bg-[#f4f2ec] border border-[#242329]/20 text-[#242329] font-sketch-mono text-[9px] cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            data-testid={`delete-model-btn-${m.modelId}`}
+                            onClick={() => setConfirmDeleteModelId(m.modelId)}
+                            className="px-1.5 py-0.5 rounded bg-white border border-[#8f3636]/30 text-[#8f3636] hover:bg-[#faecea] font-sketch-mono text-[9px] inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                          >
+                            <Trash2 className="w-2.5 h-2.5" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Footer Cleanup Actions */}
+            <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-[#2b2633]/14">
+              <button
+                type="button"
+                data-testid="clean-partial-cache-btn"
+                disabled={cleaningPartial}
+                onClick={() => void handleCleanPartial()}
+                className="px-2 py-1 rounded bg-white border border-[#2b2633]/25 hover:bg-[#ebe4d7] disabled:opacity-50 font-sketch-mono text-[9.5px] text-[#2b2633] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Sparkles className="w-3 h-3 text-[#805224]" />
+                <span>
+                  Clean Partial / Orphaned Files
+                  {partialOrOrphanCount > 0 ? ` (${partialOrOrphanCount})` : ''}
+                </span>
+              </button>
+
+              {confirmClearAll ? (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="confirm-clear-all-onnx-btn"
+                    onClick={() => void handleClearAllModels()}
+                    className="px-2 py-1 rounded bg-[#8f3636] text-white hover:bg-[#732828] font-sketch-mono text-[9.5px] cursor-pointer"
+                  >
+                    Confirm Clear All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearAll(false)}
+                    className="px-2 py-1 rounded bg-white border border-[#2b2633]/25 text-[#2b2633] font-sketch-mono text-[9.5px] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="clear-onnx-btn"
+                  disabled={cacheReport.totalCacheBytes === 0}
+                  onClick={() => setConfirmClearAll(true)}
+                  className="px-2 py-1 rounded bg-white border border-[#8f3636]/30 text-[#8f3636] hover:bg-[#faecea] disabled:opacity-40 font-sketch-mono text-[9.5px] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Clear All Cached Models</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* Offline-First Routing Toggle + Escalation Confidence Threshold */}
-      <div className="p-2.5 rounded-lg bg-white border border-[#242329]/14 space-y-2">
+      {/* Auto-load Cached Senses + Offline-First Routing Toggle + Escalation Confidence Threshold */}
+      <div className="p-2.5 rounded-lg bg-white border border-[#242329]/14 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[11px] font-medium text-[#242329]">
+              Auto-load cached Ears &amp; Eyes on startup
+            </div>
+            <div className="font-sketch-mono text-[9px] text-[#6c6a74]">
+              reads already-cached models from disk automatically with zero network calls
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            data-testid="toggle-autoload-cached-senses"
+            aria-checked={cortex.onnx.autoLoadCachedSenses}
+            onClick={() =>
+              onnxSenses.setAutoLoadCachedSenses(!cortex.onnx.autoLoadCachedSenses)
+            }
+            className={`px-2.5 py-1 rounded-md text-[10px] font-sketch-mono border border-[#242329] shrink-0 cursor-pointer ${
+              cortex.onnx.autoLoadCachedSenses
+                ? 'bg-[#2e6b4e] text-[#f8f7f3]'
+                : 'bg-[#e5e2da] text-[#242329]'
+            }`}
+          >
+            {cortex.onnx.autoLoadCachedSenses ? 'On' : 'Off'}
+          </button>
+        </div>
+
+        <div className="border-t border-[#242329]/10 pt-2 flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="text-[11px] font-medium text-[#242329]">
               Offline-First Routing

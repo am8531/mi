@@ -10,6 +10,25 @@
  *    per-model ordered fallback, confirmed active backend/dtype/speed tracking, and 60-entry Runtime Log.
  */
 
+import {
+  cleanPartialOrphanedCache,
+  deleteModelFromTransformersCache,
+  inspectTransformersCache,
+  summarizeCacheEntries,
+  type CachedModelSummary,
+  type StorageEstimateInfo,
+  type TransformersCacheReport,
+} from './onnxCacheInspector';
+
+export {
+  cleanPartialOrphanedCache,
+  deleteModelFromTransformersCache,
+  inspectTransformersCache,
+  type CachedModelSummary,
+  type StorageEstimateInfo,
+  type TransformersCacheReport,
+};
+
 export const EARS_EMBED_DIM = 1024;
 export const EYES_EMBED_DIM = 768;
 
@@ -206,13 +225,15 @@ export const LOCAL_LLM_OPTIONS: ReadonlyArray<{
     label: '+ Gemma 3 1B Voice (Flagship · 12GB RAM · ~850 MB)',
     modelId: 'onnx-community/gemma-3-1b-it-ONNX-GQA',
     approxSizeMb: 850,
-    dtype: 'q4f16',
-    description: 'Flagship 1B local voice (q4f16 WebGPU with automatic q4 fallback) for rich dialogue.',
+    dtype: 'q4',
+    description: 'Flagship 1B local voice (safe q4 on WebGPU/WASM to prevent bf16 overflow) for rich dialogue.',
   },
 ];
 
 export type OnnxSenseStatus =
   | 'not_downloaded'
+  | 'cached_on_disk'
+  | 'loading_cache'
   | 'downloading'
   | 'ready'
   | 'error';
@@ -224,6 +245,11 @@ export interface OnnxSenseState {
   approxSizeMb: number;
   status: OnnxSenseStatus;
   progress: number; // 0..100
+  loadedBytes: number;
+  totalBytes: number;
+  cachedSizeMb: number;
+  cachedDtypes: string[];
+  isPartialCache: boolean;
   device: OnnxBackendDevice;
   dtype: string;
   loadTimeMs: number;
@@ -238,6 +264,9 @@ export interface OnnxSensesSnapshot {
   eyes: OnnxSenseState;
   llm: OnnxSenseState;
   computeBackend: ComputeBackendPref;
+  autoLoadCachedSenses: boolean;
+  storagePersisted: boolean | null;
+  cacheReport: TransformersCacheReport;
   webgpuAvailable: boolean;
   gpuAdapterName: string;
   hardware: HardwareProbeReport;
@@ -560,6 +589,9 @@ class OnnxSensesManager {
   private snapshotCache: OnnxSensesSnapshot | null = null;
 
   private computeBackend: ComputeBackendPref = 'auto';
+  private autoLoadCachedSenses = true;
+  private storagePersisted: boolean | null = null;
+  private cacheReport: TransformersCacheReport = summarizeCacheEntries([], undefined, true);
   private hardware: HardwareProbeReport = createEmptyHardwareReport();
   private runtimeLogs: RuntimeLogEntry[] = [];
 
@@ -567,13 +599,23 @@ class OnnxSensesManager {
   private eyesVariant: EyesModelVariant = 'clip_b16';
   private localLlmModel: LocalLlmModelId = 'none';
 
+  // Deduplication promises so double-clicking Download/Load never starts concurrent loads
+  private earsLoadPromise: Promise<boolean> | null = null;
+  private eyesLoadPromise: Promise<boolean> | null = null;
+  private llmLoadPromise: Promise<boolean> | null = null;
+
   private earsState: OnnxSenseState = {
     id: 'ears',
-    label: 'Dense Ears · BGE-Base (109M)',
+    label: 'Semantic Ears (BGE-Base 109M)',
     modelId: EARS_BGE_MODEL_ID,
     approxSizeMb: 109,
     status: 'not_downloaded',
     progress: 0,
+    loadedBytes: 0,
+    totalBytes: 0,
+    cachedSizeMb: 0,
+    cachedDtypes: [],
+    isPartialCache: false,
     device: 'fallback',
     dtype: 'q8',
     loadTimeMs: 0,
@@ -585,11 +627,16 @@ class OnnxSensesManager {
 
   private eyesState: OnnxSenseState = {
     id: 'eyes',
-    label: 'Sharp Sketch Eyes · CLIP-B/16 (150M)',
+    label: 'Visual Eyes (CLIP-B/16 150M)',
     modelId: EYES_CLIP_B16_MODEL_ID,
     approxSizeMb: 150,
     status: 'not_downloaded',
     progress: 0,
+    loadedBytes: 0,
+    totalBytes: 0,
+    cachedSizeMb: 0,
+    cachedDtypes: [],
+    isPartialCache: false,
     device: 'fallback',
     dtype: 'q8',
     loadTimeMs: 0,
@@ -601,11 +648,16 @@ class OnnxSensesManager {
 
   private llmState: OnnxSenseState = {
     id: 'llm',
-    label: 'Built-In Fast Neural Voice',
+    label: 'Built-In Fast Neural Voice (Lightest · Instant)',
     modelId: 'local-neural-9.2m',
     approxSizeMb: 0,
     status: 'not_downloaded',
     progress: 0,
+    loadedBytes: 0,
+    totalBytes: 0,
+    cachedSizeMb: 0,
+    cachedDtypes: [],
+    isPartialCache: false,
     device: 'fallback',
     dtype: 'fp32',
     loadTimeMs: 0,
@@ -618,7 +670,27 @@ class OnnxSensesManager {
   constructor() {
     this.restorePrefs();
     if (typeof window !== 'undefined') {
+      void this.requestStoragePersistenceOnce();
       void this.probeHardwareMainThreadQuietly();
+      void this.refreshCacheInspection();
+    }
+  }
+
+  private async requestStoragePersistenceOnce(): Promise<void> {
+    if (typeof navigator === 'undefined' || !navigator.storage?.persist) return;
+    try {
+      const persisted = await navigator.storage.persist();
+      this.storagePersisted = Boolean(persisted);
+      this.pushLog(
+        persisted ? 'ok' : 'info',
+        'CACHE',
+        persisted
+          ? 'Persistent mobile storage granted (models protected from auto-eviction).'
+          : 'Browser storage persistence best-effort requested.',
+      );
+      this.emit();
+    } catch {
+      this.storagePersisted = null;
     }
   }
 
@@ -647,6 +719,7 @@ class OnnxSensesManager {
       if (!raw) return;
       const p = JSON.parse(raw) as Partial<{
         computeBackend: ComputeBackendPref;
+        autoLoadCachedSenses: boolean;
         earsVariant: EarsModelVariant;
         eyesVariant: EyesModelVariant;
         localLlmModel: LocalLlmModelId;
@@ -660,6 +733,9 @@ class OnnxSensesManager {
         p.computeBackend === 'wasm'
       ) {
         this.computeBackend = p.computeBackend;
+      }
+      if (typeof p.autoLoadCachedSenses === 'boolean') {
+        this.autoLoadCachedSenses = p.autoLoadCachedSenses;
       }
       if (p.earsVariant === 'minilm' || p.earsVariant === 'bge_base' || p.earsVariant === 'bge_large') {
         this.earsVariant = p.earsVariant;
@@ -687,11 +763,18 @@ class OnnxSensesManager {
   private loadPrefs(): {
     earsCached?: boolean;
     eyesCached?: boolean;
+    autoLoadCachedSenses?: boolean;
   } {
     if (typeof window === 'undefined') return {};
     try {
       const raw = window.localStorage.getItem(PREF_KEY);
-      return raw ? (JSON.parse(raw) as { earsCached?: boolean; eyesCached?: boolean }) : {};
+      return raw
+        ? (JSON.parse(raw) as {
+            earsCached?: boolean;
+            eyesCached?: boolean;
+            autoLoadCachedSenses?: boolean;
+          })
+        : {};
     } catch {
       return {};
     }
@@ -706,6 +789,7 @@ class OnnxSensesManager {
         JSON.stringify({
           ...prev,
           computeBackend: this.computeBackend,
+          autoLoadCachedSenses: this.autoLoadCachedSenses,
           earsVariant: this.earsVariant,
           eyesVariant: this.eyesVariant,
           localLlmModel: this.localLlmModel,
@@ -717,12 +801,89 @@ class OnnxSensesManager {
     }
   }
 
+  private reconcileSingleSense(
+    state: OnnxSenseState,
+    options: { clearError?: boolean; skipCacheStatus?: boolean } = {},
+  ): OnnxSenseState {
+    if (options.skipCacheStatus) {
+      return {
+        ...state,
+        cachedSizeMb: 0,
+        cachedDtypes: [],
+        isPartialCache: false,
+      };
+    }
+
+    const entry = this.cacheReport.models.find((m) => m.modelId === state.modelId);
+    const cachedSizeMb = entry ? entry.sizeMb : 0;
+    const cachedDtypes = entry ? [...entry.dtypes] : [];
+    const isPartialCache = Boolean(entry && entry.status === 'partial');
+
+    const isActiveOrBusy =
+      state.status === 'ready' ||
+      state.status === 'downloading' ||
+      state.status === 'loading_cache';
+
+    let nextStatus = state.status;
+    let nextError = state.error;
+
+    if (!isActiveOrBusy) {
+      if (state.status === 'error' && !options.clearError) {
+        nextStatus = 'error';
+      } else {
+        nextStatus = entry?.status === 'cached' ? 'cached_on_disk' : 'not_downloaded';
+        if (options.clearError) nextError = null;
+      }
+    }
+
+    return {
+      ...state,
+      status: nextStatus,
+      cachedSizeMb,
+      cachedDtypes,
+      isPartialCache,
+      error: nextError,
+    };
+  }
+
+  private reconcileStatesFromCacheReport(clearErrors = false): void {
+    this.earsState = this.reconcileSingleSense(this.earsState, { clearError: clearErrors });
+    this.eyesState = this.reconcileSingleSense(this.eyesState, { clearError: clearErrors });
+    this.llmState = this.reconcileSingleSense(this.llmState, {
+      clearError: clearErrors,
+      skipCacheStatus: this.localLlmModel === 'none',
+    });
+  }
+
+  /**
+   * Read-only inspection of `transformers-cache` (ZERO network calls!).
+   * Runs automatically on startup and whenever `Settings -> Mind` opens.
+   */
+  public async refreshCacheInspection(clearErrors = false): Promise<TransformersCacheReport> {
+    const report = await inspectTransformersCache();
+    this.cacheReport = report;
+    this.reconcileStatesFromCacheReport(clearErrors);
+    this.emit();
+    return report;
+  }
+
+  public setAutoLoadCachedSenses(enabled: boolean): void {
+    if (this.autoLoadCachedSenses === enabled) return;
+    this.autoLoadCachedSenses = enabled;
+    this.savePrefs({ autoLoadCachedSenses: enabled });
+    this.pushLog(
+      'info',
+      'CACHE',
+      `Auto-load cached Ears & Eyes on startup set to ${enabled ? 'On' : 'Off'}.`,
+    );
+    this.emit();
+  }
+
   private async probeHardwareMainThreadQuietly(): Promise<void> {
     if (typeof window === 'undefined') return;
     const ua = navigator.userAgent ?? '';
     const isAndroid = /android/i.test(ua);
 
-    // 1. WebGPU probe
     const webgpu: WebGpuProbeInfo = {
       available: false,
       vendor: '',
@@ -783,7 +944,6 @@ class OnnxSensesManager {
       webgpu.error = err instanceof Error ? err.message : String(err);
     }
 
-    // 2. WebNN probe
     const webnn: WebNnProbeInfo = {
       supported: false,
       npu: { available: false, error: 'navigator.ml unavailable' },
@@ -835,7 +995,7 @@ class OnnxSensesManager {
         : `Startup WebGPU unavailable (${webgpu.error ?? 'none'})`,
     );
     this.pushLog(
-      webnn.supported ? 'info' : 'info',
+      'info',
       'HW',
       webnn.supported
         ? `Startup WebNN: npu ${webnn.npu.available ? '✓' : '✗'} · gpu ${webnn.gpu.available ? '✓' : '✗'} · cpu ${webnn.cpu.available ? '✓' : '✗'}`
@@ -879,6 +1039,8 @@ class OnnxSensesManager {
     const header = [
       `=== Mi Hardware & Runtime Log ===`,
       `Compute Backend Pref: ${this.computeBackend}`,
+      `Auto-load Cached Senses: ${this.autoLoadCachedSenses ? 'On' : 'Off'}`,
+      `Transformers Cache: ${this.cacheReport.totalCacheMb} MB (${this.cacheReport.models.length} models)`,
       `WebGPU: ${hw.webgpu.available ? `Ready (${hw.webgpu.adapterName}, f16=${hw.webgpu.shaderF16 ? 'yes' : 'no'})` : `Unavailable (${hw.webgpu.error ?? 'none'})`}`,
       `WebNN: ${hw.webnn.supported ? `npu=${hw.webnn.npu.available ? 'yes' : 'no'} gpu=${hw.webnn.gpu.available ? 'yes' : 'no'} cpu=${hw.webnn.cpu.available ? 'yes' : 'no'}` : 'Unavailable'}`,
       `Models:`,
@@ -962,10 +1124,23 @@ class OnnxSensesManager {
 
   private emit(): void {
     this.snapshotCache = {
-      ears: { ...this.earsState },
-      eyes: { ...this.eyesState },
-      llm: { ...this.llmState },
+      ears: { ...this.earsState, cachedDtypes: [...this.earsState.cachedDtypes] },
+      eyes: { ...this.eyesState, cachedDtypes: [...this.eyesState.cachedDtypes] },
+      llm: { ...this.llmState, cachedDtypes: [...this.llmState.cachedDtypes] },
       computeBackend: this.computeBackend,
+      autoLoadCachedSenses: this.autoLoadCachedSenses,
+      storagePersisted: this.storagePersisted,
+      cacheReport: {
+        ...this.cacheReport,
+        models: this.cacheReport.models.map((m) => ({
+          ...m,
+          files: [...m.files],
+          dtypes: [...m.dtypes],
+        })),
+        partialModelIds: [...this.cacheReport.partialModelIds],
+        orphanedUrls: [...this.cacheReport.orphanedUrls],
+        storageEstimate: { ...this.cacheReport.storageEstimate },
+      },
       webgpuAvailable: this.hardware.webgpu.available,
       gpuAdapterName: this.hardware.webgpu.adapterName,
       hardware: {
@@ -1033,14 +1208,39 @@ class OnnxSensesManager {
       if (wasLlmReady) void this.rpc({ type: 'unload_llm' }).catch(() => {});
     }
     if (wasEarsReady) {
-      this.earsState = { ...this.earsState, status: 'not_downloaded', progress: 0, device: 'fallback', error: null };
+      this.earsState = {
+        ...this.earsState,
+        status: 'not_downloaded',
+        progress: 0,
+        loadedBytes: 0,
+        totalBytes: 0,
+        device: 'fallback',
+        error: null,
+      };
     }
     if (wasEyesReady) {
-      this.eyesState = { ...this.eyesState, status: 'not_downloaded', progress: 0, device: 'fallback', error: null };
+      this.eyesState = {
+        ...this.eyesState,
+        status: 'not_downloaded',
+        progress: 0,
+        loadedBytes: 0,
+        totalBytes: 0,
+        device: 'fallback',
+        error: null,
+      };
     }
     if (wasLlmReady) {
-      this.llmState = { ...this.llmState, status: 'not_downloaded', progress: 0, device: 'fallback', error: null };
+      this.llmState = {
+        ...this.llmState,
+        status: 'not_downloaded',
+        progress: 0,
+        loadedBytes: 0,
+        totalBytes: 0,
+        device: 'fallback',
+        error: null,
+      };
     }
+    this.reconcileStatesFromCacheReport(true);
     this.emit();
   }
 
@@ -1055,15 +1255,19 @@ class OnnxSensesManager {
       ...this.earsState,
       status: 'not_downloaded',
       progress: 0,
+      loadedBytes: 0,
+      totalBytes: 0,
       device: 'fallback',
       error: null,
       activeFile: '',
     };
     this.applyEarsMetadata();
+    this.reconcileStatesFromCacheReport(true);
     this.savePrefs({ earsVariant: variant });
     this.emit();
     this.onEarsChangedHooks.forEach((fn) => fn());
-    if (wasReady) {
+    // Only auto-load when switching tiers if the newly selected model is ALREADY cached on disk
+    if (wasReady && this.earsState.status === 'cached_on_disk') {
       void this.loadEars();
     }
   }
@@ -1079,14 +1283,18 @@ class OnnxSensesManager {
       ...this.eyesState,
       status: 'not_downloaded',
       progress: 0,
+      loadedBytes: 0,
+      totalBytes: 0,
       device: 'fallback',
       error: null,
       activeFile: '',
     };
     this.applyEyesMetadata();
+    this.reconcileStatesFromCacheReport(true);
     this.savePrefs({ eyesVariant: variant });
     this.emit();
-    if (wasReady) {
+    // Only auto-load when switching tiers if the newly selected model is ALREADY cached on disk
+    if (wasReady && this.eyesState.status === 'cached_on_disk') {
       void this.loadEyes();
     }
   }
@@ -1101,12 +1309,15 @@ class OnnxSensesManager {
       ...this.llmState,
       status: 'not_downloaded',
       progress: 0,
+      loadedBytes: 0,
+      totalBytes: 0,
       device: 'fallback',
       error: null,
       activeFile: '',
       lastTokensPerSec: null,
     };
     this.applyLlmMetadata();
+    this.reconcileStatesFromCacheReport(true);
     this.savePrefs({ localLlmModel: model });
     this.emit();
   }
@@ -1134,14 +1345,44 @@ class OnnxSensesManager {
         }
         if (msg.type === 'progress') {
           const sense = msg.sense as 'ears' | 'eyes' | 'llm';
+          const phase = msg.phase === 'loading_cache' ? 'loading_cache' : 'downloading';
           const progress = Number(msg.progress) || 0;
+          const loadedBytes = Number(msg.loadedBytes) || 0;
+          const totalBytes = Number(msg.totalBytes) || 0;
           const file = String(msg.file ?? '');
+          const statusText = String(msg.statusText ?? '');
+          const activeLabel =
+            phase === 'loading_cache'
+              ? statusText || 'Loading from local cache...'
+              : file || statusText;
+
           if (sense === 'ears') {
-            this.earsState = { ...this.earsState, status: 'downloading', progress, activeFile: file };
+            this.earsState = {
+              ...this.earsState,
+              status: phase,
+              progress,
+              loadedBytes,
+              totalBytes,
+              activeFile: activeLabel,
+            };
           } else if (sense === 'eyes') {
-            this.eyesState = { ...this.eyesState, status: 'downloading', progress, activeFile: file };
+            this.eyesState = {
+              ...this.eyesState,
+              status: phase,
+              progress,
+              loadedBytes,
+              totalBytes,
+              activeFile: activeLabel,
+            };
           } else if (sense === 'llm') {
-            this.llmState = { ...this.llmState, status: 'downloading', progress, activeFile: file };
+            this.llmState = {
+              ...this.llmState,
+              status: phase,
+              progress,
+              loadedBytes,
+              totalBytes,
+              activeFile: activeLabel,
+            };
           }
           this.emit();
           return;
@@ -1153,7 +1394,14 @@ class OnnxSensesManager {
         if (msg.ok) {
           entry.resolve(msg);
         } else {
-          entry.reject(new Error(String(msg.error ?? 'ONNX worker error')));
+          const err = new Error(String(msg.error ?? 'ONNX worker error')) as Error & {
+            aborted?: boolean;
+          };
+          if (msg.aborted) {
+            err.name = 'AbortError';
+            err.aborted = true;
+          }
+          entry.reject(err);
         }
       };
       w.onerror = () => {
@@ -1200,113 +1448,171 @@ class OnnxSensesManager {
     });
   }
 
+  private isCancelledError(err: unknown): boolean {
+    if (!err) return false;
+    const e = err as { name?: string; aborted?: boolean; message?: string };
+    const msg = String(e.message ?? '').toLowerCase();
+    return Boolean(e.aborted || e.name === 'AbortError' || msg.includes('cancelled') || msg.includes('aborted'));
+  }
+
+  public cancelActiveLoad(sense: 'ears' | 'eyes' | 'llm'): void {
+    if (!this.worker) return;
+    this.worker.postMessage({ type: 'cancel_load', sense });
+  }
+
+  /**
+   * Startup auto-loader: inspects real `transformers-cache` (zero network calls)
+   * and loads already-cached Ears & Eyes sequentially if `autoLoadCachedSenses` is On.
+   */
   public warmUpCachedInBackground(): void {
     if (typeof window === 'undefined') return;
-    const prefs = this.loadPrefs();
-    if (!prefs.earsCached && !prefs.eyesCached) return;
     window.setTimeout(() => {
       void (async () => {
-        if (prefs.earsCached) {
+        await this.refreshCacheInspection();
+        if (!this.autoLoadCachedSenses) return;
+        if (this.earsState.status === 'cached_on_disk') {
           await this.loadEars();
         }
-        if (prefs.eyesCached) {
+        if (this.eyesState.status === 'cached_on_disk') {
           await this.loadEyes();
         }
       })();
-    }, 1800);
+    }, 1500);
   }
 
   public async loadEars(): Promise<boolean> {
     if (this.earsState.status === 'ready') return true;
-    if (this.earsState.status === 'downloading') return false;
-    this.earsState = {
-      ...this.earsState,
-      status: 'downloading',
-      progress: 4,
-      error: null,
-      activeFile: 'initializing worker...',
-    };
-    this.emit();
+    if (this.earsLoadPromise) return this.earsLoadPromise;
 
-    try {
-      const res = await this.rpc({
-        type: 'load_ears',
-        earsVariant: this.earsVariant,
-        computeBackend: this.computeBackend,
-      });
+    const run = async (): Promise<boolean> => {
+      const fromDisk = this.earsState.status === 'cached_on_disk';
       this.earsState = {
         ...this.earsState,
-        status: 'ready',
-        progress: 100,
-        device: (res.device as OnnxBackendDevice) ?? 'wasm',
-        dtype: String(res.dtype ?? 'q8'),
-        loadTimeMs: Number(res.loadTimeMs) || Number(res.latencyMs) || 0,
-        lastLatencyMs: Number(res.latencyMs) || 0,
+        status: fromDisk ? 'loading_cache' : 'downloading',
+        progress: fromDisk ? 15 : 4,
+        loadedBytes: 0,
+        totalBytes: 0,
         error: null,
-        activeFile: '',
-      };
-      this.savePrefs({ earsCached: true });
-      this.emit();
-      this.onEarsReadyHooks.forEach((fn) => fn());
-      return true;
-    } catch (err) {
-      this.earsState = {
-        ...this.earsState,
-        status: 'error',
-        progress: 0,
-        device: 'fallback',
-        error: err instanceof Error ? err.message : 'Download unavailable offline',
-        activeFile: '',
+        activeFile: fromDisk ? 'Loading from local cache...' : 'Connecting to Hugging Face...',
       };
       this.emit();
-      return false;
-    }
+
+      try {
+        const res = await this.rpc({
+          type: 'load_ears',
+          earsVariant: this.earsVariant,
+          computeBackend: this.computeBackend,
+        });
+        this.earsState = {
+          ...this.earsState,
+          status: 'ready',
+          progress: 100,
+          loadedBytes: 0,
+          totalBytes: 0,
+          device: (res.device as OnnxBackendDevice) ?? 'wasm',
+          dtype: String(res.dtype ?? 'q8'),
+          loadTimeMs: Number(res.loadTimeMs) || Number(res.latencyMs) || 0,
+          lastLatencyMs: Number(res.latencyMs) || 0,
+          error: null,
+          activeFile: '',
+        };
+        this.savePrefs({ earsCached: true });
+        this.emit();
+        void this.refreshCacheInspection();
+        this.onEarsReadyHooks.forEach((fn) => fn());
+        return true;
+      } catch (err) {
+        const cancelled = this.isCancelledError(err);
+        this.earsState = {
+          ...this.earsState,
+          status: cancelled ? 'not_downloaded' : 'error',
+          progress: 0,
+          loadedBytes: 0,
+          totalBytes: 0,
+          device: 'fallback',
+          error: cancelled
+            ? null
+            : err instanceof Error
+              ? err.message
+              : 'Download unavailable offline',
+          activeFile: '',
+        };
+        await this.refreshCacheInspection(cancelled);
+        return false;
+      } finally {
+        this.earsLoadPromise = null;
+      }
+    };
+
+    this.earsLoadPromise = run();
+    return this.earsLoadPromise;
   }
 
   public async loadEyes(): Promise<boolean> {
     if (this.eyesState.status === 'ready') return true;
-    if (this.eyesState.status === 'downloading') return false;
-    this.eyesState = {
-      ...this.eyesState,
-      status: 'downloading',
-      progress: 4,
-      error: null,
-      activeFile: 'initializing worker...',
-    };
-    this.emit();
+    if (this.eyesLoadPromise) return this.eyesLoadPromise;
 
-    try {
-      const res = await this.rpc({
-        type: 'load_eyes',
-        eyesVariant: this.eyesVariant,
-        computeBackend: this.computeBackend,
-      });
+    const run = async (): Promise<boolean> => {
+      const fromDisk = this.eyesState.status === 'cached_on_disk';
       this.eyesState = {
         ...this.eyesState,
-        status: 'ready',
-        progress: 100,
-        device: (res.device as OnnxBackendDevice) ?? 'wasm',
-        dtype: String(res.dtype ?? 'q8'),
-        loadTimeMs: Number(res.loadTimeMs) || Number(res.latencyMs) || 0,
-        lastLatencyMs: Number(res.latencyMs) || 0,
+        status: fromDisk ? 'loading_cache' : 'downloading',
+        progress: fromDisk ? 15 : 4,
+        loadedBytes: 0,
+        totalBytes: 0,
         error: null,
-        activeFile: '',
-      };
-      this.savePrefs({ eyesCached: true });
-      this.emit();
-      return true;
-    } catch (err) {
-      this.eyesState = {
-        ...this.eyesState,
-        status: 'error',
-        progress: 0,
-        device: 'fallback',
-        error: err instanceof Error ? err.message : 'Download unavailable offline',
-        activeFile: '',
+        activeFile: fromDisk ? 'Loading from local cache...' : 'Connecting to Hugging Face...',
       };
       this.emit();
-      return false;
-    }
+
+      try {
+        const res = await this.rpc({
+          type: 'load_eyes',
+          eyesVariant: this.eyesVariant,
+          computeBackend: this.computeBackend,
+        });
+        this.eyesState = {
+          ...this.eyesState,
+          status: 'ready',
+          progress: 100,
+          loadedBytes: 0,
+          totalBytes: 0,
+          device: (res.device as OnnxBackendDevice) ?? 'wasm',
+          dtype: String(res.dtype ?? 'q8'),
+          loadTimeMs: Number(res.loadTimeMs) || Number(res.latencyMs) || 0,
+          lastLatencyMs: Number(res.latencyMs) || 0,
+          error: null,
+          activeFile: '',
+        };
+        this.savePrefs({ eyesCached: true });
+        this.emit();
+        void this.refreshCacheInspection();
+        return true;
+      } catch (err) {
+        const cancelled = this.isCancelledError(err);
+        this.eyesState = {
+          ...this.eyesState,
+          status: cancelled ? 'not_downloaded' : 'error',
+          progress: 0,
+          loadedBytes: 0,
+          totalBytes: 0,
+          device: 'fallback',
+          error: cancelled
+            ? null
+            : err instanceof Error
+              ? err.message
+              : 'Download unavailable offline',
+          activeFile: '',
+        };
+        await this.refreshCacheInspection(cancelled);
+        return false;
+      } finally {
+        this.eyesLoadPromise = null;
+      }
+    };
+
+    this.eyesLoadPromise = run();
+    return this.eyesLoadPromise;
   }
 
   public async loadLocalLlm(model?: LocalLlmModelId): Promise<boolean> {
@@ -1319,54 +1625,247 @@ class OnnxSensesManager {
       this.setLocalLlmModel(target);
     }
     if (this.llmState.status === 'ready') return true;
-    if (this.llmState.status === 'downloading') return false;
+    if (this.llmLoadPromise) return this.llmLoadPromise;
 
+    const run = async (): Promise<boolean> => {
+      const fromDisk = this.llmState.status === 'cached_on_disk';
+      this.llmState = {
+        ...this.llmState,
+        status: fromDisk ? 'loading_cache' : 'downloading',
+        progress: fromDisk ? 15 : 4,
+        loadedBytes: 0,
+        totalBytes: 0,
+        error: null,
+        activeFile: fromDisk ? 'Loading from local cache...' : 'Connecting to Hugging Face...',
+      };
+      this.emit();
+
+      try {
+        const res = await this.rpc({
+          type: 'load_llm',
+          llmModel: target,
+          computeBackend: this.computeBackend,
+        });
+        this.llmState = {
+          ...this.llmState,
+          status: 'ready',
+          progress: 100,
+          loadedBytes: 0,
+          totalBytes: 0,
+          device: (res.device as OnnxBackendDevice) ?? 'wasm',
+          dtype: String(res.dtype ?? this.llmState.dtype),
+          loadTimeMs: Number(res.loadTimeMs) || Number(res.latencyMs) || 0,
+          lastLatencyMs: Number(res.latencyMs) || 0,
+          error: null,
+          activeFile: '',
+        };
+        this.emit();
+        void this.refreshCacheInspection();
+        return true;
+      } catch (err) {
+        const cancelled = this.isCancelledError(err);
+        this.llmState = {
+          ...this.llmState,
+          status: cancelled ? 'not_downloaded' : 'error',
+          progress: 0,
+          loadedBytes: 0,
+          totalBytes: 0,
+          device: 'fallback',
+          error: cancelled
+            ? null
+            : err instanceof Error
+              ? err.message
+              : 'Offline voice download failed',
+          activeFile: '',
+        };
+        await this.refreshCacheInspection(cancelled);
+        return false;
+      } finally {
+        this.llmLoadPromise = null;
+      }
+    };
+
+    this.llmLoadPromise = run();
+    return this.llmLoadPromise;
+  }
+
+  public async unloadEars(): Promise<void> {
+    if (this.worker) {
+      try {
+        await this.rpc({ type: 'dispose_ears' });
+      } catch {
+        /* ignore */
+      }
+    }
+    this.earsState = {
+      ...this.earsState,
+      status: 'not_downloaded',
+      progress: 0,
+      loadedBytes: 0,
+      totalBytes: 0,
+      device: 'fallback',
+      loadTimeMs: 0,
+      lastLatencyMs: 0,
+      error: null,
+      activeFile: '',
+    };
+    await this.refreshCacheInspection(true);
+  }
+
+  public async unloadEyes(): Promise<void> {
+    if (this.worker) {
+      try {
+        await this.rpc({ type: 'dispose_eyes' });
+      } catch {
+        /* ignore */
+      }
+    }
+    this.eyesState = {
+      ...this.eyesState,
+      status: 'not_downloaded',
+      progress: 0,
+      loadedBytes: 0,
+      totalBytes: 0,
+      device: 'fallback',
+      loadTimeMs: 0,
+      lastLatencyMs: 0,
+      error: null,
+      activeFile: '',
+    };
+    await this.refreshCacheInspection(true);
+  }
+
+  public async unloadLocalLlm(): Promise<void> {
+    if (this.worker) {
+      try {
+        await this.rpc({ type: 'unload_llm' });
+      } catch {
+        /* ignore */
+      }
+    }
     this.llmState = {
       ...this.llmState,
-      status: 'downloading',
-      progress: 4,
+      status: 'not_downloaded',
+      progress: 0,
+      loadedBytes: 0,
+      totalBytes: 0,
+      device: 'fallback',
+      loadTimeMs: 0,
+      lastLatencyMs: 0,
+      lastTokensPerSec: null,
       error: null,
-      activeFile: 'initializing offline voice...',
+      activeFile: '',
     };
-    this.emit();
-
-    try {
-      const res = await this.rpc({
-        type: 'load_llm',
-        llmModel: target,
-        computeBackend: this.computeBackend,
-      });
-      this.llmState = {
-        ...this.llmState,
-        status: 'ready',
-        progress: 100,
-        device: (res.device as OnnxBackendDevice) ?? 'wasm',
-        dtype: String(res.dtype ?? this.llmState.dtype),
-        loadTimeMs: Number(res.loadTimeMs) || Number(res.latencyMs) || 0,
-        lastLatencyMs: Number(res.latencyMs) || 0,
-        error: null,
-        activeFile: '',
-      };
-      this.emit();
-      return true;
-    } catch (err) {
-      this.llmState = {
-        ...this.llmState,
-        status: 'error',
-        progress: 0,
-        device: 'fallback',
-        error: err instanceof Error ? err.message : 'Offline voice download failed',
-        activeFile: '',
-      };
-      this.emit();
-      return false;
-    }
+    await this.refreshCacheInspection(true);
   }
 
   public async downloadAndCacheAll(): Promise<{ ears: boolean; eyes: boolean }> {
     const ears = await this.loadEars();
     const eyes = await this.loadEyes();
     return { ears, eyes };
+  }
+
+  /**
+   * Disposes (if active in memory) and deletes ONLY the specified `modelId` from `transformers-cache`.
+   */
+  public async deleteCachedModel(modelId: string): Promise<{ deletedCount: number; freedBytes: number }> {
+    let result = { deletedCount: 0, freedBytes: 0 };
+    if (this.worker) {
+      try {
+        const res = await this.rpc({ type: 'delete_model_cache', modelId });
+        if (res.deleted && typeof res.deleted === 'object') {
+          result = res.deleted as { deletedCount: number; freedBytes: number };
+        }
+        if (res.cacheReport && typeof res.cacheReport === 'object') {
+          this.cacheReport = res.cacheReport as TransformersCacheReport;
+        }
+      } catch {
+        result = await deleteModelFromTransformersCache(modelId);
+      }
+    } else {
+      result = await deleteModelFromTransformersCache(modelId);
+      this.pushLog(
+        'info',
+        'CACHE',
+        `Deleted "${modelId}" (${result.deletedCount} files, ${(result.freedBytes / (1024 * 1024)).toFixed(1)} MB freed).`,
+      );
+    }
+
+    if (this.earsState.modelId === modelId) {
+      this.earsState = {
+        ...this.earsState,
+        status: 'not_downloaded',
+        progress: 0,
+        loadedBytes: 0,
+        totalBytes: 0,
+        device: 'fallback',
+        loadTimeMs: 0,
+        lastLatencyMs: 0,
+        error: null,
+        activeFile: '',
+      };
+    }
+    if (this.eyesState.modelId === modelId) {
+      this.eyesState = {
+        ...this.eyesState,
+        status: 'not_downloaded',
+        progress: 0,
+        loadedBytes: 0,
+        totalBytes: 0,
+        device: 'fallback',
+        loadTimeMs: 0,
+        lastLatencyMs: 0,
+        error: null,
+        activeFile: '',
+      };
+    }
+    if (this.llmState.modelId === modelId) {
+      this.llmState = {
+        ...this.llmState,
+        status: 'not_downloaded',
+        progress: 0,
+        loadedBytes: 0,
+        totalBytes: 0,
+        device: 'fallback',
+        loadTimeMs: 0,
+        lastLatencyMs: 0,
+        lastTokensPerSec: null,
+        error: null,
+        activeFile: '',
+      };
+    }
+
+    await this.refreshCacheInspection(true);
+    return result;
+  }
+
+  /**
+   * Removes ONLY partial/interrupted model downloads and orphaned files from `transformers-cache`.
+   */
+  public async cleanPartialCachedFiles(): Promise<{ deletedCount: number; removedModels: string[] }> {
+    let result = { deletedCount: 0, removedModels: [] as string[] };
+    if (this.worker) {
+      try {
+        const res = await this.rpc({ type: 'clean_partial_cache' });
+        if (res.cleaned && typeof res.cleaned === 'object') {
+          result = res.cleaned as { deletedCount: number; removedModels: string[] };
+        }
+      } catch {
+        result = await cleanPartialOrphanedCache();
+      }
+    } else {
+      result = await cleanPartialOrphanedCache();
+      this.pushLog(
+        'info',
+        'CACHE',
+        result.deletedCount > 0
+          ? `Cleaned ${result.deletedCount} partial/orphaned file(s).`
+          : 'No partial or orphaned files found in transformers-cache.',
+      );
+    }
+
+    await this.refreshCacheInspection(true);
+    return result;
   }
 
   public async clearCachedModels(): Promise<void> {
@@ -1394,6 +1893,11 @@ class OnnxSensesManager {
       ...this.earsState,
       status: 'not_downloaded',
       progress: 0,
+      loadedBytes: 0,
+      totalBytes: 0,
+      cachedSizeMb: 0,
+      cachedDtypes: [],
+      isPartialCache: false,
       device: 'fallback',
       loadTimeMs: 0,
       lastLatencyMs: 0,
@@ -1404,6 +1908,11 @@ class OnnxSensesManager {
       ...this.eyesState,
       status: 'not_downloaded',
       progress: 0,
+      loadedBytes: 0,
+      totalBytes: 0,
+      cachedSizeMb: 0,
+      cachedDtypes: [],
+      isPartialCache: false,
       device: 'fallback',
       loadTimeMs: 0,
       lastLatencyMs: 0,
@@ -1414,6 +1923,11 @@ class OnnxSensesManager {
       ...this.llmState,
       status: 'not_downloaded',
       progress: 0,
+      loadedBytes: 0,
+      totalBytes: 0,
+      cachedSizeMb: 0,
+      cachedDtypes: [],
+      isPartialCache: false,
       device: 'fallback',
       loadTimeMs: 0,
       lastLatencyMs: 0,
@@ -1421,7 +1935,8 @@ class OnnxSensesManager {
       error: null,
       activeFile: '',
     };
-    this.emit();
+    this.pushLog('info', 'CACHE', 'Cleared all cached models from transformers-cache.');
+    await this.refreshCacheInspection(true);
   }
 
   public async embedText(text: string): Promise<{
