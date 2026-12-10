@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
+  ArrowRight,
   Check,
-  ChevronDown,
-  ChevronUp,
   Copy,
   Cpu,
   Download,
@@ -13,9 +12,7 @@ import {
   MessageSquare,
   PenTool,
   RefreshCw,
-  Sparkles,
   Terminal,
-  Trash2,
   X,
   Zap,
 } from 'lucide-react';
@@ -31,15 +28,20 @@ import {
   formatRuntimeLogLine,
   LOCAL_LLM_OPTIONS,
   onnxSenses,
+  QUANTIZATION_META,
   type ComputeBackendPref,
   type EarsModelVariant,
   type EyesModelVariant,
   type LocalLlmModelId,
   type OnnxSenseState,
+  type QuantizationDtype,
 } from '../brain/onnxSenses';
 import { useWorldStore, worldStore } from '../store/worldStore';
 
-function formatSenseBadge(sense: OnnxSenseState): {
+function formatSenseBadge(
+  sense: OnnxSenseState,
+  nowMs: number,
+): {
   text: string;
   tone: string;
 } {
@@ -49,6 +51,15 @@ function formatSenseBadge(sense: OnnxSenseState): {
     return {
       text: `Active in Memory · ${dev} · ${sense.dtype}${ms}`,
       tone: 'bg-[#e8f4ec] text-[#265c3e] border-[#265c3e]/30',
+    };
+  }
+  if (sense.status === 'compiling') {
+    const secs = sense.compileStartedAt
+      ? Math.max(0, Math.floor((nowMs - sense.compileStartedAt) / 1000))
+      : 0;
+    return {
+      text: `Compiling / Initializing (${secs}s)...`,
+      tone: 'bg-[#f4ecfa] text-[#5a2f52] border-[#5a2f52]/30',
     };
   }
   if (sense.status === 'cached_on_disk') {
@@ -66,7 +77,7 @@ function formatSenseBadge(sense: OnnxSenseState): {
   }
   if (sense.status === 'downloading') {
     return {
-      text: `Downloading ${Math.round(sense.progress)}%`,
+      text: `Downloading ${Math.min(99, Math.round(sense.progress))}%`,
       tone: 'bg-[#eef1fa] text-[#313466] border-[#313466]/30',
     };
   }
@@ -90,6 +101,7 @@ function formatSenseBadge(sense: OnnxSenseState): {
 
 function formatTableBackend(sense: OnnxSenseState, fallbackText: string): string {
   if (sense.status === 'ready') return formatBackendLabel(sense.device);
+  if (sense.status === 'compiling') return 'Compiling...';
   if (sense.status === 'cached_on_disk') return 'Cached on Disk';
   if (sense.status === 'loading_cache') return 'Loading Cache';
   if (sense.status === 'downloading') return 'Downloading';
@@ -100,46 +112,66 @@ function formatBytesMb(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1);
 }
 
-function formatQuotaLabel(quotaMb: number): string {
-  if (quotaMb >= 1024) return `${(quotaMb / 1024).toFixed(1)} GB`;
-  return `${quotaMb.toFixed(0)} MB`;
-}
-
 function fmtParams(n: number): string {
   if (n >= 1_000_000) return `~${(n / 1_000_000).toFixed(2)}M`;
   return `~${Math.round(n / 1_000)}K`;
 }
 
-function SenseProgressBar({ sense }: { sense: OnnxSenseState }) {
-  if (sense.status !== 'downloading' && sense.status !== 'loading_cache') {
+function SenseProgressBar({
+  sense,
+  nowMs,
+}: {
+  sense: OnnxSenseState;
+  nowMs: number;
+}) {
+  if (
+    sense.status !== 'downloading' &&
+    sense.status !== 'loading_cache' &&
+    sense.status !== 'compiling'
+  ) {
     return null;
   }
   const isCacheLoad = sense.status === 'loading_cache';
-  const pct = Math.max(4, Math.min(100, Math.round(sense.progress)));
-  const hasByteTotals = !isCacheLoad && sense.totalBytes > 0;
+  const isCompiling = sense.status === 'compiling';
+  const pct = isCompiling
+    ? 100
+    : Math.max(4, Math.min(99, Math.round(sense.progress)));
+  const hasByteTotals = !isCacheLoad && !isCompiling && sense.totalBytes > 0;
+  const compileSecs =
+    isCompiling && sense.compileStartedAt
+      ? Math.max(0, Math.floor((nowMs - sense.compileStartedAt) / 1000))
+      : 0;
 
   return (
     <div className="space-y-0.5">
       <div className="h-1.5 w-full rounded-full bg-[#e5e2da] overflow-hidden">
         <div
           className={`h-full transition-all duration-200 ${
-            isCacheLoad ? 'bg-[#264b7a]' : 'bg-[#313466]'
+            isCompiling
+              ? 'bg-[#5a2f52] animate-pulse'
+              : isCacheLoad
+                ? 'bg-[#264b7a]'
+                : 'bg-[#313466]'
           }`}
           style={{ width: `${pct}%` }}
         />
       </div>
       <div className="flex items-center justify-between gap-2 font-sketch-mono text-[9px] text-[#5c5766]">
         <span className="truncate">
-          {isCacheLoad
-            ? 'Loading from local cache...'
-            : sense.activeFile || 'Downloading model weights...'}
+          {isCompiling
+            ? `Compiling / Initializing (${compileSecs}s)...`
+            : isCacheLoad
+              ? 'Loading from local cache...'
+              : sense.activeFile || 'Downloading model weights...'}
         </span>
         <span className="tabular-nums shrink-0">
-          {isCacheLoad
-            ? `${pct}%`
-            : hasByteTotals
-              ? `${formatBytesMb(sense.loadedBytes)} / ${formatBytesMb(sense.totalBytes)} MB (${pct}%)`
-              : `${pct}%`}
+          {isCompiling
+            ? `${compileSecs}s`
+            : isCacheLoad
+              ? `${pct}%`
+              : hasByteTotals
+                ? `${formatBytesMb(sense.loadedBytes)} / ${formatBytesMb(sense.totalBytes)} MB (${pct}%)`
+                : `${pct}%`}
         </span>
       </div>
     </div>
@@ -171,7 +203,11 @@ function SenseActionButton({
       </button>
     );
   }
-  if (sense.status === 'downloading') {
+  if (
+    sense.status === 'downloading' ||
+    sense.status === 'compiling' ||
+    sense.status === 'loading_cache'
+  ) {
     return (
       <button
         type="button"
@@ -181,18 +217,6 @@ function SenseActionButton({
       >
         <X className="w-2.5 h-2.5" />
         <span>Cancel</span>
-      </button>
-    );
-  }
-  if (sense.status === 'loading_cache') {
-    return (
-      <button
-        type="button"
-        data-testid={testId}
-        disabled
-        className="px-2 py-1 rounded bg-[#e8f0fa] border border-[#264b7a]/30 text-[#264b7a] opacity-80 font-sketch-mono text-[10px] shrink-0"
-      >
-        Loading...
       </button>
     );
   }
@@ -220,6 +244,59 @@ function SenseActionButton({
   );
 }
 
+function QuantizationSelectorRow({
+  id,
+  testId,
+  sense,
+  onSelectDtype,
+}: {
+  id: string;
+  testId: string;
+  sense: OnnxSenseState;
+  onSelectDtype: (dtype: QuantizationDtype) => void;
+}) {
+  const isBusy =
+    sense.status === 'downloading' ||
+    sense.status === 'compiling' ||
+    sense.status === 'loading_cache';
+  const meta = QUANTIZATION_META[sense.selectedDtype];
+
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center gap-1.5">
+        <label
+          htmlFor={id}
+          className="font-sketch-mono text-[9px] text-[#6c6a74] shrink-0"
+        >
+          Quant:
+        </label>
+        <select
+          id={id}
+          data-testid={testId}
+          disabled={isBusy}
+          value={sense.selectedDtype}
+          onChange={(e) => onSelectDtype(e.target.value as QuantizationDtype)}
+          className="flex-1 min-w-0 px-1.5 py-1 rounded bg-[#f8f7f3] border border-[#242329]/22 font-sketch-mono text-[9.5px] text-[#242329] disabled:opacity-50"
+        >
+          {sense.availableDtypes.map((d) => {
+            const optMeta = QUANTIZATION_META[d];
+            const isCached = sense.cachedDtypes.includes(d) && !sense.isPartialCache;
+            return (
+              <option key={d} value={d}>
+                {optMeta.label}
+                {isCached ? ' · Cached on Disk' : ''}
+              </option>
+            );
+          })}
+        </select>
+      </div>
+      <p className="font-sketch-mono text-[8.8px] text-[#6c6a74] leading-snug">
+        {meta.description}
+      </p>
+    </div>
+  );
+}
+
 /**
  * Flagship Mobile Brain Edition Dashboard inside Settings -> Mind -> Overview:
  * - Compute Backend selector (Auto WebGPU->WASM, WebGPU Only, WASM CPU, WebNN)
@@ -227,7 +304,9 @@ function SenseActionButton({
  * - 3-Tier Semantic Ears, 3-Tier Visual Eyes, 5-Option Offline Voice Generator with honest 3-state cache lifecycle
  * - Expandable "Manage Downloaded Models" storage panel inspecting real `transformers-cache`
  */
-export function OfflineCortexCard() {
+export function OfflineCortexCard({
+  onOpenFilesTab,
+}: { onOpenFilesTab?: () => void } = {}) {
   const moe = useBrainSnapshot();
   const cortex = useCortexSnapshot();
   const offlineFirstRouting = useWorldStore((s) => s.settings.offlineFirstRouting);
@@ -238,21 +317,29 @@ export function OfflineCortexCard() {
   const [showSlangList, setShowSlangList] = useState(false);
   const [copiedLog, setCopiedLog] = useState(false);
   const [reprobing, setReprobing] = useState(false);
-  const [showStorageManager, setShowStorageManager] = useState(false);
-  const [refreshingCache, setRefreshingCache] = useState(false);
-  const [confirmDeleteModelId, setConfirmDeleteModelId] = useState<string | null>(null);
-  const [deletingModelId, setDeletingModelId] = useState<string | null>(null);
-  const [confirmClearAll, setConfirmClearAll] = useState(false);
-  const [cleaningPartial, setCleaningPartial] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Run read-only disk-cache inspection whenever Settings -> Mind opens (ZERO network calls)
   useEffect(() => {
     void onnxSenses.refreshCacheInspection();
   }, []);
 
-  const earsBadge = formatSenseBadge(cortex.onnx.ears);
-  const eyesBadge = formatSenseBadge(cortex.onnx.eyes);
-  const llmBadge = formatSenseBadge(cortex.onnx.llm);
+  // Tick 1s elapsed timer ONLY while any model is actively in the Compiling / Initializing stage
+  const anyCompiling =
+    cortex.onnx.ears.status === 'compiling' ||
+    cortex.onnx.eyes.status === 'compiling' ||
+    cortex.onnx.llm.status === 'compiling';
+
+  useEffect(() => {
+    if (!anyCompiling) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [anyCompiling]);
+
+  const earsBadge = formatSenseBadge(cortex.onnx.ears, nowMs);
+  const eyesBadge = formatSenseBadge(cortex.onnx.eyes, nowMs);
+  const llmBadge = formatSenseBadge(cortex.onnx.llm, nowMs);
   const cacheReport = cortex.onnx.cacheReport;
 
   const activeEarsOpt =
@@ -275,8 +362,10 @@ export function OfflineCortexCard() {
     busyDownload ||
     cortex.onnx.ears.status === 'downloading' ||
     cortex.onnx.ears.status === 'loading_cache' ||
+    cortex.onnx.ears.status === 'compiling' ||
     cortex.onnx.eyes.status === 'downloading' ||
-    cortex.onnx.eyes.status === 'loading_cache';
+    cortex.onnx.eyes.status === 'loading_cache' ||
+    cortex.onnx.eyes.status === 'compiling';
 
   const bothSensesReady =
     cortex.onnx.ears.status === 'ready' && cortex.onnx.eyes.status === 'ready';
@@ -292,39 +381,6 @@ export function OfflineCortexCard() {
     } finally {
       setBusyDownload(false);
     }
-  };
-
-  const handleRefreshCache = async () => {
-    setRefreshingCache(true);
-    try {
-      await onnxSenses.refreshCacheInspection();
-    } finally {
-      setRefreshingCache(false);
-    }
-  };
-
-  const handleConfirmDeleteModel = async (modelId: string) => {
-    setDeletingModelId(modelId);
-    try {
-      await onnxSenses.deleteCachedModel(modelId);
-    } finally {
-      setDeletingModelId(null);
-      setConfirmDeleteModelId(null);
-    }
-  };
-
-  const handleCleanPartial = async () => {
-    setCleaningPartial(true);
-    try {
-      await onnxSenses.cleanPartialCachedFiles();
-    } finally {
-      setCleaningPartial(false);
-    }
-  };
-
-  const handleClearAllModels = async () => {
-    setConfirmClearAll(false);
-    await onnxSenses.clearCachedModels();
   };
 
   const handleAskSketchNow = () => {
@@ -351,16 +407,6 @@ export function OfflineCortexCard() {
       setReprobing(false);
     }
   };
-
-  const isModelLoadedInRam = (modelId: string): boolean =>
-    (cortex.onnx.ears.status === 'ready' && cortex.onnx.ears.modelId === modelId) ||
-    (cortex.onnx.eyes.status === 'ready' && cortex.onnx.eyes.modelId === modelId) ||
-    (cortex.onnx.localLlmModel !== 'none' &&
-      cortex.onnx.llm.status === 'ready' &&
-      cortex.onnx.llm.modelId === modelId);
-
-  const partialOrOrphanCount =
-    cacheReport.partialModelIds.length + cacheReport.orphanedUrls.length;
 
   return (
     <div
@@ -610,11 +656,10 @@ export function OfflineCortexCard() {
                 <td className="py-1 px-1.5">
                   {formatTableBackend(cortex.onnx.ears, 'TS Fallback')}
                 </td>
-                <td className="py-1 px-1.5">
-                  {cortex.onnx.ears.status === 'cached_on_disk' &&
-                  cortex.onnx.ears.cachedDtypes.length > 0
-                    ? cortex.onnx.ears.cachedDtypes.join('/')
-                    : cortex.onnx.ears.dtype}
+                <td data-testid="table-ears-dtype" className="py-1 px-1.5">
+                  {cortex.onnx.ears.status === 'ready'
+                    ? cortex.onnx.ears.dtype
+                    : cortex.onnx.ears.selectedDtype}
                 </td>
                 <td className="py-1 px-1.5 text-right">
                   {cortex.onnx.ears.lastLatencyMs > 0
@@ -629,11 +674,10 @@ export function OfflineCortexCard() {
                 <td className="py-1 px-1.5">
                   {formatTableBackend(cortex.onnx.eyes, 'TS Fallback')}
                 </td>
-                <td className="py-1 px-1.5">
-                  {cortex.onnx.eyes.status === 'cached_on_disk' &&
-                  cortex.onnx.eyes.cachedDtypes.length > 0
-                    ? cortex.onnx.eyes.cachedDtypes.join('/')
-                    : cortex.onnx.eyes.dtype}
+                <td data-testid="table-eyes-dtype" className="py-1 px-1.5">
+                  {cortex.onnx.eyes.status === 'ready'
+                    ? cortex.onnx.eyes.dtype
+                    : cortex.onnx.eyes.selectedDtype}
                 </td>
                 <td className="py-1 px-1.5 text-right">
                   {cortex.onnx.eyes.lastLatencyMs > 0
@@ -654,11 +698,12 @@ export function OfflineCortexCard() {
                     ? 'Local JS'
                     : formatTableBackend(cortex.onnx.llm, 'Not Loaded')}
                 </td>
-                <td className="py-1 px-1.5">
-                  {cortex.onnx.llm.status === 'cached_on_disk' &&
-                  cortex.onnx.llm.cachedDtypes.length > 0
-                    ? cortex.onnx.llm.cachedDtypes.join('/')
-                    : cortex.onnx.llm.dtype}
+                <td data-testid="table-llm-dtype" className="py-1 px-1.5">
+                  {cortex.onnx.localLlmModel === 'none'
+                    ? 'fp32'
+                    : cortex.onnx.llm.status === 'ready'
+                      ? cortex.onnx.llm.dtype
+                      : cortex.onnx.llm.selectedDtype}
                 </td>
                 <td className="py-1 px-1.5 text-right">
                   {cortex.onnx.llm.lastTokensPerSec
@@ -757,12 +802,31 @@ export function OfflineCortexCard() {
             />
           </div>
 
-          <SenseProgressBar sense={cortex.onnx.ears} />
+          <QuantizationSelectorRow
+            id="ears-dtype-select"
+            testId="ears-dtype-select"
+            sense={cortex.onnx.ears}
+            onSelectDtype={(d) => onnxSenses.setEarsDtype(d)}
+          />
+
+          <SenseProgressBar sense={cortex.onnx.ears} nowMs={nowMs} />
 
           {cortex.onnx.ears.error && (
-            <p className="font-sketch-mono text-[9px] text-[#8f3636] break-words">
-              {cortex.onnx.ears.error} (instant 1024-dim pure-TS fallback active)
-            </p>
+            <div className="space-y-1">
+              <p className="font-sketch-mono text-[9px] text-[#8f3636] break-words">
+                {cortex.onnx.ears.error} (instant 1024-dim pure-TS fallback active)
+              </p>
+              {cortex.onnx.ears.suggestedSwitchDtype && (
+                <button
+                  type="button"
+                  data-testid="ears-switch-dtype-btn"
+                  onClick={() => onnxSenses.setEarsDtype(cortex.onnx.ears.suggestedSwitchDtype!)}
+                  className="px-2 py-0.5 rounded bg-[#313466] text-[#f8f7f3] font-sketch-mono text-[9px] cursor-pointer hover:bg-[#242329]"
+                >
+                  Switch Ears to {cortex.onnx.ears.suggestedSwitchDtype} for CPU
+                </button>
+              )}
+            </div>
           )}
         </div>
 
@@ -821,12 +885,31 @@ export function OfflineCortexCard() {
             />
           </div>
 
-          <SenseProgressBar sense={cortex.onnx.eyes} />
+          <QuantizationSelectorRow
+            id="eyes-dtype-select"
+            testId="eyes-dtype-select"
+            sense={cortex.onnx.eyes}
+            onSelectDtype={(d) => onnxSenses.setEyesDtype(d)}
+          />
+
+          <SenseProgressBar sense={cortex.onnx.eyes} nowMs={nowMs} />
 
           {cortex.onnx.eyes.error && (
-            <p className="font-sketch-mono text-[9px] text-[#8f3636] break-words">
-              {cortex.onnx.eyes.error} (instant local visual fallback active)
-            </p>
+            <div className="space-y-1">
+              <p className="font-sketch-mono text-[9px] text-[#8f3636] break-words">
+                {cortex.onnx.eyes.error} (instant local visual fallback active)
+              </p>
+              {cortex.onnx.eyes.suggestedSwitchDtype && (
+                <button
+                  type="button"
+                  data-testid="eyes-switch-dtype-btn"
+                  onClick={() => onnxSenses.setEyesDtype(cortex.onnx.eyes.suggestedSwitchDtype!)}
+                  className="px-2 py-0.5 rounded bg-[#313466] text-[#f8f7f3] font-sketch-mono text-[9px] cursor-pointer hover:bg-[#242329]"
+                >
+                  Switch Eyes to {cortex.onnx.eyes.suggestedSwitchDtype} for CPU
+                </button>
+              )}
+            </div>
           )}
         </div>
 
@@ -879,337 +962,80 @@ export function OfflineCortexCard() {
             )}
           </div>
 
-          <p className="font-sketch-mono text-[9px] text-[#6c6a74] leading-snug">
-            {activeLlmOpt.description}
-          </p>
+          {cortex.onnx.localLlmModel !== 'none' ? (
+            <QuantizationSelectorRow
+              id="llm-dtype-select"
+              testId="llm-dtype-select"
+              sense={cortex.onnx.llm}
+              onSelectDtype={(d) => onnxSenses.setLlmDtype(d)}
+            />
+          ) : (
+            <p className="font-sketch-mono text-[9px] text-[#6c6a74] leading-snug">
+              {activeLlmOpt.description}
+            </p>
+          )}
 
-          <SenseProgressBar sense={cortex.onnx.llm} />
+          <SenseProgressBar sense={cortex.onnx.llm} nowMs={nowMs} />
 
           {cortex.onnx.llm.error && (
-            <p className="font-sketch-mono text-[9px] text-[#8f3636] break-words">
-              {cortex.onnx.llm.error}
-            </p>
+            <div className="space-y-1">
+              <p className="font-sketch-mono text-[9px] text-[#8f3636] break-words">
+                {cortex.onnx.llm.error}
+              </p>
+              {cortex.onnx.llm.suggestedSwitchDtype && (
+                <button
+                  type="button"
+                  data-testid="llm-switch-dtype-btn"
+                  onClick={() => onnxSenses.setLlmDtype(cortex.onnx.llm.suggestedSwitchDtype!)}
+                  className="px-2 py-0.5 rounded bg-[#313466] text-[#f8f7f3] font-sketch-mono text-[9px] cursor-pointer hover:bg-[#242329]"
+                >
+                  Switch Voice to {cortex.onnx.llm.suggestedSwitchDtype} for CPU
+                </button>
+              )}
+            </div>
           )}
         </div>
       </div>
 
-      {/* Primary Action + Expandable "Downloaded Models (X MB)" Storage Manager */}
-      <div className="space-y-2">
-        <div className="flex flex-col gap-1.5">
+      {/* Primary Action + Compact "Manage Files ->" Chip */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          data-testid="download-onnx-btn"
+          disabled={sensesBusy || bothSensesReady}
+          onClick={() => void handleDownloadOrLoadAll()}
+          className="flex-1 min-w-[160px] py-1.5 px-2.5 rounded-lg bg-[#242329] text-[#f8f7f3] hover:bg-[#313466] disabled:opacity-45 text-[11px] font-sketch-mono flex items-center justify-center gap-1.5 cursor-pointer"
+        >
+          <Download className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            {bothSensesReady
+              ? 'Ears & Eyes Active'
+              : bothSensesOnDiskOrReady
+                ? 'Load Cached Senses'
+                : 'Download & Cache Senses'}
+          </span>
+        </button>
+
+        {onOpenFilesTab && (
           <button
             type="button"
-            data-testid="download-onnx-btn"
-            disabled={sensesBusy || bothSensesReady}
-            onClick={() => void handleDownloadOrLoadAll()}
-            className="w-full py-1.5 px-2.5 rounded-lg bg-[#242329] text-[#f8f7f3] hover:bg-[#313466] disabled:opacity-45 text-[11px] font-sketch-mono flex items-center justify-center gap-1.5 cursor-pointer"
+            data-testid="manage-files-link-chip"
+            onClick={onOpenFilesTab}
+            className="py-1.5 px-2.5 rounded-lg bg-white border border-[#242329]/25 hover:bg-[#e5e2da] text-[#242329] text-[10.5px] font-sketch-mono inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5 shrink-0" />
+            <HardDrive className="w-3 h-3 text-[#313466] shrink-0" />
             <span>
-              {bothSensesReady
-                ? 'Ears & Eyes Active'
-                : bothSensesOnDiskOrReady
-                  ? 'Load Cached Senses'
-                  : 'Download & Cache Senses'}
+              Manage Files
+              {cacheReport.totalCacheMb > 0 ? ` (${cacheReport.totalCacheMb.toFixed(1)} MB)` : ''}
             </span>
+            <ArrowRight className="w-3 h-3 shrink-0" />
           </button>
-
-          <button
-            type="button"
-            data-testid="toggle-downloaded-models-btn"
-            aria-expanded={showStorageManager}
-            onClick={() => {
-              setShowStorageManager((v) => {
-                const next = !v;
-                if (next) void onnxSenses.refreshCacheInspection();
-                return next;
-              });
-            }}
-            className="w-full py-1.5 px-2.5 rounded-lg ink-btn text-[11px] font-sketch-mono flex items-center justify-between gap-1.5 cursor-pointer"
-          >
-            <span className="inline-flex items-center gap-1.5 min-w-0">
-              <HardDrive className="w-3.5 h-3.5 shrink-0 text-[#313466]" />
-              <span>
-                Downloaded Models ({cacheReport.totalCacheMb.toFixed(1)} MB)
-              </span>
-            </span>
-            {showStorageManager ? (
-              <ChevronUp className="w-3.5 h-3.5 shrink-0" />
-            ) : (
-              <ChevronDown className="w-3.5 h-3.5 shrink-0" />
-            )}
-          </button>
-        </div>
-
-        {/* Expandable "Manage Downloaded Models" Storage Panel */}
-        {showStorageManager && (
-          <div
-            data-testid="downloaded-models-manager"
-            className="p-2.5 rounded-lg bg-[#faf6ef] border border-[#2b2633]/25 space-y-2.5"
-          >
-            {/* Header + Refresh */}
-            <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <HardDrive className="w-3.5 h-3.5 text-[#313466] shrink-0" />
-                <span className="text-[11px] font-semibold text-[#2b2633]">
-                  Manage Downloaded Models
-                </span>
-                {cortex.onnx.storagePersisted && (
-                  <span className="px-1.5 py-0.5 rounded bg-[#e8f4ec] border border-[#265c3e]/25 font-sketch-mono text-[8.5px] text-[#265c3e]">
-                    Persistent
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                data-testid="refresh-cache-btn"
-                disabled={refreshingCache}
-                onClick={() => void handleRefreshCache()}
-                className="px-1.5 py-0.5 rounded bg-white border border-[#2b2633]/25 hover:bg-[#ebe4d7] disabled:opacity-50 font-sketch-mono text-[9px] text-[#2b2633] inline-flex items-center gap-1 cursor-pointer"
-              >
-                <RefreshCw
-                  className={`w-2.5 h-2.5 ${refreshingCache ? 'animate-spin' : ''}`}
-                />
-                <span>Refresh</span>
-              </button>
-            </div>
-
-            {/* Real Browser Storage Estimate + transformers-cache size */}
-            <div
-              data-testid="storage-estimate-summary"
-              className="p-2 rounded bg-white border border-[#2b2633]/15 space-y-1 font-sketch-mono text-[9px]"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-1 text-[#2b2633]">
-                <span>
-                  transformers-cache:{' '}
-                  <strong className="tabular-nums">
-                    {cacheReport.totalCacheMb.toFixed(1)} MB
-                  </strong>{' '}
-                  ({cacheReport.models.length}{' '}
-                  {cacheReport.models.length === 1 ? 'model' : 'models'}
-                  {cacheReport.runtimeMb > 0
-                    ? ` + ${cacheReport.runtimeMb.toFixed(1)} MB WASM`
-                    : ''}
-                  )
-                </span>
-                {cacheReport.storageEstimate.supported && (
-                  <span className="text-[#5c5766] tabular-nums">
-                    Browser: {cacheReport.storageEstimate.usageMb.toFixed(1)} MB /{' '}
-                    {formatQuotaLabel(cacheReport.storageEstimate.quotaMb)}
-                  </span>
-                )}
-              </div>
-              {cacheReport.storageEstimate.supported &&
-                cacheReport.storageEstimate.quotaBytes > 0 && (
-                  <div className="h-1.5 w-full rounded-full bg-[#e8e3d9] overflow-hidden">
-                    <div
-                      className="h-full bg-[#313466] transition-all duration-200"
-                      style={{
-                        width: `${Math.max(
-                          2,
-                          Math.min(
-                            100,
-                            (cacheReport.storageEstimate.usageBytes /
-                              cacheReport.storageEstimate.quotaBytes) *
-                              100,
-                          ),
-                        )}%`,
-                      }}
-                    />
-                  </div>
-                )}
-            </div>
-
-            {/* Per-Model Disk Cache List (includes ALL cached models, even older/unselected ones) */}
-            {cacheReport.models.length === 0 ? (
-              <div
-                data-testid="downloaded-models-empty"
-                className="p-2.5 rounded bg-white border border-[#2b2633]/12 font-sketch-mono text-[9.5px] text-[#6c6876] text-center"
-              >
-                No ONNX models stored in transformers-cache yet.
-              </div>
-            ) : (
-              <div
-                data-testid="downloaded-models-list"
-                className="space-y-1.5 max-h-56 overflow-y-auto sketch-scroll pr-0.5"
-              >
-                {cacheReport.models.map((m) => {
-                  const loaded = isModelLoadedInRam(m.modelId);
-                  const isConfirming = confirmDeleteModelId === m.modelId;
-                  const isDeleting = deletingModelId === m.modelId;
-                  const statusLabel = loaded
-                    ? 'Loaded in RAM'
-                    : m.status === 'cached'
-                      ? 'Cached'
-                      : 'Partial';
-                  const statusTone = loaded
-                    ? 'bg-[#e8f4ec] text-[#265c3e] border-[#265c3e]/30'
-                    : m.status === 'cached'
-                      ? 'bg-[#e8f0fa] text-[#264b7a] border-[#264b7a]/30'
-                      : 'bg-[#fbf1df] text-[#805224] border-[#805224]/30';
-
-                  return (
-                    <div
-                      key={m.modelId}
-                      data-testid={`cached-model-row-${m.modelId}`}
-                      className="p-2 rounded bg-white border border-[#2b2633]/16 space-y-1"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[10.5px] font-semibold text-[#242329] truncate">
-                            {m.friendlyName}
-                          </div>
-                          <div className="font-sketch-mono text-[8.5px] text-[#6c6a74] truncate">
-                            {m.modelId}
-                          </div>
-                        </div>
-                        <span
-                          className={`px-1.5 py-0.5 rounded border font-sketch-mono text-[8.5px] font-medium shrink-0 ${statusTone}`}
-                        >
-                          {statusLabel}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-                        <div className="flex flex-wrap items-center gap-1 font-sketch-mono text-[9px] text-[#43414c] tabular-nums">
-                          <span className="font-semibold text-[#242329]">
-                            {m.sizeMb.toFixed(1)} MB
-                          </span>
-                          <span>
-                            · {m.fileCount} {m.fileCount === 1 ? 'file' : 'files'}
-                          </span>
-                          {m.dtypes.length > 0 && (
-                            <span className="inline-flex items-center gap-1">
-                              {m.dtypes.map((d) => (
-                                <span
-                                  key={d}
-                                  className="px-1 py-0.2 rounded bg-[#f4f2ec] border border-[#242329]/15 text-[8.5px] text-[#313466]"
-                                >
-                                  {d}
-                                </span>
-                              ))}
-                            </span>
-                          )}
-                        </div>
-
-                        {isConfirming ? (
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              data-testid={`confirm-delete-model-${m.modelId}`}
-                              disabled={isDeleting}
-                              onClick={() => void handleConfirmDeleteModel(m.modelId)}
-                              className="px-1.5 py-0.5 rounded bg-[#8f3636] text-white hover:bg-[#732828] disabled:opacity-50 font-sketch-mono text-[9px] cursor-pointer"
-                            >
-                              {isDeleting ? 'Deleting...' : 'Confirm'}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isDeleting}
-                              onClick={() => setConfirmDeleteModelId(null)}
-                              className="px-1.5 py-0.5 rounded bg-[#f4f2ec] border border-[#242329]/20 text-[#242329] font-sketch-mono text-[9px] cursor-pointer"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            data-testid={`delete-model-btn-${m.modelId}`}
-                            onClick={() => setConfirmDeleteModelId(m.modelId)}
-                            className="px-1.5 py-0.5 rounded bg-white border border-[#8f3636]/30 text-[#8f3636] hover:bg-[#faecea] font-sketch-mono text-[9px] inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                          >
-                            <Trash2 className="w-2.5 h-2.5" />
-                            <span>Delete</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Footer Cleanup Actions */}
-            <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-[#2b2633]/14">
-              <button
-                type="button"
-                data-testid="clean-partial-cache-btn"
-                disabled={cleaningPartial}
-                onClick={() => void handleCleanPartial()}
-                className="px-2 py-1 rounded bg-white border border-[#2b2633]/25 hover:bg-[#ebe4d7] disabled:opacity-50 font-sketch-mono text-[9.5px] text-[#2b2633] inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Sparkles className="w-3 h-3 text-[#805224]" />
-                <span>
-                  Clean Partial / Orphaned Files
-                  {partialOrOrphanCount > 0 ? ` (${partialOrOrphanCount})` : ''}
-                </span>
-              </button>
-
-              {confirmClearAll ? (
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    data-testid="confirm-clear-all-onnx-btn"
-                    onClick={() => void handleClearAllModels()}
-                    className="px-2 py-1 rounded bg-[#8f3636] text-white hover:bg-[#732828] font-sketch-mono text-[9.5px] cursor-pointer"
-                  >
-                    Confirm Clear All
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmClearAll(false)}
-                    className="px-2 py-1 rounded bg-white border border-[#2b2633]/25 text-[#2b2633] font-sketch-mono text-[9.5px] cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  data-testid="clear-onnx-btn"
-                  disabled={cacheReport.totalCacheBytes === 0}
-                  onClick={() => setConfirmClearAll(true)}
-                  className="px-2 py-1 rounded bg-white border border-[#8f3636]/30 text-[#8f3636] hover:bg-[#faecea] disabled:opacity-40 font-sketch-mono text-[9.5px] inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  <span>Clear All Cached Models</span>
-                </button>
-              )}
-            </div>
-          </div>
         )}
       </div>
 
-      {/* Auto-load Cached Senses + Offline-First Routing Toggle + Escalation Confidence Threshold */}
+      {/* Offline-First Routing Toggle + Escalation Confidence Threshold */}
       <div className="p-2.5 rounded-lg bg-white border border-[#242329]/14 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="text-[11px] font-medium text-[#242329]">
-              Auto-load cached Ears &amp; Eyes on startup
-            </div>
-            <div className="font-sketch-mono text-[9px] text-[#6c6a74]">
-              reads already-cached models from disk automatically with zero network calls
-            </div>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            data-testid="toggle-autoload-cached-senses"
-            aria-checked={cortex.onnx.autoLoadCachedSenses}
-            onClick={() =>
-              onnxSenses.setAutoLoadCachedSenses(!cortex.onnx.autoLoadCachedSenses)
-            }
-            className={`px-2.5 py-1 rounded-md text-[10px] font-sketch-mono border border-[#242329] shrink-0 cursor-pointer ${
-              cortex.onnx.autoLoadCachedSenses
-                ? 'bg-[#2e6b4e] text-[#f8f7f3]'
-                : 'bg-[#e5e2da] text-[#242329]'
-            }`}
-          >
-            {cortex.onnx.autoLoadCachedSenses ? 'On' : 'Off'}
-          </button>
-        </div>
-
-        <div className="border-t border-[#242329]/10 pt-2 flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="text-[11px] font-medium text-[#242329]">
               Offline-First Routing

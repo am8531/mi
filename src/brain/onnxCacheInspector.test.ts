@@ -2,10 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   detectDtypeFromFilePath,
+  getDefaultQuantizationForModel,
+  getValidQuantizationsForModel,
   isDtypeCompatibleWithBackend,
+  isModelDtypeCached,
   isWebGpuRuntimeError,
   parseHfCacheUrl,
+  planBackendsForSingleQuantization,
   selectSafeDtypes,
+  selectUrlsToDeleteForOtherQuantizations,
   summarizeCacheEntries,
 } from './onnxCacheInspector';
 
@@ -210,15 +215,194 @@ test('selectSafeDtypes enforces safe WebGPU dtypes and reuses compatible cached 
   );
 });
 
-test('isWebGpuRuntimeError identifies WebGPU pipeline/buffer/OOM crashes without false positives', () => {
+test('getValidQuantizationsForModel & getDefaultQuantizationForModel respect Gemma 3 guard and hardware defaults', () => {
+  // Gemma 3 hides q4f16 completely, even if probed list includes it
+  assert.deepEqual(
+    getValidQuantizationsForModel('llm', 'onnx-community/gemma-3-1b-it-ONNX-GQA', [
+      'q4f16',
+      'q4',
+      'q8',
+    ]),
+    ['q4', 'q8'],
+  );
+  // Qwen3 allows q4f16/q4/q8 and intersects with probed list
+  assert.deepEqual(
+    getValidQuantizationsForModel('llm', 'onnx-community/Qwen3-0.6B-ONNX', ['q4f16', 'q4']),
+    ['q4f16', 'q4'],
+  );
+  // Ears/Eyes default curated list
+  assert.deepEqual(getValidQuantizationsForModel('ears', 'Xenova/bge-base-en-v1.5'), [
+    'q8',
+    'q4',
+    'fp16',
+  ]);
+  // Fallback to curated list if probe returns nothing matching
+  assert.deepEqual(
+    getValidQuantizationsForModel('eyes', 'Xenova/clip-vit-base-patch16', ['fp32']),
+    ['q8', 'q4', 'fp16'],
+  );
+
+  // Defaults
+  assert.equal(getDefaultQuantizationForModel('ears', 'Xenova/bge-base-en-v1.5', true, true), 'q8');
+  assert.equal(
+    getDefaultQuantizationForModel('eyes', 'Xenova/clip-vit-base-patch16', true, true),
+    'q8',
+  );
+  assert.equal(
+    getDefaultQuantizationForModel('llm', 'onnx-community/gemma-3-1b-it-ONNX-GQA', true, true),
+    'q4',
+  );
+  assert.equal(
+    getDefaultQuantizationForModel('llm', 'onnx-community/Qwen3-0.6B-ONNX', true, true),
+    'q4f16',
+  );
+  assert.equal(
+    getDefaultQuantizationForModel('llm', 'onnx-community/Qwen3-0.6B-ONNX', true, false),
+    'q4',
+  );
+});
+
+test('planBackendsForSingleQuantization enforces single-quant lock and hang-free routing', () => {
+  // Ears q8 in Auto -> fast, hang-free WASM only
+  const earsQ8 = planBackendsForSingleQuantization({
+    kind: 'ears',
+    modelId: 'Xenova/bge-base-en-v1.5',
+    dtype: 'q8',
+    computeBackend: 'auto',
+    webgpuAvailable: true,
+    shaderF16: true,
+    webnnNpuAvailable: false,
+    webnnGpuAvailable: false,
+  });
+  assert.deepEqual(earsQ8.chain, ['wasm']);
+  assert.equal(earsQ8.canFallbackToWasmSameFile, true);
+  assert.equal(earsQ8.blockedReason, null);
+
+  // Ears fp16 without shader-f16 -> blocked with 1-tap switch suggestion to q8 (NEVER silent swap!)
+  const earsFp16Blocked = planBackendsForSingleQuantization({
+    kind: 'ears',
+    modelId: 'Xenova/bge-base-en-v1.5',
+    dtype: 'fp16',
+    computeBackend: 'auto',
+    webgpuAvailable: true,
+    shaderF16: false,
+    webnnNpuAvailable: false,
+    webnnGpuAvailable: false,
+  });
+  assert.deepEqual(earsFp16Blocked.chain, []);
+  assert.equal(earsFp16Blocked.suggestedSwitchDtype, 'q8');
+  assert.ok(earsFp16Blocked.blockedReason);
+
+  // Gemma 3 q4f16 -> ALWAYS blocked with switch suggestion to q4
+  const gemmaBlocked = planBackendsForSingleQuantization({
+    kind: 'llm',
+    modelId: 'onnx-community/gemma-3-1b-it-ONNX-GQA',
+    dtype: 'q4f16',
+    computeBackend: 'auto',
+    webgpuAvailable: true,
+    shaderF16: true,
+    webnnNpuAvailable: false,
+    webnnGpuAvailable: false,
+  });
+  assert.deepEqual(gemmaBlocked.chain, []);
+  assert.equal(gemmaBlocked.suggestedSwitchDtype, 'q4');
+  assert.ok(gemmaBlocked.blockedReason?.includes('Gemma 3'));
+
+  // Qwen3 q4 in Auto with WebGPU -> WebGPU first, same-file WASM fallback allowed
+  const qwenQ4 = planBackendsForSingleQuantization({
+    kind: 'llm',
+    modelId: 'onnx-community/Qwen3-0.6B-ONNX',
+    dtype: 'q4',
+    computeBackend: 'auto',
+    webgpuAvailable: true,
+    shaderF16: true,
+    webnnNpuAvailable: false,
+    webnnGpuAvailable: false,
+  });
+  assert.deepEqual(qwenQ4.chain, ['webgpu', 'wasm']);
+  assert.equal(qwenQ4.canFallbackToWasmSameFile, true);
+  assert.equal(qwenQ4.blockedReason, null);
+
+  // Qwen3 q4f16 in Auto with WebGPU+f16 -> WebGPU only, no silent WASM download, suggests q4 on failure
+  const qwenQ4f16 = planBackendsForSingleQuantization({
+    kind: 'llm',
+    modelId: 'onnx-community/Qwen3-0.6B-ONNX',
+    dtype: 'q4f16',
+    computeBackend: 'auto',
+    webgpuAvailable: true,
+    shaderF16: true,
+    webnnNpuAvailable: false,
+    webnnGpuAvailable: false,
+  });
+  assert.deepEqual(qwenQ4f16.chain, ['webgpu']);
+  assert.equal(qwenQ4f16.canFallbackToWasmSameFile, false);
+  assert.equal(qwenQ4f16.suggestedSwitchDtype, 'q4');
+  assert.equal(qwenQ4f16.blockedReason, null);
+
+  // WASM preference blocks WebGPU-only q4f16 cleanly
+  const wasmBlocksQ4f16 = planBackendsForSingleQuantization({
+    kind: 'llm',
+    modelId: 'onnx-community/Qwen3-0.6B-ONNX',
+    dtype: 'q4f16',
+    computeBackend: 'wasm',
+    webgpuAvailable: true,
+    shaderF16: true,
+    webnnNpuAvailable: false,
+    webnnGpuAvailable: false,
+  });
+  assert.deepEqual(wasmBlocksQ4f16.chain, []);
+  assert.equal(wasmBlocksQ4f16.suggestedSwitchDtype, 'q4');
+  assert.ok(wasmBlocksQ4f16.blockedReason);
+});
+
+test('isModelDtypeCached & selectUrlsToDeleteForOtherQuantizations preserve configs and other models', () => {
+  const MB = 1024 * 1024;
+  const urls = [
+    'https://huggingface.co/Xenova/bge-base-en-v1.5/resolve/main/onnx/model_quantized.onnx',
+    'https://huggingface.co/Xenova/bge-base-en-v1.5/resolve/main/onnx/model_fp16.onnx',
+    'https://huggingface.co/Xenova/bge-base-en-v1.5/resolve/main/onnx/model_fp16.onnx_data',
+    'https://huggingface.co/Xenova/bge-base-en-v1.5/resolve/main/config.json',
+    'https://huggingface.co/Xenova/bge-base-en-v1.5/resolve/main/tokenizer.json',
+    'https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/main/onnx/model_fp16.onnx',
+    'https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm',
+  ];
+
+  const report = summarizeCacheEntries(
+    urls.map((url) => ({ url, sizeBytes: 10 * MB })),
+  );
+  assert.equal(isModelDtypeCached(report, 'Xenova/bge-base-en-v1.5', 'q8'), true);
+  assert.equal(isModelDtypeCached(report, 'Xenova/bge-base-en-v1.5', 'fp16'), true);
+  assert.equal(isModelDtypeCached(report, 'Xenova/bge-base-en-v1.5', 'q4'), false);
+  // CLIP has no config.json in this fixture -> partial -> NOT cached
+  assert.equal(isModelDtypeCached(report, 'Xenova/clip-vit-base-patch16', 'fp16'), false);
+
+  const toDelete = selectUrlsToDeleteForOtherQuantizations(
+    urls,
+    'Xenova/bge-base-en-v1.5',
+    'q8',
+  );
+  assert.deepEqual(toDelete, [
+    'https://huggingface.co/Xenova/bge-base-en-v1.5/resolve/main/onnx/model_fp16.onnx',
+    'https://huggingface.co/Xenova/bge-base-en-v1.5/resolve/main/onnx/model_fp16.onnx_data',
+  ]);
+});
+
+test('isWebGpuRuntimeError identifies WebGPU pipeline/buffer/OOM/timeout crashes without false positives', () => {
   assert.equal(
     isWebGpuRuntimeError(
-      new TypeError("Failed to execute 'setPipeline' on 'GPUComputePassEncoder': parameter 1 is not of type 'GPUComputePipeline'."),
+      new TypeError(
+        "Failed to execute 'setPipeline' on 'GPUComputePassEncoder': parameter 1 is not of type 'GPUComputePipeline'.",
+      ),
     ),
     true,
   );
   assert.equal(isWebGpuRuntimeError(new Error('GPUBuffer allocation failed: Out of Memory')), true);
   assert.equal(isWebGpuRuntimeError(new Error('GPUDeviceLostInfo: Device is lost')), true);
+  assert.equal(
+    isWebGpuRuntimeError(new Error('ONNX WebGPU compile timed out after 25s')),
+    true,
+  );
   assert.equal(isWebGpuRuntimeError(new Error('HTTP 404 Not Found fetching config.json')), false);
   assert.equal(isWebGpuRuntimeError(new Error('Failed to fetch')), false);
 });
+

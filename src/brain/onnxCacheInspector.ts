@@ -378,8 +378,472 @@ export function selectSafeDtypes(params: {
   return prioritized;
 }
 
+export type QuantizationDtype = 'q8' | 'q4' | 'q4f16' | 'fp16';
+
+export interface QuantizationMeta {
+  id: QuantizationDtype;
+  shortLabel: string;
+  label: string;
+  description: string;
+  runsOnWasm: boolean;
+  requiresWebGpuF16: boolean;
+}
+
+export const QUANTIZATION_META: Record<QuantizationDtype, QuantizationMeta> = {
+  q8: {
+    id: 'q8',
+    shortLabel: 'q8',
+    label: 'q8 (8-bit · Recommended for Ears & Eyes)',
+    description:
+      '~25% size, high accuracy, fast & rock-solid on CPU/WASM (avoids WebGPU fp16 compile hangs).',
+    runsOnWasm: true,
+    requiresWebGpuF16: false,
+  },
+  q4: {
+    id: 'q4',
+    shortLabel: 'q4',
+    label: 'q4 (4-bit · Recommended for Gemma 3 & Compact LLMs)',
+    description:
+      '~12% size, lowest RAM, works reliably on BOTH WebGPU and WASM CPU.',
+    runsOnWasm: true,
+    requiresWebGpuF16: false,
+  },
+  q4f16: {
+    id: 'q4f16',
+    shortLabel: 'q4f16',
+    label: 'q4f16 (4-bit + FP16 · Fast WebGPU LLMs)',
+    description:
+      '~12% size, fastest on Adreno WebGPU (Qwen3 / Qwen2.5), requires shader-f16 (WebGPU only).',
+    runsOnWasm: false,
+    requiresWebGpuF16: true,
+  },
+  fp16: {
+    id: 'fp16',
+    shortLabel: 'fp16',
+    label: 'fp16 (16-bit · GPU Half-Precision)',
+    description:
+      '~50% size, high GPU precision, larger download (may stall on older Xenova BERT exports).',
+    runsOnWasm: false,
+    requiresWebGpuF16: true,
+  },
+};
+
+export function isQuantizationDtype(val: string): val is QuantizationDtype {
+  return val === 'q8' || val === 'q4' || val === 'q4f16' || val === 'fp16';
+}
+
 /**
- * Detects WebGPU pipeline/device/OOM failures that should trigger automatic per-model WASM fallback.
+ * Curated valid quantization options per model (optionally intersected with
+ * online `ModelRegistry.get_available_dtypes(modelId)` results).
+ */
+export function getValidQuantizationsForModel(
+  kind: ModelSenseKind,
+  modelId: string,
+  probedDtypes?: ReadonlyArray<string>,
+): QuantizationDtype[] {
+  const lowerId = modelId.toLowerCase();
+  let curated: QuantizationDtype[];
+  if (kind === 'llm') {
+    if (lowerId.includes('gemma-3')) {
+      // Gemma 3 overflows fp16 on WebGPU — hide q4f16 completely
+      curated = ['q4', 'q8'];
+    } else {
+      curated = ['q4f16', 'q4', 'q8'];
+    }
+  } else {
+    curated = ['q8', 'q4', 'fp16'];
+  }
+
+  if (probedDtypes && probedDtypes.length > 0) {
+    const normalized = new Set(probedDtypes.map((d) => d.toLowerCase()));
+    const filtered = curated.filter((d) => normalized.has(d));
+    if (filtered.length > 0) return filtered;
+  }
+  return curated;
+}
+
+/**
+ * Smart default quantization per model based on role & detected WebGPU shader-f16 support.
+ */
+export function getDefaultQuantizationForModel(
+  kind: ModelSenseKind,
+  modelId: string,
+  webgpuAvailable: boolean,
+  shaderF16: boolean,
+): QuantizationDtype {
+  const lowerId = modelId.toLowerCase();
+  if (kind === 'ears' || kind === 'eyes') {
+    return 'q8';
+  }
+  if (lowerId.includes('gemma-3')) {
+    return 'q4';
+  }
+  return webgpuAvailable && shaderF16 ? 'q4f16' : 'q4';
+}
+
+export interface SingleQuantBackendPlan {
+  chain: Array<'webgpu' | 'webnn-npu' | 'webnn-gpu' | 'wasm'>;
+  skippedReasons: string[];
+  canFallbackToWasmSameFile: boolean;
+  suggestedSwitchDtype: QuantizationDtype | null;
+  blockedReason: string | null;
+}
+
+/**
+ * Plans hang-free backends strictly for the user's chosen quantization (`dtype`).
+ * NEVER substitutes a second quantization behind the user's back!
+ */
+export function planBackendsForSingleQuantization(params: {
+  kind: ModelSenseKind;
+  modelId: string;
+  dtype: QuantizationDtype;
+  computeBackend:
+    | 'auto'
+    | 'experimental_webnn'
+    | 'webgpu'
+    | 'webnn_npu'
+    | 'webnn_gpu'
+    | 'wasm';
+  webgpuAvailable: boolean;
+  shaderF16: boolean;
+  webnnNpuAvailable: boolean;
+  webnnGpuAvailable: boolean;
+  forceWasm?: boolean;
+}): SingleQuantBackendPlan {
+  const {
+    kind,
+    modelId,
+    dtype,
+    computeBackend,
+    webgpuAvailable,
+    shaderF16,
+    webnnNpuAvailable,
+    webnnGpuAvailable,
+    forceWasm = false,
+  } = params;
+
+  const meta = QUANTIZATION_META[dtype];
+  const canFallbackToWasmSameFile = meta.runsOnWasm;
+  const suggestedSwitchDtype: QuantizationDtype | null = canFallbackToWasmSameFile
+    ? null
+    : kind === 'llm'
+      ? 'q4'
+      : 'q8';
+  const skippedReasons: string[] = [];
+  const lowerId = modelId.toLowerCase();
+
+  // Block Gemma 3 q4f16 outright (bf16 overflow on WebGPU)
+  if (lowerId.includes('gemma-3') && dtype === 'q4f16') {
+    return {
+      chain: [],
+      skippedReasons,
+      canFallbackToWasmSameFile: false,
+      suggestedSwitchDtype: 'q4',
+      blockedReason:
+        'Gemma 3 overflows fp16 on WebGPU — switch quantization to q4.',
+    };
+  }
+
+  // If forced to WASM (either user preference or runtime quarantine)
+  if (forceWasm || computeBackend === 'wasm') {
+    if (!canFallbackToWasmSameFile) {
+      return {
+        chain: [],
+        skippedReasons,
+        canFallbackToWasmSameFile: false,
+        suggestedSwitchDtype,
+        blockedReason: `${dtype} is WebGPU-only and cannot run on WASM CPU — switch quantization to ${suggestedSwitchDtype ?? 'q4'} for CPU?`,
+      };
+    }
+    return {
+      chain: ['wasm'],
+      skippedReasons: forceWasm
+        ? ['quarantined to wasm after WebGPU failure (same cached file)']
+        : [],
+      canFallbackToWasmSameFile: true,
+      suggestedSwitchDtype: null,
+      blockedReason: null,
+    };
+  }
+
+  // Forced WebGPU Only
+  if (computeBackend === 'webgpu') {
+    if (!webgpuAvailable) {
+      return {
+        chain: [],
+        skippedReasons,
+        canFallbackToWasmSameFile,
+        suggestedSwitchDtype,
+        blockedReason:
+          'WebGPU adapter unavailable. Switch Compute Backend to Auto or WASM.',
+      };
+    }
+    if (meta.requiresWebGpuF16 && !shaderF16) {
+      return {
+        chain: [],
+        skippedReasons,
+        canFallbackToWasmSameFile: false,
+        suggestedSwitchDtype,
+        blockedReason: `${dtype} requires WebGPU shader-f16 (unsupported on this GPU) — switch quantization to ${suggestedSwitchDtype ?? 'q4'}?`,
+      };
+    }
+    return {
+      chain: ['webgpu'],
+      skippedReasons,
+      canFallbackToWasmSameFile: false,
+      suggestedSwitchDtype,
+      blockedReason: null,
+    };
+  }
+
+  // Auto Mode: smart hang-free default backends
+  if (computeBackend === 'auto') {
+    if (kind === 'ears' || kind === 'eyes') {
+      // q8 / q4 on Ears & Eyes default to fast, rock-solid WASM (~15-30ms on Snapdragon, zero fp16 WebGPU compile hang)
+      if (dtype === 'q8' || dtype === 'q4') {
+        skippedReasons.push(
+          `Auto mode routes ${kind} (${dtype}) to WASM CPU for fast, hang-free execution.`,
+        );
+        return {
+          chain: ['wasm'],
+          skippedReasons,
+          canFallbackToWasmSameFile: true,
+          suggestedSwitchDtype: null,
+          blockedReason: null,
+        };
+      }
+      // fp16 on Ears/Eyes explicitly targets WebGPU (never silently switches to q8)
+      if (!webgpuAvailable || !shaderF16) {
+        return {
+          chain: [],
+          skippedReasons,
+          canFallbackToWasmSameFile: false,
+          suggestedSwitchDtype: 'q8',
+          blockedReason: !webgpuAvailable
+            ? 'WebGPU unavailable for fp16 — switch quantization to q8 for CPU?'
+            : 'WebGPU shader-f16 unavailable for fp16 — switch quantization to q8 for CPU?',
+        };
+      }
+      return {
+        chain: ['webgpu'],
+        skippedReasons,
+        canFallbackToWasmSameFile: false,
+        suggestedSwitchDtype: 'q8',
+        blockedReason: null,
+      };
+    }
+
+    // Offline Voice LLMs in Auto Mode: WebGPU first, same-file WASM fallback ONLY if dtype supports WASM
+    const chain: Array<'webgpu' | 'webnn-npu' | 'webnn-gpu' | 'wasm'> = [];
+    if (webgpuAvailable && (!meta.requiresWebGpuF16 || shaderF16)) {
+      chain.push('webgpu');
+    } else if (!webgpuAvailable) {
+      skippedReasons.push('WebGPU unavailable');
+    } else if (meta.requiresWebGpuF16 && !shaderF16) {
+      skippedReasons.push(`WebGPU shader-f16 unavailable for ${dtype}`);
+    }
+    if (canFallbackToWasmSameFile) {
+      chain.push('wasm');
+    }
+    if (chain.length === 0) {
+      return {
+        chain: [],
+        skippedReasons,
+        canFallbackToWasmSameFile: false,
+        suggestedSwitchDtype: 'q4',
+        blockedReason: `WebGPU unavailable for ${dtype} — switch quantization to q4 for CPU?`,
+      };
+    }
+    return {
+      chain,
+      skippedReasons,
+      canFallbackToWasmSameFile,
+      suggestedSwitchDtype,
+      blockedReason: null,
+    };
+  }
+
+  // WebNN modes (`experimental_webnn`, `webnn_npu`, `webnn_gpu`)
+  const ordered: Array<'webgpu' | 'webnn-npu' | 'webnn-gpu' | 'wasm'> =
+    computeBackend === 'webnn_gpu'
+      ? ['webnn-gpu', 'webgpu', 'wasm']
+      : ['webnn-npu', 'webnn-gpu', 'webgpu', 'wasm'];
+
+  const chain: Array<'webgpu' | 'webnn-npu' | 'webnn-gpu' | 'wasm'> = [];
+  for (const dev of ordered) {
+    if (dev === 'webnn-npu') {
+      if (webnnNpuAvailable) chain.push(dev);
+      else skippedReasons.push('skipped webnn-npu: unavailable');
+    } else if (dev === 'webnn-gpu') {
+      if (webnnGpuAvailable) chain.push(dev);
+      else skippedReasons.push('skipped webnn-gpu: unavailable');
+    } else if (dev === 'webgpu') {
+      if (webgpuAvailable && (!meta.requiresWebGpuF16 || shaderF16)) {
+        if (!((kind === 'ears' || kind === 'eyes') && dtype === 'q8')) {
+          chain.push(dev);
+        } else {
+          skippedReasons.push('skipped webgpu for q8 ears/eyes (WASM faster & safer)');
+        }
+      } else {
+        skippedReasons.push('skipped webgpu: unavailable or missing shader-f16');
+      }
+    } else if (dev === 'wasm') {
+      if (canFallbackToWasmSameFile) chain.push('wasm');
+    }
+  }
+
+  if (chain.length === 0) {
+    return {
+      chain: [],
+      skippedReasons,
+      canFallbackToWasmSameFile,
+      suggestedSwitchDtype,
+      blockedReason: `No compatible accelerator for ${dtype} — switch quantization to ${suggestedSwitchDtype ?? 'q4'} for CPU?`,
+    };
+  }
+
+  return {
+    chain,
+    skippedReasons,
+    canFallbackToWasmSameFile,
+    suggestedSwitchDtype,
+    blockedReason: null,
+  };
+}
+
+/**
+ * Checks whether a specific `(modelId, dtype)` combination is completely cached on disk.
+ */
+export function isModelDtypeCached(
+  report: TransformersCacheReport,
+  modelId: string,
+  dtype: string,
+): boolean {
+  const entry = report.models.find((m) => m.modelId === modelId);
+  if (!entry || entry.status !== 'cached') return false;
+  if (entry.dtypes.length === 0) return true;
+  return entry.dtypes.includes(dtype);
+}
+
+/**
+ * Pure helper: identifies ONLY `.onnx` / `.onnx_data` URLs for `modelId` that belong
+ * to a DIFFERENT quantization than `keepDtype` (preserving config/tokenizer & `keepDtype`).
+ */
+export function selectUrlsToDeleteForOtherQuantizations(
+  urls: ReadonlyArray<string>,
+  modelId: string,
+  keepDtype: string,
+): string[] {
+  const out: string[] = [];
+  for (const url of urls) {
+    const parsed = parseHfCacheUrl(url);
+    if (parsed.modelId !== modelId) continue;
+    if (!parsed.isOnnxWeight) continue;
+    if (parsed.detectedDtype && parsed.detectedDtype !== keepDtype) {
+      out.push(url);
+    }
+  }
+  return out;
+}
+
+/**
+ * Deletes older/other `.onnx` quantization files for `modelId` while keeping `keepDtype`
+ * and shared config/tokenizer metadata intact.
+ */
+export async function deleteOtherQuantizationsFromCache(
+  modelId: string,
+  keepDtype: string,
+): Promise<{ deletedCount: number; freedBytes: number }> {
+  if (typeof caches === 'undefined' || !modelId || !keepDtype) {
+    return { deletedCount: 0, freedBytes: 0 };
+  }
+  try {
+    const names = await caches.keys();
+    if (!names.includes(TRANSFORMERS_CACHE_NAME)) {
+      return { deletedCount: 0, freedBytes: 0 };
+    }
+    const cache = await caches.open(TRANSFORMERS_CACHE_NAME);
+    const keys = await cache.keys();
+    const toDelete = new Set(
+      selectUrlsToDeleteForOtherQuantizations(
+        keys.map((k) => k.url),
+        modelId,
+        keepDtype,
+      ),
+    );
+    let deletedCount = 0;
+    let freedBytes = 0;
+    for (const req of keys) {
+      if (!toDelete.has(req.url)) continue;
+      try {
+        const resp = await cache.match(req);
+        if (resp) {
+          const cl = Number(resp.headers.get('content-length'));
+          if (Number.isFinite(cl) && cl > 0) freedBytes += cl;
+          else freedBytes += (await resp.clone().blob()).size;
+        }
+      } catch {
+        /* ignore */
+      }
+      if (await cache.delete(req)) deletedCount += 1;
+    }
+    return { deletedCount, freedBytes };
+  } catch {
+    return { deletedCount: 0, freedBytes: 0 };
+  }
+}
+
+/**
+ * Deletes ONLY a single quantization's `.onnx` files for `modelId` (or the whole model
+ * if no other quantization remains cached for `modelId`).
+ */
+export async function deleteSingleQuantizationFromCache(
+  modelId: string,
+  targetDtype: string,
+): Promise<{ deletedCount: number; freedBytes: number }> {
+  if (typeof caches === 'undefined' || !modelId || !targetDtype) {
+    return { deletedCount: 0, freedBytes: 0 };
+  }
+  const report = await inspectTransformersCache();
+  const entry = report.models.find((m) => m.modelId === modelId);
+  if (!entry) return { deletedCount: 0, freedBytes: 0 };
+  // If this is the ONLY cached dtype for the model, delete the whole model entry cleanly
+  if (entry.dtypes.length <= 1) {
+    return deleteModelFromTransformersCache(modelId);
+  }
+  try {
+    const cache = await caches.open(TRANSFORMERS_CACHE_NAME);
+    const keys = await cache.keys();
+    let deletedCount = 0;
+    let freedBytes = 0;
+    for (const req of keys) {
+      const parsed = parseHfCacheUrl(req.url);
+      if (
+        parsed.modelId === modelId &&
+        parsed.isOnnxWeight &&
+        parsed.detectedDtype === targetDtype
+      ) {
+        try {
+          const resp = await cache.match(req);
+          if (resp) {
+            const cl = Number(resp.headers.get('content-length'));
+            if (Number.isFinite(cl) && cl > 0) freedBytes += cl;
+            else freedBytes += (await resp.clone().blob()).size;
+          }
+        } catch {
+          /* ignore */
+        }
+        if (await cache.delete(req)) deletedCount += 1;
+      }
+    }
+    return { deletedCount, freedBytes };
+  } catch {
+    return { deletedCount: 0, freedBytes: 0 };
+  }
+}
+
+/**
+ * Detects WebGPU pipeline/device/OOM/timeout failures that should trigger automatic per-model WASM fallback.
  */
 export function isWebGpuRuntimeError(err: unknown): boolean {
   const msg = (err instanceof Error ? `${err.name} ${err.message}` : String(err ?? '')).toLowerCase();
@@ -395,7 +859,8 @@ export function isWebGpuRuntimeError(err: unknown): boolean {
     msg.includes('webgpu') ||
     msg.includes('wgsl') ||
     msg.includes('shader-f16') ||
-    msg.includes('validation error')
+    msg.includes('validation error') ||
+    msg.includes('compile timed out')
   );
 }
 

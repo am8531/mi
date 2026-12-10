@@ -30,6 +30,7 @@ import { useBrainSnapshot } from '../brain/miBrainRuntime';
 import { formatClockHour, getCircadianPhase } from '../utils/circadian';
 import { MiMindInspector } from './MiMindInspector';
 import { PWAInstallSection } from './PWAInstallSection';
+import { SettingsFilesTab } from './SettingsFilesTab';
 import type {
   CircadianClockMode,
   DialogueStyleOption,
@@ -45,7 +46,7 @@ import type {
   WalkSpeedOption,
 } from '../types';
 
-type SettingsTab = 'api' | 'companion' | 'style' | 'world';
+type SettingsTab = 'api' | 'companion' | 'files' | 'style' | 'world';
 
 const HAIR_SWATCHES: { id: HairColorId; label: string; hex: string }[] = [
   { id: 'midnight', label: 'Indigo', hex: '#282b52' },
@@ -164,7 +165,7 @@ export function SettingsModal() {
                 settings
               </h2>
               <p className="font-sketch-mono text-[11px] text-[#6c6a74]">
-                gemini · mind · style · world
+                api · mind · files · style · world
               </p>
             </div>
           </div>
@@ -178,16 +179,17 @@ export function SettingsModal() {
           </button>
         </div>
 
-        {/* 4-Tab Bar */}
+        {/* 5-Tab Bar */}
         <div
           role="tablist"
           aria-label="Settings categories"
-          className="grid grid-cols-4 gap-1 p-2 border-b border-[#242329]/16 bg-[#f1efe9]"
+          className="grid grid-cols-5 gap-1 p-2 border-b border-[#242329]/16 bg-[#f1efe9]"
         >
           {(
             [
               ['api', 'API'],
               ['companion', 'Mind'],
+              ['files', 'Files'],
               ['style', 'Style'],
               ['world', 'World'],
             ] as [SettingsTab, string][]
@@ -199,7 +201,7 @@ export function SettingsModal() {
               data-testid={`settings-tab-${id}`}
               aria-selected={tab === id}
               onClick={() => setTab(id)}
-              className={`py-2 px-1 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+              className={`py-2 px-1 text-[11px] sm:text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                 tab === id
                   ? 'bg-[#242329] text-[#f8f7f3]'
                   : 'text-[#242329] hover:bg-white'
@@ -475,7 +477,7 @@ export function SettingsModal() {
           {tab === 'companion' && (
             <>
               {/* Live Embodied Neural Brain Inspector */}
-              <MiMindInspector />
+              <MiMindInspector onOpenFilesTab={() => setTab('files')} />
 
               {/* Living Presence & Movement */}
               <section className="p-3.5 rounded-xl bg-white border border-[#242329]/22 space-y-3.5">
@@ -720,6 +722,8 @@ export function SettingsModal() {
               </section>
             </>
           )}
+
+          {tab === 'files' && <SettingsFilesTab />}
 
           {tab === 'style' && (
             <>

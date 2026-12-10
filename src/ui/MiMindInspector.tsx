@@ -125,7 +125,9 @@ function clamp(v: number, lo: number, hi: number): number {
  * - Weights Lab: Raw layer selector, interactive 2D color-coded heatmap canvas, cell inspector,
  *   Gaussian noise injection, scaling, pruning, per-layer Freeze lock, and 5-step Undo.
  */
-export function MiMindInspector() {
+export function MiMindInspector({
+  onOpenFilesTab,
+}: { onOpenFilesTab?: () => void } = {}) {
   const snap = useBrainSnapshot();
   const cortex = useCortexSnapshot();
   const neuralAutonomyEnabled = useWorldStore(
@@ -509,7 +511,7 @@ export function MiMindInspector() {
       {subTab === 'overview' && (
         <div className="space-y-3.5">
           {/* Hybrid Offline ONNX Senses & 5-Brain Cortex Hub */}
-          <OfflineCortexCard />
+          <OfflineCortexCard onOpenFilesTab={onOpenFilesTab} />
 
           {/* MoE Gating Mode Toggle */}
           <div className="space-y-2">

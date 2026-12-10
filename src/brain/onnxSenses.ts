@@ -13,9 +13,16 @@
 import {
   cleanPartialOrphanedCache,
   deleteModelFromTransformersCache,
+  deleteSingleQuantizationFromCache,
+  getDefaultQuantizationForModel,
+  getValidQuantizationsForModel,
   inspectTransformersCache,
+  isModelDtypeCached,
+  isQuantizationDtype,
+  QUANTIZATION_META,
   summarizeCacheEntries,
   type CachedModelSummary,
+  type QuantizationDtype,
   type StorageEstimateInfo,
   type TransformersCacheReport,
 } from './onnxCacheInspector';
@@ -23,8 +30,14 @@ import {
 export {
   cleanPartialOrphanedCache,
   deleteModelFromTransformersCache,
+  deleteSingleQuantizationFromCache,
+  getDefaultQuantizationForModel,
+  getValidQuantizationsForModel,
   inspectTransformersCache,
+  isModelDtypeCached,
+  QUANTIZATION_META,
   type CachedModelSummary,
+  type QuantizationDtype,
   type StorageEstimateInfo,
   type TransformersCacheReport,
 };
@@ -235,6 +248,7 @@ export type OnnxSenseStatus =
   | 'cached_on_disk'
   | 'loading_cache'
   | 'downloading'
+  | 'compiling'
   | 'ready'
   | 'error';
 
@@ -252,6 +266,10 @@ export interface OnnxSenseState {
   isPartialCache: boolean;
   device: OnnxBackendDevice;
   dtype: string;
+  selectedDtype: QuantizationDtype;
+  availableDtypes: QuantizationDtype[];
+  compileStartedAt: number | null;
+  suggestedSwitchDtype: QuantizationDtype | null;
   loadTimeMs: number;
   lastLatencyMs: number;
   lastTokensPerSec: number | null;
@@ -265,6 +283,7 @@ export interface OnnxSensesSnapshot {
   llm: OnnxSenseState;
   computeBackend: ComputeBackendPref;
   autoLoadCachedSenses: boolean;
+  replaceOlderQuantization: boolean;
   storagePersisted: boolean | null;
   cacheReport: TransformersCacheReport;
   webgpuAvailable: boolean;
@@ -590,6 +609,7 @@ class OnnxSensesManager {
 
   private computeBackend: ComputeBackendPref = 'auto';
   private autoLoadCachedSenses = true;
+  private replaceOlderQuantization = true;
   private storagePersisted: boolean | null = null;
   private cacheReport: TransformersCacheReport = summarizeCacheEntries([], undefined, true);
   private hardware: HardwareProbeReport = createEmptyHardwareReport();
@@ -599,10 +619,15 @@ class OnnxSensesManager {
   private eyesVariant: EyesModelVariant = 'clip_b16';
   private localLlmModel: LocalLlmModelId = 'none';
 
-  // Deduplication promises so double-clicking Download/Load never starts concurrent loads
+  // Deduplication promises + generation counters so Cancel immediately resets UI & ignores stale callbacks
   private earsLoadPromise: Promise<boolean> | null = null;
   private eyesLoadPromise: Promise<boolean> | null = null;
   private llmLoadPromise: Promise<boolean> | null = null;
+  private loadGen: Record<'ears' | 'eyes' | 'llm', number> = {
+    ears: 0,
+    eyes: 0,
+    llm: 0,
+  };
 
   private earsState: OnnxSenseState = {
     id: 'ears',
@@ -618,6 +643,10 @@ class OnnxSensesManager {
     isPartialCache: false,
     device: 'fallback',
     dtype: 'q8',
+    selectedDtype: 'q8',
+    availableDtypes: getValidQuantizationsForModel('ears', EARS_BGE_MODEL_ID),
+    compileStartedAt: null,
+    suggestedSwitchDtype: null,
     loadTimeMs: 0,
     lastLatencyMs: 0,
     lastTokensPerSec: null,
@@ -639,6 +668,10 @@ class OnnxSensesManager {
     isPartialCache: false,
     device: 'fallback',
     dtype: 'q8',
+    selectedDtype: 'q8',
+    availableDtypes: getValidQuantizationsForModel('eyes', EYES_CLIP_B16_MODEL_ID),
+    compileStartedAt: null,
+    suggestedSwitchDtype: null,
     loadTimeMs: 0,
     lastLatencyMs: 0,
     lastTokensPerSec: null,
@@ -659,7 +692,11 @@ class OnnxSensesManager {
     cachedDtypes: [],
     isPartialCache: false,
     device: 'fallback',
-    dtype: 'fp32',
+    dtype: 'q4',
+    selectedDtype: 'q4',
+    availableDtypes: ['q4', 'q8'],
+    compileStartedAt: null,
+    suggestedSwitchDtype: null,
     loadTimeMs: 0,
     lastLatencyMs: 0,
     lastTokensPerSec: null,
@@ -720,9 +757,13 @@ class OnnxSensesManager {
       const p = JSON.parse(raw) as Partial<{
         computeBackend: ComputeBackendPref;
         autoLoadCachedSenses: boolean;
+        replaceOlderQuantization: boolean;
         earsVariant: EarsModelVariant;
         eyesVariant: EyesModelVariant;
         localLlmModel: LocalLlmModelId;
+        earsDtype: QuantizationDtype;
+        eyesDtype: QuantizationDtype;
+        llmDtype: QuantizationDtype;
       }>;
       if (
         p.computeBackend === 'auto' ||
@@ -736,6 +777,9 @@ class OnnxSensesManager {
       }
       if (typeof p.autoLoadCachedSenses === 'boolean') {
         this.autoLoadCachedSenses = p.autoLoadCachedSenses;
+      }
+      if (typeof p.replaceOlderQuantization === 'boolean') {
+        this.replaceOlderQuantization = p.replaceOlderQuantization;
       }
       if (p.earsVariant === 'minilm' || p.earsVariant === 'bge_base' || p.earsVariant === 'bge_large') {
         this.earsVariant = p.earsVariant;
@@ -755,26 +799,34 @@ class OnnxSensesManager {
         this.localLlmModel = p.localLlmModel;
         this.applyLlmMetadata();
       }
+      if (p.earsDtype && isQuantizationDtype(p.earsDtype)) {
+        const valid = getValidQuantizationsForModel('ears', this.earsState.modelId);
+        if (valid.includes(p.earsDtype)) {
+          this.earsState = { ...this.earsState, selectedDtype: p.earsDtype, dtype: p.earsDtype };
+        }
+      }
+      if (p.eyesDtype && isQuantizationDtype(p.eyesDtype)) {
+        const valid = getValidQuantizationsForModel('eyes', this.eyesState.modelId);
+        if (valid.includes(p.eyesDtype)) {
+          this.eyesState = { ...this.eyesState, selectedDtype: p.eyesDtype, dtype: p.eyesDtype };
+        }
+      }
+      if (p.llmDtype && isQuantizationDtype(p.llmDtype) && this.localLlmModel !== 'none') {
+        const valid = getValidQuantizationsForModel('llm', this.llmState.modelId);
+        if (valid.includes(p.llmDtype)) {
+          this.llmState = { ...this.llmState, selectedDtype: p.llmDtype, dtype: p.llmDtype };
+        }
+      }
     } catch {
       /* ignore corrupt prefs */
     }
   }
 
-  private loadPrefs(): {
-    earsCached?: boolean;
-    eyesCached?: boolean;
-    autoLoadCachedSenses?: boolean;
-  } {
+  private loadPrefs(): Record<string, unknown> {
     if (typeof window === 'undefined') return {};
     try {
       const raw = window.localStorage.getItem(PREF_KEY);
-      return raw
-        ? (JSON.parse(raw) as {
-            earsCached?: boolean;
-            eyesCached?: boolean;
-            autoLoadCachedSenses?: boolean;
-          })
-        : {};
+      return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
     } catch {
       return {};
     }
@@ -790,9 +842,13 @@ class OnnxSensesManager {
           ...prev,
           computeBackend: this.computeBackend,
           autoLoadCachedSenses: this.autoLoadCachedSenses,
+          replaceOlderQuantization: this.replaceOlderQuantization,
           earsVariant: this.earsVariant,
           eyesVariant: this.eyesVariant,
           localLlmModel: this.localLlmModel,
+          earsDtype: this.earsState.selectedDtype,
+          eyesDtype: this.eyesState.selectedDtype,
+          llmDtype: this.llmState.selectedDtype,
           ...patch,
         }),
       );
@@ -818,31 +874,43 @@ class OnnxSensesManager {
     const cachedSizeMb = entry ? entry.sizeMb : 0;
     const cachedDtypes = entry ? [...entry.dtypes] : [];
     const isPartialCache = Boolean(entry && entry.status === 'partial');
+    const selectedDtypeIsCached = isModelDtypeCached(
+      this.cacheReport,
+      state.modelId,
+      state.selectedDtype,
+    );
 
     const isActiveOrBusy =
       state.status === 'ready' ||
       state.status === 'downloading' ||
-      state.status === 'loading_cache';
+      state.status === 'loading_cache' ||
+      state.status === 'compiling';
 
     let nextStatus = state.status;
     let nextError = state.error;
+    let nextSuggested = state.suggestedSwitchDtype;
 
     if (!isActiveOrBusy) {
       if (state.status === 'error' && !options.clearError) {
         nextStatus = 'error';
       } else {
-        nextStatus = entry?.status === 'cached' ? 'cached_on_disk' : 'not_downloaded';
-        if (options.clearError) nextError = null;
+        nextStatus = selectedDtypeIsCached ? 'cached_on_disk' : 'not_downloaded';
+        if (options.clearError) {
+          nextError = null;
+          nextSuggested = null;
+        }
       }
     }
 
     return {
       ...state,
       status: nextStatus,
+      dtype: state.status === 'ready' ? state.dtype : state.selectedDtype,
       cachedSizeMb,
       cachedDtypes,
       isPartialCache,
       error: nextError,
+      suggestedSwitchDtype: nextSuggested,
     };
   }
 
@@ -857,7 +925,7 @@ class OnnxSensesManager {
 
   /**
    * Read-only inspection of `transformers-cache` (ZERO network calls!).
-   * Runs automatically on startup and whenever `Settings -> Mind` opens.
+   * Runs automatically on startup and whenever `Settings -> Mind` or `Files` opens.
    */
   public async refreshCacheInspection(clearErrors = false): Promise<TransformersCacheReport> {
     const report = await inspectTransformersCache();
@@ -875,6 +943,18 @@ class OnnxSensesManager {
       'info',
       'CACHE',
       `Auto-load cached Ears & Eyes on startup set to ${enabled ? 'On' : 'Off'}.`,
+    );
+    this.emit();
+  }
+
+  public setReplaceOlderQuantization(enabled: boolean): void {
+    if (this.replaceOlderQuantization === enabled) return;
+    this.replaceOlderQuantization = enabled;
+    this.savePrefs({ replaceOlderQuantization: enabled });
+    this.pushLog(
+      'info',
+      'CACHE',
+      `Replace older quantization when switching dtype set to ${enabled ? 'On' : 'Off'}.`,
     );
     this.emit();
   }
@@ -1054,32 +1134,80 @@ class OnnxSensesManager {
 
   private applyEarsMetadata(): void {
     const opt = EARS_MODEL_OPTIONS.find((o) => o.id === this.earsVariant) ?? EARS_MODEL_OPTIONS[1];
+    const valid = getValidQuantizationsForModel('ears', opt.modelId);
+    const nextDtype = valid.includes(this.earsState.selectedDtype)
+      ? this.earsState.selectedDtype
+      : getDefaultQuantizationForModel(
+          'ears',
+          opt.modelId,
+          this.hardware.webgpu.available,
+          this.hardware.webgpu.shaderF16,
+        );
     this.earsState = {
       ...this.earsState,
       label: `Semantic Ears (${opt.shortLabel})`,
       modelId: opt.modelId,
       approxSizeMb: opt.approxSizeMb,
+      availableDtypes: valid,
+      selectedDtype: nextDtype,
+      dtype: nextDtype,
     };
   }
 
   private applyEyesMetadata(): void {
     const opt = EYES_MODEL_OPTIONS.find((o) => o.id === this.eyesVariant) ?? EYES_MODEL_OPTIONS[1];
+    const valid = getValidQuantizationsForModel('eyes', opt.modelId);
+    const nextDtype = valid.includes(this.eyesState.selectedDtype)
+      ? this.eyesState.selectedDtype
+      : getDefaultQuantizationForModel(
+          'eyes',
+          opt.modelId,
+          this.hardware.webgpu.available,
+          this.hardware.webgpu.shaderF16,
+        );
     this.eyesState = {
       ...this.eyesState,
       label: `Visual Eyes (${opt.shortLabel})`,
       modelId: opt.modelId,
       approxSizeMb: opt.approxSizeMb,
+      availableDtypes: valid,
+      selectedDtype: nextDtype,
+      dtype: nextDtype,
     };
   }
 
   private applyLlmMetadata(): void {
     const opt = LOCAL_LLM_OPTIONS.find((o) => o.id === this.localLlmModel) ?? LOCAL_LLM_OPTIONS[0];
+    if (this.localLlmModel === 'none') {
+      this.llmState = {
+        ...this.llmState,
+        label: opt.label,
+        modelId: opt.modelId,
+        approxSizeMb: opt.approxSizeMb,
+        availableDtypes: ['q4', 'q8'],
+        selectedDtype: 'q4',
+        dtype: 'fp32',
+      };
+      return;
+    }
+    const valid = getValidQuantizationsForModel('llm', opt.modelId);
+    const defaultDtype = getDefaultQuantizationForModel(
+      'llm',
+      opt.modelId,
+      this.hardware.webgpu.available,
+      this.hardware.webgpu.shaderF16,
+    );
+    const nextDtype = valid.includes(this.llmState.selectedDtype)
+      ? this.llmState.selectedDtype
+      : defaultDtype;
     this.llmState = {
       ...this.llmState,
       label: opt.label,
       modelId: opt.modelId,
       approxSizeMb: opt.approxSizeMb,
-      dtype: opt.dtype,
+      availableDtypes: valid,
+      selectedDtype: nextDtype,
+      dtype: nextDtype,
     };
   }
 
@@ -1124,11 +1252,24 @@ class OnnxSensesManager {
 
   private emit(): void {
     this.snapshotCache = {
-      ears: { ...this.earsState, cachedDtypes: [...this.earsState.cachedDtypes] },
-      eyes: { ...this.eyesState, cachedDtypes: [...this.eyesState.cachedDtypes] },
-      llm: { ...this.llmState, cachedDtypes: [...this.llmState.cachedDtypes] },
+      ears: {
+        ...this.earsState,
+        cachedDtypes: [...this.earsState.cachedDtypes],
+        availableDtypes: [...this.earsState.availableDtypes],
+      },
+      eyes: {
+        ...this.eyesState,
+        cachedDtypes: [...this.eyesState.cachedDtypes],
+        availableDtypes: [...this.eyesState.availableDtypes],
+      },
+      llm: {
+        ...this.llmState,
+        cachedDtypes: [...this.llmState.cachedDtypes],
+        availableDtypes: [...this.llmState.availableDtypes],
+      },
       computeBackend: this.computeBackend,
       autoLoadCachedSenses: this.autoLoadCachedSenses,
+      replaceOlderQuantization: this.replaceOlderQuantization,
       storagePersisted: this.storagePersisted,
       cacheReport: {
         ...this.cacheReport,
@@ -1305,6 +1446,16 @@ class OnnxSensesManager {
     if (this.worker) {
       void this.rpc({ type: 'unload_llm' }).catch(() => {});
     }
+    const opt = LOCAL_LLM_OPTIONS.find((o) => o.id === model) ?? LOCAL_LLM_OPTIONS[0];
+    const defaultDtype: QuantizationDtype =
+      model === 'none'
+        ? 'q4'
+        : getDefaultQuantizationForModel(
+            'llm',
+            opt.modelId,
+            this.hardware.webgpu.available,
+            this.hardware.webgpu.shaderF16,
+          );
     this.llmState = {
       ...this.llmState,
       status: 'not_downloaded',
@@ -1312,14 +1463,127 @@ class OnnxSensesManager {
       loadedBytes: 0,
       totalBytes: 0,
       device: 'fallback',
+      selectedDtype: defaultDtype,
+      dtype: model === 'none' ? 'fp32' : defaultDtype,
+      compileStartedAt: null,
+      suggestedSwitchDtype: null,
       error: null,
       activeFile: '',
       lastTokensPerSec: null,
     };
     this.applyLlmMetadata();
     this.reconcileStatesFromCacheReport(true);
-    this.savePrefs({ localLlmModel: model });
+    this.savePrefs({ localLlmModel: model, llmDtype: this.llmState.selectedDtype });
     this.emit();
+  }
+
+  public setEarsDtype(dtype: QuantizationDtype): void {
+    if (this.earsState.selectedDtype === dtype) return;
+    if (!this.earsState.availableDtypes.includes(dtype)) return;
+    if (this.earsState.status === 'ready' && this.worker) {
+      void this.rpc({ type: 'dispose_ears' }).catch(() => {});
+    }
+    this.earsState = {
+      ...this.earsState,
+      status: 'not_downloaded',
+      selectedDtype: dtype,
+      dtype,
+      progress: 0,
+      loadedBytes: 0,
+      totalBytes: 0,
+      device: 'fallback',
+      compileStartedAt: null,
+      suggestedSwitchDtype: null,
+      error: null,
+      activeFile: '',
+    };
+    this.reconcileStatesFromCacheReport(true);
+    this.savePrefs({ earsDtype: dtype });
+    this.pushLog('info', 'EARS', `Quantization set to ${dtype}.`);
+    this.emit();
+  }
+
+  public setEyesDtype(dtype: QuantizationDtype): void {
+    if (this.eyesState.selectedDtype === dtype) return;
+    if (!this.eyesState.availableDtypes.includes(dtype)) return;
+    if (this.eyesState.status === 'ready' && this.worker) {
+      void this.rpc({ type: 'dispose_eyes' }).catch(() => {});
+    }
+    this.eyesState = {
+      ...this.eyesState,
+      status: 'not_downloaded',
+      selectedDtype: dtype,
+      dtype,
+      progress: 0,
+      loadedBytes: 0,
+      totalBytes: 0,
+      device: 'fallback',
+      compileStartedAt: null,
+      suggestedSwitchDtype: null,
+      error: null,
+      activeFile: '',
+    };
+    this.reconcileStatesFromCacheReport(true);
+    this.savePrefs({ eyesDtype: dtype });
+    this.pushLog('info', 'EYES', `Quantization set to ${dtype}.`);
+    this.emit();
+  }
+
+  public setLlmDtype(dtype: QuantizationDtype): void {
+    if (this.localLlmModel === 'none') return;
+    if (this.llmState.selectedDtype === dtype) return;
+    if (!this.llmState.availableDtypes.includes(dtype)) return;
+    if (this.llmState.status === 'ready' && this.worker) {
+      void this.rpc({ type: 'unload_llm' }).catch(() => {});
+    }
+    this.llmState = {
+      ...this.llmState,
+      status: 'not_downloaded',
+      selectedDtype: dtype,
+      dtype,
+      progress: 0,
+      loadedBytes: 0,
+      totalBytes: 0,
+      device: 'fallback',
+      compileStartedAt: null,
+      suggestedSwitchDtype: null,
+      error: null,
+      activeFile: '',
+      lastTokensPerSec: null,
+    };
+    this.reconcileStatesFromCacheReport(true);
+    this.savePrefs({ llmDtype: dtype });
+    this.pushLog('info', 'LLM', `Quantization set to ${dtype}.`);
+    this.emit();
+  }
+
+  public async probeAvailableDtypes(kind: 'ears' | 'eyes' | 'llm'): Promise<QuantizationDtype[]> {
+    const state = kind === 'ears' ? this.earsState : kind === 'eyes' ? this.eyesState : this.llmState;
+    if (kind === 'llm' && this.localLlmModel === 'none') return state.availableDtypes;
+    try {
+      const res = await this.rpc({
+        type: 'probe_available_dtypes',
+        kind,
+        modelId: state.modelId,
+      });
+      if (Array.isArray(res.dtypes) && res.dtypes.length > 0) {
+        const valid = (res.dtypes as string[]).filter(isQuantizationDtype);
+        if (valid.length > 0) {
+          if (kind === 'ears' && this.earsState.modelId === state.modelId) {
+            this.earsState = { ...this.earsState, availableDtypes: valid };
+          } else if (kind === 'eyes' && this.eyesState.modelId === state.modelId) {
+            this.eyesState = { ...this.eyesState, availableDtypes: valid };
+          } else if (kind === 'llm' && this.llmState.modelId === state.modelId) {
+            this.llmState = { ...this.llmState, availableDtypes: valid };
+          }
+          this.emit();
+          return valid;
+        }
+      }
+    } catch {
+      /* offline or unavailable — keep curated list */
+    }
+    return state.availableDtypes;
   }
 
   private ensureWorker(): Worker | null {
@@ -1345,44 +1609,53 @@ class OnnxSensesManager {
         }
         if (msg.type === 'progress') {
           const sense = msg.sense as 'ears' | 'eyes' | 'llm';
-          const phase = msg.phase === 'loading_cache' ? 'loading_cache' : 'downloading';
+          const phase: 'loading_cache' | 'downloading' | 'compiling' =
+            msg.phase === 'compiling'
+              ? 'compiling'
+              : msg.phase === 'loading_cache'
+                ? 'loading_cache'
+                : 'downloading';
           const progress = Number(msg.progress) || 0;
           const loadedBytes = Number(msg.loadedBytes) || 0;
           const totalBytes = Number(msg.totalBytes) || 0;
           const file = String(msg.file ?? '');
           const statusText = String(msg.statusText ?? '');
           const activeLabel =
-            phase === 'loading_cache'
-              ? statusText || 'Loading from local cache...'
-              : file || statusText;
+            phase === 'compiling'
+              ? 'Compiling / Initializing...'
+              : phase === 'loading_cache'
+                ? statusText || 'Loading from local cache...'
+                : file || statusText;
+
+          const applyProgress = (prev: OnnxSenseState): OnnxSenseState => {
+            // Ignore stale progress messages once a load has been cancelled or completed
+            if (
+              prev.status !== 'downloading' &&
+              prev.status !== 'loading_cache' &&
+              prev.status !== 'compiling'
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              status: phase,
+              progress,
+              loadedBytes,
+              totalBytes,
+              compileStartedAt:
+                phase === 'compiling'
+                  ? (prev.compileStartedAt ?? Date.now())
+                  : null,
+              activeFile: activeLabel,
+            };
+          };
 
           if (sense === 'ears') {
-            this.earsState = {
-              ...this.earsState,
-              status: phase,
-              progress,
-              loadedBytes,
-              totalBytes,
-              activeFile: activeLabel,
-            };
+            this.earsState = applyProgress(this.earsState);
           } else if (sense === 'eyes') {
-            this.eyesState = {
-              ...this.eyesState,
-              status: phase,
-              progress,
-              loadedBytes,
-              totalBytes,
-              activeFile: activeLabel,
-            };
+            this.eyesState = applyProgress(this.eyesState);
           } else if (sense === 'llm') {
-            this.llmState = {
-              ...this.llmState,
-              status: phase,
-              progress,
-              loadedBytes,
-              totalBytes,
-              activeFile: activeLabel,
-            };
+            this.llmState = applyProgress(this.llmState);
           }
           this.emit();
           return;
@@ -1396,10 +1669,14 @@ class OnnxSensesManager {
         } else {
           const err = new Error(String(msg.error ?? 'ONNX worker error')) as Error & {
             aborted?: boolean;
+            suggestedSwitchDtype?: QuantizationDtype | null;
           };
           if (msg.aborted) {
             err.name = 'AbortError';
             err.aborted = true;
+          }
+          if (typeof msg.suggestedSwitchDtype === 'string' && isQuantizationDtype(msg.suggestedSwitchDtype)) {
+            err.suggestedSwitchDtype = msg.suggestedSwitchDtype;
           }
           entry.reject(err);
         }
@@ -1455,9 +1732,125 @@ class OnnxSensesManager {
     return Boolean(e.aborted || e.name === 'AbortError' || msg.includes('cancelled') || msg.includes('aborted'));
   }
 
+  private respawnWorkerAfterCancel(cancelledSense: 'ears' | 'eyes' | 'llm'): void {
+    const oldWorker = this.worker;
+    if (oldWorker) {
+      try {
+        oldWorker.terminate();
+      } catch {
+        /* ignore */
+      }
+      this.worker = null;
+    }
+    const abortErr = new Error('Download cancelled by user') as Error & { aborted?: boolean };
+    abortErr.name = 'AbortError';
+    abortErr.aborted = true;
+    this.pending.forEach((p) => p.reject(abortErr));
+    this.pending.clear();
+
+    // Reset any other previously-loaded RAM sessions back to cached_on_disk so they reload cleanly on demand
+    const resetLoadedToDisk = (st: OnnxSenseState): OnnxSenseState =>
+      st.status === 'ready' ||
+      st.status === 'compiling' ||
+      st.status === 'loading_cache' ||
+      st.status === 'downloading'
+        ? {
+            ...st,
+            status: 'not_downloaded',
+            progress: 0,
+            loadedBytes: 0,
+            totalBytes: 0,
+            device: 'fallback',
+            compileStartedAt: null,
+            suggestedSwitchDtype: null,
+            error: null,
+            activeFile: '',
+          }
+        : st;
+
+    this.earsLoadPromise = null;
+    this.eyesLoadPromise = null;
+    this.llmLoadPromise = null;
+    this.loadGen.ears += 1;
+    this.loadGen.eyes += 1;
+    this.loadGen.llm += 1;
+    this.earsState = resetLoadedToDisk(this.earsState);
+    this.eyesState = resetLoadedToDisk(this.eyesState);
+    this.llmState = resetLoadedToDisk(this.llmState);
+
+    this.pushLog(
+      'warn',
+      cancelledSense === 'ears' ? 'EARS' : cancelledSense === 'eyes' ? 'EYES' : 'LLM',
+      'Cancelled compiling session — respawned ONNX Web Worker cleanly (disk cache preserved).',
+    );
+    this.reconcileStatesFromCacheReport(true);
+    this.emit();
+    void this.refreshCacheInspection(true);
+  }
+
   public cancelActiveLoad(sense: 'ears' | 'eyes' | 'llm'): void {
-    if (!this.worker) return;
-    this.worker.postMessage({ type: 'cancel_load', sense });
+    const state =
+      sense === 'ears' ? this.earsState : sense === 'eyes' ? this.eyesState : this.llmState;
+    const wasStuckCompiling = state.status === 'compiling' || state.status === 'loading_cache';
+
+    // Immediately invalidate this sense's in-flight load generation & reset UI card
+    this.loadGen[sense] += 1;
+    if (sense === 'ears') {
+      this.earsLoadPromise = null;
+      this.earsState = {
+        ...this.earsState,
+        status: 'not_downloaded',
+        progress: 0,
+        loadedBytes: 0,
+        totalBytes: 0,
+        device: 'fallback',
+        compileStartedAt: null,
+        suggestedSwitchDtype: null,
+        error: null,
+        activeFile: '',
+      };
+    } else if (sense === 'eyes') {
+      this.eyesLoadPromise = null;
+      this.eyesState = {
+        ...this.eyesState,
+        status: 'not_downloaded',
+        progress: 0,
+        loadedBytes: 0,
+        totalBytes: 0,
+        device: 'fallback',
+        compileStartedAt: null,
+        suggestedSwitchDtype: null,
+        error: null,
+        activeFile: '',
+      };
+    } else {
+      this.llmLoadPromise = null;
+      this.llmState = {
+        ...this.llmState,
+        status: 'not_downloaded',
+        progress: 0,
+        loadedBytes: 0,
+        totalBytes: 0,
+        device: 'fallback',
+        compileStartedAt: null,
+        suggestedSwitchDtype: null,
+        error: null,
+        activeFile: '',
+      };
+    }
+
+    if (wasStuckCompiling && this.worker) {
+      // ONNX Runtime / WebGPU shader compile cannot be interrupted by fetch AbortController — terminate & respawn cleanly!
+      this.respawnWorkerAfterCancel(sense);
+      return;
+    }
+
+    if (this.worker) {
+      this.worker.postMessage({ type: 'cancel_load', sense });
+    }
+    this.reconcileStatesFromCacheReport(true);
+    this.emit();
+    void this.refreshCacheInspection(true);
   }
 
   /**
@@ -1484,6 +1877,8 @@ class OnnxSensesManager {
     if (this.earsState.status === 'ready') return true;
     if (this.earsLoadPromise) return this.earsLoadPromise;
 
+    const myGen = ++this.loadGen.ears;
+    const requestedDtype = this.earsState.selectedDtype;
     const run = async (): Promise<boolean> => {
       const fromDisk = this.earsState.status === 'cached_on_disk';
       this.earsState = {
@@ -1492,6 +1887,9 @@ class OnnxSensesManager {
         progress: fromDisk ? 15 : 4,
         loadedBytes: 0,
         totalBytes: 0,
+        dtype: requestedDtype,
+        compileStartedAt: null,
+        suggestedSwitchDtype: null,
         error: null,
         activeFile: fromDisk ? 'Loading from local cache...' : 'Connecting to Hugging Face...',
       };
@@ -1501,8 +1899,11 @@ class OnnxSensesManager {
         const res = await this.rpc({
           type: 'load_ears',
           earsVariant: this.earsVariant,
+          dtype: requestedDtype,
+          replaceOlderQuantization: this.replaceOlderQuantization,
           computeBackend: this.computeBackend,
         });
+        if (myGen !== this.loadGen.ears) return false;
         this.earsState = {
           ...this.earsState,
           status: 'ready',
@@ -1510,19 +1911,27 @@ class OnnxSensesManager {
           loadedBytes: 0,
           totalBytes: 0,
           device: (res.device as OnnxBackendDevice) ?? 'wasm',
-          dtype: String(res.dtype ?? 'q8'),
+          dtype: String(res.dtype ?? requestedDtype),
+          compileStartedAt: null,
+          suggestedSwitchDtype: null,
           loadTimeMs: Number(res.loadTimeMs) || Number(res.latencyMs) || 0,
           lastLatencyMs: Number(res.latencyMs) || 0,
           error: null,
           activeFile: '',
         };
-        this.savePrefs({ earsCached: true });
+        this.savePrefs({ earsCached: true, earsDtype: requestedDtype });
         this.emit();
         void this.refreshCacheInspection();
         this.onEarsReadyHooks.forEach((fn) => fn());
         return true;
       } catch (err) {
+        if (myGen !== this.loadGen.ears) return false;
         const cancelled = this.isCancelledError(err);
+        const suggested =
+          !cancelled && err && typeof err === 'object' && 'suggestedSwitchDtype' in err
+            ? ((err as { suggestedSwitchDtype?: QuantizationDtype | null }).suggestedSwitchDtype ??
+              null)
+            : null;
         this.earsState = {
           ...this.earsState,
           status: cancelled ? 'not_downloaded' : 'error',
@@ -1530,6 +1939,8 @@ class OnnxSensesManager {
           loadedBytes: 0,
           totalBytes: 0,
           device: 'fallback',
+          compileStartedAt: null,
+          suggestedSwitchDtype: suggested,
           error: cancelled
             ? null
             : err instanceof Error
@@ -1540,7 +1951,9 @@ class OnnxSensesManager {
         await this.refreshCacheInspection(cancelled);
         return false;
       } finally {
-        this.earsLoadPromise = null;
+        if (myGen === this.loadGen.ears) {
+          this.earsLoadPromise = null;
+        }
       }
     };
 
@@ -1552,6 +1965,8 @@ class OnnxSensesManager {
     if (this.eyesState.status === 'ready') return true;
     if (this.eyesLoadPromise) return this.eyesLoadPromise;
 
+    const myGen = ++this.loadGen.eyes;
+    const requestedDtype = this.eyesState.selectedDtype;
     const run = async (): Promise<boolean> => {
       const fromDisk = this.eyesState.status === 'cached_on_disk';
       this.eyesState = {
@@ -1560,6 +1975,9 @@ class OnnxSensesManager {
         progress: fromDisk ? 15 : 4,
         loadedBytes: 0,
         totalBytes: 0,
+        dtype: requestedDtype,
+        compileStartedAt: null,
+        suggestedSwitchDtype: null,
         error: null,
         activeFile: fromDisk ? 'Loading from local cache...' : 'Connecting to Hugging Face...',
       };
@@ -1569,8 +1987,11 @@ class OnnxSensesManager {
         const res = await this.rpc({
           type: 'load_eyes',
           eyesVariant: this.eyesVariant,
+          dtype: requestedDtype,
+          replaceOlderQuantization: this.replaceOlderQuantization,
           computeBackend: this.computeBackend,
         });
+        if (myGen !== this.loadGen.eyes) return false;
         this.eyesState = {
           ...this.eyesState,
           status: 'ready',
@@ -1578,18 +1999,26 @@ class OnnxSensesManager {
           loadedBytes: 0,
           totalBytes: 0,
           device: (res.device as OnnxBackendDevice) ?? 'wasm',
-          dtype: String(res.dtype ?? 'q8'),
+          dtype: String(res.dtype ?? requestedDtype),
+          compileStartedAt: null,
+          suggestedSwitchDtype: null,
           loadTimeMs: Number(res.loadTimeMs) || Number(res.latencyMs) || 0,
           lastLatencyMs: Number(res.latencyMs) || 0,
           error: null,
           activeFile: '',
         };
-        this.savePrefs({ eyesCached: true });
+        this.savePrefs({ eyesCached: true, eyesDtype: requestedDtype });
         this.emit();
         void this.refreshCacheInspection();
         return true;
       } catch (err) {
+        if (myGen !== this.loadGen.eyes) return false;
         const cancelled = this.isCancelledError(err);
+        const suggested =
+          !cancelled && err && typeof err === 'object' && 'suggestedSwitchDtype' in err
+            ? ((err as { suggestedSwitchDtype?: QuantizationDtype | null }).suggestedSwitchDtype ??
+              null)
+            : null;
         this.eyesState = {
           ...this.eyesState,
           status: cancelled ? 'not_downloaded' : 'error',
@@ -1597,6 +2026,8 @@ class OnnxSensesManager {
           loadedBytes: 0,
           totalBytes: 0,
           device: 'fallback',
+          compileStartedAt: null,
+          suggestedSwitchDtype: suggested,
           error: cancelled
             ? null
             : err instanceof Error
@@ -1607,7 +2038,9 @@ class OnnxSensesManager {
         await this.refreshCacheInspection(cancelled);
         return false;
       } finally {
-        this.eyesLoadPromise = null;
+        if (myGen === this.loadGen.eyes) {
+          this.eyesLoadPromise = null;
+        }
       }
     };
 
@@ -1627,6 +2060,8 @@ class OnnxSensesManager {
     if (this.llmState.status === 'ready') return true;
     if (this.llmLoadPromise) return this.llmLoadPromise;
 
+    const myGen = ++this.loadGen.llm;
+    const requestedDtype = this.llmState.selectedDtype;
     const run = async (): Promise<boolean> => {
       const fromDisk = this.llmState.status === 'cached_on_disk';
       this.llmState = {
@@ -1635,6 +2070,9 @@ class OnnxSensesManager {
         progress: fromDisk ? 15 : 4,
         loadedBytes: 0,
         totalBytes: 0,
+        dtype: requestedDtype,
+        compileStartedAt: null,
+        suggestedSwitchDtype: null,
         error: null,
         activeFile: fromDisk ? 'Loading from local cache...' : 'Connecting to Hugging Face...',
       };
@@ -1644,8 +2082,11 @@ class OnnxSensesManager {
         const res = await this.rpc({
           type: 'load_llm',
           llmModel: target,
+          dtype: requestedDtype,
+          replaceOlderQuantization: this.replaceOlderQuantization,
           computeBackend: this.computeBackend,
         });
+        if (myGen !== this.loadGen.llm) return false;
         this.llmState = {
           ...this.llmState,
           status: 'ready',
@@ -1653,17 +2094,26 @@ class OnnxSensesManager {
           loadedBytes: 0,
           totalBytes: 0,
           device: (res.device as OnnxBackendDevice) ?? 'wasm',
-          dtype: String(res.dtype ?? this.llmState.dtype),
+          dtype: String(res.dtype ?? requestedDtype),
+          compileStartedAt: null,
+          suggestedSwitchDtype: null,
           loadTimeMs: Number(res.loadTimeMs) || Number(res.latencyMs) || 0,
           lastLatencyMs: Number(res.latencyMs) || 0,
           error: null,
           activeFile: '',
         };
+        this.savePrefs({ llmDtype: requestedDtype });
         this.emit();
         void this.refreshCacheInspection();
         return true;
       } catch (err) {
+        if (myGen !== this.loadGen.llm) return false;
         const cancelled = this.isCancelledError(err);
+        const suggested =
+          !cancelled && err && typeof err === 'object' && 'suggestedSwitchDtype' in err
+            ? ((err as { suggestedSwitchDtype?: QuantizationDtype | null }).suggestedSwitchDtype ??
+              null)
+            : null;
         this.llmState = {
           ...this.llmState,
           status: cancelled ? 'not_downloaded' : 'error',
@@ -1671,6 +2121,8 @@ class OnnxSensesManager {
           loadedBytes: 0,
           totalBytes: 0,
           device: 'fallback',
+          compileStartedAt: null,
+          suggestedSwitchDtype: suggested,
           error: cancelled
             ? null
             : err instanceof Error
@@ -1681,7 +2133,9 @@ class OnnxSensesManager {
         await this.refreshCacheInspection(cancelled);
         return false;
       } finally {
-        this.llmLoadPromise = null;
+        if (myGen === this.loadGen.llm) {
+          this.llmLoadPromise = null;
+        }
       }
     };
 
@@ -1840,6 +2294,67 @@ class OnnxSensesManager {
   }
 
   /**
+   * Deletes ONLY a single cached quantization (`dtype`) of `modelId` from `transformers-cache`.
+   */
+  public async deleteCachedModelDtype(
+    modelId: string,
+    dtype: string,
+  ): Promise<{ deletedCount: number; freedBytes: number }> {
+    let result = { deletedCount: 0, freedBytes: 0 };
+    if (this.worker && isQuantizationDtype(dtype)) {
+      try {
+        const res = await this.rpc({ type: 'delete_model_dtype', modelId, dtype });
+        if (res.deleted && typeof res.deleted === 'object') {
+          result = res.deleted as { deletedCount: number; freedBytes: number };
+        }
+        if (res.cacheReport && typeof res.cacheReport === 'object') {
+          this.cacheReport = res.cacheReport as TransformersCacheReport;
+        }
+      } catch {
+        result = await deleteSingleQuantizationFromCache(modelId, dtype);
+      }
+    } else {
+      result = await deleteSingleQuantizationFromCache(modelId, dtype);
+      this.pushLog(
+        'info',
+        'CACHE',
+        `Deleted ${dtype} weights for "${modelId}" (${result.deletedCount} files, ${(result.freedBytes / (1024 * 1024)).toFixed(1)} MB freed).`,
+      );
+    }
+
+    if (this.earsState.modelId === modelId && this.earsState.dtype === dtype) {
+      this.earsState = {
+        ...this.earsState,
+        status: 'not_downloaded',
+        progress: 0,
+        device: 'fallback',
+        error: null,
+      };
+    }
+    if (this.eyesState.modelId === modelId && this.eyesState.dtype === dtype) {
+      this.eyesState = {
+        ...this.eyesState,
+        status: 'not_downloaded',
+        progress: 0,
+        device: 'fallback',
+        error: null,
+      };
+    }
+    if (this.llmState.modelId === modelId && this.llmState.dtype === dtype) {
+      this.llmState = {
+        ...this.llmState,
+        status: 'not_downloaded',
+        progress: 0,
+        device: 'fallback',
+        error: null,
+      };
+    }
+
+    await this.refreshCacheInspection(true);
+    return result;
+  }
+
+  /**
    * Removes ONLY partial/interrupted model downloads and orphaned files from `transformers-cache`.
    */
   public async cleanPartialCachedFiles(): Promise<{ deletedCount: number; removedModels: string[] }> {
@@ -1951,6 +2466,7 @@ class OnnxSensesManager {
           type: 'embed_text',
           text,
           earsVariant: this.earsVariant,
+          dtype: this.earsState.selectedDtype,
           computeBackend: this.computeBackend,
         });
         const vec = res.vector as Float32Array;
@@ -1958,7 +2474,7 @@ class OnnxSensesManager {
         this.earsState = {
           ...this.earsState,
           device: (res.device as OnnxBackendDevice) ?? this.earsState.device,
-          dtype: String(res.dtype ?? this.earsState.dtype),
+          dtype: String(res.dtype ?? this.earsState.selectedDtype),
           lastLatencyMs: ms,
         };
         this.emit();
@@ -1993,6 +2509,7 @@ class OnnxSensesManager {
             width: 224,
             height: 224,
             eyesVariant: this.eyesVariant,
+            dtype: this.eyesState.selectedDtype,
             computeBackend: this.computeBackend,
           },
           [copy.buffer],
@@ -2002,7 +2519,7 @@ class OnnxSensesManager {
         this.eyesState = {
           ...this.eyesState,
           device: (res.device as OnnxBackendDevice) ?? this.eyesState.device,
-          dtype: String(res.dtype ?? this.eyesState.dtype),
+          dtype: String(res.dtype ?? this.eyesState.selectedDtype),
           lastLatencyMs: ms,
         };
         this.emit();
@@ -2036,6 +2553,7 @@ class OnnxSensesManager {
             labels,
             mode,
             eyesVariant: this.eyesVariant,
+            dtype: this.eyesState.selectedDtype,
             computeBackend: this.computeBackend,
           },
           [copy.buffer],
@@ -2049,7 +2567,7 @@ class OnnxSensesManager {
         this.eyesState = {
           ...this.eyesState,
           device: dev,
-          dtype: String(res.dtype ?? this.eyesState.dtype),
+          dtype: String(res.dtype ?? this.eyesState.selectedDtype),
           lastLatencyMs: ms,
         };
         this.emit();
@@ -2073,6 +2591,7 @@ class OnnxSensesManager {
       const res = await this.rpc({
         type: 'generate_llm',
         llmModel: this.localLlmModel,
+        dtype: this.llmState.selectedDtype,
         computeBackend: this.computeBackend,
         systemPrompt,
         userPrompt,
@@ -2085,7 +2604,7 @@ class OnnxSensesManager {
       this.llmState = {
         ...this.llmState,
         device: (res.device as OnnxBackendDevice) ?? this.llmState.device,
-        dtype: String(res.dtype ?? this.llmState.dtype),
+        dtype: String(res.dtype ?? this.llmState.selectedDtype),
         lastLatencyMs: ms,
         lastTokensPerSec: tps,
       };

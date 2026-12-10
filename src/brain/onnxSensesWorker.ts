@@ -6,19 +6,30 @@ import {
   CLIPTextModelWithProjection,
   CLIPVisionModelWithProjection,
   env,
+  ModelRegistry,
   pipeline,
   RawImage,
 } from '@huggingface/transformers';
 import {
   cleanPartialOrphanedCache,
   deleteModelFromTransformersCache,
+  deleteOtherQuantizationsFromCache,
+  deleteSingleQuantizationFromCache,
+  getDefaultQuantizationForModel,
+  getValidQuantizationsForModel,
   inspectTransformersCache,
+  isModelDtypeCached,
+  isQuantizationDtype,
   isWebGpuRuntimeError,
-  selectSafeDtypes,
+  planBackendsForSingleQuantization,
+  QUANTIZATION_META,
   TRANSFORMERS_CACHE_NAME,
+  type ModelSenseKind,
+  type QuantizationDtype,
 } from './onnxCacheInspector';
 
 // Enable full offline caching in Transformers.js v4 (model weights + WASM/MJS runtime binaries)
+// NEVER pair `allowLocalModels = false` with `local_files_only: true` (throws invalid config error).
 env.useBrowserCache = true;
 env.useWasmCache = true;
 env.allowLocalModels = false;
@@ -39,27 +50,18 @@ export const EYES_MODEL_IDS = {
 export const LOCAL_LLM_MODEL_CONFIGS = {
   smollm2: {
     modelId: 'HuggingFaceTB/SmolLM2-360M-Instruct',
-    gpuDtype: 'q4',
-    wasmDtype: 'q4',
     disableThinking: false,
   },
   qwen25: {
     modelId: 'onnx-community/Qwen2.5-0.5B-Instruct',
-    gpuDtype: 'q4f16',
-    wasmDtype: 'q4',
     disableThinking: false,
   },
   qwen3: {
     modelId: 'onnx-community/Qwen3-0.6B-ONNX',
-    gpuDtype: 'q4f16',
-    wasmDtype: 'q4',
     disableThinking: true,
   },
   gemma3: {
     modelId: 'onnx-community/gemma-3-1b-it-ONNX-GQA',
-    // Safe WebGPU dtype: q4 (NEVER q4f16 which overflows Gemma 3 bf16 weights on WebGPU)
-    gpuDtype: 'q4',
-    wasmDtype: 'q4',
     disableThinking: false,
   },
 } as const;
@@ -78,6 +80,7 @@ export type LocalLlmModelId = 'none' | keyof typeof LOCAL_LLM_MODEL_CONFIGS;
 
 const WORKER_EARS_TARGET_DIM = 1024;
 const WORKER_EYES_TARGET_DIM = 768;
+const COMPILE_WATCHDOG_MS = 25_000;
 
 interface WebGpuProbeInfo {
   available: boolean;
@@ -116,6 +119,7 @@ interface WorkerRequest {
   type:
     | 'probe_hardware'
     | 'inspect_cache'
+    | 'probe_available_dtypes'
     | 'load_ears'
     | 'load_eyes'
     | 'embed_text'
@@ -128,10 +132,14 @@ interface WorkerRequest {
     | 'unload_llm'
     | 'cancel_load'
     | 'delete_model_cache'
+    | 'delete_model_dtype'
     | 'clean_partial_cache'
     | 'clear_cache';
-  sense?: 'ears' | 'eyes' | 'llm';
+  sense?: ModelSenseKind;
+  kind?: ModelSenseKind;
   modelId?: string;
+  dtype?: QuantizationDtype;
+  replaceOlderQuantization?: boolean;
   computeBackend?: ComputeBackendPref;
   earsVariant?: EarsModelVariant;
   eyesVariant?: EyesModelVariant;
@@ -164,18 +172,27 @@ type GenericPipeline = ((
     };
   };
 
+class SuggestedSwitchError extends Error {
+  public readonly suggestedSwitchDtype: QuantizationDtype | null;
+  constructor(message: string, suggestedSwitchDtype: QuantizationDtype | null) {
+    super(message);
+    this.name = 'SuggestedSwitchError';
+    this.suggestedSwitchDtype = suggestedSwitchDtype;
+  }
+}
+
 let cachedHardwareReport: HardwareProbeReport | null = null;
 
-// Per-model WebGPU fault quarantine: if ONLY one model breaks on WebGPU, only that model falls back to WASM
+// Per-(role, modelId, dtype) WebGPU fault quarantine
 const forcedWasmModels = new Set<string>();
 
 let earsPipe: GenericPipeline | null = null;
 let loadedEarsVariant: EarsModelVariant | null = null;
 let earsDevice: OnnxDevice = 'wasm';
-let earsDtype = 'q8';
+let earsDtype: QuantizationDtype = 'q8';
 let earsBackendUsed: ComputeBackendPref = 'auto';
 
-// CLIP Vision + Text dual encoders (512-dim -> 768-dim zero-padded, or native 768-dim CLIP-Large)
+// CLIP Vision + Text dual encoders
 let clipProcessor: Awaited<ReturnType<typeof AutoProcessor.from_pretrained>> | null = null;
 let clipVisionModel: Awaited<ReturnType<typeof CLIPVisionModelWithProjection.from_pretrained>> | null = null;
 let clipTokenizer: Awaited<ReturnType<typeof AutoTokenizer.from_pretrained>> | null = null;
@@ -184,29 +201,46 @@ let clipZeroShotPipe: GenericPipeline | null = null;
 let loadedEyesVariant: EyesModelVariant | null = null;
 let clipMode: 'dual' | 'zero_shot' = 'dual';
 let eyesDevice: OnnxDevice = 'wasm';
-let eyesDtype = 'q8';
+let eyesDtype: QuantizationDtype = 'q8';
 let eyesBackendUsed: ComputeBackendPref = 'auto';
 const clipTextCache = new Map<string, Float32Array>();
 
-// Optional frozen local small LLM (loaded sequentially & lazily only when requested)
+// Optional frozen local small LLM
 let llmPipe: GenericPipeline | null = null;
 let loadedLlmModel: Exclude<LocalLlmModelId, 'none'> | null = null;
 let llmDevice: OnnxDevice = 'wasm';
-let llmDtype = 'q4';
+let llmDtype: QuantizationDtype = 'q4';
 let llmBackendUsed: ComputeBackendPref = 'auto';
 
-// AbortController plumbing so active network downloads can be cancelled cleanly
-let currentLoadingSense: 'ears' | 'eyes' | 'llm' | null = null;
-const abortControllers: Record<'ears' | 'eyes' | 'llm', AbortController | null> = {
+// Per-role URL-matched AbortController plumbing so Ears, Eyes & Voice download AND cancel independently!
+const activeModelIds: Record<ModelSenseKind, string | null> = {
+  ears: null,
+  eyes: null,
+  llm: null,
+};
+const abortControllers: Record<ModelSenseKind, AbortController | null> = {
   ears: null,
   eyes: null,
   llm: null,
 };
 
+function matchSenseForUrl(url: string): ModelSenseKind | null {
+  for (const role of ['ears', 'eyes', 'llm'] as const) {
+    const modelId = activeModelIds[role];
+    if (!modelId) continue;
+    const encoded = modelId.split('/').map(encodeURIComponent).join('/');
+    if (url.includes(modelId) || url.includes(encoded)) {
+      return role;
+    }
+  }
+  return null;
+}
+
 const nativeFetch = globalThis.fetch.bind(globalThis);
 env.fetch = (input: string | URL, init?: RequestInit) => {
-  const sense = currentLoadingSense;
-  const ctrl = sense ? abortControllers[sense] : null;
+  const urlStr = typeof input === 'string' ? input : input.toString();
+  const matchedSense = matchSenseForUrl(urlStr);
+  const ctrl = matchedSense ? abortControllers[matchedSense] : null;
   if (!ctrl) {
     return nativeFetch(input, init);
   }
@@ -215,22 +249,21 @@ env.fetch = (input: string | URL, init?: RequestInit) => {
   }
   const mergedInit: RequestInit = { ...init };
   if (mergedInit.signal && typeof AbortSignal !== 'undefined' && 'any' in AbortSignal) {
-    mergedInit.signal = (AbortSignal as unknown as { any: (signals: AbortSignal[]) => AbortSignal }).any([
-      mergedInit.signal,
-      ctrl.signal,
-    ]);
+    mergedInit.signal = (
+      AbortSignal as unknown as { any: (signals: AbortSignal[]) => AbortSignal }
+    ).any([mergedInit.signal, ctrl.signal]);
   } else {
     mergedInit.signal = ctrl.signal;
   }
   return nativeFetch(input, mergedInit);
 };
 
-// Single STRICT FIFO Async Queue: serializes EVERY model load, 1-step warmup, dispose,
-// cache mutation, AND inference call so two ONNX sessions NEVER touch GPUDevice concurrently!
-let onnxTaskQueue: Promise<unknown> = Promise.resolve();
-function enqueueOnnxTask<T>(fn: () => Promise<T>): Promise<T> {
-  const next = onnxTaskQueue.then(fn, fn);
-  onnxTaskQueue = next.then(
+// Short WebGPU-only mutex: serializes ONLY WebGPU shader compilation / WebGPU session.run()
+// NEVER wraps network downloads or WASM loads so Ears, Eyes, and Voice never deadlock each other!
+let gpuOpQueue: Promise<unknown> = Promise.resolve();
+function enqueueGpuOp<T>(fn: () => Promise<T>): Promise<T> {
+  const next = gpuOpQueue.then(fn, fn);
+  gpuOpQueue = next.then(
     () => undefined,
     () => undefined,
   );
@@ -258,16 +291,13 @@ function isAbortError(err: unknown): boolean {
   return msg.includes('aborterror') || msg.includes('cancelled') || msg.includes('aborted');
 }
 
-function isCacheMissError(err: unknown): boolean {
-  const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
-  return (
-    msg.includes('local_files_only') ||
-    msg.includes('not found in cache') ||
-    msg.includes('could not locate file') ||
-    msg.includes('unable to get file') ||
-    msg.includes('404') ||
-    msg.includes('offline')
-  );
+function getSuggestedSwitchFromError(err: unknown): QuantizationDtype | null {
+  if (err instanceof SuggestedSwitchError) return err.suggestedSwitchDtype;
+  if (err && typeof err === 'object' && 'suggestedSwitchDtype' in err) {
+    const val = (err as { suggestedSwitchDtype?: unknown }).suggestedSwitchDtype;
+    if (typeof val === 'string' && isQuantizationDtype(val)) return val;
+  }
+  return null;
 }
 
 async function safeDispose(obj: unknown): Promise<void> {
@@ -284,14 +314,14 @@ async function safeDispose(obj: unknown): Promise<void> {
   }
 }
 
-async function disposeEarsLocked(): Promise<void> {
+async function disposeEars(): Promise<void> {
   const old = earsPipe;
   earsPipe = null;
   loadedEarsVariant = null;
   await safeDispose(old);
 }
 
-async function disposeEyesLocked(): Promise<void> {
+async function disposeEyes(): Promise<void> {
   const oldVis = clipVisionModel;
   const oldTxt = clipTextModel;
   const oldZs = clipZeroShotPipe;
@@ -305,7 +335,7 @@ async function disposeEyesLocked(): Promise<void> {
   await Promise.all([safeDispose(oldVis), safeDispose(oldTxt), safeDispose(oldZs)]);
 }
 
-async function disposeLlmLocked(): Promise<void> {
+async function disposeLlm(): Promise<void> {
   const old = llmPipe;
   llmPipe = null;
   loadedLlmModel = null;
@@ -466,12 +496,6 @@ async function probeHardware(emitLogs = true): Promise<HardwareProbeReport> {
         'HW',
         `WebNN probed: npu=${webnn.npu.available ? '✓' : '✗'} · gpu=${webnn.gpu.available ? '✓' : '✗'} · cpu=${webnn.cpu.available ? '✓' : '✗'}`,
       );
-      if (!webnn.npu.available && webnn.npu.error) {
-        postLog('info', 'HW', `WebNN npu: ${webnn.npu.error}`);
-      }
-      if (!webnn.gpu.available && webnn.gpu.error) {
-        postLog('info', 'HW', `WebNN gpu: ${webnn.gpu.error}`);
-      }
       if (webnn.androidLiteRtNote) {
         postLog(
           'info',
@@ -487,72 +511,9 @@ async function probeHardware(emitLogs = true): Promise<HardwareProbeReport> {
   return report;
 }
 
-function buildWorkerFallbackChain(
-  pref: ComputeBackendPref,
-  hw: HardwareProbeReport,
-  forceWasm = false,
-): { chain: OnnxDevice[]; skippedReasons: string[] } {
-  const skippedReasons: string[] = [];
-  if (forceWasm) {
-    return { chain: ['wasm'], skippedReasons: ['model quarantined to wasm after WebGPU failure'] };
-  }
-
-  const checkAvail = (dev: OnnxDevice): boolean => {
-    if (dev === 'wasm') return true;
-    if (dev === 'webgpu') return hw.webgpu.available;
-    if (dev === 'webnn-npu') return hw.webnn.supported && hw.webnn.npu.available;
-    if (dev === 'webnn-gpu') return hw.webnn.supported && hw.webnn.gpu.available;
-    return false;
-  };
-
-  if (pref === 'wasm') return { chain: ['wasm'], skippedReasons };
-
-  if (pref === 'webgpu') {
-    if (!hw.webgpu.available) {
-      throw new Error(
-        `WebGPU adapter unavailable (${hw.webgpu.error ?? 'no adapter'}). Switch Compute Backend to Auto or WASM.`,
-      );
-    }
-    return { chain: ['webgpu'], skippedReasons };
-  }
-
-  const ordered: OnnxDevice[] =
-    pref === 'experimental_webnn'
-      ? ['webnn-npu', 'webnn-gpu', 'webgpu', 'wasm']
-      : pref === 'webnn_npu'
-        ? ['webnn-npu', 'webnn-gpu', 'webgpu', 'wasm']
-        : pref === 'webnn_gpu'
-          ? ['webnn-gpu', 'webgpu', 'wasm']
-          : ['webgpu', 'webnn-gpu', 'wasm']; // auto
-
-  const forcedFirst = pref === 'webnn_npu' ? 'webnn-npu' : pref === 'webnn_gpu' ? 'webnn-gpu' : null;
-  const chain: OnnxDevice[] = [];
-  for (const dev of ordered) {
-    if (checkAvail(dev)) {
-      chain.push(dev);
-    } else if (dev === forcedFirst) {
-      const reason =
-        dev === 'webnn-npu'
-          ? hw.webnn.npu.error ?? 'WebNN NPU unavailable'
-          : hw.webnn.gpu.error ?? 'WebNN GPU unavailable';
-      skippedReasons.push(`${dev} unavailable (${reason}) → falling back`);
-    } else {
-      const reason =
-        dev === 'webgpu'
-          ? hw.webgpu.error ?? 'WebGPU unavailable'
-          : dev === 'webnn-npu'
-            ? hw.webnn.npu.error ?? 'WebNN NPU unavailable'
-            : hw.webnn.gpu.error ?? 'WebNN GPU unavailable';
-      skippedReasons.push(`skipped ${dev}: ${reason}`);
-    }
-  }
-  if (chain.length === 0) chain.push('wasm');
-  return { chain, skippedReasons };
-}
-
 function postProgress(params: {
-  sense: 'ears' | 'eyes' | 'llm';
-  phase: 'loading_cache' | 'downloading';
+  sense: ModelSenseKind;
+  phase: 'loading_cache' | 'downloading' | 'compiling';
   progress: number;
   loadedBytes?: number;
   totalBytes?: number;
@@ -571,22 +532,147 @@ function postProgress(params: {
   });
 }
 
+/**
+ * Compile Watchdog (25 seconds): starts counting ONLY once `arm()` is triggered
+ * (when file downloads hit 100% / enter ONNX session compilation, or immediately when
+ * loading from local disk cache). Slow network downloads never trip this timer!
+ */
+interface CompileWatchdog {
+  arm: () => void;
+  disarm: () => void;
+  race: <T>(promise: Promise<T>) => Promise<T>;
+}
+
+function createCompileWatchdog(
+  ctrl: AbortController,
+  label: string,
+  timeoutMs = COMPILE_WATCHDOG_MS,
+): CompileWatchdog {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let armed = false;
+  let settled = false;
+  let rejectFn: ((err: Error) => void) | null = null;
+
+  const onAbort = () => {
+    if (settled) return;
+    settled = true;
+    if (timer) clearTimeout(timer);
+    rejectFn?.(new DOMException('Download cancelled by user', 'AbortError'));
+  };
+  ctrl.signal.addEventListener('abort', onAbort, { once: true });
+
+  const arm = () => {
+    if (armed || settled) return;
+    armed = true;
+    timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      rejectFn?.(
+        new Error(
+          `${label} compile timed out after ${Math.round(timeoutMs / 1000)}s (ONNX session init stalled).`,
+        ),
+      );
+    }, timeoutMs);
+  };
+
+  const disarm = () => {
+    settled = true;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    ctrl.signal.removeEventListener('abort', onAbort);
+  };
+
+  const race = <T>(promise: Promise<T>): Promise<T> => {
+    const guard = new Promise<never>((_, reject) => {
+      rejectFn = reject;
+      if (ctrl.signal.aborted) {
+        onAbort();
+      }
+    });
+    return Promise.race([promise, guard]);
+  };
+
+  return { arm, disarm, race };
+}
+
 function createProgressCallback(
-  sense: 'ears' | 'eyes' | 'llm',
+  sense: ModelSenseKind,
   initialPhase: 'loading_cache' | 'downloading',
+  onCompileStageEntered: () => void,
 ) {
-  let phase: 'loading_cache' | 'downloading' = initialPhase;
+  let phase: 'loading_cache' | 'downloading' | 'compiling' = initialPhase;
+  let enteredCompile = false;
   const fileProgress = new Map<string, number>();
   const fileLoaded = new Map<string, number>();
   const fileTotal = new Map<string, number>();
 
-  const cb = (evt: Record<string, unknown>) => {
-    const file = typeof evt.file === 'string' ? evt.file : 'model';
-    const loaded = typeof evt.loaded === 'number' && Number.isFinite(evt.loaded) ? evt.loaded : null;
-    const total = typeof evt.total === 'number' && Number.isFinite(evt.total) && evt.total > 0 ? evt.total : null;
+  const enterCompiling = (fileLabel = '') => {
+    if (!enteredCompile) {
+      enteredCompile = true;
+      phase = 'compiling';
+      onCompileStageEntered();
+    }
+    let sumLoaded = 0;
+    let sumTotal = 0;
+    fileLoaded.forEach((v) => {
+      sumLoaded += v;
+    });
+    fileTotal.forEach((v) => {
+      sumTotal += v;
+    });
+    postProgress({
+      sense,
+      phase: 'compiling',
+      progress: 100,
+      loadedBytes: sumLoaded,
+      totalBytes: sumTotal,
+      file: fileLabel,
+      statusText: 'Compiling / Initializing...',
+    });
+  };
 
-    if (loaded !== null) fileLoaded.set(file, loaded);
-    if (total !== null) fileTotal.set(file, total);
+  const cb = (evt: Record<string, unknown>) => {
+    const status = typeof evt.status === 'string' ? evt.status : '';
+    const file = typeof evt.file === 'string' ? evt.file : '';
+    const isOnnxFile = /\.onnx(?:_data)?$/i.test(file);
+
+    // Handle Transformers.js v4 `progress_total` or per-file `progress` events
+    if (status === 'progress_total') {
+      const loaded = typeof evt.loaded === 'number' && Number.isFinite(evt.loaded) ? evt.loaded : 0;
+      const total = typeof evt.total === 'number' && Number.isFinite(evt.total) ? evt.total : 0;
+      const rawPct =
+        typeof evt.progress === 'number' && Number.isFinite(evt.progress)
+          ? evt.progress
+          : total > 0
+            ? (loaded / total) * 100
+            : 0;
+      if (rawPct >= 99.9) {
+        enterCompiling(file);
+        return;
+      }
+      postProgress({
+        sense,
+        phase: initialPhase === 'loading_cache' ? 'loading_cache' : 'downloading',
+        progress: Math.min(99, rawPct),
+        loadedBytes: loaded,
+        totalBytes: total,
+        file,
+        statusText:
+          initialPhase === 'loading_cache' ? 'Loading from local cache...' : 'Downloading...',
+      });
+      return;
+    }
+
+    const loaded = typeof evt.loaded === 'number' && Number.isFinite(evt.loaded) ? evt.loaded : null;
+    const total =
+      typeof evt.total === 'number' && Number.isFinite(evt.total) && evt.total > 0 ? evt.total : null;
+
+    if (file) {
+      if (loaded !== null) fileLoaded.set(file, loaded);
+      if (total !== null) fileTotal.set(file, total);
+    }
 
     const rawProg =
       typeof evt.progress === 'number' && Number.isFinite(evt.progress)
@@ -595,14 +681,28 @@ function createProgressCallback(
           ? (loaded / total) * 100
           : null;
 
-    if (rawProg !== null) {
-      fileProgress.set(file, Math.max(0, Math.min(100, rawProg)));
-    } else if (evt.status === 'done' || evt.status === 'ready') {
-      fileProgress.set(file, 100);
-      if (fileTotal.has(file)) {
-        fileLoaded.set(file, fileTotal.get(file)!);
+    if (file) {
+      if (rawProg !== null) {
+        fileProgress.set(file, Math.max(0, Math.min(100, rawProg)));
+      } else if (status === 'done' || status === 'ready') {
+        fileProgress.set(file, 100);
+        if (fileTotal.has(file)) {
+          fileLoaded.set(file, fileTotal.get(file)!);
+        }
       }
     }
+
+    // As soon as an ONNX weight file finishes downloading (100% / done), transition to Compiling!
+    if ((status === 'done' || (rawProg !== null && rawProg >= 100)) && isOnnxFile) {
+      enterCompiling(file);
+      return;
+    }
+    if (status === 'ready') {
+      enterCompiling(file);
+      return;
+    }
+
+    if (enteredCompile) return;
 
     let sumLoaded = 0;
     let sumTotal = 0;
@@ -624,28 +724,27 @@ function createProgressCallback(
       pct = sum / fileProgress.size;
     }
 
+    // Keep download phase at 0..99% so 100% clearly belongs to Compiling / Initializing
+    if (pct >= 99.9 && fileLoaded.size > 0 && Array.from(fileLoaded.keys()).some((f) => /\.onnx/i.test(f))) {
+      enterCompiling(file);
+      return;
+    }
+
     postProgress({
       sense,
       phase,
-      progress: pct,
+      progress: Math.min(99, pct),
       loadedBytes: sumLoaded,
       totalBytes: sumTotal,
       file,
       statusText:
         phase === 'loading_cache'
           ? 'Loading from local cache...'
-          : typeof evt.status === 'string'
-            ? evt.status
-            : 'downloading',
+          : status || 'Downloading...',
     });
   };
 
-  return {
-    callback: cb,
-    setPhase(next: 'loading_cache' | 'downloading') {
-      phase = next;
-    },
-  };
+  return { callback: cb, enterCompiling };
 }
 
 function l2Normalize(vec: Float32Array): Float32Array {
@@ -720,344 +819,427 @@ function stripThinkingAndFormat(raw: string): string {
   return s.slice(0, 220);
 }
 
-async function getCachedInfoForModel(modelId: string): Promise<{
-  isComplete: boolean;
-  cachedDtypes: string[];
-}> {
+async function isCachedOnDiskForDtype(
+  task: 'feature-extraction' | 'zero-shot-image-classification' | 'text-generation',
+  modelId: string,
+  dtype: QuantizationDtype,
+): Promise<boolean> {
   const report = await inspectTransformersCache();
-  const entry = report.models.find((m) => m.modelId === modelId);
-  if (!entry) return { isComplete: false, cachedDtypes: [] };
-  return {
-    isComplete: entry.status === 'cached',
-    cachedDtypes: entry.dtypes,
-  };
+  if (isModelDtypeCached(report, modelId, dtype)) return true;
+  // Best-effort check via Transformers.js v4 ModelRegistry (never throws)
+  try {
+    if (typeof ModelRegistry?.is_pipeline_cached === 'function') {
+      const ok = await ModelRegistry.is_pipeline_cached(task, modelId, { dtype });
+      if (ok) return true;
+    }
+  } catch {
+    /* ignore */
+  }
+  return false;
+}
+
+async function maybeReplaceOlderQuantizations(
+  category: 'EARS' | 'EYES' | 'LLM',
+  modelId: string,
+  keepDtype: QuantizationDtype,
+  replaceOlder: boolean,
+): Promise<void> {
+  if (!replaceOlder) return;
+  const cleaned = await deleteOtherQuantizationsFromCache(modelId, keepDtype);
+  if (cleaned.deletedCount > 0) {
+    postLog(
+      'info',
+      category,
+      `Replaced older quantization for ${modelId} (${cleaned.deletedCount} file(s), ${(cleaned.freedBytes / (1024 * 1024)).toFixed(1)} MB freed).`,
+    );
+  }
 }
 
 /**
- * Loads Semantic Ears (BGE/MiniLM) inside the single FIFO queue with:
- * - Cache-first `local_files_only: true` when cached on disk
- * - Safe WebGPU dtypes (`fp16` / `fp32` on WebGPU, NEVER `q8` on WebGPU; `q8` on WASM)
- * - 1-step warmup verification so WebGPU `setPipeline` crashes are caught & self-healed to WASM
+ * Loads Semantic Ears strictly using the user-selected quantization (`dtype`).
+ * - NEVER passes `local_files_only: true`
+ * - NEVER silently switches quantization behind the user's back
+ * - Runs independently from Eyes & Voice (only WebGPU compile/warmup uses `enqueueGpuOp`)
  */
-async function ensureEarsLoadedLocked(
+async function ensureEarsLoaded(
   variant: EarsModelVariant = 'bge_base',
   backendPref: ComputeBackendPref = 'auto',
+  requestedDtype?: QuantizationDtype,
+  replaceOlderQuantization = true,
   forceWasm = false,
-): Promise<{ device: OnnxDevice; dtype: string; loadTimeMs: number; fromCache: boolean }> {
+): Promise<{ device: OnnxDevice; dtype: QuantizationDtype; loadTimeMs: number; fromCache: boolean }> {
+  const hw = cachedHardwareReport ?? (await probeHardware(true));
+  const modelId = EARS_MODEL_IDS[variant];
+  const dtype: QuantizationDtype =
+    requestedDtype ??
+    getDefaultQuantizationForModel('ears', modelId, hw.webgpu.available, hw.webgpu.shaderF16);
+
   if (
     !forceWasm &&
     earsPipe &&
     loadedEarsVariant === variant &&
-    earsBackendUsed === backendPref
+    earsBackendUsed === backendPref &&
+    earsDtype === dtype
   ) {
     return { device: earsDevice, dtype: earsDtype, loadTimeMs: 0, fromCache: true };
   }
 
-  await disposeEarsLocked();
+  await disposeEars();
 
-  const hw = cachedHardwareReport ?? (await probeHardware(true));
-  const modelId = EARS_MODEL_IDS[variant];
-  const quarantineKey = `ears:${modelId}`;
+  const quarantineKey = `ears:${modelId}:${dtype}`;
   const useForceWasm = forceWasm || forcedWasmModels.has(quarantineKey);
-  const { chain, skippedReasons } = buildWorkerFallbackChain(backendPref, hw, useForceWasm);
-  for (const r of skippedReasons) postLog('info', 'EARS', r);
+  const plan = planBackendsForSingleQuantization({
+    kind: 'ears',
+    modelId,
+    dtype,
+    computeBackend: backendPref,
+    webgpuAvailable: hw.webgpu.available,
+    shaderF16: hw.webgpu.shaderF16,
+    webnnNpuAvailable: hw.webnn.supported && hw.webnn.npu.available,
+    webnnGpuAvailable: hw.webnn.supported && hw.webnn.gpu.available,
+    forceWasm: useForceWasm,
+  });
+  for (const r of plan.skippedReasons) postLog('info', 'EARS', r);
 
-  const cachedInfo = await getCachedInfoForModel(modelId);
+  if (plan.chain.length === 0) {
+    const msg = plan.blockedReason ?? `No compatible backend for Ears (${dtype}).`;
+    postLog('warn', 'EARS', msg);
+    throw new SuggestedSwitchError(msg, plan.suggestedSwitchDtype);
+  }
+
+  const fromCache = await isCachedOnDiskForDtype('feature-extraction', modelId, dtype);
   const ctrl = new AbortController();
   abortControllers.ears = ctrl;
-  currentLoadingSense = 'ears';
+  activeModelIds.ears = modelId;
 
   let lastErr: unknown = null;
   try {
-    for (const device of chain) {
-      const dtypes = selectSafeDtypes({
-        kind: 'ears',
-        modelId,
-        device,
-        shaderF16: hw.webgpu.shaderF16,
-        cachedDtypes: cachedInfo.cachedDtypes,
+    for (const device of plan.chain) {
+      if (ctrl.signal.aborted) {
+        throw new DOMException('Download cancelled by user', 'AbortError');
+      }
+
+      const t0 = performance.now();
+      const watchdog = createCompileWatchdog(ctrl, `Ears (${device}/${dtype})`);
+      const initialPhase = fromCache ? 'loading_cache' : 'downloading';
+      const prog = createProgressCallback('ears', initialPhase, () => watchdog.arm());
+
+      postProgress({
+        sense: 'ears',
+        phase: initialPhase,
+        progress: fromCache ? 18 : 4,
+        statusText: fromCache
+          ? 'Loading from local cache...'
+          : 'Downloading from Hugging Face...',
       });
+      postLog(
+        'info',
+        'EARS',
+        `${fromCache ? 'Loading from local cache' : 'Downloading'} ${modelId} on ${device} (dtype=${dtype})...`,
+      );
+      if (fromCache) {
+        watchdog.arm();
+      }
 
-      for (const dtype of dtypes) {
-        if (ctrl.signal.aborted) {
-          throw new DOMException('Download cancelled by user', 'AbortError');
-        }
-        const canTryCacheFirst =
-          cachedInfo.isComplete &&
-          (cachedInfo.cachedDtypes.includes(dtype) || cachedInfo.cachedDtypes.length === 0);
+      let partial: GenericPipeline | null = null;
+      try {
+        const initAndWarmup = async () => {
+          const pipe = (await pipeline('feature-extraction', modelId, {
+            device,
+            dtype,
+            progress_callback: prog.callback,
+          } as Record<string, unknown>)) as unknown as GenericPipeline;
 
-        const attempts: Array<{ localOnly: boolean; phase: 'loading_cache' | 'downloading' }> =
-          canTryCacheFirst
-            ? [
-                { localOnly: true, phase: 'loading_cache' },
-                { localOnly: false, phase: 'downloading' },
-              ]
-            : [{ localOnly: false, phase: 'downloading' }];
-
-        for (const attempt of attempts) {
-          const t0 = performance.now();
-          const prog = createProgressCallback('ears', attempt.phase);
-          postProgress({
-            sense: 'ears',
-            phase: attempt.phase,
-            progress: attempt.phase === 'loading_cache' ? 18 : 4,
-            statusText:
-              attempt.phase === 'loading_cache'
-                ? 'Loading from local cache...'
-                : 'Downloading from Hugging Face...',
+          prog.enterCompiling();
+          await pipe('hi', {
+            pooling: variant === 'minilm' ? 'mean' : 'cls',
+            normalize: true,
           });
-          postLog(
-            'info',
-            'EARS',
-            `${attempt.localOnly ? 'Loading from local cache' : 'Loading'} ${modelId} on ${device} (dtype=${dtype})...`,
-          );
+          return pipe;
+        };
 
-          let partial: GenericPipeline | null = null;
-          try {
-            partial = (await pipeline('feature-extraction', modelId, {
-              device,
-              dtype,
-              local_files_only: attempt.localOnly,
-              progress_callback: prog.callback,
-            } as Record<string, unknown>)) as unknown as GenericPipeline;
+        partial = await watchdog.race(
+          device === 'webgpu' ? enqueueGpuOp(initAndWarmup) : initAndWarmup(),
+        );
+        watchdog.disarm();
 
-            // Mandatory 1-step warmup inside loader to verify WebGPU compute pipeline compilation!
-            await partial('hi', {
-              pooling: variant === 'minilm' ? 'mean' : 'cls',
-              normalize: true,
-            });
-
-            earsPipe = partial;
-            loadedEarsVariant = variant;
-            earsDevice = device;
-            earsDtype = dtype;
-            earsBackendUsed = backendPref;
-            const loadTimeMs = Math.max(1, Math.round(performance.now() - t0));
-            postLog(
-              'ok',
-              'EARS',
-              `Confirmed ${modelId} on ${device} (${dtype})${attempt.localOnly ? ' [local cache]' : ''} in ${loadTimeMs}ms`,
-            );
-            return { device, dtype, loadTimeMs, fromCache: attempt.localOnly };
-          } catch (err) {
-            lastErr = err;
-            await safeDispose(partial);
-            if (isAbortError(err)) {
-              postLog('warn', 'EARS', 'Load cancelled by user.');
-              throw err;
-            }
-            const msg = err instanceof Error ? err.message : String(err);
-            if (attempt.localOnly && isCacheMissError(err)) {
-              postLog('info', 'EARS', `Missing file in local cache (${msg}) — fetching missing file over network`);
-              continue; // fall through to localOnly: false attempt for same device/dtype
-            }
-            if (device === 'webgpu' && isWebGpuRuntimeError(err)) {
-              postLog('warn', 'EARS', `WebGPU pipeline/warmup error (${dtype}): ${msg} — self-healing fallback`);
-              forcedWasmModels.add(quarantineKey);
-            } else {
-              postLog('warn', 'EARS', `${device} (${dtype}) failed: ${msg} — trying next`);
-            }
-            break; // skip network retry if backend itself failed
-          }
+        earsPipe = partial;
+        loadedEarsVariant = variant;
+        earsDevice = device;
+        earsDtype = dtype;
+        earsBackendUsed = backendPref;
+        const loadTimeMs = Math.max(1, Math.round(performance.now() - t0));
+        postLog(
+          'ok',
+          'EARS',
+          `Confirmed ${modelId} on ${device} (${dtype})${fromCache ? ' [local cache]' : ''} in ${loadTimeMs}ms`,
+        );
+        await maybeReplaceOlderQuantizations('EARS', modelId, dtype, replaceOlderQuantization);
+        return { device, dtype, loadTimeMs, fromCache };
+      } catch (err) {
+        watchdog.disarm();
+        lastErr = err;
+        await safeDispose(partial);
+        if (isAbortError(err)) {
+          postLog('warn', 'EARS', 'Load cancelled by user.');
+          throw err;
         }
+        const msg = err instanceof Error ? err.message : String(err);
+        if (device === 'webgpu' && isWebGpuRuntimeError(err)) {
+          forcedWasmModels.add(quarantineKey);
+          if (plan.canFallbackToWasmSameFile) {
+            postLog(
+              'warn',
+              'EARS',
+              `WebGPU failed on ${dtype} (${msg}) — retrying exact cached file on WASM CPU`,
+            );
+            continue;
+          }
+          const promptMsg = `WebGPU failed on ${dtype} (${msg}) — switch quantization to ${plan.suggestedSwitchDtype ?? 'q8'} for CPU?`;
+          postLog('error', 'EARS', promptMsg);
+          throw new SuggestedSwitchError(promptMsg, plan.suggestedSwitchDtype ?? 'q8');
+        }
+        postLog('warn', 'EARS', `${device} (${dtype}) failed: ${msg}`);
       }
     }
+
     const finalMsg = lastErr instanceof Error ? lastErr.message : 'Failed to load Semantic Ears';
-    postLog('error', 'EARS', `All backends failed: ${finalMsg}`);
-    throw new Error(finalMsg);
+    postLog('error', 'EARS', `Load failed: ${finalMsg}`);
+    throw new SuggestedSwitchError(
+      finalMsg,
+      plan.canFallbackToWasmSameFile ? null : plan.suggestedSwitchDtype,
+    );
   } finally {
-    if (currentLoadingSense === 'ears') currentLoadingSense = null;
-    abortControllers.ears = null;
+    if (abortControllers.ears === ctrl) abortControllers.ears = null;
+    if (activeModelIds.ears === modelId) activeModelIds.ears = null;
   }
 }
 
 /**
- * Loads CLIP Visual Eyes inside the single FIFO queue with:
- * - Cache-first `local_files_only: true` when cached on disk
- * - Safe WebGPU dtypes (`fp16` / `fp32` on WebGPU, NEVER `q8` on WebGPU; `q8` on WASM)
- * - 1-step dummy warmup verification to catch WebGPU `setPipeline` issues & self-heal to WASM
+ * Loads CLIP Visual Eyes strictly using the user-selected quantization (`dtype`).
+ * - NEVER passes `local_files_only: true`
+ * - NEVER silently switches quantization behind the user's back
+ * - Runs independently from Ears & Voice
  */
-async function ensureEyesLoadedLocked(
+async function ensureEyesLoaded(
   variant: EyesModelVariant = 'clip_b16',
   backendPref: ComputeBackendPref = 'auto',
+  requestedDtype?: QuantizationDtype,
+  replaceOlderQuantization = true,
   forceWasm = false,
-): Promise<{ device: OnnxDevice; dtype: string; loadTimeMs: number; fromCache: boolean }> {
+): Promise<{ device: OnnxDevice; dtype: QuantizationDtype; loadTimeMs: number; fromCache: boolean }> {
+  const hw = cachedHardwareReport ?? (await probeHardware(true));
+  const modelId = EYES_MODEL_IDS[variant];
+  const dtype: QuantizationDtype =
+    requestedDtype ??
+    getDefaultQuantizationForModel('eyes', modelId, hw.webgpu.available, hw.webgpu.shaderF16);
+
   if (
     !forceWasm &&
     ((clipVisionModel && clipProcessor) || clipZeroShotPipe) &&
     loadedEyesVariant === variant &&
-    eyesBackendUsed === backendPref
+    eyesBackendUsed === backendPref &&
+    eyesDtype === dtype
   ) {
     return { device: eyesDevice, dtype: eyesDtype, loadTimeMs: 0, fromCache: true };
   }
 
-  await disposeEyesLocked();
+  await disposeEyes();
 
-  const hw = cachedHardwareReport ?? (await probeHardware(true));
-  const modelId = EYES_MODEL_IDS[variant];
-  const quarantineKey = `eyes:${modelId}`;
+  const quarantineKey = `eyes:${modelId}:${dtype}`;
   const useForceWasm = forceWasm || forcedWasmModels.has(quarantineKey);
-  const { chain, skippedReasons } = buildWorkerFallbackChain(backendPref, hw, useForceWasm);
-  for (const r of skippedReasons) postLog('info', 'EYES', r);
+  const plan = planBackendsForSingleQuantization({
+    kind: 'eyes',
+    modelId,
+    dtype,
+    computeBackend: backendPref,
+    webgpuAvailable: hw.webgpu.available,
+    shaderF16: hw.webgpu.shaderF16,
+    webnnNpuAvailable: hw.webnn.supported && hw.webnn.npu.available,
+    webnnGpuAvailable: hw.webnn.supported && hw.webnn.gpu.available,
+    forceWasm: useForceWasm,
+  });
+  for (const r of plan.skippedReasons) postLog('info', 'EYES', r);
 
-  const cachedInfo = await getCachedInfoForModel(modelId);
+  if (plan.chain.length === 0) {
+    const msg = plan.blockedReason ?? `No compatible backend for Eyes (${dtype}).`;
+    postLog('warn', 'EYES', msg);
+    throw new SuggestedSwitchError(msg, plan.suggestedSwitchDtype);
+  }
+
+  const fromCache = await isCachedOnDiskForDtype('zero-shot-image-classification', modelId, dtype);
   const ctrl = new AbortController();
   abortControllers.eyes = ctrl;
-  currentLoadingSense = 'eyes';
-
-  let lastErr: unknown = null;
+  activeModelIds.eyes = modelId;
   const dummyImg = new RawImage(new Uint8ClampedArray(16).fill(240), 2, 2, 4);
 
+  let lastErr: unknown = null;
   try {
-    for (const device of chain) {
-      const dtypes = selectSafeDtypes({
-        kind: 'eyes',
-        modelId,
-        device,
-        shaderF16: hw.webgpu.shaderF16,
-        cachedDtypes: cachedInfo.cachedDtypes,
+    for (const device of plan.chain) {
+      if (ctrl.signal.aborted) {
+        throw new DOMException('Download cancelled by user', 'AbortError');
+      }
+
+      const t0 = performance.now();
+      const watchdog = createCompileWatchdog(ctrl, `Eyes (${device}/${dtype})`);
+      const initialPhase = fromCache ? 'loading_cache' : 'downloading';
+      const prog = createProgressCallback('eyes', initialPhase, () => watchdog.arm());
+
+      postProgress({
+        sense: 'eyes',
+        phase: initialPhase,
+        progress: fromCache ? 18 : 4,
+        statusText: fromCache
+          ? 'Loading from local cache...'
+          : 'Downloading from Hugging Face...',
       });
+      postLog(
+        'info',
+        'EYES',
+        `${fromCache ? 'Loading from local cache' : 'Downloading'} ${modelId} on ${device} (dtype=${dtype})...`,
+      );
+      if (fromCache) {
+        watchdog.arm();
+      }
 
-      for (const dtype of dtypes) {
-        if (ctrl.signal.aborted) {
-          throw new DOMException('Download cancelled by user', 'AbortError');
+      let vis: Awaited<ReturnType<typeof CLIPVisionModelWithProjection.from_pretrained>> | null =
+        null;
+      let txt: Awaited<ReturnType<typeof CLIPTextModelWithProjection.from_pretrained>> | null =
+        null;
+      try {
+        const baseOpts = { progress_callback: prog.callback } as Record<string, unknown>;
+        const modelOpts = {
+          device,
+          dtype,
+          progress_callback: prog.callback,
+        } as Record<string, unknown>;
+
+        const initDualAndWarmup = async () => {
+          const proc = await AutoProcessor.from_pretrained(modelId, baseOpts);
+          vis = await CLIPVisionModelWithProjection.from_pretrained(modelId, modelOpts);
+          const tok = await AutoTokenizer.from_pretrained(modelId, baseOpts);
+          txt = await CLIPTextModelWithProjection.from_pretrained(modelId, modelOpts);
+
+          prog.enterCompiling();
+          const warmVisIn = await proc(dummyImg);
+          await vis(warmVisIn);
+          const warmTxtIn = tok(['dot'], { padding: true, truncation: true });
+          await txt(warmTxtIn);
+          return { proc, vis, tok, txt };
+        };
+
+        const built = await watchdog.race(
+          device === 'webgpu' ? enqueueGpuOp(initDualAndWarmup) : initDualAndWarmup(),
+        );
+        watchdog.disarm();
+
+        clipProcessor = built.proc;
+        clipVisionModel = built.vis;
+        clipTokenizer = built.tok;
+        clipTextModel = built.txt;
+        clipMode = 'dual';
+        loadedEyesVariant = variant;
+        eyesDevice = device;
+        eyesDtype = dtype;
+        eyesBackendUsed = backendPref;
+        clipTextCache.clear();
+        const loadTimeMs = Math.max(1, Math.round(performance.now() - t0));
+        postLog(
+          'ok',
+          'EYES',
+          `Confirmed dual CLIP ${modelId} on ${device} (${dtype})${fromCache ? ' [local cache]' : ''} in ${loadTimeMs}ms`,
+        );
+        await maybeReplaceOlderQuantizations('EYES', modelId, dtype, replaceOlderQuantization);
+        return { device, dtype, loadTimeMs, fromCache };
+      } catch (err) {
+        watchdog.disarm();
+        lastErr = err;
+        await Promise.all([safeDispose(vis), safeDispose(txt)]);
+        if (isAbortError(err)) {
+          postLog('warn', 'EYES', 'Load cancelled by user.');
+          throw err;
         }
-        const canTryCacheFirst =
-          cachedInfo.isComplete &&
-          (cachedInfo.cachedDtypes.includes(dtype) || cachedInfo.cachedDtypes.length === 0);
+        const msg = err instanceof Error ? err.message : String(err);
+        if (device === 'webgpu' && isWebGpuRuntimeError(err)) {
+          forcedWasmModels.add(quarantineKey);
+          if (plan.canFallbackToWasmSameFile) {
+            postLog(
+              'warn',
+              'EYES',
+              `WebGPU failed on ${dtype} (${msg}) — retrying exact cached file on WASM CPU`,
+            );
+            continue;
+          }
+          const promptMsg = `WebGPU failed on ${dtype} (${msg}) — switch quantization to ${plan.suggestedSwitchDtype ?? 'q8'} for CPU?`;
+          postLog('error', 'EYES', promptMsg);
+          throw new SuggestedSwitchError(promptMsg, plan.suggestedSwitchDtype ?? 'q8');
+        }
 
-        const attempts: Array<{ localOnly: boolean; phase: 'loading_cache' | 'downloading' }> =
-          canTryCacheFirst
-            ? [
-                { localOnly: true, phase: 'loading_cache' },
-                { localOnly: false, phase: 'downloading' },
-              ]
-            : [{ localOnly: false, phase: 'downloading' }];
-
-        for (const attempt of attempts) {
-          const t0 = performance.now();
-          const prog = createProgressCallback('eyes', attempt.phase);
-          postProgress({
-            sense: 'eyes',
-            phase: attempt.phase,
-            progress: attempt.phase === 'loading_cache' ? 18 : 4,
-            statusText:
-              attempt.phase === 'loading_cache'
-                ? 'Loading from local cache...'
-                : 'Downloading from Hugging Face...',
-          });
-          postLog(
-            'info',
-            'EYES',
-            `${attempt.localOnly ? 'Loading from local cache' : 'Loading'} ${modelId} on ${device} (dtype=${dtype})...`,
-          );
-
-          let vis: Awaited<ReturnType<typeof CLIPVisionModelWithProjection.from_pretrained>> | null = null;
-          let txt: Awaited<ReturnType<typeof CLIPTextModelWithProjection.from_pretrained>> | null = null;
-          try {
-            const baseOpts = {
-              local_files_only: attempt.localOnly,
-              progress_callback: prog.callback,
-            } as Record<string, unknown>;
-            const modelOpts = {
+        // Secondary zero-shot fallback on same device & exact same dtype
+        postLog(
+          'warn',
+          'EYES',
+          `Dual CLIP on ${device} (${dtype}) failed (${msg}), trying zero-shot...`,
+        );
+        const zsWatchdog = createCompileWatchdog(ctrl, `Eyes zero-shot (${device}/${dtype})`);
+        let zsPartial: GenericPipeline | null = null;
+        try {
+          const initZs = async () => {
+            const p = (await pipeline('zero-shot-image-classification', modelId, {
               device,
               dtype,
-              local_files_only: attempt.localOnly,
               progress_callback: prog.callback,
-            } as Record<string, unknown>;
+            } as Record<string, unknown>)) as unknown as GenericPipeline;
+            prog.enterCompiling();
+            await p(dummyImg, ['dot']);
+            return p;
+          };
+          zsWatchdog.arm();
+          zsPartial = await zsWatchdog.race(device === 'webgpu' ? enqueueGpuOp(initZs) : initZs());
+          zsWatchdog.disarm();
 
-            // Load sequentially inside worker so vision & text models never compile WebGPU shaders concurrently!
-            const proc = await AutoProcessor.from_pretrained(modelId, baseOpts);
-            vis = await CLIPVisionModelWithProjection.from_pretrained(modelId, modelOpts);
-            const tok = await AutoTokenizer.from_pretrained(modelId, baseOpts);
-            txt = await CLIPTextModelWithProjection.from_pretrained(modelId, modelOpts);
-
-            // Mandatory 1-step warmup verification for BOTH vision and text CLIP towers
-            const warmVisIn = await proc(dummyImg);
-            await vis(warmVisIn);
-            const warmTxtIn = tok(['dot'], { padding: true, truncation: true });
-            await txt(warmTxtIn);
-
-            clipProcessor = proc;
-            clipVisionModel = vis;
-            clipTokenizer = tok;
-            clipTextModel = txt;
-            clipMode = 'dual';
-            loadedEyesVariant = variant;
-            eyesDevice = device;
-            eyesDtype = dtype;
-            eyesBackendUsed = backendPref;
-            clipTextCache.clear();
-            const loadTimeMs = Math.max(1, Math.round(performance.now() - t0));
-            postLog(
-              'ok',
-              'EYES',
-              `Confirmed dual CLIP ${modelId} on ${device} (${dtype})${attempt.localOnly ? ' [local cache]' : ''} in ${loadTimeMs}ms`,
-            );
-            return { device, dtype, loadTimeMs, fromCache: attempt.localOnly };
-          } catch (err) {
-            lastErr = err;
-            await Promise.all([safeDispose(vis), safeDispose(txt)]);
-            if (isAbortError(err)) {
-              postLog('warn', 'EYES', 'Load cancelled by user.');
-              throw err;
-            }
-            const msg = err instanceof Error ? err.message : String(err);
-            if (attempt.localOnly && isCacheMissError(err)) {
-              postLog('info', 'EYES', `Missing file in local cache (${msg}) — fetching missing file over network`);
-              continue;
-            }
-            if (device === 'webgpu' && isWebGpuRuntimeError(err)) {
-              postLog('warn', 'EYES', `WebGPU pipeline/warmup error (${dtype}): ${msg} — self-healing fallback`);
-              forcedWasmModels.add(quarantineKey);
-              break;
-            }
-
-            // Secondary zero-shot fallback on same device/dtype
-            postLog('warn', 'EYES', `Dual CLIP on ${device} (${dtype}) failed (${msg}), trying zero-shot...`);
-            let zsPartial: GenericPipeline | null = null;
-            try {
-              zsPartial = (await pipeline('zero-shot-image-classification', modelId, {
-                device,
-                dtype,
-                local_files_only: attempt.localOnly,
-                progress_callback: prog.callback,
-              } as Record<string, unknown>)) as unknown as GenericPipeline;
-              await zsPartial(dummyImg, ['dot']);
-              clipZeroShotPipe = zsPartial;
-              clipMode = 'zero_shot';
-              loadedEyesVariant = variant;
-              eyesDevice = device;
-              eyesDtype = dtype;
-              eyesBackendUsed = backendPref;
-              const loadTimeMs = Math.max(1, Math.round(performance.now() - t0));
-              postLog(
-                'ok',
-                'EYES',
-                `Confirmed zero-shot CLIP ${modelId} on ${device} (${dtype}) in ${loadTimeMs}ms`,
-              );
-              return { device, dtype, loadTimeMs, fromCache: attempt.localOnly };
-            } catch (err2) {
-              lastErr = err2;
-              await safeDispose(zsPartial);
-              if (isAbortError(err2)) throw err2;
-              const msg2 = err2 instanceof Error ? err2.message : String(err2);
-              if (device === 'webgpu' && isWebGpuRuntimeError(err2)) {
-                forcedWasmModels.add(quarantineKey);
-              }
-              postLog('warn', 'EYES', `${device} (${dtype}) failed: ${msg2} — trying next`);
-              break;
+          clipZeroShotPipe = zsPartial;
+          clipMode = 'zero_shot';
+          loadedEyesVariant = variant;
+          eyesDevice = device;
+          eyesDtype = dtype;
+          eyesBackendUsed = backendPref;
+          const loadTimeMs = Math.max(1, Math.round(performance.now() - t0));
+          postLog(
+            'ok',
+            'EYES',
+            `Confirmed zero-shot CLIP ${modelId} on ${device} (${dtype}) in ${loadTimeMs}ms`,
+          );
+          await maybeReplaceOlderQuantizations('EYES', modelId, dtype, replaceOlderQuantization);
+          return { device, dtype, loadTimeMs, fromCache };
+        } catch (err2) {
+          zsWatchdog.disarm();
+          lastErr = err2;
+          await safeDispose(zsPartial);
+          if (isAbortError(err2)) throw err2;
+          const msg2 = err2 instanceof Error ? err2.message : String(err2);
+          if (device === 'webgpu' && isWebGpuRuntimeError(err2)) {
+            forcedWasmModels.add(quarantineKey);
+            if (!plan.canFallbackToWasmSameFile) {
+              const promptMsg = `WebGPU failed on ${dtype} (${msg2}) — switch quantization to ${plan.suggestedSwitchDtype ?? 'q8'} for CPU?`;
+              postLog('error', 'EYES', promptMsg);
+              throw new SuggestedSwitchError(promptMsg, plan.suggestedSwitchDtype ?? 'q8');
             }
           }
+          postLog('warn', 'EYES', `${device} (${dtype}) failed: ${msg2}`);
         }
       }
     }
+
     const finalMsg = lastErr instanceof Error ? lastErr.message : 'Failed to load CLIP Visual Eyes';
-    postLog('error', 'EYES', `All backends failed: ${finalMsg}`);
-    throw new Error(finalMsg);
+    postLog('error', 'EYES', `Load failed: ${finalMsg}`);
+    throw new SuggestedSwitchError(
+      finalMsg,
+      plan.canFallbackToWasmSameFile ? null : plan.suggestedSwitchDtype,
+    );
   } finally {
-    if (currentLoadingSense === 'eyes') currentLoadingSense = null;
-    abortControllers.eyes = null;
+    if (abortControllers.eyes === ctrl) abortControllers.eyes = null;
+    if (activeModelIds.eyes === modelId) activeModelIds.eyes = null;
   }
 }
 
@@ -1067,152 +1249,177 @@ async function getClipTextEmbedding(prompt: string): Promise<Float32Array> {
   if (!clipTokenizer || !clipTextModel) return new Float32Array(WORKER_EYES_TARGET_DIM);
   const textInputs = clipTokenizer([prompt], { padding: true, truncation: true });
   const out = await clipTextModel(textInputs);
-  const vec = new Float32Array(adaptToFixedDim(extractFlatVector(out), WORKER_EYES_TARGET_DIM, true));
+  const vec = new Float32Array(
+    adaptToFixedDim(extractFlatVector(out), WORKER_EYES_TARGET_DIM, true),
+  );
   clipTextCache.set(prompt, vec);
   return vec;
 }
 
 /**
- * Loads Offline Voice LLM inside the single FIFO queue with:
- * - Gemma 3 1B safe `q4` dtype (NEVER `q4f16`)
- * - Cache-first `local_files_only: true` + reuse of compatible cached dtype
- * - 1-step warmup (`max_new_tokens: 1`) + automatic per-model WASM self-healing
+ * Loads Offline Voice LLM strictly using the user-selected quantization (`dtype`).
+ * - NEVER passes `local_files_only: true`
+ * - NEVER silently switches quantization behind the user's back
+ * - WebGPU-first with same-file WASM fallback if compatible (e.g. `q4`/`q8`),
+ *   or clean 1-tap switch prompt for WebGPU-only `q4f16`.
  */
-async function ensureLlmLoadedLocked(
+async function ensureLlmLoaded(
   modelKey: Exclude<LocalLlmModelId, 'none'>,
   backendPref: ComputeBackendPref = 'auto',
+  requestedDtype?: QuantizationDtype,
+  replaceOlderQuantization = true,
   forceWasm = false,
-): Promise<{ device: OnnxDevice; dtype: string; loadTimeMs: number; fromCache: boolean }> {
+): Promise<{ device: OnnxDevice; dtype: QuantizationDtype; loadTimeMs: number; fromCache: boolean }> {
+  const hw = cachedHardwareReport ?? (await probeHardware(true));
+  const cfg = LOCAL_LLM_MODEL_CONFIGS[modelKey];
+  const dtype: QuantizationDtype =
+    requestedDtype ??
+    getDefaultQuantizationForModel('llm', cfg.modelId, hw.webgpu.available, hw.webgpu.shaderF16);
+
   if (
     !forceWasm &&
     llmPipe &&
     loadedLlmModel === modelKey &&
-    llmBackendUsed === backendPref
+    llmBackendUsed === backendPref &&
+    llmDtype === dtype
   ) {
     return { device: llmDevice, dtype: llmDtype, loadTimeMs: 0, fromCache: true };
   }
 
-  await disposeLlmLocked();
+  await disposeLlm();
 
-  const hw = cachedHardwareReport ?? (await probeHardware(true));
-  const cfg = LOCAL_LLM_MODEL_CONFIGS[modelKey];
-  const quarantineKey = `llm:${cfg.modelId}`;
+  const quarantineKey = `llm:${cfg.modelId}:${dtype}`;
   const useForceWasm = forceWasm || forcedWasmModels.has(quarantineKey);
-  const { chain, skippedReasons } = buildWorkerFallbackChain(backendPref, hw, useForceWasm);
-  for (const r of skippedReasons) postLog('info', 'LLM', r);
+  const plan = planBackendsForSingleQuantization({
+    kind: 'llm',
+    modelId: cfg.modelId,
+    dtype,
+    computeBackend: backendPref,
+    webgpuAvailable: hw.webgpu.available,
+    shaderF16: hw.webgpu.shaderF16,
+    webnnNpuAvailable: hw.webnn.supported && hw.webnn.npu.available,
+    webnnGpuAvailable: hw.webnn.supported && hw.webnn.gpu.available,
+    forceWasm: useForceWasm,
+  });
+  for (const r of plan.skippedReasons) postLog('info', 'LLM', r);
 
-  const cachedInfo = await getCachedInfoForModel(cfg.modelId);
+  if (plan.chain.length === 0) {
+    const msg = plan.blockedReason ?? `No compatible backend for Offline Voice (${dtype}).`;
+    postLog('warn', 'LLM', msg);
+    throw new SuggestedSwitchError(msg, plan.suggestedSwitchDtype);
+  }
+
+  const fromCache = await isCachedOnDiskForDtype('text-generation', cfg.modelId, dtype);
   const ctrl = new AbortController();
   abortControllers.llm = ctrl;
-  currentLoadingSense = 'llm';
+  activeModelIds.llm = cfg.modelId;
 
   let lastErr: unknown = null;
   try {
-    for (const device of chain) {
-      const dtypes = selectSafeDtypes({
-        kind: 'llm',
-        modelId: cfg.modelId,
-        device,
-        shaderF16: hw.webgpu.shaderF16,
-        cachedDtypes: cachedInfo.cachedDtypes,
+    for (const device of plan.chain) {
+      if (ctrl.signal.aborted) {
+        throw new DOMException('Download cancelled by user', 'AbortError');
+      }
+
+      const t0 = performance.now();
+      const watchdog = createCompileWatchdog(ctrl, `Offline Voice (${device}/${dtype})`);
+      const initialPhase = fromCache ? 'loading_cache' : 'downloading';
+      const prog = createProgressCallback('llm', initialPhase, () => watchdog.arm());
+
+      postProgress({
+        sense: 'llm',
+        phase: initialPhase,
+        progress: fromCache ? 18 : 4,
+        statusText: fromCache
+          ? 'Loading from local cache...'
+          : 'Downloading from Hugging Face...',
       });
+      postLog(
+        'info',
+        'LLM',
+        `${fromCache ? 'Loading from local cache' : 'Downloading'} ${cfg.modelId} on ${device} (dtype=${dtype})...`,
+      );
+      if (fromCache) {
+        watchdog.arm();
+      }
 
-      for (const dtype of dtypes) {
-        if (ctrl.signal.aborted) {
-          throw new DOMException('Download cancelled by user', 'AbortError');
-        }
-        const canTryCacheFirst =
-          cachedInfo.isComplete &&
-          (cachedInfo.cachedDtypes.includes(dtype) || cachedInfo.cachedDtypes.length === 0);
+      let partial: GenericPipeline | null = null;
+      try {
+        const initAndWarmup = async () => {
+          const pipe = (await pipeline('text-generation', cfg.modelId, {
+            device,
+            dtype,
+            progress_callback: prog.callback,
+          } as Record<string, unknown>)) as unknown as GenericPipeline;
 
-        const attempts: Array<{ localOnly: boolean; phase: 'loading_cache' | 'downloading' }> =
-          canTryCacheFirst
-            ? [
-                { localOnly: true, phase: 'loading_cache' },
-                { localOnly: false, phase: 'downloading' },
-              ]
-            : [{ localOnly: false, phase: 'downloading' }];
-
-        for (const attempt of attempts) {
-          const t0 = performance.now();
-          const prog = createProgressCallback('llm', attempt.phase);
-          postProgress({
-            sense: 'llm',
-            phase: attempt.phase,
-            progress: attempt.phase === 'loading_cache' ? 18 : 4,
-            statusText:
-              attempt.phase === 'loading_cache'
-                ? 'Loading from local cache...'
-                : 'Downloading from Hugging Face...',
+          prog.enterCompiling();
+          await pipe('hi', {
+            max_new_tokens: 1,
+            do_sample: false,
+            return_full_text: false,
           });
-          postLog(
-            'info',
-            'LLM',
-            `${attempt.localOnly ? 'Loading from local cache' : 'Loading'} ${cfg.modelId} on ${device} (dtype=${dtype})...`,
-          );
+          return pipe;
+        };
 
-          let partial: GenericPipeline | null = null;
-          try {
-            partial = (await pipeline('text-generation', cfg.modelId, {
-              device,
-              dtype,
-              local_files_only: attempt.localOnly,
-              progress_callback: prog.callback,
-            } as Record<string, unknown>)) as unknown as GenericPipeline;
+        partial = await watchdog.race(
+          device === 'webgpu' ? enqueueGpuOp(initAndWarmup) : initAndWarmup(),
+        );
+        watchdog.disarm();
 
-            // Mandatory 1-step warmup to verify WebGPU compute shaders before marking model Active
-            await partial('hi', {
-              max_new_tokens: 1,
-              do_sample: false,
-              return_full_text: false,
-            });
-
-            llmPipe = partial;
-            loadedLlmModel = modelKey;
-            llmDevice = device;
-            llmDtype = dtype;
-            llmBackendUsed = backendPref;
-            const loadTimeMs = Math.max(1, Math.round(performance.now() - t0));
-            postLog(
-              'ok',
-              'LLM',
-              `Confirmed ${cfg.modelId} on ${device} (${dtype})${attempt.localOnly ? ' [local cache]' : ''} in ${loadTimeMs}ms`,
-            );
-            return { device, dtype, loadTimeMs, fromCache: attempt.localOnly };
-          } catch (err) {
-            lastErr = err;
-            await safeDispose(partial);
-            if (isAbortError(err)) {
-              postLog('warn', 'LLM', 'Load cancelled by user.');
-              throw err;
-            }
-            const msg = err instanceof Error ? err.message : String(err);
-            if (attempt.localOnly && isCacheMissError(err)) {
-              postLog('info', 'LLM', `Missing file in local cache (${msg}) — fetching missing file over network`);
-              continue;
-            }
-            if (device === 'webgpu' && isWebGpuRuntimeError(err)) {
-              postLog('warn', 'LLM', `WebGPU pipeline/warmup error (${dtype}): ${msg} — self-healing fallback`);
-              forcedWasmModels.add(quarantineKey);
-            } else {
-              postLog('warn', 'LLM', `${device} (${dtype}) failed: ${msg} — trying next`);
-            }
-            break;
-          }
+        llmPipe = partial;
+        loadedLlmModel = modelKey;
+        llmDevice = device;
+        llmDtype = dtype;
+        llmBackendUsed = backendPref;
+        const loadTimeMs = Math.max(1, Math.round(performance.now() - t0));
+        postLog(
+          'ok',
+          'LLM',
+          `Confirmed ${cfg.modelId} on ${device} (${dtype})${fromCache ? ' [local cache]' : ''} in ${loadTimeMs}ms`,
+        );
+        await maybeReplaceOlderQuantizations('LLM', cfg.modelId, dtype, replaceOlderQuantization);
+        return { device, dtype, loadTimeMs, fromCache };
+      } catch (err) {
+        watchdog.disarm();
+        lastErr = err;
+        await safeDispose(partial);
+        if (isAbortError(err)) {
+          postLog('warn', 'LLM', 'Load cancelled by user.');
+          throw err;
         }
+        const msg = err instanceof Error ? err.message : String(err);
+        if (device === 'webgpu' && isWebGpuRuntimeError(err)) {
+          forcedWasmModels.add(quarantineKey);
+          if (plan.canFallbackToWasmSameFile) {
+            postLog(
+              'warn',
+              'LLM',
+              `WebGPU failed on ${dtype} (${msg}) — retrying exact cached file on WASM CPU`,
+            );
+            continue;
+          }
+          const promptMsg = `WebGPU failed on ${dtype} (${msg}) — switch quantization to ${plan.suggestedSwitchDtype ?? 'q4'} for CPU?`;
+          postLog('error', 'LLM', promptMsg);
+          throw new SuggestedSwitchError(promptMsg, plan.suggestedSwitchDtype ?? 'q4');
+        }
+        postLog('warn', 'LLM', `${device} (${dtype}) failed: ${msg}`);
       }
     }
+
     const finalMsg = lastErr instanceof Error ? lastErr.message : 'Failed to load Offline Voice LLM';
-    postLog('error', 'LLM', `All backends failed: ${finalMsg}`);
-    throw new Error(finalMsg);
+    postLog('error', 'LLM', `Load failed: ${finalMsg}`);
+    throw new SuggestedSwitchError(
+      finalMsg,
+      plan.canFallbackToWasmSameFile ? null : plan.suggestedSwitchDtype,
+    );
   } finally {
-    if (currentLoadingSense === 'llm') currentLoadingSense = null;
-    abortControllers.llm = null;
+    if (abortControllers.llm === ctrl) abortControllers.llm = null;
+    if (activeModelIds.llm === cfg.modelId) activeModelIds.llm = null;
   }
 }
 
-async function clearTransformersCacheLocked(): Promise<void> {
-  await Promise.all([disposeEarsLocked(), disposeEyesLocked(), disposeLlmLocked()]);
+async function clearTransformersCache(): Promise<void> {
+  await Promise.all([disposeEars(), disposeEyes(), disposeLlm()]);
   if (typeof caches !== 'undefined') {
     try {
       const names = await caches.keys();
@@ -1231,12 +1438,16 @@ async function clearTransformersCacheLocked(): Promise<void> {
 self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const req = event.data;
   try {
-    // Immediate out-of-band cancellation (never blocked behind the FIFO queue!)
+    // Immediate out-of-band cancellation (never queued!)
     if (req.type === 'cancel_load') {
       const targetSense = req.sense;
       if (targetSense && abortControllers[targetSense]) {
         abortControllers[targetSense]?.abort();
-        postLog('warn', targetSense === 'ears' ? 'EARS' : targetSense === 'eyes' ? 'EYES' : 'LLM', 'Cancelled in-flight download.');
+        postLog(
+          'warn',
+          targetSense === 'ears' ? 'EARS' : targetSense === 'eyes' ? 'EYES' : 'LLM',
+          'Cancelled in-flight load.',
+        );
       } else {
         (['ears', 'eyes', 'llm'] as const).forEach((s) => abortControllers[s]?.abort());
       }
@@ -1262,434 +1473,532 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       return;
     }
 
-    // All model loads, warmups, disposes, cache deletions, and inferences run strictly in ONE FIFO queue!
-    await enqueueOnnxTask(async () => {
-      if (req.type === 'load_ears') {
-        const variant = req.earsVariant ?? 'bge_base';
-        const loaded = await ensureEarsLoadedLocked(variant, req.computeBackend ?? 'auto');
-        self.postMessage({
-          id: req.id,
-          ok: true,
-          device: loaded.device,
-          dtype: loaded.dtype,
-          loadTimeMs: loaded.loadTimeMs,
-          latencyMs: loaded.loadTimeMs,
-          fromCache: loaded.fromCache,
-          earsVariant: variant,
+    if (req.type === 'probe_available_dtypes') {
+      const modelId = req.modelId ?? '';
+      const kind: ModelSenseKind = req.kind ?? 'ears';
+      let probed: string[] | undefined;
+      try {
+        if (modelId && typeof ModelRegistry?.get_available_dtypes === 'function') {
+          const list = await ModelRegistry.get_available_dtypes(modelId);
+          if (Array.isArray(list) && list.length > 0) {
+            probed = list.map((d) => String(d));
+          }
+        }
+      } catch {
+        // Offline or hub unreachable: fall back gracefully to curated list
+      }
+      const dtypes = getValidQuantizationsForModel(kind, modelId, probed);
+      self.postMessage({ id: req.id, ok: true, modelId, dtypes });
+      return;
+    }
+
+    if (req.type === 'load_ears') {
+      const variant = req.earsVariant ?? 'bge_base';
+      const loaded = await ensureEarsLoaded(
+        variant,
+        req.computeBackend ?? 'auto',
+        req.dtype,
+        req.replaceOlderQuantization ?? true,
+      );
+      self.postMessage({
+        id: req.id,
+        ok: true,
+        device: loaded.device,
+        dtype: loaded.dtype,
+        loadTimeMs: loaded.loadTimeMs,
+        latencyMs: loaded.loadTimeMs,
+        fromCache: loaded.fromCache,
+        earsVariant: variant,
+      });
+      return;
+    }
+
+    if (req.type === 'load_eyes') {
+      const variant = req.eyesVariant ?? 'clip_b16';
+      const loaded = await ensureEyesLoaded(
+        variant,
+        req.computeBackend ?? 'auto',
+        req.dtype,
+        req.replaceOlderQuantization ?? true,
+      );
+      self.postMessage({
+        id: req.id,
+        ok: true,
+        device: loaded.device,
+        dtype: loaded.dtype,
+        loadTimeMs: loaded.loadTimeMs,
+        latencyMs: loaded.loadTimeMs,
+        fromCache: loaded.fromCache,
+        eyesVariant: variant,
+      });
+      return;
+    }
+
+    if (req.type === 'embed_text') {
+      const t0 = performance.now();
+      const variant = req.earsVariant ?? loadedEarsVariant ?? 'bge_base';
+      const pref = req.computeBackend ?? earsBackendUsed;
+      const targetDtype = req.dtype ?? earsDtype;
+      let loaded = await ensureEarsLoaded(variant, pref, targetDtype, false);
+
+      const runEmbed = async () =>
+        earsPipe!(req.text ?? '', {
+          pooling: variant === 'minilm' ? 'mean' : 'cls',
+          normalize: true,
         });
-        return;
-      }
 
-      if (req.type === 'load_eyes') {
-        const variant = req.eyesVariant ?? 'clip_b16';
-        const loaded = await ensureEyesLoadedLocked(variant, req.computeBackend ?? 'auto');
-        self.postMessage({
-          id: req.id,
-          ok: true,
-          device: loaded.device,
-          dtype: loaded.dtype,
-          loadTimeMs: loaded.loadTimeMs,
-          latencyMs: loaded.loadTimeMs,
-          fromCache: loaded.fromCache,
-          eyesVariant: variant,
-        });
-        return;
-      }
-
-      if (req.type === 'embed_text') {
-        const t0 = performance.now();
-        const variant = req.earsVariant ?? loadedEarsVariant ?? 'bge_base';
-        const pref = req.computeBackend ?? earsBackendUsed;
-        let loaded = await ensureEarsLoadedLocked(variant, pref);
-
-        const runEmbed = async () =>
-          earsPipe!(req.text ?? '', {
-            pooling: variant === 'minilm' ? 'mean' : 'cls',
-            normalize: true,
-          });
-
-        let out: unknown;
-        try {
-          out = await runEmbed();
-        } catch (err) {
-          if (loaded.device === 'webgpu' && isWebGpuRuntimeError(err)) {
-            const msg = err instanceof Error ? err.message : String(err);
-            postLog('warn', 'EARS', `WebGPU inference crash (${msg}) — self-healing ONLY Ears to WASM`);
-            forcedWasmModels.add(`ears:${EARS_MODEL_IDS[variant]}`);
-            loaded = await ensureEarsLoadedLocked(variant, pref, true);
-            out = await runEmbed();
-          } else {
-            throw err;
-          }
-        }
-
-        const vec = extractFlatVector(out);
-        const fixed = new Float32Array(adaptToFixedDim(vec, WORKER_EARS_TARGET_DIM, true));
-        const ms = Math.max(1, Math.round(performance.now() - t0));
-        self.postMessage(
-          {
-            id: req.id,
-            ok: true,
-            device: loaded.device,
-            dtype: loaded.dtype,
-            latencyMs: ms,
-            vector: fixed,
-            nativeDim: vec.length,
-          },
-          [fixed.buffer],
-        );
-        return;
-      }
-
-      if (req.type === 'embed_image') {
-        const t0 = performance.now();
-        const variant = req.eyesVariant ?? loadedEyesVariant ?? 'clip_b16';
-        const pref = req.computeBackend ?? eyesBackendUsed;
-        let loaded = await ensureEyesLoadedLocked(variant, pref);
-        const w = req.width ?? 224;
-        const h = req.height ?? 224;
-        const rgba = req.rgba ?? new Uint8ClampedArray(w * h * 4);
-        const rawImg = new RawImage(rgba, w, h, 4);
-
-        const runEmbedImg = async (): Promise<{ fixed: Float32Array; nativeDim: number }> => {
-          if (clipMode === 'dual' && clipProcessor && clipVisionModel) {
-            const inputs = await clipProcessor(rawImg);
-            const out = await clipVisionModel(inputs);
-            const flat = extractFlatVector(out);
-            return {
-              nativeDim: flat.length || 512,
-              fixed: new Float32Array(adaptToFixedDim(flat, WORKER_EYES_TARGET_DIM, true)),
-            };
-          }
-          const probeLabels = ['heart', 'star', 'flower', 'sun', 'house', 'cat', 'tree', 'cloud'];
-          const res = await (
-            clipZeroShotPipe as unknown as (
-              img: unknown,
-              labels: string[],
-            ) => Promise<Array<{ label: string; score: number }>>
-          )(rawImg, probeLabels);
-          const rawVec = new Float32Array(WORKER_EYES_TARGET_DIM);
-          if (Array.isArray(res)) {
-            res.forEach((r, idx) => {
-              rawVec[idx % WORKER_EYES_TARGET_DIM] = Number(r.score) || 0;
-            });
-          }
-          return { nativeDim: 512, fixed: new Float32Array(l2Normalize(rawVec)) };
-        };
-
-        let result: { fixed: Float32Array; nativeDim: number };
-        try {
-          result = await runEmbedImg();
-        } catch (err) {
-          if (loaded.device === 'webgpu' && isWebGpuRuntimeError(err)) {
-            const msg = err instanceof Error ? err.message : String(err);
-            postLog('warn', 'EYES', `WebGPU inference crash (${msg}) — self-healing ONLY Eyes to WASM`);
-            forcedWasmModels.add(`eyes:${EYES_MODEL_IDS[variant]}`);
-            loaded = await ensureEyesLoadedLocked(variant, pref, true);
-            result = await runEmbedImg();
-          } else {
-            throw err;
-          }
-        }
-
-        const ms = Math.max(1, Math.round(performance.now() - t0));
-        self.postMessage(
-          {
-            id: req.id,
-            ok: true,
-            device: loaded.device,
-            dtype: loaded.dtype,
-            latencyMs: ms,
-            vector: result.fixed,
-            nativeDim: result.nativeDim,
-          },
-          [result.fixed.buffer],
-        );
-        return;
-      }
-
-      if (req.type === 'score_clip_sketch') {
-        const t0 = performance.now();
-        const variant = req.eyesVariant ?? loadedEyesVariant ?? 'clip_b16';
-        const pref = req.computeBackend ?? eyesBackendUsed;
-        let loaded = await ensureEyesLoadedLocked(variant, pref);
-        const w = req.width ?? 224;
-        const h = req.height ?? 224;
-        const rgba = req.rgba ?? new Uint8ClampedArray(w * h * 4);
-        const labels = (req.labels ?? []).slice(0, 64);
-        const mode = req.mode ?? 'sketch';
-        const promptPrefix =
-          mode === 'world_scene'
-            ? 'a paper sketchbook 3D scene with '
-            : 'a minimalist black and white line drawing of a ';
-        const rawImg = new RawImage(rgba, w, h, 4);
-
-        const runScore = async (): Promise<{
-          imageVec: Float32Array;
-          scores: Array<{ label: string; score: number }>;
-        }> => {
-          let imageVec = new Float32Array(WORKER_EYES_TARGET_DIM);
-          const scores: Array<{ label: string; score: number }> = [];
-
-          if (clipMode === 'dual' && clipProcessor && clipVisionModel && clipTokenizer && clipTextModel) {
-            const imgInputs = await clipProcessor(rawImg);
-            const imgOut = await clipVisionModel(imgInputs);
-            imageVec = new Float32Array(
-              adaptToFixedDim(extractFlatVector(imgOut), WORKER_EYES_TARGET_DIM, true),
-            );
-
-            const logits: number[] = [];
-            for (const label of labels) {
-              const prompt = `${promptPrefix}${label}`;
-              const tVec = await getClipTextEmbedding(prompt);
-              let dot = 0;
-              for (let i = 0; i < WORKER_EYES_TARGET_DIM; i++) dot += imageVec[i] * tVec[i];
-              logits.push(dot * 18.0);
-            }
-            let maxL = -Infinity;
-            for (const l of logits) if (l > maxL) maxL = l;
-            let expSum = 0;
-            const exps = logits.map((l) => {
-              const e = Math.exp(Math.max(-25, Math.min(25, l - maxL)));
-              expSum += e;
-              return e;
-            });
-            const inv = expSum > 1e-10 ? 1 / expSum : 1 / Math.max(1, labels.length);
-            for (let i = 0; i < labels.length; i++) {
-              scores.push({ label: labels[i], score: exps[i] * inv });
-            }
-            scores.sort((a, b) => b.score - a.score);
-          } else if (clipZeroShotPipe) {
-            const prompts = labels.map((l) => `${promptPrefix}${l}`);
-            const res = await (
-              clipZeroShotPipe as unknown as (
-                img: unknown,
-                labels: string[],
-              ) => Promise<Array<{ label: string; score: number }>>
-            )(rawImg, prompts);
-            if (Array.isArray(res)) {
-              for (const item of res) {
-                const cleanLabel = String(item.label ?? '')
-                  .replace(/^a minimalist black and white line drawing of a\s+/i, '')
-                  .replace(/^a paper sketchbook 3D scene with\s+/i, '')
-                  .trim();
-                scores.push({ label: cleanLabel, score: Number(item.score) || 0 });
-              }
-              scores.sort((a, b) => b.score - a.score);
-            }
-          }
-          return { imageVec, scores };
-        };
-
-        let scored: { imageVec: Float32Array; scores: Array<{ label: string; score: number }> };
-        try {
-          scored = await runScore();
-        } catch (err) {
-          if (loaded.device === 'webgpu' && isWebGpuRuntimeError(err)) {
-            const msg = err instanceof Error ? err.message : String(err);
-            postLog('warn', 'EYES', `WebGPU score crash (${msg}) — self-healing ONLY Eyes to WASM`);
-            forcedWasmModels.add(`eyes:${EYES_MODEL_IDS[variant]}`);
-            loaded = await ensureEyesLoadedLocked(variant, pref, true);
-            scored = await runScore();
-          } else {
-            throw err;
-          }
-        }
-
-        const ms = Math.max(1, Math.round(performance.now() - t0));
-        if (mode === 'world_scene' && scored.scores.length > 0) {
+      let out: unknown;
+      try {
+        out = await (loaded.device === 'webgpu' ? enqueueGpuOp(runEmbed) : runEmbed());
+      } catch (err) {
+        if (
+          loaded.device === 'webgpu' &&
+          isWebGpuRuntimeError(err) &&
+          QUANTIZATION_META[loaded.dtype]?.runsOnWasm
+        ) {
+          const msg = err instanceof Error ? err.message : String(err);
           postLog(
-            'info',
-            'EYES',
-            `POV glance (${loaded.device}/${loaded.dtype}): top "${scored.scores[0].label}" (${Math.round(scored.scores[0].score * 100)}%) in ${ms}ms`,
+            'warn',
+            'EARS',
+            `WebGPU inference crash (${msg}) — retrying exact ${loaded.dtype} file on WASM`,
           );
+          forcedWasmModels.add(`ears:${EARS_MODEL_IDS[variant]}:${loaded.dtype}`);
+          loaded = await ensureEarsLoaded(variant, pref, loaded.dtype, false, true);
+          out = await runEmbed();
+        } else {
+          throw err;
         }
-        self.postMessage(
-          {
-            id: req.id,
-            ok: true,
-            device: loaded.device,
-            dtype: loaded.dtype,
-            latencyMs: ms,
-            vector: scored.imageVec,
-            scores: scored.scores,
-          },
-          [scored.imageVec.buffer],
-        );
-        return;
       }
 
-      if (req.type === 'load_llm') {
-        if (!req.llmModel) throw new Error('Missing llmModel');
-        const loaded = await ensureLlmLoadedLocked(req.llmModel, req.computeBackend ?? 'auto');
-        self.postMessage({
-          id: req.id,
-          ok: true,
-          device: loaded.device,
-          dtype: loaded.dtype,
-          loadTimeMs: loaded.loadTimeMs,
-          latencyMs: loaded.loadTimeMs,
-          fromCache: loaded.fromCache,
-          llmModel: req.llmModel,
-        });
-        return;
-      }
-
-      if (req.type === 'generate_llm') {
-        if (!req.llmModel) throw new Error('Missing llmModel');
-        const t0 = performance.now();
-        const pref = req.computeBackend ?? llmBackendUsed;
-        let loaded = await ensureLlmLoadedLocked(req.llmModel, pref);
-        const cfg = LOCAL_LLM_MODEL_CONFIGS[req.llmModel];
-        const messages = [
-          {
-            role: 'system',
-            content:
-              req.systemPrompt ??
-              'You are Mi, a gentle minimalist character living in a quiet paper world. Reply briefly in 1-2 short cozy lowercase sentences.',
-          },
-          { role: 'user', content: req.userPrompt ?? '' },
-        ];
-
-        const runGen = async () => {
-          let inputPayload: unknown = messages;
-          if (cfg.disableThinking && llmPipe?.tokenizer?.apply_chat_template) {
-            try {
-              const templated = llmPipe.tokenizer.apply_chat_template(messages, {
-                tokenize: false,
-                add_generation_prompt: true,
-                enable_thinking: false,
-              });
-              if (typeof templated === 'string' && templated.length > 0) {
-                inputPayload = templated;
-              }
-            } catch {
-              // Fallback to passing messages directly
-            }
-          }
-          return (await llmPipe!(inputPayload, {
-            max_new_tokens: req.maxNewTokens ?? 56,
-            temperature: 0.7,
-            do_sample: true,
-            return_full_text: false,
-          })) as Array<{ generated_text?: unknown }>;
-        };
-
-        let out: Array<{ generated_text?: unknown }>;
-        try {
-          out = await runGen();
-        } catch (err) {
-          if (loaded.device === 'webgpu' && isWebGpuRuntimeError(err)) {
-            const msg = err instanceof Error ? err.message : String(err);
-            postLog('warn', 'LLM', `WebGPU generation crash (${msg}) — self-healing ONLY Voice LLM to WASM`);
-            forcedWasmModels.add(`llm:${cfg.modelId}`);
-            loaded = await ensureLlmLoadedLocked(req.llmModel, pref, true);
-            out = await runGen();
-          } else {
-            throw err;
-          }
-        }
-
-        let replyText = '';
-        const gen = out?.[0]?.generated_text;
-        if (typeof gen === 'string') {
-          replyText = gen;
-        } else if (Array.isArray(gen)) {
-          const last = gen[gen.length - 1] as { content?: string } | undefined;
-          replyText = String(last?.content ?? '');
-        }
-        const cleanText = stripThinkingAndFormat(replyText);
-        const ms = Math.max(1, Math.round(performance.now() - t0));
-        const estTokens = Math.max(1, Math.round(cleanText.split(/\s+/).filter(Boolean).length * 1.35));
-        const tokensPerSec = Number(((estTokens / ms) * 1000).toFixed(1));
-        postLog(
-          'info',
-          'LLM',
-          `Generated ${estTokens} tok on ${loaded.device}/${loaded.dtype} (${tokensPerSec} tok/s, ${ms}ms)`,
-        );
-        self.postMessage({
+      const vec = extractFlatVector(out);
+      const fixed = new Float32Array(adaptToFixedDim(vec, WORKER_EARS_TARGET_DIM, true));
+      const ms = Math.max(1, Math.round(performance.now() - t0));
+      self.postMessage(
+        {
           id: req.id,
           ok: true,
           device: loaded.device,
           dtype: loaded.dtype,
           latencyMs: ms,
-          tokensPerSec,
-          text: cleanText,
-        });
-        return;
-      }
+          vector: fixed,
+          nativeDim: vec.length,
+        },
+        [fixed.buffer],
+      );
+      return;
+    }
 
-      if (req.type === 'dispose_ears') {
-        await disposeEarsLocked();
-        postLog('info', 'EARS', 'Unloaded Semantic Ears from RAM/GPU (disk cache preserved).');
-        self.postMessage({ id: req.id, ok: true });
-        return;
-      }
+    if (req.type === 'embed_image') {
+      const t0 = performance.now();
+      const variant = req.eyesVariant ?? loadedEyesVariant ?? 'clip_b16';
+      const pref = req.computeBackend ?? eyesBackendUsed;
+      const targetDtype = req.dtype ?? eyesDtype;
+      let loaded = await ensureEyesLoaded(variant, pref, targetDtype, false);
+      const w = req.width ?? 224;
+      const h = req.height ?? 224;
+      const rgba = req.rgba ?? new Uint8ClampedArray(w * h * 4);
+      const rawImg = new RawImage(rgba, w, h, 4);
 
-      if (req.type === 'dispose_eyes') {
-        await disposeEyesLocked();
-        postLog('info', 'EYES', 'Unloaded Visual Eyes from RAM/GPU (disk cache preserved).');
-        self.postMessage({ id: req.id, ok: true });
-        return;
-      }
-
-      if (req.type === 'unload_llm') {
-        await disposeLlmLocked();
-        postLog('info', 'LLM', 'Unloaded Offline Voice LLM from RAM/GPU (disk cache preserved).');
-        self.postMessage({ id: req.id, ok: true });
-        return;
-      }
-
-      if (req.type === 'delete_model_cache') {
-        const targetId = req.modelId ?? '';
-        if (loadedEarsVariant && EARS_MODEL_IDS[loadedEarsVariant] === targetId) {
-          await disposeEarsLocked();
+      const runEmbedImg = async (): Promise<{ fixed: Float32Array; nativeDim: number }> => {
+        if (clipMode === 'dual' && clipProcessor && clipVisionModel) {
+          const inputs = await clipProcessor(rawImg);
+          const out = await clipVisionModel(inputs);
+          const flat = extractFlatVector(out);
+          return {
+            nativeDim: flat.length || 512,
+            fixed: new Float32Array(adaptToFixedDim(flat, WORKER_EYES_TARGET_DIM, true)),
+          };
         }
-        if (loadedEyesVariant && EYES_MODEL_IDS[loadedEyesVariant] === targetId) {
-          await disposeEyesLocked();
+        const probeLabels = ['heart', 'star', 'flower', 'sun', 'house', 'cat', 'tree', 'cloud'];
+        const res = await (
+          clipZeroShotPipe as unknown as (
+            img: unknown,
+            labels: string[],
+          ) => Promise<Array<{ label: string; score: number }>>
+        )(rawImg, probeLabels);
+        const rawVec = new Float32Array(WORKER_EYES_TARGET_DIM);
+        if (Array.isArray(res)) {
+          res.forEach((r, idx) => {
+            rawVec[idx % WORKER_EYES_TARGET_DIM] = Number(r.score) || 0;
+          });
         }
-        if (loadedLlmModel && LOCAL_LLM_MODEL_CONFIGS[loadedLlmModel].modelId === targetId) {
-          await disposeLlmLocked();
+        return { nativeDim: 512, fixed: new Float32Array(l2Normalize(rawVec)) };
+      };
+
+      let result: { fixed: Float32Array; nativeDim: number };
+      try {
+        result = await (loaded.device === 'webgpu' ? enqueueGpuOp(runEmbedImg) : runEmbedImg());
+      } catch (err) {
+        if (
+          loaded.device === 'webgpu' &&
+          isWebGpuRuntimeError(err) &&
+          QUANTIZATION_META[loaded.dtype]?.runsOnWasm
+        ) {
+          const msg = err instanceof Error ? err.message : String(err);
+          postLog(
+            'warn',
+            'EYES',
+            `WebGPU inference crash (${msg}) — retrying exact ${loaded.dtype} file on WASM`,
+          );
+          forcedWasmModels.add(`eyes:${EYES_MODEL_IDS[variant]}:${loaded.dtype}`);
+          loaded = await ensureEyesLoaded(variant, pref, loaded.dtype, false, true);
+          result = await runEmbedImg();
+        } else {
+          throw err;
         }
-        const del = await deleteModelFromTransformersCache(targetId);
-        const cacheReport = await inspectTransformersCache();
+      }
+
+      const ms = Math.max(1, Math.round(performance.now() - t0));
+      self.postMessage(
+        {
+          id: req.id,
+          ok: true,
+          device: loaded.device,
+          dtype: loaded.dtype,
+          latencyMs: ms,
+          vector: result.fixed,
+          nativeDim: result.nativeDim,
+        },
+        [result.fixed.buffer],
+      );
+      return;
+    }
+
+    if (req.type === 'score_clip_sketch') {
+      const t0 = performance.now();
+      const variant = req.eyesVariant ?? loadedEyesVariant ?? 'clip_b16';
+      const pref = req.computeBackend ?? eyesBackendUsed;
+      const targetDtype = req.dtype ?? eyesDtype;
+      let loaded = await ensureEyesLoaded(variant, pref, targetDtype, false);
+      const w = req.width ?? 224;
+      const h = req.height ?? 224;
+      const rgba = req.rgba ?? new Uint8ClampedArray(w * h * 4);
+      const labels = (req.labels ?? []).slice(0, 64);
+      const mode = req.mode ?? 'sketch';
+      const promptPrefix =
+        mode === 'world_scene'
+          ? 'a paper sketchbook 3D scene with '
+          : 'a minimalist black and white line drawing of a ';
+      const rawImg = new RawImage(rgba, w, h, 4);
+
+      const runScore = async (): Promise<{
+        imageVec: Float32Array;
+        scores: Array<{ label: string; score: number }>;
+      }> => {
+        let imageVec = new Float32Array(WORKER_EYES_TARGET_DIM);
+        const scores: Array<{ label: string; score: number }> = [];
+
+        if (clipMode === 'dual' && clipProcessor && clipVisionModel && clipTokenizer && clipTextModel) {
+          const imgInputs = await clipProcessor(rawImg);
+          const imgOut = await clipVisionModel(imgInputs);
+          imageVec = new Float32Array(
+            adaptToFixedDim(extractFlatVector(imgOut), WORKER_EYES_TARGET_DIM, true),
+          );
+
+          const logits: number[] = [];
+          for (const label of labels) {
+            const prompt = `${promptPrefix}${label}`;
+            const tVec = await getClipTextEmbedding(prompt);
+            let dot = 0;
+            for (let i = 0; i < WORKER_EYES_TARGET_DIM; i++) dot += imageVec[i] * tVec[i];
+            logits.push(dot * 18.0);
+          }
+          let maxL = -Infinity;
+          for (const l of logits) if (l > maxL) maxL = l;
+          let expSum = 0;
+          const exps = logits.map((l) => {
+            const e = Math.exp(Math.max(-25, Math.min(25, l - maxL)));
+            expSum += e;
+            return e;
+          });
+          const inv = expSum > 1e-10 ? 1 / expSum : 1 / Math.max(1, labels.length);
+          for (let i = 0; i < labels.length; i++) {
+            scores.push({ label: labels[i], score: exps[i] * inv });
+          }
+          scores.sort((a, b) => b.score - a.score);
+        } else if (clipZeroShotPipe) {
+          const prompts = labels.map((l) => `${promptPrefix}${l}`);
+          const res = await (
+            clipZeroShotPipe as unknown as (
+              img: unknown,
+              labels: string[],
+            ) => Promise<Array<{ label: string; score: number }>>
+          )(rawImg, prompts);
+          if (Array.isArray(res)) {
+            for (const item of res) {
+              const cleanLabel = String(item.label ?? '')
+                .replace(/^a minimalist black and white line drawing of a\s+/i, '')
+                .replace(/^a paper sketchbook 3D scene with\s+/i, '')
+                .trim();
+              scores.push({ label: cleanLabel, score: Number(item.score) || 0 });
+            }
+            scores.sort((a, b) => b.score - a.score);
+          }
+        }
+        return { imageVec, scores };
+      };
+
+      let scored: { imageVec: Float32Array; scores: Array<{ label: string; score: number }> };
+      try {
+        scored = await (loaded.device === 'webgpu' ? enqueueGpuOp(runScore) : runScore());
+      } catch (err) {
+        if (
+          loaded.device === 'webgpu' &&
+          isWebGpuRuntimeError(err) &&
+          QUANTIZATION_META[loaded.dtype]?.runsOnWasm
+        ) {
+          const msg = err instanceof Error ? err.message : String(err);
+          postLog(
+            'warn',
+            'EYES',
+            `WebGPU score crash (${msg}) — retrying exact ${loaded.dtype} file on WASM`,
+          );
+          forcedWasmModels.add(`eyes:${EYES_MODEL_IDS[variant]}:${loaded.dtype}`);
+          loaded = await ensureEyesLoaded(variant, pref, loaded.dtype, false, true);
+          scored = await runScore();
+        } else {
+          throw err;
+        }
+      }
+
+      const ms = Math.max(1, Math.round(performance.now() - t0));
+      if (mode === 'world_scene' && scored.scores.length > 0) {
         postLog(
           'info',
-          'CACHE',
-          `Deleted "${targetId}" (${del.deletedCount} files, ${(del.freedBytes / (1024 * 1024)).toFixed(1)} MB freed).`,
+          'EYES',
+          `POV glance (${loaded.device}/${loaded.dtype}): top "${scored.scores[0].label}" (${Math.round(scored.scores[0].score * 100)}%) in ${ms}ms`,
         );
-        self.postMessage({ id: req.id, ok: true, deleted: del, cacheReport });
-        return;
+      }
+      self.postMessage(
+        {
+          id: req.id,
+          ok: true,
+          device: loaded.device,
+          dtype: loaded.dtype,
+          latencyMs: ms,
+          vector: scored.imageVec,
+          scores: scored.scores,
+        },
+        [scored.imageVec.buffer],
+      );
+      return;
+    }
+
+    if (req.type === 'load_llm') {
+      if (!req.llmModel) throw new Error('Missing llmModel');
+      const loaded = await ensureLlmLoaded(
+        req.llmModel,
+        req.computeBackend ?? 'auto',
+        req.dtype,
+        req.replaceOlderQuantization ?? true,
+      );
+      self.postMessage({
+        id: req.id,
+        ok: true,
+        device: loaded.device,
+        dtype: loaded.dtype,
+        loadTimeMs: loaded.loadTimeMs,
+        latencyMs: loaded.loadTimeMs,
+        fromCache: loaded.fromCache,
+        llmModel: req.llmModel,
+      });
+      return;
+    }
+
+    if (req.type === 'generate_llm') {
+      if (!req.llmModel) throw new Error('Missing llmModel');
+      const t0 = performance.now();
+      const pref = req.computeBackend ?? llmBackendUsed;
+      const targetDtype = req.dtype ?? llmDtype;
+      let loaded = await ensureLlmLoaded(req.llmModel, pref, targetDtype, false);
+      const cfg = LOCAL_LLM_MODEL_CONFIGS[req.llmModel];
+      const messages = [
+        {
+          role: 'system',
+          content:
+            req.systemPrompt ??
+            'You are Mi, a gentle minimalist character living in a quiet paper world. Reply briefly in 1-2 short cozy lowercase sentences.',
+        },
+        { role: 'user', content: req.userPrompt ?? '' },
+      ];
+
+      const runGen = async () => {
+        let inputPayload: unknown = messages;
+        if (cfg.disableThinking && llmPipe?.tokenizer?.apply_chat_template) {
+          try {
+            const templated = llmPipe.tokenizer.apply_chat_template(messages, {
+              tokenize: false,
+              add_generation_prompt: true,
+              enable_thinking: false,
+            });
+            if (typeof templated === 'string' && templated.length > 0) {
+              inputPayload = templated;
+            }
+          } catch {
+            // Fallback to passing messages directly
+          }
+        }
+        return (await llmPipe!(inputPayload, {
+          max_new_tokens: req.maxNewTokens ?? 56,
+          temperature: 0.7,
+          do_sample: true,
+          return_full_text: false,
+        })) as Array<{ generated_text?: unknown }>;
+      };
+
+      let out: Array<{ generated_text?: unknown }>;
+      try {
+        out = await (loaded.device === 'webgpu' ? enqueueGpuOp(runGen) : runGen());
+      } catch (err) {
+        if (
+          loaded.device === 'webgpu' &&
+          isWebGpuRuntimeError(err) &&
+          QUANTIZATION_META[loaded.dtype]?.runsOnWasm
+        ) {
+          const msg = err instanceof Error ? err.message : String(err);
+          postLog(
+            'warn',
+            'LLM',
+            `WebGPU generation crash (${msg}) — retrying exact ${loaded.dtype} file on WASM`,
+          );
+          forcedWasmModels.add(`llm:${cfg.modelId}:${loaded.dtype}`);
+          loaded = await ensureLlmLoaded(req.llmModel, pref, loaded.dtype, false, true);
+          out = await runGen();
+        } else {
+          throw err;
+        }
       }
 
-      if (req.type === 'clean_partial_cache') {
-        const cleaned = await cleanPartialOrphanedCache();
-        const cacheReport = await inspectTransformersCache();
-        postLog(
-          'info',
-          'CACHE',
-          cleaned.deletedCount > 0
-            ? `Cleaned ${cleaned.deletedCount} partial/orphaned file(s).`
-            : 'No partial or orphaned files found in transformers-cache.',
-        );
-        self.postMessage({ id: req.id, ok: true, cleaned, cacheReport });
-        return;
+      let replyText = '';
+      const gen = out?.[0]?.generated_text;
+      if (typeof gen === 'string') {
+        replyText = gen;
+      } else if (Array.isArray(gen)) {
+        const last = gen[gen.length - 1] as { content?: string } | undefined;
+        replyText = String(last?.content ?? '');
       }
+      const cleanText = stripThinkingAndFormat(replyText);
+      const ms = Math.max(1, Math.round(performance.now() - t0));
+      const estTokens = Math.max(1, Math.round(cleanText.split(/\s+/).filter(Boolean).length * 1.35));
+      const tokensPerSec = Number(((estTokens / ms) * 1000).toFixed(1));
+      postLog(
+        'info',
+        'LLM',
+        `Generated ${estTokens} tok on ${loaded.device}/${loaded.dtype} (${tokensPerSec} tok/s, ${ms}ms)`,
+      );
+      self.postMessage({
+        id: req.id,
+        ok: true,
+        device: loaded.device,
+        dtype: loaded.dtype,
+        latencyMs: ms,
+        tokensPerSec,
+        text: cleanText,
+      });
+      return;
+    }
 
-      if (req.type === 'clear_cache') {
-        await clearTransformersCacheLocked();
-        const cacheReport = await inspectTransformersCache();
-        self.postMessage({ id: req.id, ok: true, cacheReport });
-        return;
+    if (req.type === 'dispose_ears') {
+      await disposeEars();
+      postLog('info', 'EARS', 'Unloaded Semantic Ears from RAM/GPU (disk cache preserved).');
+      self.postMessage({ id: req.id, ok: true });
+      return;
+    }
+
+    if (req.type === 'dispose_eyes') {
+      await disposeEyes();
+      postLog('info', 'EYES', 'Unloaded Visual Eyes from RAM/GPU (disk cache preserved).');
+      self.postMessage({ id: req.id, ok: true });
+      return;
+    }
+
+    if (req.type === 'unload_llm') {
+      await disposeLlm();
+      postLog('info', 'LLM', 'Unloaded Offline Voice LLM from RAM/GPU (disk cache preserved).');
+      self.postMessage({ id: req.id, ok: true });
+      return;
+    }
+
+    if (req.type === 'delete_model_cache') {
+      const targetId = req.modelId ?? '';
+      if (loadedEarsVariant && EARS_MODEL_IDS[loadedEarsVariant] === targetId) {
+        await disposeEars();
       }
+      if (loadedEyesVariant && EYES_MODEL_IDS[loadedEyesVariant] === targetId) {
+        await disposeEyes();
+      }
+      if (loadedLlmModel && LOCAL_LLM_MODEL_CONFIGS[loadedLlmModel].modelId === targetId) {
+        await disposeLlm();
+      }
+      const del = await deleteModelFromTransformersCache(targetId);
+      const cacheReport = await inspectTransformersCache();
+      postLog(
+        'info',
+        'CACHE',
+        `Deleted "${targetId}" (${del.deletedCount} files, ${(del.freedBytes / (1024 * 1024)).toFixed(1)} MB freed).`,
+      );
+      self.postMessage({ id: req.id, ok: true, deleted: del, cacheReport });
+      return;
+    }
 
-      self.postMessage({ id: req.id, ok: false, error: 'Unknown worker request' });
-    });
+    if (req.type === 'delete_model_dtype') {
+      const targetId = req.modelId ?? '';
+      const targetDtype = req.dtype;
+      if (!targetId || !targetDtype) {
+        throw new Error('Missing modelId or dtype');
+      }
+      if (loadedEarsVariant && EARS_MODEL_IDS[loadedEarsVariant] === targetId && earsDtype === targetDtype) {
+        await disposeEars();
+      }
+      if (loadedEyesVariant && EYES_MODEL_IDS[loadedEyesVariant] === targetId && eyesDtype === targetDtype) {
+        await disposeEyes();
+      }
+      if (
+        loadedLlmModel &&
+        LOCAL_LLM_MODEL_CONFIGS[loadedLlmModel].modelId === targetId &&
+        llmDtype === targetDtype
+      ) {
+        await disposeLlm();
+      }
+      const del = await deleteSingleQuantizationFromCache(targetId, targetDtype);
+      const cacheReport = await inspectTransformersCache();
+      postLog(
+        'info',
+        'CACHE',
+        `Deleted ${targetDtype} weights for "${targetId}" (${del.deletedCount} files, ${(del.freedBytes / (1024 * 1024)).toFixed(1)} MB freed).`,
+      );
+      self.postMessage({ id: req.id, ok: true, deleted: del, cacheReport });
+      return;
+    }
+
+    if (req.type === 'clean_partial_cache') {
+      const cleaned = await cleanPartialOrphanedCache();
+      const cacheReport = await inspectTransformersCache();
+      postLog(
+        'info',
+        'CACHE',
+        cleaned.deletedCount > 0
+          ? `Cleaned ${cleaned.deletedCount} partial/orphaned file(s).`
+          : 'No partial or orphaned files found in transformers-cache.',
+      );
+      self.postMessage({ id: req.id, ok: true, cleaned, cacheReport });
+      return;
+    }
+
+    if (req.type === 'clear_cache') {
+      await clearTransformersCache();
+      const cacheReport = await inspectTransformersCache();
+      self.postMessage({ id: req.id, ok: true, cacheReport });
+      return;
+    }
+
+    self.postMessage({ id: req.id, ok: false, error: 'Unknown worker request' });
   } catch (err) {
     self.postMessage({
       id: req.id,
       ok: false,
       aborted: isAbortError(err),
+      suggestedSwitchDtype: getSuggestedSwitchFromError(err),
       error: err instanceof Error ? err.message : String(err),
     });
   }
