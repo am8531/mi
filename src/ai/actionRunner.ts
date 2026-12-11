@@ -596,6 +596,7 @@ class ActionRunner {
     onnxSenses.logVoiceFact(params.verifiedFact);
 
     if (onnxSenses.isLlmReady()) {
+      worldStore.setThinking(true);
       const generated = await onnxSenses.generateLocalLlmReply({
         verifiedFact: params.verifiedFact,
         mood: params.mood,
@@ -625,6 +626,7 @@ class ActionRunner {
       }
     }
 
+    worldStore.setThinking(false);
     onnxSenses.logVoiceReply(voiceLabel, tokenCount, params.actionSummary);
 
     const steps: ActionStep[] = [
@@ -1526,8 +1528,7 @@ class ActionRunner {
               }
               if (controller.signal.aborted) return;
 
-              worldStore.setThinking(false);
-              // Refresh egocentric distance after any walk
+              // Refresh egocentric distance after any walk (keep thinking ••• active until speakWithVoiceFallback finishes)
               const freshObj =
                 miWorldModel.getPerceivedObjects().find((o) => o.id === targetObj.id) ??
                 targetObj;
@@ -1716,12 +1717,12 @@ class ActionRunner {
       });
 
       if (openChatRoute !== 'gemini_cloud') {
-        worldStore.setThinking(false);
         const offlineBuilt = await this.buildGroundedOfflineReply(
           cleanInput,
           route?.sentiment.dominantSentiment ?? 'neutral',
           embedRes?.vector,
         );
+        worldStore.setThinking(false);
         await this.executeResponse(offlineBuilt.response, controller.signal, {
           tier: 'mi_brain',
           latencyMs: embedRes?.latencyMs ?? 1,
@@ -1736,13 +1737,13 @@ class ActionRunner {
       const cloudLatencyMs = Math.max(1, Date.now() - cloudStartedAt);
       if (controller.signal.aborted) return;
 
-      worldStore.setThinking(false);
       if (!result.ok) {
         const offlineBuilt = await this.buildGroundedOfflineReply(
           cleanInput,
           route?.sentiment.dominantSentiment ?? 'neutral',
           embedRes?.vector,
         );
+        worldStore.setThinking(false);
         await this.executeResponse(offlineBuilt.response, controller.signal, {
           tier: 'mi_brain',
           latencyMs: embedRes?.latencyMs ?? 1,
@@ -1750,6 +1751,7 @@ class ActionRunner {
         });
         return;
       }
+      worldStore.setThinking(false);
 
       if (!silentUser && cleanInput) {
         miBrainRuntime.recordChatSentimentReward(cleanInput, result.response.mood);
@@ -2392,6 +2394,7 @@ class ActionRunner {
       if (this.abortController === controller) {
         this.running = false;
         worldStore.setChatBusy(false);
+        worldStore.setThinking(false);
       }
     }
   }

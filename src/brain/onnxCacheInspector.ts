@@ -79,14 +79,20 @@ export function getFriendlyModelName(modelId: string): string {
 }
 
 /**
- * Detects quantized/precision variant from an ONNX filename.
+ * Matches `.onnx`, `.onnx_data`, and numbered external weight shards `.onnx_data_0`, `.onnx_data_1`, etc.
+ */
+const ONNX_WEIGHT_FILE_RE = /\.onnx(?:_data(?:_\d+)?)?$/i;
+const ONNX_EXTERNAL_DATA_RE = /\.onnx_data(?:_\d+)?$/i;
+
+/**
+ * Detects quantized/precision variant from an ONNX graph or external `.onnx_data*` filename.
  */
 export function detectDtypeFromFilePath(filePath: string): string | null {
   const lower = filePath.toLowerCase();
-  if (!lower.endsWith('.onnx') && !lower.endsWith('.onnx_data')) return null;
+  if (!ONNX_WEIGHT_FILE_RE.test(lower)) return null;
 
-  // Strip .onnx_data or .onnx suffix before checking variant suffix
-  const stem = lower.replace(/\.onnx(?:_data)?$/, '');
+  // Strip .onnx_data_N, .onnx_data, or .onnx suffix before checking variant suffix
+  const stem = lower.replace(ONNX_WEIGHT_FILE_RE, '');
   if (stem.endsWith('_q4f16') || stem.includes('q4f16')) return 'q4f16';
   if (stem.endsWith('_q4') || stem.includes('_q4_') || stem.includes('int4')) return 'q4';
   if (stem.endsWith('_bnb4') || stem.includes('bnb4')) return 'bnb4';
@@ -148,7 +154,7 @@ export function parseHfCacheUrl(url: string, sizeBytes = 0): ParsedCacheEntry {
   }
 
   const lowerPath = filePath.toLowerCase();
-  const isOnnxWeight = lowerPath.endsWith('.onnx') || lowerPath.endsWith('.onnx_data');
+  const isOnnxWeight = ONNX_WEIGHT_FILE_RE.test(lowerPath);
   const isConfigOrTokenizer =
     /(?:^|\/)(?:config|tokenizer|tokenizer_config|preprocessor_config|generation_config|vocab|sentencepiece\.bpe)\.(?:json|txt|model)$/i.test(
       lowerPath,
@@ -180,9 +186,11 @@ export function summarizeCacheEntries(
     string,
     {
       sizeBytes: number;
+      onnxWeightBytes: number;
       files: string[];
       dtypes: Set<string>;
       hasOnnxWeight: boolean;
+      hasExternalDataFile: boolean;
       hasConfigOrTokenizer: boolean;
       urls: string[];
     }
@@ -206,9 +214,11 @@ export function summarizeCacheEntries(
     if (!bucket) {
       bucket = {
         sizeBytes: 0,
+        onnxWeightBytes: 0,
         files: [],
         dtypes: new Set<string>(),
         hasOnnxWeight: false,
+        hasExternalDataFile: false,
         hasConfigOrTokenizer: false,
         urls: [],
       };
@@ -218,7 +228,13 @@ export function summarizeCacheEntries(
     bucket.sizeBytes += parsed.sizeBytes;
     bucket.files.push(parsed.filePath);
     bucket.urls.push(parsed.url);
-    if (parsed.isOnnxWeight) bucket.hasOnnxWeight = true;
+    if (parsed.isOnnxWeight) {
+      bucket.hasOnnxWeight = true;
+      bucket.onnxWeightBytes += parsed.sizeBytes;
+      if (ONNX_EXTERNAL_DATA_RE.test(parsed.filePath)) {
+        bucket.hasExternalDataFile = true;
+      }
+    }
     if (parsed.isConfigOrTokenizer) bucket.hasConfigOrTokenizer = true;
     if (parsed.detectedDtype) bucket.dtypes.add(parsed.detectedDtype);
   }
@@ -229,8 +245,24 @@ export function summarizeCacheEntries(
 
   grouped.forEach((b, modelId) => {
     totalModelBytes += b.sizeBytes;
+    const lowerId = modelId.toLowerCase();
+    const isKnownLlm =
+      lowerId.includes('lfm2.5') ||
+      lowerId.includes('lfm25') ||
+      lowerId.includes('qwen') ||
+      lowerId.includes('smollm') ||
+      lowerId.includes('gemma-3');
+    // If an LLM only cached a tiny < 5 MB `.onnx` graph without its companion `.onnx_data*`
+    // weights (e.g. interrupted LFM2.5 download), flag it as `partial` so Clean Partial catches it!
+    const missingLlmExternalData =
+      isKnownLlm &&
+      b.hasOnnxWeight &&
+      !b.hasExternalDataFile &&
+      b.onnxWeightBytes > 0 &&
+      b.onnxWeightBytes < 5 * 1024 * 1024;
     // Complete ONLY when at least one .onnx weight file AND config/tokenizer metadata exist
-    const isComplete = b.hasOnnxWeight && b.hasConfigOrTokenizer;
+    // (and split LLM weights are not missing their .onnx_data companion).
+    const isComplete = b.hasOnnxWeight && b.hasConfigOrTokenizer && !missingLlmExternalData;
     const status: CacheIntegrityStatus = isComplete ? 'cached' : 'partial';
     if (!isComplete) {
       partialModelIds.push(modelId);
@@ -333,7 +365,7 @@ export function selectSafeDtypes(params: {
     if (lowerId.includes('gemma-3')) {
       // Gemma 3 1B: ALWAYS q4 (never q4f16 due to bf16 overflow on WebGPU)
       base = ['q4'];
-    } else if (lowerId.includes('lfm2.5') || lowerId.includes('lfm25') || lowerId.includes('smollm2')) {
+    } else if (lowerId.includes('smollm2')) {
       base = ['q4'];
     } else if (device === 'webgpu') {
       base = shaderF16 ? ['q4f16', 'q4'] : ['q4'];
@@ -424,7 +456,7 @@ export const QUANTIZATION_META: Record<QuantizationDtype, QuantizationMeta> = {
     shortLabel: 'q4f16',
     label: 'q4f16 (4-bit + FP16 · Fast WebGPU LLMs)',
     description:
-      '~12% size, fastest on Adreno WebGPU (Qwen3 / Qwen2.5), requires shader-f16 (WebGPU only).',
+      '~12% size, fastest on Adreno WebGPU (LFM2.5 / Qwen2.5 / Qwen3), requires shader-f16 (WebGPU only).',
     runsOnWasm: false,
     requiresWebGpuF16: true,
   },
@@ -455,10 +487,11 @@ export function getValidQuantizationsForModel(
   const lowerId = modelId.toLowerCase();
   let curated: QuantizationDtype[];
   if (kind === 'llm') {
-    if (lowerId.includes('gemma-3') || lowerId.includes('lfm2.5') || lowerId.includes('lfm25')) {
-      // Gemma 3 overflows fp16 on WebGPU; LFM2.5-350M-ONNX ships clean q4 (default) & q8
+    if (lowerId.includes('gemma-3')) {
+      // Gemma 3 overflows fp16 on WebGPU; keep clean q4 & q8
       curated = ['q4', 'q8'];
     } else {
+      // LFM2.5-350M-ONNX, Qwen2.5, Qwen3, SmolLM2: allow q4f16 (Adreno WebGPU), q4 (WebGPU/WASM), q8
       curated = ['q4f16', 'q4', 'q8'];
     }
   } else {
@@ -486,12 +519,7 @@ export function getDefaultQuantizationForModel(
   if (kind === 'ears' || kind === 'eyes') {
     return 'q8';
   }
-  if (
-    lowerId.includes('gemma-3') ||
-    lowerId.includes('lfm2.5') ||
-    lowerId.includes('lfm25') ||
-    lowerId.includes('smollm2')
-  ) {
+  if (lowerId.includes('gemma-3') || lowerId.includes('smollm2')) {
     return 'q4';
   }
   return webgpuAvailable && shaderF16 ? 'q4f16' : 'q4';

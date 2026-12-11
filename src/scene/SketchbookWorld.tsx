@@ -2033,20 +2033,72 @@ function TripleTapInspectController() {
   return null;
 }
 
+function WebGLContextGuard({ isPageHidden }: { isPageHidden: boolean }) {
+  const { gl, invalidate } = useThree();
+
+  useEffect(() => {
+    const canvas = gl.domElement;
+    if (!canvas) return;
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+    };
+    const onContextRestored = () => {
+      try {
+        gl.resetState();
+      } catch {
+        /* ignore if renderer state is already clean */
+      }
+      invalidate();
+    };
+    canvas.addEventListener('webglcontextlost', onContextLost, false);
+    canvas.addEventListener('webglcontextrestored', onContextRestored, false);
+    return () => {
+      canvas.removeEventListener('webglcontextlost', onContextLost, false);
+      canvas.removeEventListener('webglcontextrestored', onContextRestored, false);
+    };
+  }, [gl, invalidate]);
+
+  useEffect(() => {
+    if (!isPageHidden) {
+      invalidate();
+    }
+  }, [isPageHidden, invalidate]);
+
+  return null;
+}
+
 export function SketchbookWorld() {
   const [swWebGL] = useState(() => isSoftwareWebGL());
+  const [isPageHidden, setIsPageHidden] = useState(
+    () => typeof document !== 'undefined' && document.hidden,
+  );
   const timeOfDay = useWorldStore((s) => s.settings.timeOfDay);
   const weather = useWorldStore((s) => s.settings.weather);
   const ambientLife = useWorldStore((s) => s.settings.ambientLife);
   const shadowsEnabled = useWorldStore((s) => s.settings.shadowsEnabled);
   const cameraFov = useWorldStore((s) => s.settings.cameraFov);
 
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVisibilityChange = () => {
+      setIsPageHidden(document.hidden);
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
   return (
-    <div className="fixed inset-0 z-0 select-none bg-[#f8f7f3]" data-testid="world-canvas">
+    <div
+      className="fixed inset-0 z-0 select-none bg-[#f8f7f3]"
+      data-testid="world-canvas"
+      data-paused={isPageHidden ? 'true' : 'false'}
+    >
       <Canvas
         shadows={shadowsEnabled && !swWebGL}
         dpr={swWebGL ? 1 : [1, 2]}
-        frameloop={swWebGL ? 'demand' : 'always'}
+        frameloop={isPageHidden ? 'never' : swWebGL ? 'demand' : 'always'}
         camera={{ position: [0.3, 4.35, 9.6], fov: cameraFov, near: 0.1, far: 140 }}
         gl={{
           antialias: true,
@@ -2060,7 +2112,8 @@ export function SketchbookWorld() {
           }
         }}
       >
-        <SoftwareWebGLPacer enabled={swWebGL} />
+        <WebGLContextGuard isPageHidden={isPageHidden} />
+        <SoftwareWebGLPacer enabled={swWebGL && !isPageHidden} />
         <LiveRendererControls />
         <CameraSensoryBridge />
         <TripleTapInspectController />

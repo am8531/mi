@@ -268,14 +268,18 @@ test('getValidQuantizationsForModel & getDefaultQuantizationForModel respect Gem
     'q4',
   );
 
-  // LFM2.5-350M-ONNX (Recommended Android APK Voice): friendly name, q4/q8 options, q4 default
+  // LFM2.5-350M-ONNX (Recommended Android APK Voice): friendly name, q4f16/q4/q8 options, q4f16 default on WebGPU+f16 else q4
   assert.equal(getFriendlyModelName('onnx-community/LFM2.5-350M-ONNX'), 'LFM2.5-350M Voice');
   assert.deepEqual(
     getValidQuantizationsForModel('llm', 'onnx-community/LFM2.5-350M-ONNX'),
-    ['q4', 'q8'],
+    ['q4f16', 'q4', 'q8'],
   );
   assert.equal(
     getDefaultQuantizationForModel('llm', 'onnx-community/LFM2.5-350M-ONNX', true, true),
+    'q4f16',
+  );
+  assert.equal(
+    getDefaultQuantizationForModel('llm', 'onnx-community/LFM2.5-350M-ONNX', true, false),
     'q4',
   );
   assert.deepEqual(
@@ -285,7 +289,7 @@ test('getValidQuantizationsForModel & getDefaultQuantizationForModel respect Gem
       device: 'webgpu',
       shaderF16: true,
     }),
-    ['q4'],
+    ['q4f16', 'q4'],
   );
 });
 
@@ -492,4 +496,68 @@ test('isWebGpuRuntimeError identifies WebGPU pipeline/buffer/OOM/timeout crashes
   assert.equal(isWebGpuRuntimeError(new Error('HTTP 404 Not Found fetching config.json')), false);
   assert.equal(isWebGpuRuntimeError(new Error('Failed to fetch')), false);
 });
+
+test('split .onnx_data and .onnx_data_* shards are paired for size, deletion, and partial LLM detection', () => {
+  const MB = 1024 * 1024;
+  assert.equal(detectDtypeFromFilePath('onnx/model_q4f16.onnx_data'), 'q4f16');
+  assert.equal(detectDtypeFromFilePath('onnx/model_q4f16.onnx_data_0'), 'q4f16');
+  assert.equal(detectDtypeFromFilePath('onnx/model_q4.onnx_data_1'), 'q4');
+  assert.equal(detectDtypeFromFilePath('onnx/model_fp16.onnx_data_0'), 'fp16');
+
+  const urls = [
+    {
+      url: 'https://huggingface.co/onnx-community/LFM2.5-350M-ONNX/resolve/main/config.json',
+      sizeBytes: 2048,
+    },
+    {
+      url: 'https://huggingface.co/onnx-community/LFM2.5-350M-ONNX/resolve/main/onnx/model_fp16.onnx',
+      sizeBytes: 200 * 1024,
+    },
+    {
+      url: 'https://huggingface.co/onnx-community/LFM2.5-350M-ONNX/resolve/main/onnx/model_fp16.onnx_data_0',
+      sizeBytes: 220 * MB,
+    },
+    {
+      url: 'https://huggingface.co/onnx-community/LFM2.5-350M-ONNX/resolve/main/onnx/model_q4.onnx',
+      sizeBytes: 140 * 1024,
+    },
+    {
+      url: 'https://huggingface.co/onnx-community/LFM2.5-350M-ONNX/resolve/main/onnx/model_q4.onnx_data',
+      sizeBytes: 276 * MB,
+    },
+  ];
+
+  const report = summarizeCacheEntries(urls);
+  assert.equal(report.models.length, 1);
+  assert.equal(report.models[0].status, 'cached');
+  // Exact total MB includes BOTH .onnx_data and .onnx_data_0 external weights
+  assert.ok(report.models[0].sizeMb >= 496);
+  assert.deepEqual(report.models[0].dtypes, ['fp16', 'q4']);
+
+  // Replacing fp16 -> q4 deletes BOTH model_fp16.onnx AND model_fp16.onnx_data_0 (zero 200MB+ orphans!)
+  const toDelete = selectUrlsToDeleteForOtherQuantizations(
+    urls.map((u) => u.url),
+    'onnx-community/LFM2.5-350M-ONNX',
+    'q4',
+  );
+  assert.deepEqual(toDelete, [
+    'https://huggingface.co/onnx-community/LFM2.5-350M-ONNX/resolve/main/onnx/model_fp16.onnx',
+    'https://huggingface.co/onnx-community/LFM2.5-350M-ONNX/resolve/main/onnx/model_fp16.onnx_data_0',
+  ]);
+
+  // Interrupted LFM2.5 cache with ONLY 140 KB graph and NO .onnx_data* is flagged as `partial`
+  const partialReport = summarizeCacheEntries([
+    {
+      url: 'https://huggingface.co/onnx-community/LFM2.5-350M-ONNX/resolve/main/config.json',
+      sizeBytes: 2048,
+    },
+    {
+      url: 'https://huggingface.co/onnx-community/LFM2.5-350M-ONNX/resolve/main/onnx/model_q4.onnx',
+      sizeBytes: 140 * 1024,
+    },
+  ]);
+  assert.equal(partialReport.models[0].status, 'partial');
+  assert.deepEqual(partialReport.partialModelIds, ['onnx-community/LFM2.5-350M-ONNX']);
+});
+
 

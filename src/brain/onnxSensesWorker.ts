@@ -29,8 +29,10 @@ import {
   formatSessionInitStage,
   formatWarmupCompleteStage,
   formatWeightsReadyStage,
-  NETWORK_STALL_TIMEOUT_MS,
+  HEADER_REDIRECT_TIMEOUT_MS,
+  STREAM_CHUNK_STALL_TIMEOUT_MS,
 } from './ortLoadGuard';
+import { MultiFileDownloadTracker } from './multiFileDownloadTracker';
 
 // Enable full offline caching in Transformers.js v4 (model weights + local /ort/ WASM runtime)
 // NEVER pair `allowLocalModels = false` with `local_files_only: true` (throws invalid config error).
@@ -171,6 +173,7 @@ type ClipZeroShotPipeline = ((
       text_embeds?: { data?: ArrayLike<number>; dims?: number[] };
       logits_per_image?: unknown;
     }>) & {
+      get_image_features?: (inputs: { pixel_values: unknown }) => Promise<unknown>;
       dispose?: () => Promise<void> | void;
       config?: { model_type?: string };
     };
@@ -204,6 +207,7 @@ let loadedEyesVariant: EyesModelVariant | null = null;
 let eyesDevice: OnnxDevice = 'wasm';
 let eyesDtype: QuantizationDtype = 'q8';
 let eyesBackendUsed: ComputeBackendPref = 'auto';
+let loggedRealClipEmbedDim = false;
 const clipTextCache = new Map<string, { native: Float32Array; adapted768: Float32Array }>();
 
 // Per-role URL-matched AbortController plumbing so Ears & Eyes download AND cancel independently!
@@ -237,7 +241,8 @@ env.fetch = (input: string | URL, init?: RequestInit) => {
   const ctrl = matchedSense ? abortControllers[matchedSense] : null;
   return fetchWithStallGuard(nativeFetch, input, init, {
     userSignal: ctrl?.signal ?? null,
-    stallTimeoutMs: NETWORK_STALL_TIMEOUT_MS,
+    headerTimeoutMs: HEADER_REDIRECT_TIMEOUT_MS,
+    stallTimeoutMs: STREAM_CHUNK_STALL_TIMEOUT_MS,
     origin: typeof self !== 'undefined' ? self.location?.origin : undefined,
   });
 };
@@ -311,6 +316,7 @@ async function disposeEyes(): Promise<void> {
   clipDummyPixelValues = null;
   clipDummyTextInputs = null;
   loadedEyesVariant = null;
+  loggedRealClipEmbedDim = false;
   clipTextCache.clear();
   await safeDispose(oldZs);
 }
@@ -539,9 +545,11 @@ function createProgressCallback(
 ) {
   let phase: 'loading_cache' | 'downloading' | 'compiling' = initialPhase;
   let enteredCompile = false;
-  const fileProgress = new Map<string, number>();
-  const fileLoaded = new Map<string, number>();
-  const fileTotal = new Map<string, number>();
+  const tracker = new MultiFileDownloadTracker({
+    isLlm: false,
+    fromCache: initialPhase === 'loading_cache',
+    logPrefix: sense === 'ears' ? '[EARS DL]' : '[EYES DL]',
+  });
 
   const enterCompiling = (fileLabel = '') => {
     if (!enteredCompile) {
@@ -549,20 +557,13 @@ function createProgressCallback(
       phase = 'compiling';
       onCompileStageEntered();
     }
-    let sumLoaded = 0;
-    let sumTotal = 0;
-    fileLoaded.forEach((v) => {
-      sumLoaded += v;
-    });
-    fileTotal.forEach((v) => {
-      sumTotal += v;
-    });
+    const totalBytes = tracker.getTotalDownloadedBytes();
     postProgress({
       sense,
       phase: 'compiling',
       progress: 100,
-      loadedBytes: sumLoaded,
-      totalBytes: sumTotal,
+      loadedBytes: totalBytes,
+      totalBytes,
       file: fileLabel,
       statusText: 'Compiling / Initializing...',
     });
@@ -571,10 +572,10 @@ function createProgressCallback(
   const cb = (evt: Record<string, unknown>) => {
     const status = typeof evt.status === 'string' ? evt.status : '';
     const file = typeof evt.file === 'string' ? evt.file : '';
-    const isOnnxFile = /\.onnx(?:_data)?$/i.test(file);
 
-    // Handle Transformers.js v4 `progress_total` or per-file `progress` events
+    // Handle Transformers.js v4 `progress_total` when present (still guarding against tiny graphs)
     if (status === 'progress_total') {
+      if (enteredCompile) return;
       const loaded = typeof evt.loaded === 'number' && Number.isFinite(evt.loaded) ? evt.loaded : 0;
       const total = typeof evt.total === 'number' && Number.isFinite(evt.total) ? evt.total : 0;
       const rawPct =
@@ -583,10 +584,6 @@ function createProgressCallback(
           : total > 0
             ? (loaded / total) * 100
             : 0;
-      if (rawPct >= 99.9) {
-        enterCompiling(file);
-        return;
-      }
       postProgress({
         sense,
         phase: initialPhase === 'loading_cache' ? 'loading_cache' : 'downloading',
@@ -600,82 +597,32 @@ function createProgressCallback(
       return;
     }
 
-    const loaded = typeof evt.loaded === 'number' && Number.isFinite(evt.loaded) ? evt.loaded : null;
-    const total =
-      typeof evt.total === 'number' && Number.isFinite(evt.total) && evt.total > 0 ? evt.total : null;
-
-    if (file) {
-      if (loaded !== null) fileLoaded.set(file, loaded);
-      if (total !== null) fileTotal.set(file, total);
-    }
-
-    const rawProg =
-      typeof evt.progress === 'number' && Number.isFinite(evt.progress)
-        ? evt.progress
-        : loaded !== null && total !== null
-          ? (loaded / total) * 100
-          : null;
-
-    if (file) {
-      if (rawProg !== null) {
-        fileProgress.set(file, Math.max(0, Math.min(100, rawProg)));
-      } else if (status === 'done' || status === 'ready') {
-        fileProgress.set(file, 100);
-        if (fileTotal.has(file)) {
-          fileLoaded.set(file, fileTotal.get(file)!);
-        }
-      }
-    }
-
-    // As soon as an ONNX weight file finishes downloading (100% / done), transition to Compiling!
-    if ((status === 'done' || (rawProg !== null && rawProg >= 100)) && isOnnxFile) {
-      enterCompiling(file);
-      return;
-    }
-    if (status === 'ready') {
-      enterCompiling(file);
-      return;
-    }
+    const res = tracker.onProgress({
+      status,
+      file,
+      progress: typeof evt.progress === 'number' ? evt.progress : undefined,
+      loaded: typeof evt.loaded === 'number' ? evt.loaded : undefined,
+      total: typeof evt.total === 'number' ? evt.total : undefined,
+    });
 
     if (enteredCompile) return;
 
-    let sumLoaded = 0;
-    let sumTotal = 0;
-    fileLoaded.forEach((v) => {
-      sumLoaded += v;
-    });
-    fileTotal.forEach((v) => {
-      sumTotal += v;
-    });
-
-    let pct = 0;
-    if (sumTotal > 0) {
-      pct = (sumLoaded / sumTotal) * 100;
-    } else if (fileProgress.size > 0) {
-      let sum = 0;
-      fileProgress.forEach((v) => {
-        sum += v;
-      });
-      pct = sum / fileProgress.size;
-    }
-
-    // Keep download phase at 0..99% so 100% clearly belongs to Compiling / Initializing
-    if (pct >= 99.9 && fileLoaded.size > 0 && Array.from(fileLoaded.keys()).some((f) => /\.onnx/i.test(f))) {
-      enterCompiling(file);
+    if (res.readyToCompile) {
+      enterCompiling(res.activeFile || file);
       return;
     }
 
     postProgress({
       sense,
       phase,
-      progress: Math.min(99, pct),
-      loadedBytes: sumLoaded,
-      totalBytes: sumTotal,
-      file,
+      progress: Math.min(99, res.percent),
+      loadedBytes: res.displayLoadedBytes,
+      totalBytes: res.displayTotalBytes,
+      file: res.activeFile || file,
       statusText:
         phase === 'loading_cache'
           ? 'Loading from local cache...'
-          : status || 'Downloading...',
+          : res.displayLine || status || 'Downloading...',
     });
   };
 
@@ -1026,21 +973,57 @@ async function ensureClipTextEmbeddings(
   return true;
 }
 
+function logRealClipEmbeddingOnce(nativeDim: number): void {
+  if (loggedRealClipEmbedDim || nativeDim <= 0) return;
+  loggedRealClipEmbedDim = true;
+  postLog('ok', 'EYES', `Real CLIP embedding active (dim=${nativeDim})`);
+}
+
 async function runClipImageTower(
   pipe: ClipZeroShotPipeline,
   rawImg: RawImage,
 ): Promise<{ native: Float32Array; adapted768: Float32Array } | null> {
-  if (!pipe.model || !pipe.processor || !clipDummyTextInputs) {
+  if (!pipe.model || !pipe.processor) {
     return null;
   }
   const { pixel_values } = await pipe.processor(rawImg);
-  const out = await pipe.model({
-    ...clipDummyTextInputs,
-    pixel_values,
-  });
-  const flat = extractFlatVector(out.image_embeds ?? out);
+
+  // Prefer dedicated `model.get_image_features({ pixel_values })` when available so no dummy
+  // text inputs are needed; otherwise ALWAYS pass pre-tokenized `input_ids` / `attention_mask`
+  // alongside `pixel_values` into `pipe.model(...)` so CLIP never throws missing text input errors.
+  let flat: Float32Array = new Float32Array(0);
+  if (typeof pipe.model.get_image_features === 'function') {
+    try {
+      const featuresOut = await pipe.model.get_image_features({ pixel_values });
+      flat = extractFlatVector(featuresOut);
+    } catch {
+      flat = new Float32Array(0);
+    }
+  }
+
+  if (flat.length === 0) {
+    let textInputs = clipDummyTextInputs;
+    if (!textInputs && pipe.tokenizer) {
+      const isSiglip = pipe.model.config?.model_type === 'siglip';
+      textInputs = pipe.tokenizer(['.'], {
+        padding: isSiglip ? 'max_length' : true,
+        truncation: true,
+      });
+      clipDummyTextInputs = textInputs;
+    }
+    if (!textInputs) {
+      return null;
+    }
+    const out = await pipe.model({
+      ...textInputs,
+      pixel_values,
+    });
+    flat = extractFlatVector(out.image_embeds ?? out);
+  }
+
   if (flat.length === 0) return null;
   const native = l2Normalize(new Float32Array(flat));
+  logRealClipEmbeddingOnce(native.length);
   const adapted768 = new Float32Array(adaptToFixedDim(native, WORKER_EYES_TARGET_DIM, true));
   return { native, adapted768 };
 }
@@ -1184,6 +1167,7 @@ async function ensureEyesLoaded(
         eyesDevice = device;
         eyesDtype = dtype;
         eyesBackendUsed = backendPref;
+        loggedRealClipEmbedDim = false;
         clipTextCache.clear();
         const loadTimeMs = Math.max(1, Math.round(performance.now() - t0));
         postLog(
@@ -1554,6 +1538,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
             const flatImg = extractFlatVector(out.image_embeds ?? out);
             if (flatImg.length > 0) {
               const native = l2Normalize(new Float32Array(flatImg));
+              logRealClipEmbeddingOnce(native.length);
               imageVec = new Float32Array(adaptToFixedDim(native, WORKER_EYES_TARGET_DIM, true));
             }
             const rawLogits = extractFlatVector(out.logits_per_image);

@@ -24,8 +24,14 @@ export function SpeechBubble() {
       const bw = el.offsetWidth || 240;
       const bh = el.offsetHeight || 66;
 
-      // Guarantee the bubble NEVER overlaps the top HUD or floating user whisper strip
-      const minTopClearance = hasUserSubtitle ? (vw < 768 ? 104 : 68) : 72;
+      // Guarantee the bubble NEVER overlaps the top HUD, Mind Inspector pill, or user whisper strip
+      const minTopClearance = hasUserSubtitle
+        ? vw < 768
+          ? 138
+          : 84
+        : vw < 768
+          ? 116
+          : 78;
       const minY = minTopClearance + bh;
       const maxY = Math.max(minY, vh - 210);
 
@@ -52,22 +58,29 @@ export function SpeechBubble() {
     return null;
   }
 
+  const hasTransitionSpeech = isThinking && speechVisible && speechText.trim().length > 0;
+
   return (
     <div
       ref={bubbleRef}
       role="status"
       aria-live="polite"
       data-testid="speech-bubble"
+      data-thinking={isThinking ? 'true' : 'false'}
       className="fixed top-0 left-0 z-20 pointer-events-none transition-opacity duration-200 will-change-transform"
       style={{
         transform: 'translate3d(50vw, 36vh, 0) translate(-50%, -100%)',
       }}
     >
-      {isThinking ? (
+      {isThinking && !hasTransitionSpeech ? (
         /* Crisp comic hand-drawn thought cloud */
         <div className="relative flex flex-col items-center animate-bubble-pop">
           <div className="px-4 py-2 rounded-[26px] bg-white border-[2px] border-[#222026] shadow-[0_3px_0_rgba(34,32,38,0.12)]">
-            <div className="flex items-center gap-1.5 py-0.5">
+            <div
+              data-testid="thinking-dots"
+              aria-label="Mi is thinking"
+              className="flex items-center gap-1.5 py-0.5"
+            >
               <span className="w-1.5 h-1.5 rounded-full bg-[#222026] animate-bounce [animation-delay:0ms]" />
               <span className="w-1.5 h-1.5 rounded-full bg-[#222026]/70 animate-bounce [animation-delay:140ms]" />
               <span className="w-1.5 h-1.5 rounded-full bg-[#222026]/45 animate-bounce [animation-delay:280ms]" />
@@ -87,6 +100,18 @@ export function SpeechBubble() {
           <p className="font-sketch-mono text-[13px] font-medium leading-[1.42] text-[#222026] text-center break-words">
             {speechText}
           </p>
+
+          {hasTransitionSpeech && (
+            <div
+              data-testid="thinking-dots"
+              aria-label="Mi is thinking"
+              className="flex items-center justify-center gap-1.5 pt-1"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-[#222026]/80 animate-bounce [animation-delay:0ms]" />
+              <span className="w-1.5 h-1.5 rounded-full bg-[#222026]/60 animate-bounce [animation-delay:140ms]" />
+              <span className="w-1.5 h-1.5 rounded-full bg-[#222026]/35 animate-bounce [animation-delay:280ms]" />
+            </div>
+          )}
 
           <svg
             aria-hidden="true"

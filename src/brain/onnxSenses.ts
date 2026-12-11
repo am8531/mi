@@ -237,12 +237,12 @@ export const LOCAL_LLM_OPTIONS: ReadonlyArray<{
   {
     id: 'lfm25_350m',
     shortLabel: 'LFM2.5-350M',
-    label: '+ LFM2.5-350M Voice (q4 · ~230 MB · Recommended APK)',
+    label: '+ LFM2.5-350M Voice (q4f16/q4 · ~255–276 MB · Recommended APK)',
     modelId: 'onnx-community/LFM2.5-350M-ONNX',
-    approxSizeMb: 230,
-    dtype: 'q4',
+    approxSizeMb: 265,
+    dtype: 'q4f16',
     description:
-      'Fast, grounded ChatML local voice running deterministically in an isolated worker alongside Mi’s 9.2M brain, Ears & Eyes.',
+      'Fast, grounded ChatML local voice running deterministically in an isolated worker (q4f16 ~255 MB on Adreno WebGPU, q4 ~276 MB on WebGPU/WASM).',
     androidBadge: 'Recommended for Android APK (Fast & Grounded)',
     androidTone: 'safe',
   },

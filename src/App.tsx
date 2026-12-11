@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Eye, WifiOff } from 'lucide-react';
 import { SketchbookWorld } from './scene/SketchbookWorld';
 import { SpeechBubble } from './ui/SpeechBubble';
@@ -12,14 +12,54 @@ import { MiMindInspector } from './components/MiMindInspector';
 import { idleController } from './ai/idleController';
 import { miBrainRuntime } from './brain/miBrainRuntime';
 import { miCortexRuntime } from './brain/miCortexRuntime';
-import { miFirstPersonVision } from './brain/miFirstPersonVision';
+import { miFirstPersonVision, useFirstPersonVision } from './brain/miFirstPersonVision';
 import { soundEngine } from './audio/soundEngine';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { useWorldStore, worldStore } from './store/worldStore';
 
+interface CapacitorAppPluginLike {
+  addListener?: (
+    eventName: 'backButton',
+    listenerFunc: (data?: { canGoBack?: boolean }) => void,
+  ) => Promise<{ remove: () => Promise<void> | void }> | { remove: () => Promise<void> | void };
+  exitApp?: () => Promise<void> | void;
+}
+
+function hasAnyOpenOverlay(): boolean {
+  const st = worldStore.getState();
+  return (
+    st.zenMode ||
+    st.activeDrawer !== 'none' ||
+    st.drawMode ||
+    miFirstPersonVision.getSnapshot().inspectorOpen
+  );
+}
+
+function closeTopOpenOverlay(): boolean {
+  const st = worldStore.getState();
+  if (st.zenMode) {
+    worldStore.setZenMode(false);
+    return true;
+  }
+  if (st.activeDrawer !== 'none') {
+    worldStore.setActiveDrawer('none');
+    return true;
+  }
+  if (st.drawMode) {
+    worldStore.setDrawMode(false);
+    return true;
+  }
+  if (miFirstPersonVision.getSnapshot().inspectorOpen) {
+    miFirstPersonVision.setInspectorOpen(false);
+    return true;
+  }
+  return false;
+}
+
 export default function App() {
   const mood = useWorldStore((s) => s.mood);
   const drawMode = useWorldStore((s) => s.drawMode);
+  const activeDrawer = useWorldStore((s) => s.activeDrawer);
   const propCount = useWorldStore((s) => s.props.length);
   const timeOfDay = useWorldStore((s) => s.settings.timeOfDay);
   const weather = useWorldStore((s) => s.settings.weather);
@@ -29,7 +69,30 @@ export default function App() {
   const ambientMusic = useWorldStore((s) => s.settings.ambientMusic);
   const mailboxOpen = useWorldStore((s) => s.mailboxOpen);
   const zenMode = useWorldStore((s) => s.zenMode);
+  const inspectorOpen = useFirstPersonVision().inspectorOpen;
   const isOnline = useOnlineStatus();
+  const hasOverlayGuardRef = useRef(false);
+
+  const anyOverlayOpen = zenMode || activeDrawer !== 'none' || drawMode || inspectorOpen;
+
+  // Push a lightweight history guard state whenever an overlay opens so Android Back / browser Back
+  // closes Settings, Draw, Notes, Pocket, or Inside Mi's Head before exiting the APK.
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.history?.pushState) return;
+    if (anyOverlayOpen && !hasOverlayGuardRef.current) {
+      const currentState = window.history.state as { miOverlayGuard?: boolean } | null;
+      if (!currentState?.miOverlayGuard) {
+        try {
+          window.history.pushState({ miOverlayGuard: true }, '');
+        } catch {
+          /* ignore restricted history contexts */
+        }
+      }
+      hasOverlayGuardRef.current = true;
+    } else if (!anyOverlayOpen) {
+      hasOverlayGuardRef.current = false;
+    }
+  }, [anyOverlayOpen]);
 
   useEffect(() => {
     idleController.start();
@@ -46,14 +109,7 @@ export default function App() {
     const unlockAudio = () => soundEngine.unlock();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        const st = worldStore.getState();
-        if (st.zenMode) {
-          worldStore.setZenMode(false);
-        } else if (st.activeDrawer !== 'none') {
-          worldStore.setActiveDrawer('none');
-        } else if (miFirstPersonVision.getSnapshot().inspectorOpen) {
-          miFirstPersonVision.setInspectorOpen(false);
-        }
+        closeTopOpenOverlay();
         return;
       }
       const target = e.target as HTMLElement | null;
@@ -72,14 +128,66 @@ export default function App() {
         }
       }
     };
+
+    const onPopState = () => {
+      hasOverlayGuardRef.current = false;
+      if (closeTopOpenOverlay()) {
+        // If another overlay is still open underneath, arm the guard again for a second Back press
+        if (hasAnyOpenOverlay() && window.history?.pushState) {
+          try {
+            window.history.pushState({ miOverlayGuard: true }, '');
+            hasOverlayGuardRef.current = true;
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    };
+
+    // Hook Capacitor Android hardware/gesture back button if present inside the APK runtime
+    let capBackCleanup: (() => void) | null = null;
+    const capApp = (
+      window as unknown as {
+        Capacitor?: { Plugins?: { App?: CapacitorAppPluginLike } };
+      }
+    ).Capacitor?.Plugins?.App;
+    if (capApp && typeof capApp.addListener === 'function') {
+      try {
+        const handleOrPromise = capApp.addListener('backButton', () => {
+          if (closeTopOpenOverlay()) {
+            return;
+          }
+          void capApp.exitApp?.();
+        });
+        if (handleOrPromise && typeof (handleOrPromise as Promise<unknown>).then === 'function') {
+          void (handleOrPromise as Promise<{ remove: () => Promise<void> | void }>)
+            .then((h) => {
+              capBackCleanup = () => {
+                void h?.remove?.();
+              };
+            })
+            .catch(() => {});
+        } else if (handleOrPromise && 'remove' in handleOrPromise) {
+          capBackCleanup = () => {
+            void handleOrPromise.remove();
+          };
+        }
+      } catch {
+        /* ignore if Capacitor App plugin is unavailable */
+      }
+    }
+
     window.addEventListener('pointerdown', unlockAudio, { once: true });
     window.addEventListener('keydown', unlockAudio, { once: true });
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('popstate', onPopState);
     return () => {
       idleController.stop();
+      capBackCleanup?.();
       window.removeEventListener('pointerdown', unlockAudio);
       window.removeEventListener('keydown', unlockAudio);
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('popstate', onPopState);
     };
   }, []);
 

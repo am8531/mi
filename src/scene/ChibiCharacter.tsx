@@ -1191,17 +1191,20 @@ export function ChibiCharacter() {
       scheduledArrivalGlanceAtRef.current = nowMs + 300;
     }
 
-    const visionStreamOpen = miFirstPersonVision.isVisionStreamNeeded();
-    const dueManual = pendingGlanceReasonRef.current !== null;
+    const isHidden = typeof document !== 'undefined' && document.hidden;
+    const visionStreamOpen = !isHidden && miFirstPersonVision.isVisionStreamNeeded();
+    const dueManual = !isHidden && pendingGlanceReasonRef.current !== null;
     const dueArrival =
-      scheduledArrivalGlanceAtRef.current > 0 && nowMs >= scheduledArrivalGlanceAtRef.current;
+      !isHidden &&
+      scheduledArrivalGlanceAtRef.current > 0 &&
+      nowMs >= scheduledArrivalGlanceAtRef.current;
     const periodicCadenceMs = isMovingNow || headTurning ? 2200 : 4000;
     const duePeriodicClip =
-      !worldStore.isChatBusy && nowMs - lastAutoClipMsRef.current >= periodicCadenceMs;
+      !isHidden && !worldStore.isChatBusy && nowMs - lastAutoClipMsRef.current >= periodicCadenceMs;
     const dueStreamFrame = visionStreamOpen && nowMs - lastVisionStreamMsRef.current >= 280;
 
     const shouldRunClip = dueManual || dueArrival || duePeriodicClip;
-    const shouldCaptureEye = dueStreamFrame || shouldRunClip;
+    const shouldCaptureEye = !isHidden && (dueStreamFrame || shouldRunClip);
 
     if (shouldCaptureEye && rootRef.current) {
       lastVisionStreamMsRef.current = nowMs;

@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   configureLocalOrtWasm,
+  extractFileNameFromUrl,
   fetchWithStallGuard,
   formatSessionInitStage,
   formatWarmupCompleteStage,
   formatWeightsReadyStage,
   isLocalAssetUrl,
   isNetworkStallError,
+  type FetchErrorInfo,
 } from './ortLoadGuard';
 
 test('configureLocalOrtWasm points wasmPaths at local /ort/ with 1 thread and proxy=false', () => {
@@ -175,3 +177,49 @@ test('fetchWithStallGuard honors explicit user cancellation immediately as Abort
     (err: unknown) => err instanceof DOMException && err.name === 'AbortError',
   );
 });
+
+test('extractFileNameFromUrl and fetchWithStallGuard report HTTP >= 400 and network errors via onFetchError', async () => {
+  assert.equal(
+    extractFileNameFromUrl(
+      'https://huggingface.co/onnx-community/LFM2.5-350M-ONNX/resolve/main/onnx/model_q4.onnx_data?download=true',
+    ),
+    'onnx/model_q4.onnx_data',
+  );
+
+  const errors: FetchErrorInfo[] = [];
+  const fake404 = async () => new Response('Not Found', { status: 404, statusText: 'Not Found' });
+  const res = await fetchWithStallGuard(
+    fake404,
+    'https://huggingface.co/onnx-community/LFM2.5-350M-ONNX/resolve/main/onnx/model_q4.onnx_data',
+    undefined,
+    {
+      origin: 'http://localhost:3000',
+      onFetchError: (info) => errors.push(info),
+    },
+  );
+  assert.equal(res.status, 404);
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].fileName, 'onnx/model_q4.onnx_data');
+  assert.equal(errors[0].status, 404);
+
+  const netErrors: FetchErrorInfo[] = [];
+  const fakeNetErr = async () => {
+    throw new TypeError('Failed to fetch');
+  };
+  await assert.rejects(
+    () =>
+      fetchWithStallGuard(
+        fakeNetErr,
+        'https://huggingface.co/onnx-community/LFM2.5-350M-ONNX/resolve/main/onnx/model_q4.onnx_data',
+        undefined,
+        {
+          origin: 'http://localhost:3000',
+          onFetchError: (info) => netErrors.push(info),
+        },
+      ),
+  );
+  assert.equal(netErrors.length, 1);
+  assert.equal(netErrors[0].status, null);
+  assert.ok(netErrors[0].error.includes('Failed to fetch'));
+});
+

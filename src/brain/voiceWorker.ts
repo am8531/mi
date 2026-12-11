@@ -26,8 +26,13 @@ import {
   formatSessionInitStage,
   formatWarmupCompleteStage,
   formatWeightsReadyStage,
-  NETWORK_STALL_TIMEOUT_MS,
+  HEADER_REDIRECT_TIMEOUT_MS,
+  STREAM_CHUNK_STALL_TIMEOUT_MS,
 } from './ortLoadGuard';
+import {
+  isMissingExternalDataError,
+  MultiFileDownloadTracker,
+} from './multiFileDownloadTracker';
 
 // Dedicated, isolated Offline Voice LLM Web Worker.
 // Keeps heavy LLM weights, KV caches, and WebAssembly heaps 100% isolated from Ears (BGE) & Eyes (CLIP)
@@ -187,8 +192,13 @@ const nativeFetch = globalThis.fetch.bind(globalThis);
 env.fetch = (input: string | URL, init?: RequestInit) => {
   return fetchWithStallGuard(nativeFetch, input, init, {
     userSignal: activeAbortController?.signal ?? null,
-    stallTimeoutMs: NETWORK_STALL_TIMEOUT_MS,
+    headerTimeoutMs: HEADER_REDIRECT_TIMEOUT_MS,
+    stallTimeoutMs: STREAM_CHUNK_STALL_TIMEOUT_MS,
     origin: typeof self !== 'undefined' ? self.location?.origin : undefined,
+    onFetchError: ({ fileName, status, error }) => {
+      const statusPart = status !== null ? `HTTP ${status}` : 'Network error';
+      postLog('error', 'LLM', `[VOICE ERR] Failed ${fileName}: ${statusPart} / ${error}`);
+    },
   });
 };
 
@@ -403,9 +413,14 @@ function raceWithUserAbort<T>(ctrl: AbortController, promise: Promise<T>): Promi
 
 function createProgressCallback(
   initialPhase: 'loading_cache' | 'downloading',
+  fromCache: boolean,
   onEnterCompiling: () => void,
 ) {
-  const fileTotals = new Map<string, { loaded: number; total: number }>();
+  let tracker = new MultiFileDownloadTracker({
+    isLlm: true,
+    fromCache,
+    logPrefix: '[VOICE DL]',
+  });
   let phase: 'loading_cache' | 'downloading' | 'compiling' = initialPhase;
   let enteredCompiling = false;
 
@@ -421,6 +436,24 @@ function createProgressCallback(
     });
   };
 
+  const resetForRetry = () => {
+    tracker = new MultiFileDownloadTracker({
+      isLlm: true,
+      fromCache: false,
+      logPrefix: '[VOICE DL]',
+    });
+    enteredCompiling = false;
+    phase = 'downloading';
+    postProgress({
+      phase: 'downloading',
+      progress: 4,
+      loadedBytes: 0,
+      totalBytes: 0,
+      file: '',
+      statusText: 'Retrying with external weights...',
+    });
+  };
+
   const callback = (info: {
     status?: string;
     file?: string;
@@ -428,47 +461,37 @@ function createProgressCallback(
     loaded?: number;
     total?: number;
   }) => {
-    if (enteredCompiling) return;
-    const file = info.file ? String(info.file) : '';
-    const st = String(info.status ?? '').toLowerCase();
-
-    if (st === 'initiate' || st === 'download' || st === 'progress') {
-      if (file) {
-        const prev = fileTotals.get(file) ?? { loaded: 0, total: 0 };
-        const loaded = typeof info.loaded === 'number' ? info.loaded : prev.loaded;
-        const total = typeof info.total === 'number' ? info.total : prev.total;
-        fileTotals.set(file, { loaded, total });
-      }
-      let sumLoaded = 0;
-      let sumTotal = 0;
-      fileTotals.forEach((v) => {
-        sumLoaded += v.loaded;
-        sumTotal += v.total;
-      });
-      const pct =
-        sumTotal > 0
-          ? Math.min(99, Math.max(4, Math.round((sumLoaded / sumTotal) * 100)))
-          : typeof info.progress === 'number'
-            ? Math.min(99, Math.max(4, Math.round(info.progress)))
-            : 12;
-
-      postProgress({
-        phase,
-        progress: pct,
-        loadedBytes: sumLoaded,
-        totalBytes: sumTotal,
-        file,
-        statusText:
-          phase === 'loading_cache' ? 'Loading from local cache...' : file || 'Downloading...',
-      });
-    } else if (st === 'done') {
-      if (file && (file.endsWith('.onnx') || file.endsWith('.onnx_data'))) {
-        enterCompiling();
-      }
+    const res = tracker.onProgress(info);
+    for (const notice of res.logs) {
+      postLog('info', 'LLM', notice.message);
     }
+
+    if (enteredCompiling) return;
+
+    if (res.readyToCompile) {
+      enterCompiling();
+      return;
+    }
+
+    postProgress({
+      phase,
+      progress: Math.max(phase === 'loading_cache' ? 12 : 4, Math.round(res.percent)),
+      loadedBytes: res.displayLoadedBytes,
+      totalBytes: res.displayTotalBytes,
+      file: res.activeFile,
+      statusText:
+        phase === 'loading_cache'
+          ? 'Loading from local cache...'
+          : res.displayLine || res.activeFile || 'Downloading...',
+    });
   };
 
-  return { callback, enterCompiling };
+  return {
+    callback,
+    enterCompiling,
+    resetForRetry,
+    shouldRetryWithExternalDataFormat: () => tracker.shouldRetryWithExternalDataFormat(),
+  };
 }
 
 async function ensureLlmLoaded(
@@ -539,7 +562,7 @@ async function ensureLlmLoaded(
         postLog('info', 'LLM', formatWeightsReadyStage(fromCache));
         postLog('info', 'LLM', formatSessionInitStage(device, dtype));
       };
-      const prog = createProgressCallback(initialPhase, () => {
+      const prog = createProgressCallback(initialPhase, fromCache, () => {
         logInitStagesOnce();
       });
 
@@ -562,11 +585,49 @@ async function ensureLlmLoaded(
       let partial: GenericPipeline | null = null;
       try {
         const initAndWarmup = async () => {
-          const pipe = (await pipeline('text-generation', cfg.modelId, {
-            device,
-            dtype,
-            progress_callback: prog.callback,
-          } as Record<string, unknown>)) as unknown as GenericPipeline;
+          const loadPipeline = async (forceExternalData: boolean): Promise<GenericPipeline> => {
+            const opts: Record<string, unknown> = {
+              device,
+              dtype,
+              progress_callback: prog.callback,
+            };
+            if (forceExternalData) {
+              opts.use_external_data_format = true;
+            }
+            return (await pipeline(
+              'text-generation',
+              cfg.modelId,
+              opts,
+            )) as unknown as GenericPipeline;
+          };
+
+          let pipe: GenericPipeline | null = null;
+          try {
+            pipe = await loadPipeline(false);
+          } catch (firstErr) {
+            if (isAbortError(firstErr) || !isMissingExternalDataError(firstErr)) {
+              throw firstErr;
+            }
+            postLog(
+              'warn',
+              'LLM',
+              '[VOICE] External data missing — retrying with use_external_data_format: true',
+            );
+            prog.resetForRetry();
+            pipe = await loadPipeline(true);
+          }
+
+          if (prog.shouldRetryWithExternalDataFormat()) {
+            await safeDispose(pipe);
+            pipe = null;
+            postLog(
+              'warn',
+              'LLM',
+              '[VOICE] External data missing — retrying with use_external_data_format: true',
+            );
+            prog.resetForRetry();
+            pipe = await loadPipeline(true);
+          }
 
           prog.enterCompiling();
           logInitStagesOnce();

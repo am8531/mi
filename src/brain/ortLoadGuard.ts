@@ -10,6 +10,27 @@
  */
 
 export const NETWORK_STALL_TIMEOUT_MS = 20_000;
+export const HEADER_REDIRECT_TIMEOUT_MS = 45_000;
+export const STREAM_CHUNK_STALL_TIMEOUT_MS = 30_000;
+
+export interface FetchErrorInfo {
+  url: string;
+  fileName: string;
+  status: number | null;
+  error: string;
+}
+
+export function extractFileNameFromUrl(urlStr: string): string {
+  try {
+    const clean = urlStr.split('?')[0].split('#')[0];
+    const resolveMatch = clean.match(/\/resolve\/[^/]+\/(.+)$/i);
+    if (resolveMatch) return decodeURIComponent(resolveMatch[1]);
+    const parts = clean.split('/').filter(Boolean);
+    return decodeURIComponent(parts[parts.length - 1] ?? urlStr);
+  } catch {
+    return urlStr;
+  }
+}
 
 export interface OnnxWasmConfigTarget {
   backends?: {
@@ -95,8 +116,9 @@ export function isNetworkStallError(err: unknown): boolean {
  * Wraps a `fetch` call so:
  *  - User cancellation via `userSignal` aborts immediately as `AbortError`.
  *  - Local same-origin assets (like `/ort/*.wasm`) bypass the remote stall guard.
- *  - Remote network fetches ONLY abort if 0 bytes are received for `stallTimeoutMs` (default 20s),
- *    resetting the timer on every received chunk (so steady downloads of any size never time out).
+ *  - Large >100 MB Hugging Face / Xet redirects stream cleanly with zero double-buffering
+ *    and generous header/redirect (`45s`) + per-chunk (`30s`) stall grace periods.
+ *  - Reports HTTP >= 400 and network errors via optional `onFetchError` callback.
  */
 export async function fetchWithStallGuard(
   baseFetch: (input: string | URL, init?: RequestInit) => Promise<Response>,
@@ -105,12 +127,17 @@ export async function fetchWithStallGuard(
   options: {
     userSignal?: AbortSignal | null;
     stallTimeoutMs?: number;
+    headerTimeoutMs?: number;
     origin?: string;
+    onFetchError?: (info: FetchErrorInfo) => void;
   } = {},
 ): Promise<Response> {
   const urlStr = typeof input === 'string' ? input : input.toString();
+  const fileName = extractFileNameFromUrl(urlStr);
   const userSignal = options.userSignal ?? null;
-  const stallTimeoutMs = options.stallTimeoutMs ?? NETWORK_STALL_TIMEOUT_MS;
+  const chunkTimeoutMs = options.stallTimeoutMs ?? STREAM_CHUNK_STALL_TIMEOUT_MS;
+  const headerTimeoutMs =
+    options.headerTimeoutMs ?? options.stallTimeoutMs ?? HEADER_REDIRECT_TIMEOUT_MS;
 
   if (userSignal?.aborted) {
     throw new DOMException('Download cancelled by user', 'AbortError');
@@ -123,6 +150,7 @@ export async function fetchWithStallGuard(
 
   const internalCtrl = new AbortController();
   let stalled = false;
+  let activeTimeoutMs = headerTimeoutMs;
   let stallTimer: ReturnType<typeof setTimeout> | null = null;
 
   const clearStallTimer = () => {
@@ -132,8 +160,9 @@ export async function fetchWithStallGuard(
     }
   };
 
-  const armStallTimer = (onStall?: () => void) => {
+  const armStallTimer = (timeoutMs: number, onStall?: () => void) => {
     clearStallTimer();
+    activeTimeoutMs = timeoutMs;
     stallTimer = setTimeout(() => {
       stalled = true;
       try {
@@ -142,7 +171,7 @@ export async function fetchWithStallGuard(
         /* ignore */
       }
       onStall?.();
-    }, stallTimeoutMs);
+    }, timeoutMs);
   };
 
   const onUserAbort = () => {
@@ -180,7 +209,7 @@ export async function fetchWithStallGuard(
     if (upstreamSignal) upstreamSignal.removeEventListener('abort', onUpstreamAbort);
   };
 
-  armStallTimer();
+  armStallTimer(headerTimeoutMs);
   let response: Response;
   try {
     response = await baseFetch(input, {
@@ -191,27 +220,59 @@ export async function fetchWithStallGuard(
     clearStallTimer();
     detachAbortListeners();
     if (stalled) {
-      throw createNetworkStallError(stallTimeoutMs);
+      const stallErr = createNetworkStallError(activeTimeoutMs);
+      options.onFetchError?.({
+        url: urlStr,
+        fileName,
+        status: null,
+        error: stallErr.message,
+      });
+      throw stallErr;
     }
     if (userSignal?.aborted) {
       throw new DOMException('Download cancelled by user', 'AbortError');
     }
+    const errMsg = err instanceof Error ? err.message : String(err);
+    options.onFetchError?.({
+      url: urlStr,
+      fileName,
+      status: null,
+      error: errMsg,
+    });
     throw err;
   }
 
   clearStallTimer();
+
+  if (!response.ok && response.status >= 400) {
+    options.onFetchError?.({
+      url: urlStr,
+      fileName,
+      status: response.status,
+      error: response.statusText || `HTTP ${response.status}`,
+    });
+  }
 
   if (!response.body || typeof response.body.getReader !== 'function') {
     detachAbortListeners();
     return response;
   }
 
+  // Zero-copy pass-through ReadableStream: streams >100 MB Hugging Face / Xet chunks directly
+  // without buffering the response body twice in RAM.
   const reader = response.body.getReader();
   const guardedStream = new ReadableStream<Uint8Array>({
     async pull(controller) {
-      armStallTimer(() => {
+      armStallTimer(chunkTimeoutMs, () => {
+        const stallErr = createNetworkStallError(chunkTimeoutMs);
+        options.onFetchError?.({
+          url: urlStr,
+          fileName,
+          status: response.status,
+          error: stallErr.message,
+        });
         try {
-          controller.error(createNetworkStallError(stallTimeoutMs));
+          controller.error(stallErr);
         } catch {
           /* already closed/errored */
         }
@@ -233,13 +294,21 @@ export async function fetchWithStallGuard(
         clearStallTimer();
         detachAbortListeners();
         if (stalled) {
-          controller.error(createNetworkStallError(stallTimeoutMs));
+          const stallErr = createNetworkStallError(chunkTimeoutMs);
+          controller.error(stallErr);
           return;
         }
         if (userSignal?.aborted) {
           controller.error(new DOMException('Download cancelled by user', 'AbortError'));
           return;
         }
+        const errMsg = err instanceof Error ? err.message : String(err);
+        options.onFetchError?.({
+          url: urlStr,
+          fileName,
+          status: response.status,
+          error: errMsg,
+        });
         controller.error(err);
       }
     },

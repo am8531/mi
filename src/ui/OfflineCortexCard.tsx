@@ -157,19 +157,21 @@ function SenseProgressBar({
         />
       </div>
       <div className="flex items-center justify-between gap-2 font-sketch-mono text-[9px] text-[#5c5766]">
-        <span className="truncate">
+        <span className="truncate" title={sense.activeFile || undefined}>
           {isCompiling
             ? `Compiling / Initializing (${compileSecs}s)...`
             : isCacheLoad
               ? 'Loading from local cache...'
-              : sense.activeFile || 'Downloading model weights...'}
+              : hasByteTotals && sense.activeFile
+                ? `${sense.activeFile} · ${formatBytesMb(sense.loadedBytes)} / ${formatBytesMb(sense.totalBytes)} MB (${pct}%)`
+                : sense.activeFile || 'Downloading model weights...'}
         </span>
         <span className="tabular-nums shrink-0">
           {isCompiling
             ? `${compileSecs}s`
             : isCacheLoad
               ? `${pct}%`
-              : hasByteTotals
+              : hasByteTotals && !sense.activeFile
                 ? `${formatBytesMb(sense.loadedBytes)} / ${formatBytesMb(sense.totalBytes)} MB (${pct}%)`
                 : `${pct}%`}
         </span>

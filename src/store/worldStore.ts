@@ -113,6 +113,7 @@ export interface WorldStoreState {
   speechScreenPos: { x: number; y: number; visible: boolean };
   userSubtitle: string | null;
   isThinking: boolean;
+  isChatBusy: boolean;
   selectedPropId: string | null;
   isDraggingProp: boolean;
   activeDrawer: 'none' | 'gift' | 'notebook' | 'settings' | 'transcript';
@@ -328,6 +329,7 @@ class WorldStore {
       speechScreenPos: { x: 0, y: 0, visible: false },
       userSubtitle: null,
       isThinking: false,
+      isChatBusy: false,
       selectedPropId: null,
       isDraggingProp: false,
       activeDrawer: 'none',
@@ -493,6 +495,9 @@ class WorldStore {
 
   public setChatBusy(busy: boolean): void {
     this.isChatBusy = busy;
+    if (this.state.isChatBusy !== busy) {
+      this.setState({ isChatBusy: busy });
+    }
   }
 
   /**
@@ -573,8 +578,10 @@ class WorldStore {
     if (isThinking) {
       this.anim.isTypingSpeech = false;
       this.anim.speechChar = '';
+      this.setState({ isThinking: true, speechVisible: false });
+      return;
     }
-    this.setState({ isThinking });
+    this.setState({ isThinking: false });
   }
 
   public setStatusError(statusError: string | null): void {

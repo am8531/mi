@@ -53,6 +53,8 @@ export function InputDock() {
   const cameraFocus = useWorldStore((s) => s.cameraFocus);
   const muted = useWorldStore((s) => s.settings.muted);
   const isThinking = useWorldStore((s) => s.isThinking);
+  const isChatBusy = useWorldStore((s) => s.isChatBusy);
+  const isTurnActive = isThinking || isChatBusy;
   const statusError = useWorldStore((s) => s.statusError);
   const localFeedback = useWorldStore((s) => s.lastLocalRouteFeedback);
   const doodlePrompt = useWorldStore((s) => s.doodleTeachPrompt);
@@ -79,7 +81,7 @@ export function InputDock() {
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     const trimmed = text.trim();
-    if (!trimmed) return;
+    if (!trimmed || isTurnActive) return;
     soundEngine.unlock();
     setText('');
     if (drawMode) {
@@ -357,7 +359,7 @@ export function InputDock() {
           <button
             type="button"
             data-testid="quick-draw-me-btn"
-            disabled={isThinking}
+            disabled={isTurnActive}
             onClick={() => {
               soundEngine.unlock();
               void miCortexRuntime.triggerTestSketchNow();
@@ -370,7 +372,7 @@ export function InputDock() {
           <button
             type="button"
             data-testid="quick-ttt-btn"
-            disabled={isThinking}
+            disabled={isTurnActive}
             onClick={() => {
               soundEngine.unlock();
               void miCortexRuntime.playOfflineTicTacToeTurn('floor', true);
@@ -407,7 +409,8 @@ export function InputDock() {
         <button
           type="submit"
           aria-label="Send message"
-          disabled={!text.trim() || isThinking}
+          data-testid="send-chat-btn"
+          disabled={!text.trim() || isTurnActive}
           className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded bg-[#242329] text-[#f8f7f3] hover:bg-[#313466] disabled:opacity-30 transition-colors shrink-0 cursor-pointer"
         >
           <ArrowUp className="w-4 h-4" />
