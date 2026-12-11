@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   detectDtypeFromFilePath,
   getDefaultQuantizationForModel,
+  getFriendlyModelName,
   getValidQuantizationsForModel,
   isDtypeCompatibleWithBackend,
   isModelDtypeCached,
@@ -265,6 +266,26 @@ test('getValidQuantizationsForModel & getDefaultQuantizationForModel respect Gem
   assert.equal(
     getDefaultQuantizationForModel('llm', 'onnx-community/Qwen3-0.6B-ONNX', true, false),
     'q4',
+  );
+
+  // LFM2.5-350M-ONNX (Recommended Android APK Voice): friendly name, q4/q8 options, q4 default
+  assert.equal(getFriendlyModelName('onnx-community/LFM2.5-350M-ONNX'), 'LFM2.5-350M Voice');
+  assert.deepEqual(
+    getValidQuantizationsForModel('llm', 'onnx-community/LFM2.5-350M-ONNX'),
+    ['q4', 'q8'],
+  );
+  assert.equal(
+    getDefaultQuantizationForModel('llm', 'onnx-community/LFM2.5-350M-ONNX', true, true),
+    'q4',
+  );
+  assert.deepEqual(
+    selectSafeDtypes({
+      kind: 'llm',
+      modelId: 'onnx-community/LFM2.5-350M-ONNX',
+      device: 'webgpu',
+      shaderF16: true,
+    }),
+    ['q4'],
   );
 });
 

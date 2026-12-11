@@ -80,9 +80,10 @@ export type EarsModelVariant = 'minilm' | 'bge_base' | 'bge_large';
 export type EyesModelVariant = 'clip_b32' | 'clip_b16' | 'clip_l14';
 export type LocalLlmModelId =
   | 'none'
-  | 'smollm2_135m'
-  | 'smollm2'
+  | 'lfm25_350m'
   | 'qwen25'
+  | 'smollm2'
+  | 'smollm2_135m'
   | 'qwen3'
   | 'gemma3';
 
@@ -234,33 +235,21 @@ export const LOCAL_LLM_OPTIONS: ReadonlyArray<{
     androidTone: 'safe',
   },
   {
-    id: 'smollm2_135m',
-    shortLabel: 'SmolLM2-135M',
-    label: '+ SmolLM2-135M Voice (q4 · ~95 MB · Ultra-Light APK)',
-    modelId: 'HuggingFaceTB/SmolLM2-135M-Instruct',
-    approxSizeMb: 95,
+    id: 'lfm25_350m',
+    shortLabel: 'LFM2.5-350M',
+    label: '+ LFM2.5-350M Voice (q4 · ~230 MB · Recommended APK)',
+    modelId: 'onnx-community/LFM2.5-350M-ONNX',
+    approxSizeMb: 230,
     dtype: 'q4',
     description:
-      'Ultra-light crash-free local voice running in an isolated worker alongside Mi’s 9.2M brain, Ears & Eyes.',
-    androidBadge: 'Ultra-Light APK (Crash-Free)',
-    androidTone: 'safe',
-  },
-  {
-    id: 'smollm2',
-    shortLabel: 'SmolLM2-360M',
-    label: '+ SmolLM2-360M Voice (q4 · ~220 MB · Stable APK)',
-    modelId: 'HuggingFaceTB/SmolLM2-360M-Instruct',
-    approxSizeMb: 220,
-    dtype: 'q4',
-    description:
-      'Compact frozen local voice running in an isolated worker alongside Mi’s 9.2M neural brain, Ears & Eyes.',
-    androidBadge: 'Best for Android APK (Stable)',
+      'Fast, grounded ChatML local voice running deterministically in an isolated worker alongside Mi’s 9.2M brain, Ears & Eyes.',
+    androidBadge: 'Recommended for Android APK (Fast & Grounded)',
     androidTone: 'safe',
   },
   {
     id: 'qwen25',
     shortLabel: 'Qwen2.5-0.5B',
-    label: '+ Qwen2.5-0.5B Voice (q4f16/q4 · ~480 MB)',
+    label: '+ Qwen2.5-0.5B Voice (q4 · ~480 MB · High-RAM APK)',
     modelId: 'onnx-community/Qwen2.5-0.5B-Instruct',
     approxSizeMb: 480,
     dtype: 'q4f16',
@@ -268,7 +257,31 @@ export const LOCAL_LLM_OPTIONS: ReadonlyArray<{
       'Warm, crisp offline conversational voice grounded in Mi’s 3D world & memories.',
     androidBadge: 'High-RAM APK',
     androidTone: 'caution',
-    androidWarning: 'Needs high WebView memory headroom on Android APKs; try SmolLM2-135M/360M if reloaded.',
+    androidWarning: 'Needs high WebView memory headroom on Android APKs; try LFM2.5-350M if reloaded.',
+  },
+  {
+    id: 'smollm2',
+    shortLabel: 'SmolLM2-360M',
+    label: '+ SmolLM2-360M Voice (q4 · ~220 MB · Legacy / Light)',
+    modelId: 'HuggingFaceTB/SmolLM2-360M-Instruct',
+    approxSizeMb: 220,
+    dtype: 'q4',
+    description:
+      'Legacy compact local voice running in an isolated worker alongside Mi’s 9.2M neural brain, Ears & Eyes.',
+    androidBadge: 'Legacy / Light',
+    androidTone: 'caution',
+  },
+  {
+    id: 'smollm2_135m',
+    shortLabel: 'SmolLM2-135M',
+    label: '+ SmolLM2-135M Voice (q4 · ~95 MB · Legacy / Light)',
+    modelId: 'HuggingFaceTB/SmolLM2-135M-Instruct',
+    approxSizeMb: 95,
+    dtype: 'q4',
+    description:
+      'Legacy ultra-light local voice running in an isolated worker alongside Mi’s 9.2M brain, Ears & Eyes.',
+    androidBadge: 'Legacy / Light',
+    androidTone: 'caution',
   },
   {
     id: 'qwen3',
@@ -282,7 +295,7 @@ export const LOCAL_LLM_OPTIONS: ReadonlyArray<{
     androidBadge: 'Desktop / Chrome Only (May OOM Android WebView)',
     androidTone: 'desktop',
     androidWarning:
-      'Android WebView enforces a strict per-renderer RAM cap; Qwen3-0.6B may reload Android APKs. Use SmolLM2-135M or SmolLM2-360M on mobile APK.',
+      'Android WebView enforces a strict per-renderer RAM cap; Qwen3-0.6B may reload Android APKs. Use LFM2.5-350M on mobile APK.',
   },
   {
     id: 'gemma3',
@@ -770,7 +783,7 @@ class OnnxSensesManager {
         this.pushLog(
           'warn',
           'LLM',
-          `Crash-Loop Sentinel: "${crashedModel}" exceeded Android WebView / browser memory cap during last load. Skipped auto-load to keep Mi crash-free — switch to SmolLM2-135M, SmolLM2-360M, or Built-In Fast Neural Voice.`,
+          `Crash-Loop Sentinel: "${crashedModel}" exceeded Android WebView / browser memory cap during last load. Skipped auto-load to keep Mi crash-free — switch to LFM2.5-350M or Built-In Fast Neural Voice.`,
         );
       }
     } catch {
@@ -789,6 +802,30 @@ class OnnxSensesManager {
     } catch {
       /* ignore */
     }
+  }
+
+  public logVoiceFact(verifiedFact: string): void {
+    const clean = verifiedFact.replace(/[\r\n]+/g, ' ').trim();
+    if (!clean) return;
+    this.pushLog('info', 'VOICE', `[VOICE FACT] ${clean}`);
+    this.emit();
+  }
+
+  public logVoiceRaw(modelName: string, rawReply: string): void {
+    const cleanModel = modelName.trim() || 'VoiceLLM';
+    const cleanRaw = rawReply.replace(/[\r\n]+/g, ' ').trim();
+    this.pushLog('info', 'VOICE', `[VOICE RAW] (${cleanModel}) "${cleanRaw}"`);
+    this.emit();
+  }
+
+  public logVoiceGuardRejection(rawReply: string): void {
+    const cleanRaw = rawReply.replace(/[\r\n]+/g, ' ').trim();
+    this.pushLog(
+      'warn',
+      'VOICE',
+      `[VOICE GUARD] Rejected off-topic LLM reply: "${cleanRaw}" -> using grounded fact`,
+    );
+    this.emit();
   }
 
   public logVoiceReply(source: string, tokenCount: number, detail?: string): void {
@@ -877,6 +914,7 @@ class OnnxSensesManager {
       }
       if (
         p.localLlmModel === 'none' ||
+        p.localLlmModel === 'lfm25_350m' ||
         p.localLlmModel === 'smollm2_135m' ||
         p.localLlmModel === 'smollm2' ||
         p.localLlmModel === 'qwen25' ||
@@ -2883,9 +2921,10 @@ class OnnxSensesManager {
   public async generateLocalLlmReply(
     promptOrCompact: string | (CompactVoicePromptInput & { maxNewTokens?: number }),
     userPrompt?: string,
-    maxNewTokens = 26,
+    maxNewTokens = 28,
   ): Promise<{
     text: string;
+    rawText: string;
     tokenCount: number;
     latencyMs: number;
     tokensPerSec: number | null;
@@ -2906,15 +2945,15 @@ class OnnxSensesManager {
         payload.maxNewTokens = maxNewTokens;
       } else {
         payload.messages = buildCompactVoiceMessages(promptOrCompact);
-        payload.maxNewTokens = promptOrCompact.maxNewTokens ?? 26;
+        payload.maxNewTokens = promptOrCompact.maxNewTokens ?? 28;
       }
 
       const res = await this.voiceRpc(payload);
-      const text = cleanOfflineLlmSpeech(String(res.text ?? ''));
-      if (!text) return null;
+      const rawText = String(res.rawText ?? res.text ?? '').trim();
+      const text = cleanOfflineLlmSpeech(String(res.text ?? rawText));
       const ms = Number(res.latencyMs) || 1;
       const tps = typeof res.tokensPerSec === 'number' ? res.tokensPerSec : null;
-      const tokenCount = Number(res.tokenCount) || Math.max(1, estimateTokenCount(text));
+      const tokenCount = Number(res.tokenCount) || Math.max(1, estimateTokenCount(text || rawText));
       const modelLabel = this.getActiveLlmShortLabel();
       this.llmState = {
         ...this.llmState,
@@ -2926,6 +2965,7 @@ class OnnxSensesManager {
       this.emit();
       return {
         text,
+        rawText,
         tokenCount,
         latencyMs: ms,
         tokensPerSec: tps,

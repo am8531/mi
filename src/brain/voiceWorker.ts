@@ -49,25 +49,35 @@ const WORKER_UA =
 const IS_MOBILE_WEBVIEW = /android|iphone|ipad|mobile/i.test(WORKER_UA);
 
 export const VOICE_LLM_MODEL_CONFIGS = {
+  lfm25_350m: {
+    modelId: 'onnx-community/LFM2.5-350M-ONNX',
+    disableThinking: false,
+    isTiny: true,
+  },
   smollm2_135m: {
     modelId: 'HuggingFaceTB/SmolLM2-135M-Instruct',
     disableThinking: false,
+    isTiny: true,
   },
   smollm2: {
     modelId: 'HuggingFaceTB/SmolLM2-360M-Instruct',
     disableThinking: false,
+    isTiny: true,
   },
   qwen25: {
     modelId: 'onnx-community/Qwen2.5-0.5B-Instruct',
     disableThinking: false,
+    isTiny: true,
   },
   qwen3: {
     modelId: 'onnx-community/Qwen3-0.6B-ONNX',
     disableThinking: true,
+    isTiny: true,
   },
   gemma3: {
     modelId: 'onnx-community/gemma-3-1b-it-ONNX-GQA',
     disableThinking: false,
+    isTiny: false,
   },
 } as const;
 
@@ -709,7 +719,7 @@ self.onmessage = async (event: MessageEvent<VoiceWorkerRequest>) => {
                 role: 'system',
                 content:
                   req.systemPrompt ??
-                  "Reply as a shy, cozy little girl in 1 short casual sentence (under 15 words). Use ONLY the Sight and World facts given. Never introduce yourself. Never say '3D sketch world'.",
+                  'You are a cute, shy girl replying in 1 short sentence (max 14 words). State ONLY the Fact below. Do not invent anything else. Never introduce yourself.',
               },
               { role: 'user', content: req.userPrompt ?? '' },
             ];
@@ -737,13 +747,23 @@ self.onmessage = async (event: MessageEvent<VoiceWorkerRequest>) => {
             templatedPromptPrefix = undefined;
           }
         }
-        return await llmPipe!(inputPayload, {
-          max_new_tokens: req.maxNewTokens ?? 26,
-          temperature: 0.35,
-          repetition_penalty: 1.18,
-          do_sample: true,
-          return_full_text: false,
-        });
+        // Deterministic decoding for all tiny models (<= 0.6B) to eliminate random topic drift
+        const genOpts: Record<string, unknown> = cfg.isTiny
+          ? {
+              max_new_tokens: req.maxNewTokens ?? 28,
+              do_sample: false,
+              repetition_penalty: 1.08,
+              return_full_text: false,
+            }
+          : {
+              max_new_tokens: req.maxNewTokens ?? 28,
+              do_sample: true,
+              temperature: 0.1,
+              top_k: 40,
+              repetition_penalty: 1.08,
+              return_full_text: false,
+            };
+        return await llmPipe!(inputPayload, genOpts);
       };
 
       let out: unknown;
@@ -789,6 +809,7 @@ self.onmessage = async (event: MessageEvent<VoiceWorkerRequest>) => {
         latencyMs: ms,
         tokenCount,
         tokensPerSec,
+        rawText: rawReply,
         text: cleanText,
       });
       return;

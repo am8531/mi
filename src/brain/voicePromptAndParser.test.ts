@@ -1,32 +1,137 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildBoardVerifiedFact,
   buildCompactVoiceMessages,
   cleanOfflineLlmSpeech,
   COMPACT_VOICE_SYSTEM_PROMPT,
   estimateMessagesTokenCount,
   extractLocalLlmReplyText,
+  verifyGroundedVoiceReply,
 } from './voicePromptAndParser';
 
-test('compact voice prompt stays under 180 tokens and omits bio boilerplate', () => {
+test('plain-English Fact/Question prompt omits bracket tags, bio boilerplate, and unrelated few-shot examples', () => {
   const messages = buildCompactVoiceMessages({
-    sightFact: 'easel 1.1m ahead, drawing of a heart (taught by user)',
-    mood: 'curious',
-    userMessage: 'what is on the board?',
+    verifiedFact: 'The drawing board is blank right now.',
+    userMessage: 'look at the board',
   });
 
+  // Direct inspection query: strictly [system, user] (0 prior turns, 0 few-shot traps)
+  assert.equal(messages.length, 2);
   const estTokens = estimateMessagesTokenCount(messages);
-  assert.ok(estTokens < 180, `Expected compact prompt < 180 tokens, got ${estTokens}`);
+  assert.ok(estTokens < 120, `Expected compact prompt < 120 tokens, got ${estTokens}`);
 
-  const fullText = messages.map((m) => m.content).join('\n').toLowerCase();
-  assert.equal(fullText.includes('you are mi'), false);
-  assert.equal(fullText.includes('3d sketch world'), false);
-  assert.equal(COMPACT_VOICE_SYSTEM_PROMPT.toLowerCase().includes('you are mi'), false);
+  const fullText = messages.map((m) => m.content).join('\n');
+  assert.equal(fullText.toLowerCase().includes('you are mi'), false);
+  assert.equal(fullText.toLowerCase().includes('3d sketch world'), false);
+  assert.equal(fullText.includes('[Sight:'), false);
+  assert.equal(
+    COMPACT_VOICE_SYSTEM_PROMPT,
+    'You are a cute, shy girl replying in 1 short sentence (max 14 words). State ONLY the Fact below. Do not invent anything else. Never introduce yourself.',
+  );
 
   const last = messages[messages.length - 1];
   assert.equal(last.role, 'user');
-  assert.ok(last.content.includes('[Sight: easel 1.1m ahead, drawing of a heart (taught by user); Mood: curious]'));
-  assert.ok(last.content.includes('what is on the board?'));
+  assert.equal(
+    last.content,
+    'Fact: The drawing board is blank right now.\nQuestion: look at the board\nReply in 1 short sentence:',
+  );
+});
+
+test('buildCompactVoiceMessages includes at most 1 prior user/assistant exchange when provided', () => {
+  const messages = buildCompactVoiceMessages({
+    verifiedFact: 'Right now I am standing near the carousel.',
+    userMessage: 'what are you doing?',
+    lastExchange: {
+      user: 'hi',
+      assistant: 'hey! just watching the clouds.',
+    },
+  });
+
+  assert.equal(messages.length, 4);
+  assert.equal(messages[0].role, 'system');
+  assert.equal(messages[1].role, 'user');
+  assert.equal(messages[1].content, 'hi');
+  assert.equal(messages[2].role, 'assistant');
+  assert.equal(messages[2].content, 'hey! just watching the clouds.');
+  assert.equal(messages[3].role, 'user');
+  assert.ok(messages[3].content.startsWith('Fact: Right now I am standing near the carousel.'));
+});
+
+test('buildBoardVerifiedFact generates exact facts and requiredKeywords for blank, taught, and guessed drawings', () => {
+  const blank = buildBoardVerifiedFact({
+    hasEaselDrawing: false,
+    taughtLabel: null,
+    topGuess: null,
+  });
+  assert.equal(blank.verifiedFact, 'The drawing board is blank right now.');
+  assert.deepEqual(blank.requiredKeywords, ['blank', 'empty', 'nothing', 'draw']);
+
+  const taught = buildBoardVerifiedFact({
+    hasEaselDrawing: true,
+    taughtLabel: 'heart',
+    topGuess: 'apple',
+  });
+  assert.equal(taught.verifiedFact, 'On the drawing board is the heart you taught me.');
+  assert.deepEqual(taught.requiredKeywords, ['heart']);
+
+  const guessed = buildBoardVerifiedFact({
+    hasEaselDrawing: true,
+    taughtLabel: null,
+    topGuess: 'butterfly',
+  });
+  assert.equal(
+    guessed.verifiedFact,
+    'On the drawing board is a drawing that looks like a butterfly.',
+  );
+  assert.deepEqual(guessed.requiredKeywords, ['butterfly']);
+});
+
+test('verifyGroundedVoiceReply rejects off-topic LLM hallucinations and accepts grounded facts', () => {
+  // Exact regression bug reported by user!
+  const hallucinatedBlank = verifyGroundedVoiceReply({
+    rawReply: "oh boy, i'm glad it worked out well for you",
+    cleanedReply: "oh boy, i'm glad it worked out well for you",
+    requiredKeywords: ['blank', 'empty', 'nothing', 'draw'],
+    verifiedFact: 'The drawing board is blank right now.',
+  });
+  assert.equal(hallucinatedBlank.accepted, false);
+
+  // Off-topic reply missing the taught drawing keyword
+  const wrongTopic = verifyGroundedVoiceReply({
+    rawReply: 'The weather looks sunny today!',
+    cleanedReply: 'The weather looks sunny today!',
+    requiredKeywords: ['heart'],
+    verifiedFact: 'On the drawing board is the heart you taught me.',
+  });
+  assert.equal(wrongTopic.accepted, false);
+
+  // Grounded blank board reply -> accepted
+  const groundedBlank = verifyGroundedVoiceReply({
+    rawReply: 'The drawing board is blank right now, want to draw?',
+    cleanedReply: 'The drawing board is blank right now, want to draw?',
+    requiredKeywords: ['blank', 'empty', 'nothing', 'draw'],
+    verifiedFact: 'The drawing board is blank right now.',
+  });
+  assert.equal(groundedBlank.accepted, true);
+
+  // Grounded taught heart reply -> accepted
+  const groundedHeart = verifyGroundedVoiceReply({
+    rawReply: "Ooh, that's the heart you taught me on the board!",
+    cleanedReply: "Ooh, that's the heart you taught me on the board!",
+    requiredKeywords: ['heart'],
+    verifiedFact: 'On the drawing board is the heart you taught me.',
+  });
+  assert.equal(groundedHeart.accepted, true);
+
+  // Even without requiredKeywords (open chat), reject glaring off-topic filler
+  const openChatHallucination = verifyGroundedVoiceReply({
+    rawReply: "Oh boy, I'm glad it worked out well for you!",
+    cleanedReply: "Oh boy, I'm glad it worked out well for you!",
+    requiredKeywords: [],
+    verifiedFact: 'Right now I am standing near the bench.',
+  });
+  assert.equal(openChatHallucination.accepted, false);
 });
 
 test('cleanOfflineLlmSpeech strips <think> tags, bio parroting, and caps length', () => {

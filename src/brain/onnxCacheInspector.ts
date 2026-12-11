@@ -64,6 +64,7 @@ const KNOWN_FRIENDLY_NAMES: Record<string, string> = {
   'Xenova/clip-vit-base-patch32': 'CLIP-B/32 151M (Standard Eyes)',
   'Xenova/clip-vit-base-patch16': 'CLIP-B/16 150M (Sharp Eyes)',
   'Xenova/clip-vit-large-patch14': 'CLIP-L/14 428M (Flagship Eyes)',
+  'onnx-community/LFM2.5-350M-ONNX': 'LFM2.5-350M Voice',
   'HuggingFaceTB/SmolLM2-135M-Instruct': 'SmolLM2-135M Voice',
   'HuggingFaceTB/SmolLM2-360M-Instruct': 'SmolLM2-360M Voice',
   'onnx-community/Qwen2.5-0.5B-Instruct': 'Qwen2.5-0.5B Voice',
@@ -332,7 +333,7 @@ export function selectSafeDtypes(params: {
     if (lowerId.includes('gemma-3')) {
       // Gemma 3 1B: ALWAYS q4 (never q4f16 due to bf16 overflow on WebGPU)
       base = ['q4'];
-    } else if (lowerId.includes('smollm2')) {
+    } else if (lowerId.includes('lfm2.5') || lowerId.includes('lfm25') || lowerId.includes('smollm2')) {
       base = ['q4'];
     } else if (device === 'webgpu') {
       base = shaderF16 ? ['q4f16', 'q4'] : ['q4'];
@@ -454,8 +455,8 @@ export function getValidQuantizationsForModel(
   const lowerId = modelId.toLowerCase();
   let curated: QuantizationDtype[];
   if (kind === 'llm') {
-    if (lowerId.includes('gemma-3')) {
-      // Gemma 3 overflows fp16 on WebGPU — hide q4f16 completely
+    if (lowerId.includes('gemma-3') || lowerId.includes('lfm2.5') || lowerId.includes('lfm25')) {
+      // Gemma 3 overflows fp16 on WebGPU; LFM2.5-350M-ONNX ships clean q4 (default) & q8
       curated = ['q4', 'q8'];
     } else {
       curated = ['q4f16', 'q4', 'q8'];
@@ -485,7 +486,12 @@ export function getDefaultQuantizationForModel(
   if (kind === 'ears' || kind === 'eyes') {
     return 'q8';
   }
-  if (lowerId.includes('gemma-3') || lowerId.includes('smollm2')) {
+  if (
+    lowerId.includes('gemma-3') ||
+    lowerId.includes('lfm2.5') ||
+    lowerId.includes('lfm25') ||
+    lowerId.includes('smollm2')
+  ) {
     return 'q4';
   }
   return webgpuAvailable && shaderF16 ? 'q4f16' : 'q4';

@@ -28,7 +28,12 @@ import {
   type EarsIntentId,
 } from '../brain/miEarsBrain';
 import { onnxSenses } from '../brain/onnxSenses';
-import { estimateTokenCount } from '../brain/voicePromptAndParser';
+import {
+  buildBoardVerifiedFact,
+  estimateTokenCount,
+  verifyGroundedVoiceReply,
+  type VoiceExchangeTurn,
+} from '../brain/voicePromptAndParser';
 import { sanitizeSpokenText } from './actionSchema';
 import { requestCompanionTurn } from './geminiClient';
 import {
@@ -523,14 +528,41 @@ class ActionRunner {
   private offlineReplyCursor = 0;
 
   /**
-   * Zero-Silence Voice Wrapper:
-   * If an Offline Voice LLM is loaded, generates a crisp 1-sentence grounded reply
-   * using the compact Sight+Mood prompt; if the LLM is idle, fails, or returns empty,
-   * automatically speaks the Built-In Fast Neural Voice line and logs `[VOICE: ...]`.
+   * Returns at most the single last completed (user -> assistant) exchange prior to the
+   * current turn so tiny local LLMs (<= 0.6B) NEVER receive noisy multi-turn chat history.
+   */
+  private getLastCompletedVoiceExchange(): VoiceExchangeTurn | null {
+    const transcript = worldStore.getState().transcript;
+    if (!transcript || transcript.length < 2) return null;
+    for (let i = transcript.length - 1; i >= 1; i--) {
+      const msg = transcript[i];
+      if (msg.role === 'companion' && msg.text.trim()) {
+        for (let j = i - 1; j >= 0; j--) {
+          if (transcript[j].role === 'user' && transcript[j].text.trim()) {
+            return {
+              user: transcript[j].text.trim(),
+              assistant: msg.text.trim(),
+            };
+          }
+        }
+        break;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Zero-Silence Voice Wrapper + Hard Hallucination Guard:
+   * 1. Logs `[VOICE FACT]` to the Runtime Log.
+   * 2. If an Offline Voice LLM is loaded, generates a deterministic 1-sentence reply using
+   *    the plain-English Fact/Question prompt (0 prior turns for direct inspection queries).
+   * 3. Logs `[VOICE RAW]` and validates against `requiredKeywords` + off-topic filler guard.
+   * 4. If rejected or empty, logs `[VOICE GUARD]` and immediately speaks the grounded neural line.
    */
   private async speakWithVoiceFallback(params: {
     cleanInput: string;
-    sightFact: string;
+    verifiedFact: string;
+    requiredKeywords?: readonly string[];
     neuralFallbackLine: string;
     mood: CompanionMood;
     gesture?: CompanionGesture;
@@ -538,24 +570,40 @@ class ActionRunner {
     latencyMs: number;
     actionSummary: string;
     extraStepsBeforeSpeak?: ActionStep[];
+    includeLastExchange?: boolean;
   }): Promise<void> {
     let spokenLine = params.neuralFallbackLine;
     let voiceLabel = 'Neural';
     let tokenCount = estimateTokenCount(spokenLine);
     let totalLatencyMs = params.latencyMs;
 
+    onnxSenses.logVoiceFact(params.verifiedFact);
+
     if (onnxSenses.isLlmReady()) {
       const generated = await onnxSenses.generateLocalLlmReply({
-        sightFact: params.sightFact,
+        verifiedFact: params.verifiedFact,
         mood: params.mood,
         userMessage: params.cleanInput,
-        maxNewTokens: 26,
+        lastExchange: params.includeLastExchange ? this.getLastCompletedVoiceExchange() : null,
+        maxNewTokens: 28,
       });
-      if (generated && generated.text.length >= 2) {
-        spokenLine = generated.text;
-        voiceLabel = generated.modelLabel;
-        tokenCount = generated.tokenCount;
-        totalLatencyMs = generated.latencyMs;
+      if (generated) {
+        const rawForLog = generated.rawText || generated.text || '(empty)';
+        onnxSenses.logVoiceRaw(generated.modelLabel, rawForLog);
+        const verdict = verifyGroundedVoiceReply({
+          rawReply: generated.rawText,
+          cleanedReply: generated.text,
+          requiredKeywords: params.requiredKeywords ?? [],
+          verifiedFact: params.verifiedFact,
+        });
+        if (verdict.accepted && generated.text.length >= 2) {
+          spokenLine = generated.text;
+          voiceLabel = generated.modelLabel;
+          tokenCount = generated.tokenCount;
+          totalLatencyMs = generated.latencyMs;
+        } else {
+          onnxSenses.logVoiceGuardRejection(rawForLog);
+        }
       }
     }
 
@@ -592,8 +640,8 @@ class ActionRunner {
     sentiment: string,
     queryVec?: Float32Array,
   ): Promise<{ response: CompanionResponse; summary: string; voiceLabel: string; tokenCount: number }> {
-    // 1. If user opted into an Offline Voice Generator (SmolLM2 / Qwen2.5 / Qwen3 / Gemma 3) and it's ready,
-    // use the compact Sight+Mood prompt so small offline LLMs stay grounded and never parrot bios!
+    // 1. If user opted into an Offline Voice Generator (LFM2.5-350M / Qwen2.5 / SmolLM2 / Qwen3 / Gemma 3) and it's ready,
+    // use the plain-English Fact/Question prompt with at most 1 prior exchange + hallucination guard!
     if (onnxSenses.isLlmReady()) {
       const mood: CompanionMood =
         sentiment === 'scold'
@@ -603,27 +651,53 @@ class ActionRunner {
             : 'curious';
       const visionSnap = miFirstPersonVision.getSnapshot();
       const topClip = visionSnap.clipInterpretations[0]?.label ?? null;
-      const sightFact = miWorldModel.buildSightFactTag({ clipLabel: topClip });
+      const nearby = miWorldModel
+        .getPerceivedObjects()
+        .filter((o) => o.category !== 'sky')
+        .slice(0, 2);
+      const nearText =
+        nearby.length > 0
+          ? nearby
+              .map((o) => `${o.taughtNickname ?? `the ${o.canonicalName}`} (${o.distance.toFixed(1)}m ${o.relativeDir})`)
+              .join(' and ')
+          : 'the quiet paper courtyard';
+      const verifiedFact = topClip
+        ? `Right now I am near ${nearText}, and my eyes see ${topClip}.`
+        : `Right now I am standing near ${nearText}.`;
+
+      onnxSenses.logVoiceFact(verifiedFact);
       const generated = await onnxSenses.generateLocalLlmReply({
-        sightFact,
+        verifiedFact,
         mood,
         userMessage: cleanInput,
-        maxNewTokens: 26,
+        lastExchange: this.getLastCompletedVoiceExchange(),
+        maxNewTokens: 28,
       });
-      if (generated && generated.text.length >= 2) {
-        onnxSenses.logVoiceReply(generated.modelLabel, generated.tokenCount, 'chat');
-        return {
-          summary: `offline voice (${generated.modelLabel}) + 9.2M neural`,
-          voiceLabel: generated.modelLabel,
-          tokenCount: generated.tokenCount,
-          response: {
-            mood,
-            steps: [
-              { type: 'emote', emotion: mood, gesture: 'tilt' },
-              { type: 'speak', text: generated.text, emotion: mood },
-            ],
-          },
-        };
+      if (generated) {
+        const rawForLog = generated.rawText || generated.text || '(empty)';
+        onnxSenses.logVoiceRaw(generated.modelLabel, rawForLog);
+        const verdict = verifyGroundedVoiceReply({
+          rawReply: generated.rawText,
+          cleanedReply: generated.text,
+          requiredKeywords: [],
+          verifiedFact,
+        });
+        if (verdict.accepted && generated.text.length >= 2) {
+          onnxSenses.logVoiceReply(generated.modelLabel, generated.tokenCount, 'chat');
+          return {
+            summary: `offline voice (${generated.modelLabel}) + 9.2M neural`,
+            voiceLabel: generated.modelLabel,
+            tokenCount: generated.tokenCount,
+            response: {
+              mood,
+              steps: [
+                { type: 'emote', emotion: mood, gesture: 'tilt' },
+                { type: 'speak', text: generated.text, emotion: mood },
+              ],
+            },
+          };
+        }
+        onnxSenses.logVoiceGuardRejection(rawForLog);
       }
     }
 
@@ -1145,33 +1219,51 @@ class ActionRunner {
             worldStore.setThinking(false);
             const groundItems = miWorldModel.getGroundLevelObjects(5.2).slice(0, 3);
             let neuralLine: string;
+            let verifiedFact: string;
+            let requiredKeywords: string[];
             if (groundItems.length > 0) {
+              const kwSet = new Set<string>();
               const desc = groundItems.map((o) => {
                 if (o.id === 'floor_drawing') {
                   const lbl = floorInspect?.label ?? miWorldModel.getDrawingPerception('floor')?.label;
-                  return lbl ? `your ${lbl} drawing (${o.distance.toFixed(1)}m ${o.relativeDir})` : `your floor drawing (${o.distance.toFixed(1)}m ${o.relativeDir})`;
+                  if (lbl) kwSet.add(lbl);
+                  kwSet.add('drawing');
+                  return lbl
+                    ? `your ${lbl} drawing (${o.distance.toFixed(1)}m ${o.relativeDir})`
+                    : `your floor drawing (${o.distance.toFixed(1)}m ${o.relativeDir})`;
                 }
+                kwSet.add(o.canonicalName);
+                if (o.taughtNickname) kwSet.add(o.taughtNickname);
                 const label = o.taughtNickname
                   ? `${o.taughtNickname} (the ${o.canonicalName})`
                   : `the ${o.canonicalName}`;
                 return `${label} ${o.distance.toFixed(1)}m ${o.relativeDir}`;
               });
-              neuralLine =
+              const joined =
                 desc.length === 1
-                  ? `looking down... i see ${desc[0]}!`
-                  : `looking down... i see ${desc.slice(0, -1).join(', ')} and ${desc[desc.length - 1]}!`;
+                  ? desc[0]
+                  : `${desc.slice(0, -1).join(', ')} and ${desc[desc.length - 1]}`;
+              neuralLine = `looking down... i see ${joined}!`;
+              verifiedFact = `On the ground nearby is ${joined}.`;
+              requiredKeywords = Array.from(kwSet);
             } else {
               const clipTop = visionSnap.clipInterpretations[0]?.label;
               neuralLine = clipTop
                 ? `looking down... mostly smooth cream paper near my boots (looks like ${clipTop})—want to draw something here?`
                 : 'just smooth cream paper near my boots—want to draw something here?';
+              verifiedFact = clipTop
+                ? `On the ground by my boots is smooth cream paper and maybe ${clipTop}.`
+                : 'On the ground near my boots is only smooth cream paper right now.';
+              requiredKeywords = clipTop
+                ? ['paper', 'smooth', 'nothing', 'empty', 'boots', 'ground', clipTop]
+                : ['paper', 'smooth', 'nothing', 'empty', 'blank', 'boots', 'ground', 'draw'];
             }
 
-            const sightFact = miWorldModel.buildSightFactTag({ groundOnly: true });
-            miMindStream.pushThought('SEE', `Looked down at ground: ${sightFact}`);
+            miMindStream.pushThought('SEE', `Looked down at ground: ${verifiedFact}`);
             await this.speakWithVoiceFallback({
               cleanInput,
-              sightFact,
+              verifiedFact,
+              requiredKeywords,
               neuralFallbackLine: neuralLine,
               mood: 'curious',
               gesture: 'tilt',
@@ -1210,12 +1302,20 @@ class ActionRunner {
             if (controller.signal.aborted) return;
             worldStore.setThinking(false);
 
+            const topClip = visionSnap.clipInterpretations[0]?.label ?? null;
             let neuralLine = '';
+            let verifiedFact = '';
+            let requiredKeywords: string[] = [];
+
             if (spatialIntent.direction === 'up') {
               const skyObj = miWorldModel.getPerceivedObjects().find((o) => o.id === 'sun');
               neuralLine = skyObj
                 ? `looking up... big quiet paper sky—it's ${skyObj.liveState}, with ${st.butterflyCount} butterflies fluttering!`
                 : `looking up... big quiet paper sky with ${st.butterflyCount} little butterflies drifting!`;
+              verifiedFact = skyObj
+                ? `Above me is the paper sky (${skyObj.liveState}) with ${st.butterflyCount} butterflies fluttering.`
+                : `Above me is the quiet paper sky with ${st.butterflyCount} butterflies drifting.`;
+              requiredKeywords = ['sky', 'butterfl', 'sun', 'cloud', 'paper'];
             } else if (spatialIntent.direction === 'behind') {
               const behind = miWorldModel
                 .getPerceivedObjects()
@@ -1227,8 +1327,14 @@ class ActionRunner {
                   return `${n} (${o.distance.toFixed(1)}m)`;
                 });
                 neuralLine = `peeking behind me... i see ${desc.join(', ')}!`;
+                verifiedFact = `Behind me is ${desc.join(', ')}.`;
+                requiredKeywords = behind.flatMap((o) =>
+                  o.taughtNickname ? [o.canonicalName, o.taughtNickname] : [o.canonicalName],
+                );
               } else {
                 neuralLine = 'peeking behind me... just open cream paper clearing!';
+                verifiedFact = 'Behind me is an open cream paper clearing with nothing right there.';
+                requiredKeywords = ['paper', 'clearing', 'open', 'nothing', 'empty', 'behind'];
               }
             } else {
               const nearby = miWorldModel
@@ -1245,17 +1351,26 @@ class ActionRunner {
                 parts.length > 0
                   ? `looking around... right near me i see ${parts.join(', ')}!`
                   : 'just quiet cream paper all around me!';
+              verifiedFact =
+                parts.length > 0
+                  ? `Near me right now I see ${parts.join(', ')}${topClip ? `, and my eyes spot ${topClip}` : ''}.`
+                  : `Around me is quiet cream paper${topClip ? ` with ${topClip}` : ''}.`;
+              requiredKeywords =
+                nearby.length > 0
+                  ? [
+                      ...nearby.flatMap((o) =>
+                        o.taughtNickname ? [o.canonicalName, o.taughtNickname] : [o.canonicalName],
+                      ),
+                      ...(topClip ? [topClip] : []),
+                    ]
+                  : ['paper', 'quiet', 'clearing', 'nothing', ...(topClip ? [topClip] : [])];
             }
 
-            const topClip = visionSnap.clipInterpretations[0]?.label ?? null;
-            const sightFact = miWorldModel.buildSightFactTag({
-              direction: spatialIntent.direction,
-              clipLabel: topClip,
-            });
-            miMindStream.pushThought('SEE', `Surveyed (${spatialIntent.direction}): ${sightFact}`);
+            miMindStream.pushThought('SEE', `Surveyed (${spatialIntent.direction}): ${verifiedFact}`);
             await this.speakWithVoiceFallback({
               cleanInput,
-              sightFact,
+              verifiedFact,
+              requiredKeywords,
               neuralFallbackLine: neuralLine,
               mood: 'curious',
               gesture: 'tilt',
@@ -1267,15 +1382,24 @@ class ActionRunner {
           }
 
           if (spatialIntent.kind === 'inspect_object') {
-            const match = miWorldModel.resolveSemanticTarget(
-              embedRes.vector,
-              spatialIntent.targetPhrase,
+            const explicitEaselQuery = /\b(drawing\s+board|board|easel|canvas|painting|sketchpad)\b/i.test(
+              `${spatialIntent.targetPhrase} ${cleanInput}`,
             );
-            if (match) {
+            const match = explicitEaselQuery
+              ? {
+                  object:
+                    miWorldModel.getPerceivedObjects().find((o) => o.id === 'easel') ??
+                    miWorldModel.resolveSemanticTarget(embedRes.vector, 'easel')?.object,
+                }
+              : miWorldModel.resolveSemanticTarget(embedRes.vector, spatialIntent.targetPhrase);
+
+            if (match && match.object) {
               const targetObj = match.object;
               const isEaselTarget =
-                targetObj.id === 'easel' || targetObj.id === 'easel_drawing';
-              const isFloorDrawing = targetObj.id === 'floor_drawing';
+                explicitEaselQuery ||
+                targetObj.id === 'easel' ||
+                targetObj.id === 'easel_drawing';
+              const isFloorDrawing = !isEaselTarget && targetObj.id === 'floor_drawing';
 
               // Walk closer first if object is > 2.2m away and user asked to inspect/look at it
               if (!spatialIntent.isFindQuery && targetObj.distance > 2.2) {
@@ -1299,22 +1423,27 @@ class ActionRunner {
 
               await sleep(160, controller.signal);
 
-              let drawingInfo: {
-                canvas: CanvasTarget;
-                hasInk: boolean;
-                label: string | null;
-                taught: boolean;
-              } | null = null;
+              let boardFact: ReturnType<typeof buildBoardVerifiedFact> | null = null;
 
               if (isEaselTarget || isFloorDrawing) {
+                // ALWAYS read the actual 2D canvas bitmap (CLIP + Local Sketch Net + taught labels),
+                // NEVER the 3D wall view!
                 const canvas: CanvasTarget = isEaselTarget ? 'easel' : 'floor';
                 const inspected = await miCortexRuntime.inspectCanvasSilently(canvas);
-                drawingInfo = {
-                  canvas,
-                  hasInk: inspected.hasInk,
-                  label: inspected.label,
-                  taught: inspected.source === 'taught',
-                };
+                const existingPerc = miWorldModel.getDrawingPerception(canvas);
+                const taughtLabel =
+                  inspected.source === 'taught'
+                    ? inspected.label
+                    : existingPerc?.taught
+                      ? existingPerc.label
+                      : null;
+                const topGuess = !taughtLabel ? inspected.label : null;
+                boardFact = buildBoardVerifiedFact({
+                  hasEaselDrawing: inspected.hasInk,
+                  taughtLabel,
+                  topGuess,
+                  surface: canvas,
+                });
               } else {
                 await miFirstPersonVision.requestImmediateGlanceAsync('inspect_object', 850);
               }
@@ -1330,31 +1459,32 @@ class ActionRunner {
                 : `the ${freshObj.canonicalName}`;
 
               let neuralLine: string;
-              if (drawingInfo) {
-                const surface = drawingInfo.canvas === 'easel' ? 'the easel board' : 'the floor paper';
-                if (!drawingInfo.hasInk) {
-                  neuralLine = `looking at ${surface}... it's totally blank right now—want to draw something on it?`;
-                } else if (drawingInfo.label) {
-                  neuralLine = drawingInfo.taught
-                    ? `looking at ${surface}... that's the ${drawingInfo.label} you taught me!`
-                    : `looking at ${surface}... ooh, that looks like a ${drawingInfo.label}!`;
-                } else {
-                  neuralLine = `looking at ${surface}... i see fresh ink strokes! tell me what you drew so i can learn it.`;
-                }
+              let verifiedFact: string;
+              let requiredKeywords: string[];
+
+              if (boardFact) {
+                neuralLine = boardFact.fallbackLine;
+                verifiedFact = boardFact.verifiedFact;
+                requiredKeywords = boardFact.requiredKeywords;
               } else if (spatialIntent.isFindQuery) {
                 neuralLine = `${label} is ${freshObj.distance.toFixed(1)}m ${freshObj.relativeDir}—right now it's ${freshObj.liveState}!`;
+                verifiedFact = `${label} is ${freshObj.distance.toFixed(1)}m ${freshObj.relativeDir}, and right now it is ${freshObj.liveState}.`;
+                requiredKeywords = freshObj.taughtNickname
+                  ? [freshObj.canonicalName, freshObj.taughtNickname]
+                  : [freshObj.canonicalName];
               } else {
                 neuralLine = `looking at ${label} (${freshObj.distance.toFixed(1)}m ${freshObj.relativeDir})... ${freshObj.liveState}!`;
+                verifiedFact = `${label} is ${freshObj.distance.toFixed(1)}m ${freshObj.relativeDir}, and it is ${freshObj.liveState}.`;
+                requiredKeywords = freshObj.taughtNickname
+                  ? [freshObj.canonicalName, freshObj.taughtNickname]
+                  : [freshObj.canonicalName];
               }
 
-              const sightFact = miWorldModel.buildSightFactTag({
-                targetObject: freshObj,
-                drawingInfo,
-              });
-              miMindStream.pushThought('SEE', `Inspected ${freshObj.canonicalName}: ${sightFact}`);
+              miMindStream.pushThought('SEE', `Inspected ${freshObj.canonicalName}: ${verifiedFact}`);
               await this.speakWithVoiceFallback({
                 cleanInput,
-                sightFact,
+                verifiedFact,
+                requiredKeywords,
                 neuralFallbackLine: neuralLine,
                 mood: 'curious',
                 gesture: 'tilt',
@@ -2074,67 +2204,80 @@ class ActionRunner {
         : objects.find((o) => Math.hypot(o.position[0] - tx, o.position[2] - tz) <= 1.25) ?? null;
 
       const st = worldStore.getState();
-      let drawingInfo: {
-        canvas: CanvasTarget;
-        hasInk: boolean;
-        label: string | null;
-        taught: boolean;
-      } | null = null;
+      let boardFact: ReturnType<typeof buildBoardVerifiedFact> | null = null;
 
-      if (
-        (matchedObj?.id === 'easel' || matchedObj?.id === 'easel_drawing') &&
-        st.easelDataUrl
-      ) {
+      if (matchedObj?.id === 'easel' || matchedObj?.id === 'easel_drawing') {
         const inspected = await miCortexRuntime.inspectCanvasSilently('easel');
-        drawingInfo = {
-          canvas: 'easel',
-          hasInk: inspected.hasInk,
-          label: inspected.label,
-          taught: inspected.source === 'taught',
-        };
+        const existingPerc = miWorldModel.getDrawingPerception('easel');
+        const taughtLabel =
+          inspected.source === 'taught'
+            ? inspected.label
+            : existingPerc?.taught
+              ? existingPerc.label
+              : null;
+        boardFact = buildBoardVerifiedFact({
+          hasEaselDrawing: inspected.hasInk,
+          taughtLabel,
+          topGuess: !taughtLabel ? inspected.label : null,
+          surface: 'easel',
+        });
       } else if (
         (matchedObj?.id === 'floor_drawing' ||
           Math.hypot(tx - LANDMARKS.floorCenter.x, tz - LANDMARKS.floorCenter.z) < 1.6) &&
         st.floorDataUrl
       ) {
         const inspected = await miCortexRuntime.inspectCanvasSilently('floor');
-        drawingInfo = {
-          canvas: 'floor',
-          hasInk: inspected.hasInk,
-          label: inspected.label,
-          taught: inspected.source === 'taught',
-        };
+        const existingPerc = miWorldModel.getDrawingPerception('floor');
+        const taughtLabel =
+          inspected.source === 'taught'
+            ? inspected.label
+            : existingPerc?.taught
+              ? existingPerc.label
+              : null;
+        boardFact = buildBoardVerifiedFact({
+          hasEaselDrawing: inspected.hasInk,
+          taughtLabel,
+          topGuess: !taughtLabel ? inspected.label : null,
+          surface: 'floor',
+        });
       }
 
       let neuralLine: string;
-      if (drawingInfo?.hasInk) {
-        const surf = drawingInfo.canvas === 'easel' ? 'the easel' : 'the floor paper';
-        neuralLine = drawingInfo.label
-          ? `ooh! looking right at ${surf}—that's ${drawingInfo.taught ? `the ${drawingInfo.label} you taught me` : `a ${drawingInfo.label}`}!`
-          : `ooh! i see your ink lines on ${surf}—tell me what you drew!`;
+      let verifiedFact: string;
+      let requiredKeywords: string[];
+
+      if (boardFact) {
+        neuralLine = boardFact.fallbackLine;
+        verifiedFact = boardFact.verifiedFact;
+        requiredKeywords = boardFact.requiredKeywords;
       } else if (matchedObj) {
         const label = matchedObj.taughtNickname
           ? `${matchedObj.taughtNickname} (the ${matchedObj.canonicalName})`
           : `the ${matchedObj.canonicalName}`;
         neuralLine = `here i am by ${label}! ${matchedObj.liveState}.`;
+        verifiedFact = `Right in front of me is ${label}, and it is ${matchedObj.liveState}.`;
+        requiredKeywords = matchedObj.taughtNickname
+          ? [matchedObj.canonicalName, matchedObj.taughtNickname]
+          : [matchedObj.canonicalName];
       } else {
         const clipTop = visionSnap.clipInterpretations[0]?.label;
         neuralLine = clipTop
           ? `sniffing around this spot... looks like smooth paper near ${clipTop}!`
           : 'checking this spot... smooth cream paper here! want to draw something together?';
+        verifiedFact = clipTop
+          ? `This spot is smooth cream paper near ${clipTop}.`
+          : 'This spot is smooth cream paper with nothing else on it right now.';
+        requiredKeywords = clipTop
+          ? ['paper', 'smooth', 'spot', 'draw', clipTop]
+          : ['paper', 'smooth', 'empty', 'nothing', 'spot', 'draw'];
       }
 
-      const sightFact = miWorldModel.buildSightFactTag({
-        targetObject: matchedObj,
-        groundOnly: !matchedObj && ty < 0.35,
-        drawingInfo,
-        clipLabel: visionSnap.clipInterpretations[0]?.label ?? null,
-      });
-      miMindStream.pushThought('SEE', `Triple-tap inspect: ${sightFact}`);
+      miMindStream.pushThought('SEE', `Triple-tap inspect: ${verifiedFact}`);
 
       await this.speakWithVoiceFallback({
         cleanInput: matchedObj ? `look at the ${matchedObj.canonicalName}` : 'look at this spot',
-        sightFact,
+        verifiedFact,
+        requiredKeywords,
         neuralFallbackLine: neuralLine,
         mood: 'curious',
         gesture: 'tilt',

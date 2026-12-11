@@ -942,12 +942,18 @@ export function parseSpatialQueryIntent(rawInput: string): SpatialQueryIntent | 
     return { kind: 'inspect_drawing', targetCanvas, hint: clean };
   }
 
-  // 3. What's on the board / easel / canvas / sketchpad?
+  // 3. What's on the board / easel / canvas / sketchpad / painting?
   const onBoardMatch = clean.match(
-    /\bwhat(?:'s| is)\s+on\s+(?:the\s+)?(drawing\s+board|board|easel|canvas|sketchpad|painting)[!?\s.]*$/i,
+    /\b(?:what(?:'s| is|\s+do\s+you\s+see|\s+can\s+you\s+see)|is\s+(?:there\s+)?anything|anything)\s+(?:drawn\s+)?on\s+(?:the\s+)?(drawing\s+board|board|easel|canvas|sketchpad|painting)\b/i,
   );
   if (onBoardMatch && onBoardMatch[1]) {
     return { kind: 'inspect_object', targetPhrase: onBoardMatch[1].trim(), isFindQuery: false };
+  }
+  const lookBoardMatch = clean.match(
+    /\b(?:look\s+at|check(?:\s+out)?|read|inspect|see)\s+(?:the\s+|that\s+|this\s+)?(drawing\s+board|board|easel|canvas|sketchpad|painting)\b/i,
+  );
+  if (lookBoardMatch && lookBoardMatch[1]) {
+    return { kind: 'inspect_object', targetPhrase: lookBoardMatch[1].trim(), isFindQuery: false };
   }
 
   // 4. Directional / egocentric awareness queries (behind, up/sky, look around / what do you see)

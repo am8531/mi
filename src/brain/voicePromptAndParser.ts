@@ -3,41 +3,34 @@ export interface VoiceChatMessage {
   content: string;
 }
 
+export interface VoiceExchangeTurn {
+  user: string;
+  assistant: string;
+}
+
 export interface CompactVoicePromptInput {
-  sightFact: string;
-  mood: string;
+  verifiedFact?: string;
+  /** @deprecated Legacy alias kept for backwards compatibility; prefer `verifiedFact`. */
+  sightFact?: string;
+  mood?: string;
   userMessage: string;
+  /** At most 1 prior user/assistant exchange (omit or null for direct inspection queries). */
+  lastExchange?: VoiceExchangeTurn | null;
+}
+
+export interface BoardVerifiedFactResult {
+  verifiedFact: string;
+  requiredKeywords: string[];
+  fallbackLine: string;
+}
+
+export interface GroundedVoiceVerificationResult {
+  accepted: boolean;
+  reason?: string;
 }
 
 export const COMPACT_VOICE_SYSTEM_PROMPT =
-  'Reply as a shy, cozy little girl in 1 short sentence (<15 words). Use ONLY Sight facts. No self-intro.';
-
-export const COMPACT_VOICE_FEW_SHOT: readonly VoiceChatMessage[] = [
-  {
-    role: 'user',
-    content: '[Sight: easel 1.1m ahead, heart drawing] look at the board',
-  },
-  {
-    role: 'assistant',
-    content: "Ooh, that's the heart you drew on the easel!",
-  },
-  {
-    role: 'user',
-    content: "[Sight: white ball 1.3m ahead on ground] what's on the ground?",
-  },
-  {
-    role: 'assistant',
-    content: 'Just your round white ball sitting by my boots.',
-  },
-  {
-    role: 'user',
-    content: '[Sight: carousel stopped 2m left] hi!',
-  },
-  {
-    role: 'assistant',
-    content: 'Hey! I was just watching the quiet carousel.',
-  },
-];
+  'You are a cute, shy girl replying in 1 short sentence (max 14 words). State ONLY the Fact below. Do not invent anything else. Never introduce yourself.';
 
 function sanitizePromptField(value: string, maxChars: number): string {
   const cleaned = value
@@ -50,22 +43,184 @@ function sanitizePromptField(value: string, maxChars: number): string {
 }
 
 /**
- * Builds a compact (<180 tokens) chat message array for small offline LLMs.
- * Never includes "You are Mi" or "3D sketch world" so small models never parrot a bio.
+ * Builds a dead-simple plain-English fact prompt for tiny local LLMs (<= 0.6B).
+ * - Zero cryptic `[Sight: ...]` bracket tags
+ * - Zero unrelated few-shot examples that cause topic drift
+ * - At most 1 prior user/assistant exchange (0 for direct inspection queries)
  */
 export function buildCompactVoiceMessages(input: CompactVoicePromptInput): VoiceChatMessage[] {
-  const sight = sanitizePromptField(input.sightFact || 'smooth cream paper nearby', 110);
-  const mood = sanitizePromptField(input.mood || 'cozy', 24);
+  const fact = sanitizePromptField(
+    input.verifiedFact || input.sightFact || 'The quiet paper courtyard is around me right now.',
+    180,
+  );
   const userMsg = sanitizePromptField(input.userMessage || 'hi', 120);
 
-  return [
+  const messages: VoiceChatMessage[] = [
     { role: 'system', content: COMPACT_VOICE_SYSTEM_PROMPT },
-    ...COMPACT_VOICE_FEW_SHOT,
-    {
-      role: 'user',
-      content: `[Sight: ${sight}; Mood: ${mood}] ${userMsg}`,
-    },
   ];
+
+  if (input.lastExchange) {
+    const prevUser = sanitizePromptField(input.lastExchange.user, 80);
+    const prevAssistant = sanitizePromptField(input.lastExchange.assistant, 90);
+    if (prevUser && prevAssistant) {
+      messages.push({ role: 'user', content: prevUser });
+      messages.push({ role: 'assistant', content: prevAssistant });
+    }
+  }
+
+  messages.push({
+    role: 'user',
+    content: `Fact: ${fact}\nQuestion: ${userMsg}\nReply in 1 short sentence:`,
+  });
+
+  return messages;
+}
+
+/**
+ * Produces the exact verified plain-English fact, required grounding keywords, and
+ * clean neural fallback line for the 2D drawing board (easel) or floor paper.
+ */
+export function buildBoardVerifiedFact(params: {
+  hasEaselDrawing: boolean;
+  taughtLabel: string | null;
+  topGuess: string | null;
+  surface?: 'easel' | 'floor';
+}): BoardVerifiedFactResult {
+  const surface = params.surface ?? 'easel';
+  const surfacePhrase = surface === 'easel' ? 'drawing board' : 'floor paper';
+  const cleanTaught = params.taughtLabel?.trim() || null;
+  const cleanGuess = params.topGuess?.trim() || null;
+
+  if (!params.hasEaselDrawing) {
+    return {
+      verifiedFact: `The ${surfacePhrase} is blank right now.`,
+      requiredKeywords: ['blank', 'empty', 'nothing', 'draw'],
+      fallbackLine:
+        surface === 'easel'
+          ? "looking at the drawing board... it's blank right now—want to draw something on it?"
+          : "looking at the floor paper... it's blank right now—want to draw something on it?",
+    };
+  }
+
+  if (cleanTaught) {
+    return {
+      verifiedFact: `On the ${surfacePhrase} is the ${cleanTaught} you taught me.`,
+      requiredKeywords: [cleanTaught],
+      fallbackLine: `looking at the ${surfacePhrase}... that's the ${cleanTaught} you taught me!`,
+    };
+  }
+
+  if (cleanGuess) {
+    return {
+      verifiedFact: `On the ${surfacePhrase} is a drawing that looks like a ${cleanGuess}.`,
+      requiredKeywords: [cleanGuess],
+      fallbackLine: `looking at the ${surfacePhrase}... ooh, that looks like a ${cleanGuess}!`,
+    };
+  }
+
+  return {
+    verifiedFact: `On the ${surfacePhrase} is a fresh ink drawing.`,
+    requiredKeywords: ['drawing', 'ink', 'sketch', 'doodle', 'lines', 'board', 'paper'],
+    fallbackLine: `looking at the ${surfacePhrase}... i see fresh ink strokes! tell me what you drew so i can learn it.`,
+  };
+}
+
+const HALLUCINATED_FILLER_PATTERNS: ReadonlyArray<{ pattern: RegExp; label: string }> = [
+  { pattern: /\bworked out well\b/i, label: 'off-topic conversational filler' },
+  { pattern: /\bglad it worked\b/i, label: 'off-topic conversational filler' },
+  { pattern: /\boh boy\b/i, label: 'off-topic conversational filler' },
+  { pattern: /\blet me know if you need\b/i, label: 'generic assistant boilerplate' },
+  { pattern: /\bhow can i (?:help|assist)\b/i, label: 'generic assistant boilerplate' },
+  { pattern: /\bas an ai\b/i, label: 'AI identity leak' },
+  { pattern: /\blanguage model\b/i, label: 'AI identity leak' },
+  { pattern: /\bsorry to hear\b/i, label: 'off-topic sympathy filler' },
+  { pattern: /\bglad to hear\b/i, label: 'off-topic conversational filler' },
+  { pattern: /\bcongratulations\b/i, label: 'off-topic conversational filler' },
+  { pattern: /\bi'?m glad you(?:'re| are| had| got| liked)\b/i, label: 'off-topic conversational filler' },
+  { pattern: /\bmy name is\b/i, label: 'self-introduction' },
+];
+
+const KEYWORD_STOPWORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'from',
+  'that',
+  'this',
+  'your',
+  'our',
+  'little',
+  'tiny',
+  'big',
+  'old',
+  'new',
+]);
+
+function matchesKeywordInReply(lowerReply: string, rawKeyword: string): boolean {
+  const kw = rawKeyword.trim().toLowerCase();
+  if (!kw) return false;
+  if (lowerReply.includes(kw)) return true;
+
+  // Match simple plural/singular stem or meaningful content tokens inside multi-word labels
+  // (e.g. "paper boat" matches "boat", "red carousel" matches "carousel", "hearts" matches "heart")
+  const tokens = kw
+    .split(/[^a-z0-9]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 3 && !KEYWORD_STOPWORDS.has(t));
+
+  for (const tok of tokens) {
+    if (lowerReply.includes(tok)) return true;
+    if (tok.endsWith('s') && tok.length >= 4 && lowerReply.includes(tok.slice(0, -1))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Hard Hallucination Guard for tiny offline LLMs:
+ * - Rejects empty replies or obvious off-topic conversational/assistant hallucinations.
+ * - Whenever `requiredKeywords.length > 0`, REQUIRES the reply to mention at least one
+ *   verified keyword from the ground-truth fact; otherwise rejects and falls back to the
+ *   clean grounded neural reply.
+ */
+export function verifyGroundedVoiceReply(params: {
+  rawReply: string;
+  cleanedReply: string;
+  requiredKeywords: ReadonlyArray<string>;
+  verifiedFact?: string;
+}): GroundedVoiceVerificationResult {
+  const cleaned = (params.cleanedReply || '').trim();
+  if (cleaned.length < 2) {
+    return { accepted: false, reason: 'empty cleaned reply' };
+  }
+
+  const lowerCleaned = cleaned.toLowerCase();
+  const lowerRaw = (params.rawReply || cleaned).toLowerCase();
+  const lowerFact = (params.verifiedFact || '').toLowerCase();
+
+  for (const { pattern, label } of HALLUCINATED_FILLER_PATTERNS) {
+    if ((pattern.test(lowerCleaned) || pattern.test(lowerRaw)) && !pattern.test(lowerFact)) {
+      return { accepted: false, reason: label };
+    }
+  }
+
+  const validKeywords = params.requiredKeywords
+    .map((k) => k.trim())
+    .filter((k) => k.length > 0);
+
+  if (validKeywords.length > 0) {
+    const matched = validKeywords.some((kw) => matchesKeywordInReply(lowerCleaned, kw));
+    if (!matched) {
+      return {
+        accepted: false,
+        reason: `missing required keywords [${validKeywords.join(', ')}]`,
+      };
+    }
+  }
+
+  return { accepted: true };
 }
 
 /**
@@ -162,7 +317,7 @@ export function cleanOfflineLlmSpeech(raw: string): string {
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/<\|[^|>]*\|>/g, ' ')
     .replace(/\[(?:sight|mood|world)[^\]]*\]/gi, ' ')
-    .replace(/^\s*(?:mi|assistant|girl)\s*:\s*/i, '')
+    .replace(/^\s*(?:mi|assistant|girl|reply)\s*:\s*/i, '')
     .replace(/[\r\n]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
