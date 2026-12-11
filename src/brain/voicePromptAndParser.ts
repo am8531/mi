@@ -14,20 +14,37 @@ export interface CompactVoicePromptInput {
   sightFact?: string;
   mood?: string;
   userMessage: string;
-  /** At most 1 prior user/assistant exchange (omit or null for direct inspection queries). */
+  /** Single prior exchange (legacy alias; prefer `recentExchanges`). */
   lastExchange?: VoiceExchangeTurn | null;
+  /** Up to last 1–2 short user/assistant exchanges trimmed under 180 chars total (0 for direct inspection queries). */
+  recentExchanges?: ReadonlyArray<VoiceExchangeTurn> | null;
+  /** Decoding mode: deterministic for direct factual inspections, ultra-low-temp sampling for normal chat. */
+  mode?: 'inspect' | 'chat';
 }
 
 export interface BoardVerifiedFactResult {
   verifiedFact: string;
   requiredKeywords: string[];
   fallbackLine: string;
+  isPositiveFact: boolean;
 }
 
 export interface GroundedVoiceVerificationResult {
   accepted: boolean;
   reason?: string;
 }
+
+export const BLANK_SURFACE_KEYWORDS: ReadonlyArray<string> = [
+  'blank',
+  'empty',
+  'nothing',
+  'no drawing',
+  "isn't anything",
+  "aren't any",
+  'clear',
+  'bare',
+  'draw',
+];
 
 export const COMPACT_VOICE_SYSTEM_PROMPT =
   'You are a cute, shy girl replying in 1 short sentence (max 14 words). State ONLY the Fact below. Do not invent anything else. Never introduce yourself.';
@@ -42,16 +59,19 @@ function sanitizePromptField(value: string, maxChars: number): string {
   return cleaned.slice(0, maxChars).trim();
 }
 
+const MAX_CONTINUITY_TOTAL_CHARS = 180;
+
 /**
  * Builds a dead-simple plain-English fact prompt for tiny local LLMs (<= 0.6B).
- * - Zero cryptic `[Sight: ...]` bracket tags
+ * - Always includes a compact 1-line `Fact:` block
  * - Zero unrelated few-shot examples that cause topic drift
- * - At most 1 prior user/assistant exchange (0 for direct inspection queries)
+ * - Supports up to 1–2 short prior exchanges trimmed under 180 chars total for normal chat
+ *   (and 0 prior exchanges for direct inspection queries)
  */
 export function buildCompactVoiceMessages(input: CompactVoicePromptInput): VoiceChatMessage[] {
   const fact = sanitizePromptField(
     input.verifiedFact || input.sightFact || 'The quiet paper courtyard is around me right now.',
-    180,
+    220,
   );
   const userMsg = sanitizePromptField(input.userMessage || 'hi', 120);
 
@@ -59,12 +79,35 @@ export function buildCompactVoiceMessages(input: CompactVoicePromptInput): Voice
     { role: 'system', content: COMPACT_VOICE_SYSTEM_PROMPT },
   ];
 
-  if (input.lastExchange) {
-    const prevUser = sanitizePromptField(input.lastExchange.user, 80);
-    const prevAssistant = sanitizePromptField(input.lastExchange.assistant, 90);
-    if (prevUser && prevAssistant) {
-      messages.push({ role: 'user', content: prevUser });
-      messages.push({ role: 'assistant', content: prevAssistant });
+  const rawExchanges: VoiceExchangeTurn[] = [];
+  if (input.mode !== 'inspect') {
+    if (Array.isArray(input.recentExchanges) && input.recentExchanges.length > 0) {
+      rawExchanges.push(...input.recentExchanges.slice(-2));
+    } else if (input.lastExchange) {
+      rawExchanges.push(input.lastExchange);
+    }
+  }
+
+  if (rawExchanges.length > 0) {
+    // Keep up to last 2 exchanges trimmed so combined continuity stays strictly <= 180 chars
+    const selected: Array<{ user: string; assistant: string }> = [];
+    let budget = MAX_CONTINUITY_TOTAL_CHARS;
+    // Walk newest-first so the most recent turn is never truncated out by an older one
+    for (let i = rawExchanges.length - 1; i >= 0 && budget >= 24; i--) {
+      const ex = rawExchanges[i];
+      const perTurnCap = rawExchanges.length === 1 ? Math.min(budget, 180) : Math.min(budget, 90);
+      const userCap = Math.max(12, Math.floor(perTurnCap * 0.45));
+      const asstCap = Math.max(12, perTurnCap - userCap);
+      const u = sanitizePromptField(ex.user, userCap);
+      const a = sanitizePromptField(ex.assistant, asstCap);
+      if (u && a && u.length + a.length <= budget) {
+        selected.unshift({ user: u, assistant: a });
+        budget -= u.length + a.length;
+      }
+    }
+    for (const ex of selected) {
+      messages.push({ role: 'user', content: ex.user });
+      messages.push({ role: 'assistant', content: ex.assistant });
     }
   }
 
@@ -94,11 +137,12 @@ export function buildBoardVerifiedFact(params: {
   if (!params.hasEaselDrawing) {
     return {
       verifiedFact: `The ${surfacePhrase} is blank right now.`,
-      requiredKeywords: ['blank', 'empty', 'nothing', 'draw'],
+      requiredKeywords: [...BLANK_SURFACE_KEYWORDS],
       fallbackLine:
         surface === 'easel'
           ? "looking at the drawing board... it's blank right now—want to draw something on it?"
           : "looking at the floor paper... it's blank right now—want to draw something on it?",
+      isPositiveFact: false,
     };
   }
 
@@ -107,6 +151,7 @@ export function buildBoardVerifiedFact(params: {
       verifiedFact: `On the ${surfacePhrase} is the ${cleanTaught} you taught me.`,
       requiredKeywords: [cleanTaught],
       fallbackLine: `looking at the ${surfacePhrase}... that's the ${cleanTaught} you taught me!`,
+      isPositiveFact: true,
     };
   }
 
@@ -115,6 +160,7 @@ export function buildBoardVerifiedFact(params: {
       verifiedFact: `On the ${surfacePhrase} is a drawing that looks like a ${cleanGuess}.`,
       requiredKeywords: [cleanGuess],
       fallbackLine: `looking at the ${surfacePhrase}... ooh, that looks like a ${cleanGuess}!`,
+      isPositiveFact: true,
     };
   }
 
@@ -122,6 +168,7 @@ export function buildBoardVerifiedFact(params: {
     verifiedFact: `On the ${surfacePhrase} is a fresh ink drawing.`,
     requiredKeywords: ['drawing', 'ink', 'sketch', 'doodle', 'lines', 'board', 'paper'],
     fallbackLine: `looking at the ${surfacePhrase}... i see fresh ink strokes! tell me what you drew so i can learn it.`,
+    isPositiveFact: true,
   };
 }
 
@@ -157,25 +204,70 @@ const KEYWORD_STOPWORDS = new Set([
   'new',
 ]);
 
-function matchesKeywordInReply(lowerReply: string, rawKeyword: string): boolean {
-  const kw = rawKeyword.trim().toLowerCase();
-  if (!kw) return false;
-  if (lowerReply.includes(kw)) return true;
+const BLANK_KEYWORD_SET = new Set(BLANK_SURFACE_KEYWORDS.map((k) => k.toLowerCase()));
 
-  // Match simple plural/singular stem or meaningful content tokens inside multi-word labels
-  // (e.g. "paper boat" matches "boat", "red carousel" matches "carousel", "hearts" matches "heart")
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isNegatedOccurrence(lowerReply: string, term: string): boolean {
+  const escaped = escapeRegExp(term);
+  // Look for explicit negation right before the term (allowing optional determiners/adjectives/verbs)
+  const negPattern = new RegExp(
+    `\\b(?:no|not|never|without|neither|nor|hardly|barely|don't|dont|doesn't|doesnt|didn't|didnt|isn't|isnt|aren't|arent|wasn't|wasnt|can't|cant|cannot|won't|wont|ain't|aint|nothing\\s+like)\\s+(?:(?:see|seeing|saw|spot|spotted|find|found|have|has|any|a|an|the|my|your|that|this|really|actually|even|at\\s+all|little|cute|drawn)\\s+){0,4}${escaped}(?:s)?\\b`,
+    'i',
+  );
+  // Find all occurrences of the term; if AT LEAST ONE occurrence is NOT negated, return false!
+  const termRegex = new RegExp(`\\b${escaped}(?:s)?\\b`, 'gi');
+  let sawAny = false;
+  let match: RegExpExecArray | null;
+  while ((match = termRegex.exec(lowerReply)) !== null) {
+    sawAny = true;
+    const windowStart = Math.max(0, match.index - 42);
+    const windowSlice = lowerReply.slice(windowStart, match.index + match[0].length);
+    if (!negPattern.test(windowSlice)) {
+      return false;
+    }
+  }
+  return sawAny;
+}
+
+function matchKeywordWithNegationCheck(
+  lowerReply: string,
+  rawKeyword: string,
+  rejectNegated: boolean,
+): 'matched' | 'negated_only' | 'missing' {
+  const kw = rawKeyword.trim().toLowerCase();
+  if (!kw) return 'missing';
+
+  const checkTerm = (term: string): 'matched' | 'negated_only' | 'missing' => {
+    if (!lowerReply.includes(term)) return 'missing';
+    if (rejectNegated && isNegatedOccurrence(lowerReply, term)) {
+      return 'negated_only';
+    }
+    return 'matched';
+  };
+
+  const fullRes = checkTerm(kw);
+  if (fullRes === 'matched') return 'matched';
+  let sawNegated = fullRes === 'negated_only';
+
   const tokens = kw
     .split(/[^a-z0-9]+/)
     .map((t) => t.trim())
     .filter((t) => t.length >= 3 && !KEYWORD_STOPWORDS.has(t));
 
   for (const tok of tokens) {
-    if (lowerReply.includes(tok)) return true;
-    if (tok.endsWith('s') && tok.length >= 4 && lowerReply.includes(tok.slice(0, -1))) {
-      return true;
+    const r1 = checkTerm(tok);
+    if (r1 === 'matched') return 'matched';
+    if (r1 === 'negated_only') sawNegated = true;
+    if (tok.endsWith('s') && tok.length >= 4) {
+      const r2 = checkTerm(tok.slice(0, -1));
+      if (r2 === 'matched') return 'matched';
+      if (r2 === 'negated_only') sawNegated = true;
     }
   }
-  return false;
+  return sawNegated ? 'negated_only' : 'missing';
 }
 
 /**
@@ -184,12 +276,15 @@ function matchesKeywordInReply(lowerReply: string, rawKeyword: string): boolean 
  * - Whenever `requiredKeywords.length > 0`, REQUIRES the reply to mention at least one
  *   verified keyword from the ground-truth fact; otherwise rejects and falls back to the
  *   clean grounded neural reply.
+ * - For positive facts (e.g. `easel = "heart"`), rejects replies that only mention the
+ *   keyword inside a negation (`"no heart"`, `"not a heart"`, `"don't see a heart"`, `"isn't a heart"`).
  */
 export function verifyGroundedVoiceReply(params: {
   rawReply: string;
   cleanedReply: string;
   requiredKeywords: ReadonlyArray<string>;
   verifiedFact?: string;
+  isPositiveFact?: boolean;
 }): GroundedVoiceVerificationResult {
   const cleaned = (params.cleanedReply || '').trim();
   if (cleaned.length < 2) {
@@ -211,11 +306,32 @@ export function verifyGroundedVoiceReply(params: {
     .filter((k) => k.length > 0);
 
   if (validKeywords.length > 0) {
-    const matched = validKeywords.some((kw) => matchesKeywordInReply(lowerCleaned, kw));
-    if (!matched) {
+    // Infer positive vs blank-surface fact automatically if caller didn't pass `isPositiveFact`
+    const looksLikeBlankFact =
+      validKeywords.some((k) => BLANK_KEYWORD_SET.has(k.toLowerCase())) &&
+      (/\b(blank|empty|nothing|no drawing|smooth cream paper|only smooth)\b/i.test(lowerFact) ||
+        validKeywords.every((k) => BLANK_KEYWORD_SET.has(k.toLowerCase())));
+    const rejectNegated =
+      typeof params.isPositiveFact === 'boolean' ? params.isPositiveFact : !looksLikeBlankFact;
+
+    let sawMatched = false;
+    let sawNegatedOnly = false;
+    for (const kw of validKeywords) {
+      const outcome = matchKeywordWithNegationCheck(lowerCleaned, kw, rejectNegated);
+      if (outcome === 'matched') {
+        sawMatched = true;
+        break;
+      }
+      if (outcome === 'negated_only') {
+        sawNegatedOnly = true;
+      }
+    }
+    if (!sawMatched) {
       return {
         accepted: false,
-        reason: `missing required keywords [${validKeywords.join(', ')}]`,
+        reason: sawNegatedOnly
+          ? `negated positive fact keyword [${validKeywords.join(', ')}]`
+          : `missing required keywords [${validKeywords.join(', ')}]`,
       };
     }
   }
@@ -301,21 +417,40 @@ function countWords(text: string): number {
 }
 
 /**
+ * Strips all LFM2.5, Qwen, and ChatML special/control tokens before displaying or validating
+ * any local LLM reply.
+ */
+export function stripLocalLlmSpecialTokens(raw: string): string {
+  if (!raw || typeof raw !== 'string') return '';
+  return (
+    raw
+      // Strip complete and unclosed <think>...</think> blocks
+      .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
+      .replace(/<think>[\s\S]*$/gi, ' ')
+      // Strip LFM2.5 native tool-call blocks (complete or unclosed)
+      .replace(/<\|tool_call_start\|>[\s\S]*?<\|tool_call_end\|>/gi, ' ')
+      .replace(/<\|tool_call_start\|>[\s\S]*$/gi, ' ')
+      // Strip ChatML role turn prefixes like "<|im_start|>assistant\n"
+      .replace(/<\|im_start\|>\s*(?:assistant|user|system)\b[\s\r\n]*/gi, ' ')
+      // Strip ChatML / LFM2.5 / Qwen special tokens explicitly + any remaining <|...|> tags
+      .replace(/<\|(?:im_start|im_end|startoftext|endoftext|eot_id|start_header_id|end_header_id)\|>/gi, ' ')
+      .replace(/<\|[^|>]*\|>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+  );
+}
+
+/**
  * Cleans offline LLM output into a single crisp, shy, grounded spoken sentence (<= 110 chars).
- * Returns '' if the model emitted only thinking tags, boilerplate, or unusable noise so the
- * caller can guarantee Zero-Silence by falling back to the Built-In Fast Neural Voice.
+ * Returns '' if the model emitted only thinking tags, tool calls, boilerplate, or unusable noise
+ * so the caller can guarantee Zero-Silence by falling back to the Built-In Fast Neural Voice.
  */
 export function cleanOfflineLlmSpeech(raw: string): string {
   if (!raw || typeof raw !== 'string') return '';
 
-  let cleaned = raw
-    // Strip complete <think>...</think> blocks
-    .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
-    // Strip unclosed <think>... tail
-    .replace(/<think>[\s\S]*$/gi, ' ')
-    // Strip markdown code fences & special role tokens
+  let cleaned = stripLocalLlmSpecialTokens(raw)
+    // Strip markdown code fences & bracket tags
     .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/<\|[^|>]*\|>/g, ' ')
     .replace(/\[(?:sight|mood|world)[^\]]*\]/gi, ' ')
     .replace(/^\s*(?:mi|assistant|girl|reply)\s*:\s*/i, '')
     .replace(/[\r\n]+/g, ' ')

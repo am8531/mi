@@ -101,6 +101,7 @@ export interface WorldStoreState {
   // Ephemeral UI & interaction state
   drawMode: boolean;
   activeCanvas: CanvasTarget;
+  lastActiveCanvas: 'easel' | 'ground';
   inkColor: InkColor;
   brushSize: BrushSize;
   eraserMode: boolean;
@@ -283,6 +284,8 @@ class WorldStore {
   public lastCharacterPointerAt = -10000;
   // Timestamp (performance.now()) of last 3D triple-tap inspect so trailing click never steals speech
   public lastTripleTapAt = -10000;
+  // Chat-priority worker scheduler flag: defers periodic background BGE/CLIP work while a reply is generating
+  public isChatBusy = false;
 
   // Canvas imperative bridges registered by FloorCanvas and EaselProp
   public canvases: Record<CanvasTarget, CanvasBridge | null> = {
@@ -313,6 +316,7 @@ class WorldStore {
 
       drawMode: false,
       activeCanvas: 'floor',
+      lastActiveCanvas: 'ground',
       inkColor: '#2a231d',
       brushSize: 'medium',
       eraserMode: false,
@@ -471,6 +475,7 @@ class WorldStore {
           ...this.state.canvasDirtySinceTurn,
           [target]: true,
         },
+        lastActiveCanvas: target === 'easel' ? 'easel' : 'ground',
         floorDataUrl: target === 'floor' ? dataUrl : this.state.floorDataUrl,
         easelDataUrl: target === 'easel' ? dataUrl : this.state.easelDataUrl,
         lastActivityAt: Date.now(),
@@ -478,6 +483,82 @@ class WorldStore {
       true,
     );
     this.onWorldEvent?.(`Updated drawing on the ${target} canvas`, 'drawing');
+  }
+
+  public setLastActiveCanvas(canvas: 'easel' | 'ground' | CanvasTarget): void {
+    const normalized: 'easel' | 'ground' = canvas === 'easel' ? 'easel' : 'ground';
+    if (this.state.lastActiveCanvas === normalized) return;
+    this.setState({ lastActiveCanvas: normalized });
+  }
+
+  public setChatBusy(busy: boolean): void {
+    this.isChatBusy = busy;
+  }
+
+  /**
+   * Unified Action Interrupt:
+   * Cleanly stands Mi up if sitting on the bench/gazebo, cancels sleep/crouch/draw/idle poses,
+   * stows incompatible held props, and clears prior walk targets and gaze queues so Mi never
+   * walks while seated or fights an earlier queued action.
+   */
+  public interruptCurrentAction(options: { keepHeldProp?: boolean } = {}): void {
+    if (this.carouselWindTimer !== null) {
+      clearTimeout(this.carouselWindTimer);
+      this.carouselWindTimer = null;
+    }
+    if (this.carouselSitTimer !== null) {
+      clearTimeout(this.carouselSitTimer);
+      this.carouselSitTimer = null;
+    }
+    if (this.carouselCrankTimers.length > 0) {
+      for (const t of this.carouselCrankTimers) clearTimeout(t);
+      this.carouselCrankTimers = [];
+    }
+    if (this.netSwingTimer !== null) {
+      clearTimeout(this.netSwingTimer);
+      this.netSwingTimer = null;
+    }
+    if (this.wateringTimer !== null) {
+      clearTimeout(this.wateringTimer);
+      this.wateringTimer = null;
+    }
+
+    const [px, , pz] = this.anim.position;
+    this.anim.isSitting = false;
+    this.anim.isNapping = false;
+    this.anim.isCrouching = false;
+    this.anim.isDrawing = false;
+    this.anim.isWatchingDrawing = false;
+    this.anim.drawingCanvas = null;
+    this.anim.isWindingCarousel = false;
+    this.anim.isSwingingNet = false;
+    this.anim.isCarrying = false;
+    this.anim.activeGesture = 'none';
+    this.anim.handInteractTarget = null;
+    this.anim.handDrawWorldPos = null;
+    this.anim.lookTarget = null;
+    this.anim.headPitchOverride = null;
+    this.anim.headPitchOverrideUntil = 0;
+    this.anim.gazeQueue = [];
+    this.anim.targetPosition = [px, 0, pz];
+    this.anim.isMoving = false;
+
+    const patch: Partial<WorldStoreState> = {};
+    let needsStateUpdate = false;
+    if (this.state.carouselWinding) {
+      patch.carouselWinding = false;
+      needsStateUpdate = true;
+    }
+    if (!options.keepHeldProp && this.anim.heldProp !== 'none') {
+      this.anim.heldProp = 'none';
+      if (this.state.heldProp !== 'none') {
+        patch.heldProp = 'none';
+        needsStateUpdate = true;
+      }
+    }
+    if (needsStateUpdate) {
+      this.setState(patch);
+    }
   }
 
   public clearCanvasDirtyFlags(): void {
@@ -693,6 +774,7 @@ class WorldStore {
   public setActiveCanvas(canvas: CanvasTarget): void {
     this.setState({
       activeCanvas: canvas,
+      lastActiveCanvas: canvas === 'easel' ? 'easel' : 'ground',
       cameraFocus: this.state.drawMode ? canvas : this.state.cameraFocus,
       lastActivityAt: Date.now(),
     });

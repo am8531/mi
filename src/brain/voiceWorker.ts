@@ -141,6 +141,7 @@ interface VoiceWorkerRequest {
   systemPrompt?: string;
   userPrompt?: string;
   maxNewTokens?: number;
+  mode?: 'inspect' | 'chat';
 }
 
 type DisposableObj = {
@@ -747,22 +748,25 @@ self.onmessage = async (event: MessageEvent<VoiceWorkerRequest>) => {
             templatedPromptPrefix = undefined;
           }
         }
-        // Deterministic decoding for all tiny models (<= 0.6B) to eliminate random topic drift
-        const genOpts: Record<string, unknown> = cfg.isTiny
-          ? {
-              max_new_tokens: req.maxNewTokens ?? 28,
-              do_sample: false,
-              repetition_penalty: 1.08,
-              return_full_text: false,
-            }
-          : {
-              max_new_tokens: req.maxNewTokens ?? 28,
-              do_sample: true,
-              temperature: 0.1,
-              top_k: 40,
-              repetition_penalty: 1.08,
-              return_full_text: false,
-            };
+        const genMode: 'inspect' | 'chat' = req.mode ?? 'inspect';
+        // Deterministic decoding for factual inspection queries (zero topic drift);
+        // ultra-low-temperature sampling for normal chat so replies feel warm yet grounded.
+        const genOpts: Record<string, unknown> =
+          genMode === 'chat'
+            ? {
+                max_new_tokens: req.maxNewTokens ?? 32,
+                do_sample: true,
+                temperature: 0.1,
+                top_k: 50,
+                repetition_penalty: 1.05,
+                return_full_text: false,
+              }
+            : {
+                max_new_tokens: req.maxNewTokens ?? 28,
+                do_sample: false,
+                repetition_penalty: 1.05,
+                return_full_text: false,
+              };
         return await llmPipe!(inputPayload, genOpts);
       };
 

@@ -123,7 +123,7 @@ export interface RuntimeLogEntry {
   id: number;
   ts: number;
   level: 'info' | 'ok' | 'warn' | 'error';
-  category: 'HW' | 'EARS' | 'EYES' | 'LLM' | 'VOICE' | 'CACHE';
+  category: 'HW' | 'EARS' | 'EYES' | 'LLM' | 'VOICE' | 'CACHE' | 'MEM';
   message: string;
 }
 
@@ -665,6 +665,8 @@ class OnnxSensesManager {
   private listeners = new Set<() => void>();
   private onEarsReadyHooks = new Set<() => void>();
   private onEarsChangedHooks = new Set<() => void>();
+  private onEyesReadyHooks = new Set<() => void>();
+  private onEyesChangedHooks = new Set<() => void>();
   private snapshotCache: OnnxSensesSnapshot | null = null;
 
   private computeBackend: ComputeBackendPref = 'auto';
@@ -833,6 +835,13 @@ class OnnxSensesManager {
     const tokStr = `${Math.max(1, Math.round(tokenCount))} tok`;
     const suffix = detail ? ` · ${detail}` : '';
     this.pushLog('ok', 'VOICE', `[VOICE: ${cleanSource}] ${tokStr}${suffix}`);
+    this.emit();
+  }
+
+  public logMemoryEvent(message: string): void {
+    const clean = message.replace(/[\r\n]+/g, ' ').trim();
+    if (!clean) return;
+    this.pushLog('ok', 'MEM', clean);
     this.emit();
   }
 
@@ -1357,6 +1366,20 @@ class OnnxSensesManager {
     };
   }
 
+  public onEyesReady(fn: () => void): () => void {
+    this.onEyesReadyHooks.add(fn);
+    return () => {
+      this.onEyesReadyHooks.delete(fn);
+    };
+  }
+
+  public onEyesChanged(fn: () => void): () => void {
+    this.onEyesChangedHooks.add(fn);
+    return () => {
+      this.onEyesChangedHooks.delete(fn);
+    };
+  }
+
   private computeEstimatedRamMb(): number {
     let total = 37;
     if (this.earsState.status === 'ready') total += this.earsState.approxSizeMb;
@@ -1448,11 +1471,11 @@ class OnnxSensesManager {
   }
 
   public getActiveEyesEncoderId(): string {
-    return this.eyesState.status === 'ready' ? this.eyesVariant : 'fallback';
+    return this.eyesState.status === 'ready' ? this.eyesState.modelId : 'fallback';
   }
 
   public getActiveEarsEncoderId(): string {
-    return this.earsState.status === 'ready' ? this.earsVariant : 'fallback';
+    return this.earsState.status === 'ready' ? this.earsState.modelId : 'fallback';
   }
 
   public setComputeBackend(pref: ComputeBackendPref): void {
@@ -1561,6 +1584,7 @@ class OnnxSensesManager {
     this.reconcileStatesFromCacheReport(true);
     this.savePrefs({ eyesVariant: variant });
     this.emit();
+    this.onEyesChangedHooks.forEach((fn) => fn());
     // Only auto-load when switching tiers if the newly selected model is ALREADY cached on disk
     if (wasReady && this.eyesState.status === 'cached_on_disk') {
       void this.loadEyes();
@@ -2316,6 +2340,7 @@ class OnnxSensesManager {
         };
         this.savePrefs({ eyesCached: true, eyesDtype: requestedDtype });
         this.emit();
+        this.onEyesReadyHooks.forEach((fn) => fn());
         void this.refreshCacheInspection();
         return true;
       } catch (err) {
@@ -2855,7 +2880,7 @@ class OnnxSensesManager {
           lastLatencyMs: ms,
         };
         this.emit();
-        return { vector: vec, backend: 'onnx', latencyMs: ms, encoderId: this.eyesVariant };
+        return { vector: vec, backend: 'onnx', latencyMs: ms, encoderId: this.eyesState.modelId };
       } catch {
         // Fallback smoothly
       }
@@ -2943,9 +2968,12 @@ class OnnxSensesManager {
         payload.systemPrompt = promptOrCompact;
         payload.userPrompt = userPrompt ?? '';
         payload.maxNewTokens = maxNewTokens;
+        payload.mode = 'inspect';
       } else {
         payload.messages = buildCompactVoiceMessages(promptOrCompact);
-        payload.maxNewTokens = promptOrCompact.maxNewTokens ?? 28;
+        payload.mode = promptOrCompact.mode ?? 'inspect';
+        payload.maxNewTokens =
+          promptOrCompact.maxNewTokens ?? (payload.mode === 'chat' ? 32 : 28);
       }
 
       const res = await this.voiceRpc(payload);

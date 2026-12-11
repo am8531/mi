@@ -58,8 +58,22 @@ export function InputDock() {
   const doodlePrompt = useWorldStore((s) => s.doodleTeachPrompt);
   const floorDataUrl = useWorldStore((s) => s.floorDataUrl);
   const easelDataUrl = useWorldStore((s) => s.easelDataUrl);
+  const lastActiveCanvas = useWorldStore((s) => s.lastActiveCanvas);
   const cortex = useCortexSnapshot();
-  const hasAnyDrawing = Boolean(floorDataUrl || easelDataUrl || doodlePrompt);
+  const hasEaselDrawing = Boolean(easelDataUrl);
+  const hasGroundDrawing = Boolean(floorDataUrl);
+  const hasBothDrawings = hasEaselDrawing && hasGroundDrawing;
+  const hasAnyDrawing = Boolean(hasGroundDrawing || hasEaselDrawing || doodlePrompt);
+  const resolvedTeachCanvas: 'easel' | 'floor' = hasBothDrawings
+    ? lastActiveCanvas === 'easel'
+      ? 'easel'
+      : 'floor'
+    : hasEaselDrawing
+      ? 'easel'
+      : hasGroundDrawing
+        ? 'floor'
+        : doodlePrompt?.canvas ?? (lastActiveCanvas === 'easel' ? 'easel' : 'floor');
+  const teachCanvasLabel = resolvedTeachCanvas === 'easel' ? 'Easel' : 'Ground';
   const recentTaughtLabels = cortex.visionTaughtDoodles.slice(0, 4).map((d) => d.label);
 
   const handleSubmit = (e: FormEvent) => {
@@ -195,12 +209,36 @@ export function InputDock() {
         >
           <div className="flex items-center justify-between gap-1.5">
             <div className="flex items-center gap-1.5 min-w-0 font-sketch-mono text-[10px]">
+              {hasBothDrawings ? (
+                <button
+                  type="button"
+                  data-testid="teach-canvas-tag"
+                  aria-label={`Teaching ${teachCanvasLabel} drawing — tap to switch`}
+                  title="Switch between Easel and Ground drawing"
+                  onClick={() => {
+                    soundEngine.unlock();
+                    worldStore.setLastActiveCanvas(
+                      resolvedTeachCanvas === 'easel' ? 'ground' : 'easel',
+                    );
+                  }}
+                  className="px-1.5 py-0.5 rounded bg-[#ebe8ff] border border-[#313466]/40 text-[#313466] hover:bg-[#ded9fb] font-sketch-mono text-[9.5px] font-semibold shrink-0 cursor-pointer"
+                >
+                  {teachCanvasLabel} ⇄
+                </button>
+              ) : (
+                <span
+                  data-testid="teach-canvas-tag"
+                  className="px-1.5 py-0.5 rounded bg-[#f3f1ea] border border-[#242329]/25 text-[#43414c] font-sketch-mono text-[9.5px] font-semibold shrink-0"
+                >
+                  {teachCanvasLabel}
+                </span>
+              )}
               <span className="text-[#313466] font-semibold truncate">
-                {doodlePrompt?.guess
+                {doodlePrompt?.guess && doodlePrompt.canvas === resolvedTeachCanvas
                   ? `Mi thinks: ${doodlePrompt.guess} (${Math.round(doodlePrompt.confidence * 100)}%)`
-                  : `Drawing on ${activeCanvas} · Teach Mi`}
+                  : `Teach Mi`}
               </span>
-              {doodlePrompt?.guess && (
+              {doodlePrompt?.guess && doodlePrompt.canvas === resolvedTeachCanvas && (
                 <button
                   type="button"
                   data-testid="teach-mi-confirm-yes-btn"
@@ -239,10 +277,7 @@ export function InputDock() {
                   const label = doodleLabelDraft.trim();
                   if (!label) return;
                   soundEngine.unlock();
-                  void miCortexRuntime.teachCurrentCanvasByLabel(
-                    label,
-                    doodlePrompt?.canvas ?? (floorDataUrl ? 'floor' : 'easel'),
-                  );
+                  void miCortexRuntime.teachCurrentCanvasByLabel(label, resolvedTeachCanvas);
                   setDoodleLabelDraft('');
                 }}
                 className="flex items-center gap-1.5"
@@ -252,7 +287,7 @@ export function InputDock() {
                   data-testid="teach-mi-label-input"
                   value={doodleLabelDraft}
                   onChange={(e) => setDoodleLabelDraft(e.target.value)}
-                  placeholder="Teach Mi what this is..."
+                  placeholder={`Teach Mi (${teachCanvasLabel.toLowerCase()})...`}
                   aria-label="Teach Mi what this is"
                   maxLength={28}
                   className="flex-1 min-w-0 px-2 py-1 rounded bg-[#f8f7f3] border border-[#242329]/30 font-sketch-mono text-[11px] text-[#242329] placeholder:text-[#86838f] focus:outline-none"
@@ -278,10 +313,7 @@ export function InputDock() {
                       type="button"
                       onClick={() => {
                         soundEngine.unlock();
-                        void miCortexRuntime.teachCurrentCanvasByLabel(
-                          lbl,
-                          doodlePrompt?.canvas ?? (floorDataUrl ? 'floor' : 'easel'),
-                        );
+                        void miCortexRuntime.teachCurrentCanvasByLabel(lbl, resolvedTeachCanvas);
                       }}
                       className="px-1.5 py-0.5 rounded bg-[#f5f3ed] border border-[#242329]/20 hover:bg-[#e5e2da] font-sketch-mono text-[9px] text-[#242329] cursor-pointer"
                     >

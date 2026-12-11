@@ -16,6 +16,9 @@ export interface ServerProviderStatus {
   hasGeminiKey: boolean;
 }
 
+const PROVIDER_STATUS_TTL_MS = 60_000;
+let cachedProviderStatus: { checkedAt: number; hasGeminiKey: boolean } | null = null;
+
 /** Fetches server-side Gemini API configuration availability without ever exposing secrets */
 export async function fetchProviderStatus(): Promise<ServerProviderStatus> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -24,16 +27,38 @@ export async function fetchProviderStatus(): Promise<ServerProviderStatus> {
   try {
     const res = await fetch('/api/health');
     if (!res.ok) {
+      cachedProviderStatus = { checkedAt: Date.now(), hasGeminiKey: false };
       return { ok: false, hasGeminiKey: false };
     }
     const data = (await res.json()) as Partial<ServerProviderStatus>;
+    const hasGeminiKey = Boolean(data.hasGeminiKey);
+    cachedProviderStatus = { checkedAt: Date.now(), hasGeminiKey };
     return {
       ok: Boolean(data.ok),
-      hasGeminiKey: Boolean(data.hasGeminiKey),
+      hasGeminiKey,
     };
   } catch {
+    cachedProviderStatus = { checkedAt: Date.now(), hasGeminiKey: false };
     return { ok: false, hasGeminiKey: false };
   }
+}
+
+/**
+ * Returns whether a valid Gemini Cloud API key is currently configured on the server
+ * using a short-lived cache so offline / APK builds route immediately to local voice tiers.
+ */
+export async function hasValidGeminiApiKey(): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
+  if (
+    cachedProviderStatus &&
+    Date.now() - cachedProviderStatus.checkedAt < PROVIDER_STATUS_TTL_MS
+  ) {
+    return cachedProviderStatus.hasGeminiKey;
+  }
+  const status = await fetchProviderStatus();
+  return status.hasGeminiKey;
 }
 
 /**
@@ -193,6 +218,9 @@ export async function requestCompanionTurn(
     };
 
     if (!res.ok || !data.raw) {
+      if (data.code === 'MISSING_API_KEY') {
+        cachedProviderStatus = { checkedAt: Date.now(), hasGeminiKey: false };
+      }
       const errMsg = data.error || `Server error (${res.status})`;
       return {
         ok: false,
@@ -214,6 +242,7 @@ export async function requestCompanionTurn(
       };
     }
 
+    cachedProviderStatus = { checkedAt: Date.now(), hasGeminiKey: true };
     worldStore.clearCanvasDirtyFlags();
     return {
       ok: true,

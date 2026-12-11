@@ -1196,8 +1196,9 @@ export function ChibiCharacter() {
     const dueArrival =
       scheduledArrivalGlanceAtRef.current > 0 && nowMs >= scheduledArrivalGlanceAtRef.current;
     const periodicCadenceMs = isMovingNow || headTurning ? 2200 : 4000;
-    const duePeriodicClip = nowMs - lastAutoClipMsRef.current >= periodicCadenceMs;
-    const dueStreamFrame = visionStreamOpen && nowMs - lastVisionStreamMsRef.current >= 140;
+    const duePeriodicClip =
+      !worldStore.isChatBusy && nowMs - lastAutoClipMsRef.current >= periodicCadenceMs;
+    const dueStreamFrame = visionStreamOpen && nowMs - lastVisionStreamMsRef.current >= 280;
 
     const shouldRunClip = dueManual || dueArrival || duePeriodicClip;
     const shouldCaptureEye = dueStreamFrame || shouldRunClip;
@@ -1385,6 +1386,7 @@ export function ChibiCharacter() {
     <>
     <group
       ref={rootRef}
+      name="mi_character_root"
       position={[0, 0, -0.6]}
       onPointerCancel={handleRigPointerCancel}
     >

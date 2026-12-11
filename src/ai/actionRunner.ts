@@ -35,7 +35,11 @@ import {
   type VoiceExchangeTurn,
 } from '../brain/voicePromptAndParser';
 import { sanitizeSpokenText } from './actionSchema';
-import { requestCompanionTurn } from './geminiClient';
+import {
+  buildCompactChatFactLine,
+  decideOpenChatRoute,
+} from './chatRoutingPolicy';
+import { hasValidGeminiApiKey, requestCompanionTurn } from './geminiClient';
 import {
   parseConversationalTeachIntent,
   parseDrawRequestIntent,
@@ -130,6 +134,7 @@ class ActionRunner {
       this.abortController.abort();
       this.abortController = null;
     }
+    worldStore.setChatBusy(false);
     worldStore.anim.isDrawing = false;
     worldStore.anim.isCrouching = false;
     worldStore.anim.handDrawWorldPos = null;
@@ -528,27 +533,37 @@ class ActionRunner {
   private offlineReplyCursor = 0;
 
   /**
-   * Returns at most the single last completed (user -> assistant) exchange prior to the
-   * current turn so tiny local LLMs (<= 0.6B) NEVER receive noisy multi-turn chat history.
+   * Returns up to the last `maxExchanges` (1-2) completed (user -> assistant) exchanges
+   * in chronological order prior to the current turn for lightweight local chat continuity.
    */
-  private getLastCompletedVoiceExchange(): VoiceExchangeTurn | null {
+  private getRecentVoiceExchanges(maxExchanges = 2): VoiceExchangeTurn[] {
     const transcript = worldStore.getState().transcript;
-    if (!transcript || transcript.length < 2) return null;
-    for (let i = transcript.length - 1; i >= 1; i--) {
+    if (!transcript || transcript.length < 2) return [];
+    const pairs: VoiceExchangeTurn[] = [];
+    let i = transcript.length - 1;
+    while (i >= 1 && pairs.length < maxExchanges) {
       const msg = transcript[i];
       if (msg.role === 'companion' && msg.text.trim()) {
+        let matchedUserIdx = -1;
         for (let j = i - 1; j >= 0; j--) {
           if (transcript[j].role === 'user' && transcript[j].text.trim()) {
-            return {
-              user: transcript[j].text.trim(),
-              assistant: msg.text.trim(),
-            };
+            matchedUserIdx = j;
+            break;
           }
+          if (transcript[j].role === 'companion') break;
         }
-        break;
+        if (matchedUserIdx >= 0) {
+          pairs.push({
+            user: transcript[matchedUserIdx].text.trim(),
+            assistant: msg.text.trim(),
+          });
+          i = matchedUserIdx - 1;
+          continue;
+        }
       }
+      i -= 1;
     }
-    return null;
+    return pairs.reverse();
   }
 
   /**
@@ -556,13 +571,14 @@ class ActionRunner {
    * 1. Logs `[VOICE FACT]` to the Runtime Log.
    * 2. If an Offline Voice LLM is loaded, generates a deterministic 1-sentence reply using
    *    the plain-English Fact/Question prompt (0 prior turns for direct inspection queries).
-   * 3. Logs `[VOICE RAW]` and validates against `requiredKeywords` + off-topic filler guard.
+   * 3. Logs `[VOICE RAW]` and validates against `requiredKeywords` + positive-fact negation + filler guard.
    * 4. If rejected or empty, logs `[VOICE GUARD]` and immediately speaks the grounded neural line.
    */
   private async speakWithVoiceFallback(params: {
     cleanInput: string;
     verifiedFact: string;
     requiredKeywords?: readonly string[];
+    isPositiveFact?: boolean;
     neuralFallbackLine: string;
     mood: CompanionMood;
     gesture?: CompanionGesture;
@@ -584,7 +600,8 @@ class ActionRunner {
         verifiedFact: params.verifiedFact,
         mood: params.mood,
         userMessage: params.cleanInput,
-        lastExchange: params.includeLastExchange ? this.getLastCompletedVoiceExchange() : null,
+        recentExchanges: params.includeLastExchange ? this.getRecentVoiceExchanges(1) : null,
+        mode: 'inspect',
         maxNewTokens: 28,
       });
       if (generated) {
@@ -595,6 +612,7 @@ class ActionRunner {
           cleanedReply: generated.text,
           requiredKeywords: params.requiredKeywords ?? [],
           verifiedFact: params.verifiedFact,
+          isPositiveFact: params.isPositiveFact,
         });
         if (verdict.accepted && generated.text.length >= 2) {
           spokenLine = generated.text;
@@ -633,15 +651,18 @@ class ActionRunner {
 
   /**
    * Grounded, varied offline conversational reply (never defaults to generic blush!).
-   * Uses Mi's real-time 3D World Model, retrieved user-taught memories, and genuine sentiment guards.
+   * Tier 3: ALWAYS uses a loaded Offline Local Voice LLM (LFM2.5-350M / Qwen2.5 / SmolLM2 / etc.)
+   *         with a compact 1-line Fact block + BGE memory recall (> 0.62) + last 1-2 short exchanges.
+   * Tier 4: Instant Built-In Fast Neural Voice fallback when no LLM is loaded (or guard rejects).
    */
   private async buildGroundedOfflineReply(
     cleanInput: string,
     sentiment: string,
     queryVec?: Float32Array,
   ): Promise<{ response: CompanionResponse; summary: string; voiceLabel: string; tokenCount: number }> {
-    // 1. If user opted into an Offline Voice Generator (LFM2.5-350M / Qwen2.5 / SmolLM2 / Qwen3 / Gemma 3) and it's ready,
-    // use the plain-English Fact/Question prompt with at most 1 prior exchange + hallucination guard!
+    const stNow = worldStore.getState();
+
+    // Tier 3: Loaded Offline Voice LLM with compact 1-line Fact + BGE memory recall (> 0.62) + 1-2 exchanges
     if (onnxSenses.isLlmReady()) {
       const mood: CompanionMood =
         sentiment === 'scold'
@@ -658,20 +679,50 @@ class ActionRunner {
       const nearText =
         nearby.length > 0
           ? nearby
-              .map((o) => `${o.taughtNickname ?? `the ${o.canonicalName}`} (${o.distance.toFixed(1)}m ${o.relativeDir})`)
+              .map(
+                (o) =>
+                  `${o.taughtNickname ?? `the ${o.canonicalName}`} (${o.distance.toFixed(1)}m ${o.relativeDir})`,
+              )
               .join(' and ')
           : 'the quiet paper courtyard';
-      const verifiedFact = topClip
-        ? `Right now I am near ${nearText}, and my eyes see ${topClip}.`
-        : `Right now I am standing near ${nearText}.`;
+
+      // Active drawing label on the most recently edited canvas (if inked)
+      const activeDrawingSurface: 'easel' | 'floor' | null =
+        stNow.lastActiveCanvas === 'easel' && stNow.easelDataUrl
+          ? 'easel'
+          : stNow.lastActiveCanvas === 'ground' && stNow.floorDataUrl
+            ? 'floor'
+            : stNow.easelDataUrl
+              ? 'easel'
+              : stNow.floorDataUrl
+                ? 'floor'
+                : null;
+      const preferredPerc = activeDrawingSurface
+        ? miWorldModel.getDrawingPerception(activeDrawingSurface)
+        : null;
+
+      // Top BGE-recalled user nickname / fact if cosine similarity > 0.62
+      const recalledMem = queryVec
+        ? miWorldModel.retrieveRelevantMemories(queryVec, 1, 0.62)[0]?.memory ?? null
+        : null;
+
+      const verifiedFact = buildCompactChatFactLine({
+        mood,
+        facingOrNearSummary: nearText,
+        topClipLabel: topClip,
+        activeDrawingLabel: preferredPerc?.label ?? null,
+        activeDrawingSurface,
+        recalledMemoryText: recalledMem?.text ?? null,
+      });
 
       onnxSenses.logVoiceFact(verifiedFact);
       const generated = await onnxSenses.generateLocalLlmReply({
         verifiedFact,
         mood,
         userMessage: cleanInput,
-        lastExchange: this.getLastCompletedVoiceExchange(),
-        maxNewTokens: 28,
+        recentExchanges: this.getRecentVoiceExchanges(2),
+        mode: 'chat',
+        maxNewTokens: 32,
       });
       if (generated) {
         const rawForLog = generated.rawText || generated.text || '(empty)';
@@ -902,6 +953,7 @@ class ActionRunner {
     const controller = new AbortController();
     this.abortController = controller;
     this.running = true;
+    worldStore.setChatBusy(true);
 
     const { silentUser = false, forceCloudGemini = false } = options;
     const cleanInput = userInput.trim();
@@ -974,7 +1026,10 @@ class ActionRunner {
             this.running = false;
             return;
           }
+          default:
+            break;
         }
+        worldStore.setChatBusy(false);
         return;
       }
 
@@ -984,12 +1039,14 @@ class ActionRunner {
         /\b(let it go|release|set it free|free (the |it|butterfly))\b/.test(lowerRaw)
       ) {
         this.running = false;
+        worldStore.setChatBusy(false);
         worldStore.setThinking(false);
         worldStore.releaseCaughtButterfly();
         return;
       }
       if (/\b(wind|play|spin|turn on)\b.*\bcarousel\b|\bcarousel\b.*\b(wind|play|spin)\b/.test(lowerRaw)) {
         this.running = false;
+        worldStore.setChatBusy(false);
         worldStore.setThinking(false);
         worldStore.windCarousel('user');
         return;
@@ -1165,6 +1222,7 @@ class ActionRunner {
         // Priority 2: "Draw a [thing]" 3-Tier Execution (Taught -> 25+ Library -> Honest Unknown `?`)
         const drawIntent = parseDrawRequestIntent(cleanInput, st.activeCanvas);
         if (drawIntent) {
+          worldStore.interruptCurrentAction();
           worldStore.setThinking(false);
           const built = miCortexRuntime.buildSketchResponseForRequest(
             drawIntent.requestedConcept,
@@ -1194,6 +1252,7 @@ class ActionRunner {
           }
 
           if (spatialIntent.kind === 'look_ground') {
+            worldStore.interruptCurrentAction({ keepHeldProp: true });
             // Physically tilt Mi's head down toward her boots for ~3.4s BEFORE speaking
             const [mx, , mz] = worldStore.anim.position;
             const fx = mx + Math.sin(worldStore.anim.facingAngle) * 0.65;
@@ -1401,8 +1460,26 @@ class ActionRunner {
                 targetObj.id === 'easel_drawing';
               const isFloorDrawing = !isEaselTarget && targetObj.id === 'floor_drawing';
 
-              // Walk closer first if object is > 2.2m away and user asked to inspect/look at it
+              if (isEaselTarget) {
+                worldStore.setLastActiveCanvas('easel');
+              } else if (isFloorDrawing) {
+                worldStore.setLastActiveCanvas('ground');
+              }
+
+              // Stand up & cleanly interrupt sitting/idle/held actions before inspecting
+              if (!spatialIntent.isFindQuery) {
+                worldStore.interruptCurrentAction();
+              }
+
+              // Distant inspection (> 2.2m): announce brief transition immediately, walk into ~1.2m range, then inspect & reply
               if (!spatialIntent.isFindQuery && targetObj.distance > 2.2) {
+                const transition = isEaselTarget
+                  ? 'let me go check the board...'
+                  : isFloorDrawing
+                    ? 'let me go check the floor paper...'
+                    : `let me go check ${targetObj.taughtNickname ?? `the ${targetObj.canonicalName}`}...`;
+                worldStore.setMood('curious');
+                worldStore.setSpeech(transition, transition, 3600);
                 await this.runStep(
                   { type: 'move_to', target: targetObj.moveTarget },
                   'curious',
@@ -1461,11 +1538,13 @@ class ActionRunner {
               let neuralLine: string;
               let verifiedFact: string;
               let requiredKeywords: string[];
+              let isPositiveFact = true;
 
               if (boardFact) {
                 neuralLine = boardFact.fallbackLine;
                 verifiedFact = boardFact.verifiedFact;
                 requiredKeywords = boardFact.requiredKeywords;
+                isPositiveFact = boardFact.isPositiveFact;
               } else if (spatialIntent.isFindQuery) {
                 neuralLine = `${label} is ${freshObj.distance.toFixed(1)}m ${freshObj.relativeDir}—right now it's ${freshObj.liveState}!`;
                 verifiedFact = `${label} is ${freshObj.distance.toFixed(1)}m ${freshObj.relativeDir}, and right now it is ${freshObj.liveState}.`;
@@ -1485,6 +1564,7 @@ class ActionRunner {
                 cleanInput,
                 verifiedFact,
                 requiredKeywords,
+                isPositiveFact,
                 neuralFallbackLine: neuralLine,
                 mood: 'curious',
                 gesture: 'tilt',
@@ -1502,6 +1582,7 @@ class ActionRunner {
               spatialIntent.targetPhrase,
             );
             if (match) {
+              worldStore.interruptCurrentAction();
               if (match.object.id === 'floor_drawing' || match.object.id === 'easel_drawing') {
                 this.running = false;
                 worldStore.setThinking(false);
@@ -1619,9 +1700,22 @@ class ActionRunner {
         }
       }
 
-      // If browser is offline OR an Offline Voice LLM is actively loaded in offline-first mode,
-      // answer locally with Zero-Silence guarantee (skipping Cloud Gemini unless user forced it)!
-      if (isOffline || (!forceCloudGemini && onnxSenses.isLlmReady() && st.settings.offlineFirstRouting)) {
+      // =========================================================================
+      // EXACT 4-TIER OPEN CHAT ROUTING:
+      //   Tier 1: Deterministic Local Actions & Commands (handled above)
+      //   Tier 2: Gemini Cloud API (when online AND valid API key is set)
+      //   Tier 3: Loaded Offline Local Voice LLM (ALWAYS used when loaded & Gemini unavailable)
+      //   Tier 4: Built-In Fast Neural Voice (instant fallback when no LLM is loaded)
+      // =========================================================================
+      const hasValidGeminiKey = isOffline ? false : await hasValidGeminiApiKey();
+      const openChatRoute = decideOpenChatRoute({
+        isOffline,
+        hasValidGeminiKey,
+        isLocalLlmReady: onnxSenses.isLlmReady(),
+        forceCloudGemini,
+      });
+
+      if (openChatRoute !== 'gemini_cloud') {
         worldStore.setThinking(false);
         const offlineBuilt = await this.buildGroundedOfflineReply(
           cleanInput,
@@ -1636,7 +1730,7 @@ class ActionRunner {
         return;
       }
 
-      // Step 3: Cloud LLM (Gemini API) for open-ended conversation (with live 3D World Model context injected!)
+      // Tier 2: Cloud LLM (Gemini API) for open-ended conversation (with live 3D World Model context injected!)
       const cloudStartedAt = Date.now();
       const result = await requestCompanionTurn(userInput, controller.signal);
       const cloudLatencyMs = Math.max(1, Date.now() - cloudStartedAt);
@@ -1672,6 +1766,7 @@ class ActionRunner {
     } finally {
       if (this.abortController === controller) {
         this.running = false;
+        worldStore.setChatBusy(false);
         worldStore.setThinking(false);
         worldStore.anim.isDrawing = false;
         worldStore.anim.isCrouching = false;
@@ -2136,6 +2231,8 @@ class ActionRunner {
     const controller = new AbortController();
     this.abortController = controller;
     this.running = true;
+    worldStore.setChatBusy(true);
+    worldStore.interruptCurrentAction();
 
     try {
       const [tx, ty, tz] = hitPoint;
@@ -2159,8 +2256,6 @@ class ActionRunner {
       }
       const clampedDest = clampToIsland(destX, destZ, 8.2);
 
-      worldStore.anim.isSitting = false;
-      worldStore.anim.isCrouching = false;
       worldStore.anim.targetPosition = [clampedDest.x, 0, clampedDest.z];
       worldStore.anim.lookTarget = [tx, Math.max(0.12, ty), tz];
       worldStore.anim.isMoving = true;
@@ -2245,11 +2340,13 @@ class ActionRunner {
       let neuralLine: string;
       let verifiedFact: string;
       let requiredKeywords: string[];
+      let isPositiveFact = true;
 
       if (boardFact) {
         neuralLine = boardFact.fallbackLine;
         verifiedFact = boardFact.verifiedFact;
         requiredKeywords = boardFact.requiredKeywords;
+        isPositiveFact = boardFact.isPositiveFact;
       } else if (matchedObj) {
         const label = matchedObj.taughtNickname
           ? `${matchedObj.taughtNickname} (the ${matchedObj.canonicalName})`
@@ -2270,6 +2367,7 @@ class ActionRunner {
         requiredKeywords = clipTop
           ? ['paper', 'smooth', 'spot', 'draw', clipTop]
           : ['paper', 'smooth', 'empty', 'nothing', 'spot', 'draw'];
+        isPositiveFact = Boolean(clipTop);
       }
 
       miMindStream.pushThought('SEE', `Triple-tap inspect: ${verifiedFact}`);
@@ -2278,6 +2376,7 @@ class ActionRunner {
         cleanInput: matchedObj ? `look at the ${matchedObj.canonicalName}` : 'look at this spot',
         verifiedFact,
         requiredKeywords,
+        isPositiveFact,
         neuralFallbackLine: neuralLine,
         mood: 'curious',
         gesture: 'tilt',
@@ -2292,6 +2391,7 @@ class ActionRunner {
     } finally {
       if (this.abortController === controller) {
         this.running = false;
+        worldStore.setChatBusy(false);
       }
     }
   }

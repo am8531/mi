@@ -1500,12 +1500,15 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         if (clipZeroShotPipe) {
           const prompts = labels.map((l) => `${promptPrefix}${l}`);
           // Fast path: cache normalized text-prompt embeddings once so every subsequent glance
-          // only runs the image tower in ~20-40ms!
+          // only runs the image tower in ~20-40ms using the single loaded CLIP session!
           const textReady = await ensureClipTextEmbeddings(clipZeroShotPipe, prompts);
-          const imgEmbed = textReady ? await runClipImageTower(clipZeroShotPipe, rawImg) : null;
+          const imgEmbed = await runClipImageTower(clipZeroShotPipe, rawImg);
+
+          if (imgEmbed) {
+            imageVec = new Float32Array(imgEmbed.adapted768);
+          }
 
           if (textReady && imgEmbed) {
-            imageVec = new Float32Array(imgEmbed.adapted768);
             const imgNative = imgEmbed.native;
             const logits: number[] = [];
             for (let i = 0; i < prompts.length; i++) {
@@ -1531,6 +1534,47 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
               scores.push({ label: labels[i], score: exps[i] * inv });
             }
             scores.sort((a, b) => b.score - a.score);
+          } else if (
+            clipZeroShotPipe.model &&
+            clipZeroShotPipe.processor &&
+            clipZeroShotPipe.tokenizer
+          ) {
+            // Single-session direct forward pass: returns BOTH real image_embeds AND logits_per_image
+            // without loading a second CLIP session or downloading any extra model file.
+            const isSiglip = clipZeroShotPipe.model.config?.model_type === 'siglip';
+            const imageInputs = await clipZeroShotPipe.processor(rawImg);
+            const textInputs = clipZeroShotPipe.tokenizer(prompts, {
+              padding: isSiglip ? 'max_length' : true,
+              truncation: true,
+            });
+            const out = await clipZeroShotPipe.model({
+              ...imageInputs,
+              ...textInputs,
+            });
+            const flatImg = extractFlatVector(out.image_embeds ?? out);
+            if (flatImg.length > 0) {
+              const native = l2Normalize(new Float32Array(flatImg));
+              imageVec = new Float32Array(adaptToFixedDim(native, WORKER_EYES_TARGET_DIM, true));
+            }
+            const rawLogits = extractFlatVector(out.logits_per_image);
+            if (rawLogits.length >= labels.length) {
+              let maxL = -Infinity;
+              for (let i = 0; i < labels.length; i++) {
+                if (rawLogits[i] > maxL) maxL = rawLogits[i];
+              }
+              let expSum = 0;
+              const exps: number[] = [];
+              for (let i = 0; i < labels.length; i++) {
+                const e = Math.exp(Math.max(-25, Math.min(25, rawLogits[i] - maxL)));
+                exps.push(e);
+                expSum += e;
+              }
+              const inv = expSum > 1e-10 ? 1 / expSum : 1 / Math.max(1, labels.length);
+              for (let i = 0; i < labels.length; i++) {
+                scores.push({ label: labels[i], score: exps[i] * inv });
+              }
+              scores.sort((a, b) => b.score - a.score);
+            }
           } else {
             const res = await clipZeroShotPipe(rawImg, prompts);
             if (Array.isArray(res)) {

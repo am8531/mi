@@ -151,6 +151,7 @@ export function MiMindInspector() {
 
   const povCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const scratchCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const scratchImgDataRef = useRef<ImageData | null>(null);
   const radarCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const flowCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const compassCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -161,6 +162,22 @@ export function MiMindInspector() {
       miFirstPersonVision.requestImmediateGlance('inspector_open');
     }
   }, [vision.inspectorOpen, vision.activeTab]);
+
+  // Dispose offscreen scratch canvas + ImageData whenever inspector closes or unmounts
+  useEffect(() => {
+    const disposeScratch = () => {
+      if (scratchCanvasRef.current) {
+        scratchCanvasRef.current.width = 0;
+        scratchCanvasRef.current.height = 0;
+        scratchCanvasRef.current = null;
+      }
+      scratchImgDataRef.current = null;
+    };
+    if (!vision.inspectorOpen) {
+      disposeScratch();
+    }
+    return disposeScratch;
+  }, [vision.inspectorOpen]);
 
   // ---------------------------------------------------------------------------
   // TAB 1A: Render 224x224 First-Person Perceptual Canvas (Understood | Mind's Eye | Raw POV)
@@ -202,15 +219,22 @@ export function MiMindInspector() {
         sc.width = FIRST_PERSON_CAPTURE_SIZE;
         sc.height = FIRST_PERSON_CAPTURE_SIZE;
         scratchCanvasRef.current = sc;
+        scratchImgDataRef.current = null;
       }
       const sctx = scratchCanvasRef.current.getContext('2d');
       if (!sctx) return;
-      const imgData = sctx.createImageData(
-        FIRST_PERSON_CAPTURE_SIZE,
-        FIRST_PERSON_CAPTURE_SIZE,
-      );
-      imgData.data.set(rgba);
-      sctx.putImageData(imgData, 0, 0);
+      if (
+        !scratchImgDataRef.current ||
+        scratchImgDataRef.current.width !== FIRST_PERSON_CAPTURE_SIZE ||
+        scratchImgDataRef.current.height !== FIRST_PERSON_CAPTURE_SIZE
+      ) {
+        scratchImgDataRef.current = sctx.createImageData(
+          FIRST_PERSON_CAPTURE_SIZE,
+          FIRST_PERSON_CAPTURE_SIZE,
+        );
+      }
+      scratchImgDataRef.current.data.set(rgba);
+      sctx.putImageData(scratchImgDataRef.current, 0, 0);
       ctx.imageSmoothingEnabled = true;
       ctx.drawImage(scratchCanvasRef.current, 0, 0, W, H);
     };

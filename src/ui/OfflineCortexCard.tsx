@@ -1068,7 +1068,7 @@ export function OfflineCortexCard({
               Offline-First Routing
             </div>
             <div className="font-sketch-mono text-[9px] text-[#6c6a74]">
-              handle commands, sketches, teaching &amp; games locally; Gemini for open chat
+              controls Local Brain vs. Gemini Cloud escalation (never disables a loaded Local Voice LLM)
             </div>
           </div>
           <button

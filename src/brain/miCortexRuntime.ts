@@ -27,12 +27,16 @@ import type {
 import { worldStore } from '../store/worldStore';
 import {
   clearCortexStorage,
+  createDenseTierRecord,
   loadAllTaughtDrawings,
   loadCortexFromStorage,
   loadDenseBrainWeights,
   saveAllTaughtDrawings,
   saveCortexToStorage,
   saveDenseBrainWeights,
+  saveDirtyDenseBrainTiers,
+  type DenseBrainTierId,
+  type DenseTierWeightRecord,
   type StoredTaughtDrawing,
 } from './brainStorage';
 import { miBrainRuntime } from './miBrainRuntime';
@@ -555,9 +559,13 @@ class MiCortexRuntime {
   private cortexRevision = 0;
   private saveTimer: number | null = null;
   private denseSaveTimer: number | null = null;
+  private dirtyDenseTiers = new Set<DenseBrainTierId>();
+  private lastDenseFlushAt = 0;
+  private static readonly DENSE_SAVE_INTERVAL_MS = 45_000;
   private worldCogTimer: number | null = null;
   private spatialSemanticTimer: number | null = null;
   private spatialPulseBusy = false;
+  private reembedEyesBusy = false;
   private lastEventSpatialPulseAt = 0;
   private lastClipSceneVec = new Float32Array(EYES_EMBED_DIM);
   private lastSceneGlanceAt: number | null = null;
@@ -635,7 +643,7 @@ class MiCortexRuntime {
       this.emit();
     });
 
-    // When ONNX Semantic Ears loads OR switches tiers, re-embed anchors + 3D world objects & taught memories
+    // When ONNX Semantic Ears loads OR switches tiers, re-embed anchors + 3D world objects & stale taught memories
     const syncEarsEmbeddings = () => {
       void this.ears
         .refreshAnchorsWithEncoder(async (t) => (await onnxSenses.embedText(t)).vector)
@@ -650,6 +658,19 @@ class MiCortexRuntime {
         syncEarsEmbeddings();
       } else {
         void miWorldModel.refreshEmbeddingsWithOnnx();
+        this.emit();
+      }
+    });
+
+    // When ONNX Visual Eyes (CLIP) loads OR switches tiers, re-encode stale taught drawing thumbnails
+    const syncEyesEmbeddings = () => {
+      void this.reembedTaughtDrawingsForActiveEyes();
+    };
+    onnxSenses.onEyesReady(syncEyesEmbeddings);
+    onnxSenses.onEyesChanged(() => {
+      if (onnxSenses.isEyesReady()) {
+        syncEyesEmbeddings();
+      } else {
         this.emit();
       }
     });
@@ -710,6 +731,19 @@ class MiCortexRuntime {
       this.spatialSemanticTimer = window.setInterval(() => {
         void this.triggerSpatialSemanticPulse('periodic');
       }, 3000);
+
+      // Flush any dirty per-tier neural weights immediately on tab hide or mobile swipe-close
+      const flushOnLifecycle = () => {
+        if (this.dirtyDenseTiers.size > 0) {
+          void this.flushDirtyDenseTiers();
+        }
+      };
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', () => {
+          if (document.hidden) flushOnLifecycle();
+        });
+      }
+      window.addEventListener('pagehide', flushOnLifecycle);
     }
 
     // Never block app startup: only warm cached ONNX models lazily in Web Worker
@@ -788,6 +822,90 @@ class MiCortexRuntime {
       };
     });
     void saveAllTaughtDrawings(records);
+  }
+
+  private async decodeThumbnailToRgba224(dataUrl: string): Promise<Uint8ClampedArray | null> {
+    if (typeof document === 'undefined' || typeof Image === 'undefined') return null;
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = 224;
+          canvas.height = 224;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(null);
+            return;
+          }
+          ctx.fillStyle = '#faf7f0';
+          ctx.fillRect(0, 0, 224, 224);
+          ctx.drawImage(img, 0, 0, 224, 224);
+          resolve(ctx.getImageData(0, 0, 224, 224).data);
+        } catch {
+          resolve(null);
+        }
+      };
+      img.onerror = () => resolve(null);
+      img.src = dataUrl;
+    });
+  }
+
+  /**
+   * Automatically re-encodes saved taught drawing thumbnails whenever the active Visual Eyes
+   * CLIP encoder (`Xenova/clip-vit-base-patch16`, `patch32`, `large-patch14`) loads or switches
+   * so one-shot visual cosine recall never degrades after switching Eyes tiers.
+   */
+  public async reembedTaughtDrawingsForActiveEyes(): Promise<number> {
+    if (!onnxSenses.isEyesReady() || this.reembedEyesBusy) return 0;
+    const activeModelId = onnxSenses.getActiveEyesEncoderId();
+    if (!activeModelId || activeModelId === 'fallback') return 0;
+
+    const stale = this.vision.taughtPrototypes.filter(
+      (p) => p.thumbnailDataUrl && p.encoderId !== activeModelId,
+    );
+    if (stale.length === 0) return 0;
+
+    this.reembedEyesBusy = true;
+    let reencodedCount = 0;
+    try {
+      const emptyGrid = new Float32Array(400);
+      const emptyGeom = new Float32Array(8);
+      for (const proto of stale) {
+        if (!onnxSenses.isEyesReady() || onnxSenses.getActiveEyesEncoderId() !== activeModelId) {
+          break;
+        }
+        if (!proto.thumbnailDataUrl) continue;
+        const rgba224 = await this.decodeThumbnailToRgba224(proto.thumbnailDataUrl);
+        if (!rgba224) continue;
+        const imgRes = await onnxSenses.embedImage(rgba224, emptyGrid, emptyGeom);
+        if (imgRes.backend !== 'onnx' || imgRes.vector.length !== EYES_EMBED_DIM) continue;
+
+        const nextClip = Array.from(imgRes.vector);
+        proto.clipEmbedding = nextClip;
+        proto.clipEmbedding512 = nextClip;
+        proto.encoderId = activeModelId;
+        proto.updatedAt = Date.now();
+        // Preserve encoder-invariant 72-dim tail while refreshing the 768-dim visual embedding head
+        if (proto.fusedFeature.length >= EYES_EMBED_DIM + 72) {
+          const tail = proto.fusedFeature.slice(EYES_EMBED_DIM);
+          proto.fusedFeature = [...nextClip, ...tail];
+        }
+        reencodedCount++;
+      }
+
+      if (reencodedCount > 0) {
+        this.vision.retrainFromPrototypes();
+        this.persistTaughtDrawingsToIdb();
+        onnxSenses.logMemoryEvent(
+          `Re-encoded ${reencodedCount} taught ${reencodedCount === 1 ? 'memory' : 'memories'} for ${activeModelId}`,
+        );
+        this.bumpRevision(false);
+      }
+    } finally {
+      this.reembedEyesBusy = false;
+    }
+    return reencodedCount;
   }
 
   private buildSemanticContext64(): Float32Array {
@@ -890,7 +1008,7 @@ class MiCortexRuntime {
         'Tier B3',
         false,
       );
-      this.scheduleDenseSave();
+      this.markDenseTiersDirty(['B1', 'B3']);
       this.emit();
     } else {
       this.semanticEars.forward(embed1024, ctx64);
@@ -919,8 +1037,10 @@ class MiCortexRuntime {
    * Encodes Mi's live egocentric 3D world summary through Ears (BGE / fallback) -> Tier B1 (Semantic MoE)
    * -> Tier B3 (Episodic) -> Tier B2 (World-Cog) so Ears & Tier B1 stay continuously alive and differentiated!
    */
-  public async triggerSpatialSemanticPulse(_reason = 'periodic'): Promise<void> {
+  public async triggerSpatialSemanticPulse(reason = 'periodic'): Promise<void> {
     if (typeof document !== 'undefined' && document.hidden) return;
+    // Chat-priority scheduler: defer background periodic BGE ticks while user chat/LLM is active
+    if (reason === 'periodic' && worldStore.isChatBusy) return;
     if (this.spatialPulseBusy) return;
     this.spatialPulseBusy = true;
     try {
@@ -971,7 +1091,7 @@ class MiCortexRuntime {
       'Tier B3 +Δw',
       true,
     );
-    this.scheduleDenseSave();
+    this.markDenseTiersDirty(['B3']);
     this.emit();
   }
 
@@ -1316,12 +1436,16 @@ class MiCortexRuntime {
     this.listeners.forEach((fn) => fn());
   }
 
-  private bumpRevision(persist = true): void {
+  private bumpRevision(
+    persist = true,
+    dirtyTiers: ReadonlyArray<DenseBrainTierId> = ['A', 'B1', 'B2', 'B3'],
+    flushImmediately = false,
+  ): void {
     this.cortexRevision += 1;
     this.emit();
     if (persist) {
       this.scheduleSave();
-      this.scheduleDenseSave();
+      this.markDenseTiersDirty(dirtyTiers, flushImmediately);
     }
   }
 
@@ -1334,41 +1458,94 @@ class MiCortexRuntime {
     }, 350);
   }
 
-  private scheduleDenseSave(): void {
+  private buildDenseTierRecord(tier: DenseBrainTierId, now: number): DenseTierWeightRecord {
+    switch (tier) {
+      case 'A':
+        return createDenseTierRecord(
+          'A',
+          miBrainRuntime.motorMicro.exportBinaryWeights(),
+          {
+            trainSteps: miBrainRuntime.motorMicro.trainSteps,
+            lastLoss: miBrainRuntime.motorMicro.lastLoss,
+            frozenLayers: Array.from(miBrainRuntime.motorMicro.frozenLayers),
+          },
+          now,
+        );
+      case 'B1':
+        return createDenseTierRecord(
+          'B1',
+          this.semanticEars.exportBinaryWeights(),
+          {
+            trainSteps: this.semanticEars.trainSteps,
+            lastLoss: this.semanticEars.lastLoss,
+            frozenLayers: Array.from(this.semanticEars.frozenLayers),
+          },
+          now,
+        );
+      case 'B2':
+        return createDenseTierRecord(
+          'B2',
+          this.worldCognitive.exportBinaryWeights(),
+          {
+            trainSteps: this.worldCognitive.trainSteps,
+            lastLoss: this.worldCognitive.lastLoss,
+            frozenLayers: Array.from(this.worldCognitive.frozenLayers),
+          },
+          now,
+        );
+      case 'B3':
+        return createDenseTierRecord(
+          'B3',
+          this.episodicMemory.exportBinaryWeights(),
+          {
+            trainSteps: this.episodicMemory.trainSteps,
+            lastLoss: this.episodicMemory.lastLoss,
+            frozenLayers: Array.from(this.episodicMemory.frozenLayers),
+            topicAffinities: { ...this.episodicMemory.topicAffinities },
+          },
+          now,
+        );
+    }
+  }
+
+  public async flushDirtyDenseTiers(): Promise<void> {
+    if (this.denseSaveTimer !== null) {
+      clearTimeout(this.denseSaveTimer);
+      this.denseSaveTimer = null;
+    }
+    if (this.dirtyDenseTiers.size === 0) return;
+    const tiers = Array.from(this.dirtyDenseTiers);
+    this.dirtyDenseTiers.clear();
+    this.lastDenseFlushAt = Date.now();
+    const now = this.lastDenseFlushAt;
+    const records = tiers.map((tier) => this.buildDenseTierRecord(tier, now));
+    await saveDirtyDenseBrainTiers(records);
+  }
+
+  private markDenseTiersDirty(
+    tiers: ReadonlyArray<DenseBrainTierId>,
+    flushImmediately = false,
+  ): void {
+    for (const t of tiers) this.dirtyDenseTiers.add(t);
     if (typeof window === 'undefined') return;
-    if (this.denseSaveTimer !== null) clearTimeout(this.denseSaveTimer);
+    if (flushImmediately) {
+      void this.flushDirtyDenseTiers();
+      return;
+    }
+    if (this.denseSaveTimer !== null) return;
+    const elapsed = Date.now() - this.lastDenseFlushAt;
+    const delayMs =
+      this.lastDenseFlushAt === 0
+        ? MiCortexRuntime.DENSE_SAVE_INTERVAL_MS
+        : Math.max(1500, MiCortexRuntime.DENSE_SAVE_INTERVAL_MS - elapsed);
     this.denseSaveTimer = window.setTimeout(() => {
       this.denseSaveTimer = null;
-      void saveDenseBrainWeights({
-        version: 2,
-        motorMicro: miBrainRuntime.motorMicro.exportBinaryWeights(),
-        motorMicroMeta: {
-          trainSteps: miBrainRuntime.motorMicro.trainSteps,
-          lastLoss: miBrainRuntime.motorMicro.lastLoss,
-          frozenLayers: Array.from(miBrainRuntime.motorMicro.frozenLayers),
-        },
-        semanticEars: this.semanticEars.exportBinaryWeights(),
-        semanticEarsMeta: {
-          trainSteps: this.semanticEars.trainSteps,
-          lastLoss: this.semanticEars.lastLoss,
-          frozenLayers: Array.from(this.semanticEars.frozenLayers),
-        },
-        worldCognitive: this.worldCognitive.exportBinaryWeights(),
-        worldCognitiveMeta: {
-          trainSteps: this.worldCognitive.trainSteps,
-          lastLoss: this.worldCognitive.lastLoss,
-          frozenLayers: Array.from(this.worldCognitive.frozenLayers),
-        },
-        episodicMemory: this.episodicMemory.exportBinaryWeights(),
-        episodicMemoryMeta: {
-          trainSteps: this.episodicMemory.trainSteps,
-          lastLoss: this.episodicMemory.lastLoss,
-          frozenLayers: Array.from(this.episodicMemory.frozenLayers),
-          topicAffinities: { ...this.episodicMemory.topicAffinities },
-        },
-        updatedAt: Date.now(),
-      });
-    }, 900);
+      void this.flushDirtyDenseTiers();
+    }, delayMs);
+  }
+
+  private scheduleDenseSave(flushImmediately = false): void {
+    this.markDenseTiersDirty(['A', 'B1', 'B2', 'B3'], flushImmediately);
   }
 
   public getUiSnapshot(): CortexUiSnapshot {
@@ -1563,17 +1740,24 @@ class MiCortexRuntime {
    * NEVER routes to generic chat fallback!
    */
   public async showDrawingToMi(canvas?: CanvasTarget): Promise<void> {
+    worldStore.interruptCurrentAction();
     const st = worldStore.getState();
+    const lastCanvas: CanvasTarget = st.lastActiveCanvas === 'easel' ? 'easel' : 'floor';
     const target: CanvasTarget =
       canvas ??
-      (st.activeCanvas === 'easel' && st.easelDataUrl
+      (lastCanvas === 'easel' && st.easelDataUrl
         ? 'easel'
-        : st.floorDataUrl
+        : lastCanvas === 'floor' && st.floorDataUrl
           ? 'floor'
-          : st.easelDataUrl
+          : st.activeCanvas === 'easel' && st.easelDataUrl
             ? 'easel'
-            : st.activeCanvas);
+            : st.floorDataUrl
+              ? 'floor'
+              : st.easelDataUrl
+                ? 'easel'
+                : st.activeCanvas);
 
+    worldStore.setLastActiveCanvas(target);
     this.cancelDoodleWatch(target);
     const bridge = worldStore.canvases[target];
     if (!bridge) return;
@@ -1643,38 +1827,42 @@ class MiCortexRuntime {
       return { hasInk: false, label: null, confidence: 0, source: null };
     }
 
-    const imgRes = await onnxSenses.embedImage(
-      extracted.rgba224,
-      extracted.grid20x20,
-      extracted.geom8,
-    );
-    const fused = buildFusedVisualFeature(imgRes.vector, extracted.grid20x20, extracted.geom8);
-
+    let visualVector: Float32Array;
     let clipScores: Array<{ label: string; score: number }> | undefined;
     if (onnxSenses.isEyesReady()) {
       const candidateSet = new Set<string>([
         ...CLIP_OPEN_VOCAB_CONCEPTS,
         ...this.vision.taughtPrototypes.map((p) => p.label),
       ]);
+      // Single CLIP pass returns BOTH real L2-normalized image_embeds AND zero-shot scores!
       const zs = await onnxSenses.scoreClipSketch(
         extracted.rgba224,
         Array.from(candidateSet),
         extracted.grid20x20,
         extracted.geom8,
       );
-      if (zs && zs.scores.length > 0) {
+      visualVector = zs.vector;
+      if (zs.scores.length > 0) {
         clipScores = zs.scores;
       }
+    } else {
+      const imgRes = await onnxSenses.embedImage(
+        extracted.rgba224,
+        extracted.grid20x20,
+        extracted.geom8,
+      );
+      visualVector = imgRes.vector;
     }
+    const fused = buildFusedVisualFeature(visualVector, extracted.grid20x20, extracted.geom8);
 
     const pred = this.vision.predictHybrid(
       fused,
-      imgRes.vector,
+      visualVector,
       clipScores,
       onnxSenses.getActiveEyesEncoderId(),
     );
     this.visionLastGuess = `${pred.label} (${Math.round(pred.confidence * 100)}%)`;
-    this.lastClipSceneVec.set(imgRes.vector);
+    this.lastClipSceneVec.set(visualVector);
     miWorldModel.setDrawingPerception(
       canvas,
       pred.label,
@@ -1687,7 +1875,7 @@ class MiCortexRuntime {
       confidence: pred.confidence,
       strokes: extracted.normalizedStrokes,
       fusedFeature: Array.from(fused),
-      clipEmbedding512: Array.from(imgRes.vector),
+      clipEmbedding512: Array.from(visualVector),
       source: pred.source,
       thumbnailDataUrl: extracted.thumbnailDataUrl,
     });
@@ -1720,15 +1908,8 @@ class MiCortexRuntime {
     const extracted = extractCanvasVisualFeatures(canvasEl, recentStrokes);
     if (!extracted.hasInk) return;
 
-    // 1. Run CLIP visual embedding (or 512-dim pure-TS fallback)
-    const imgRes = await onnxSenses.embedImage(
-      extracted.rgba224,
-      extracted.grid20x20,
-      extracted.geom8,
-    );
-    const fused = buildFusedVisualFeature(imgRes.vector, extracted.grid20x20, extracted.geom8);
-
-    // 2. If CLIP Vision+Text is ready in the Web Worker, run zero-shot sketch scoring across 48+ concepts + taught labels
+    // 1. Single CLIP pass returns BOTH real L2-normalized image_embeds AND open-vocabulary sketch scores
+    let visualVector: Float32Array;
     let clipScores: Array<{ label: string; score: number }> | undefined;
     if (onnxSenses.isEyesReady()) {
       const candidateSet = new Set<string>([
@@ -1741,20 +1922,29 @@ class MiCortexRuntime {
         extracted.grid20x20,
         extracted.geom8,
       );
-      if (zs && zs.scores.length > 0) {
+      visualVector = zs.vector;
+      if (zs.scores.length > 0) {
         clipScores = zs.scores;
       }
+    } else {
+      const imgRes = await onnxSenses.embedImage(
+        extracted.rgba224,
+        extracted.grid20x20,
+        extracted.geom8,
+      );
+      visualVector = imgRes.vector;
     }
+    const fused = buildFusedVisualFeature(visualVector, extracted.grid20x20, extracted.geom8);
 
-    // 3. Fuse via 3-tier priority (User-Taught -> CLIP Zero-Shot -> Local MLP)
+    // 2. Fuse via 3-tier priority (User-Taught -> CLIP Zero-Shot -> Local MLP)
     const pred = this.vision.predictHybrid(
       fused,
-      imgRes.vector,
+      visualVector,
       clipScores,
       onnxSenses.getActiveEyesEncoderId(),
     );
     this.visionLastGuess = `${pred.label} (${Math.round(pred.confidence * 100)}%)`;
-    this.lastClipSceneVec.set(imgRes.vector);
+    this.lastClipSceneVec.set(visualVector);
     miWorldModel.setDrawingPerception(
       canvas,
       pred.label,
@@ -1766,12 +1956,16 @@ class MiCortexRuntime {
       'drawing',
     );
 
-    // Run Tier B2 World-Cognitive pass with the freshly seen drawing!
+    // Run Tier B2 World-Cognitive + Tier B3 Episodic pass with the freshly seen real visual embedding!
     this.worldCognitive.forward(
-      imgRes.vector,
+      visualVector,
       this.semanticEars.lastState256,
       miWorldModel.encodeEgocentricVector96(),
       this.buildDrives32(),
+    );
+    this.episodicMemory.forward(
+      this.semanticEars.lastMemKey256,
+      this.worldCognitive.lastHidden256,
     );
     this.emit();
 
@@ -1805,7 +1999,7 @@ class MiCortexRuntime {
       confidence: pred.confidence,
       strokes: extracted.normalizedStrokes,
       fusedFeature: Array.from(fused),
-      clipEmbedding512: Array.from(imgRes.vector),
+      clipEmbedding512: Array.from(visualVector),
       source: pred.source,
       thumbnailDataUrl: extracted.thumbnailDataUrl,
     });
@@ -1866,10 +2060,17 @@ class MiCortexRuntime {
   ): Promise<TaughtDoodlePrototype | null> {
     const st = worldStore.getState();
     const prompt = st.doodleTeachPrompt;
+    const preferredFromLast: CanvasTarget =
+      st.lastActiveCanvas === 'easel' ? 'easel' : 'floor';
     const target: CanvasTarget =
       canvas ??
-      prompt?.canvas ??
-      (st.floorDataUrl ? 'floor' : st.easelDataUrl ? 'easel' : st.activeCanvas);
+      (preferredFromLast === 'easel' && st.easelDataUrl
+        ? 'easel'
+        : preferredFromLast === 'floor' && st.floorDataUrl
+          ? 'floor'
+          : prompt?.canvas ??
+            (st.floorDataUrl ? 'floor' : st.easelDataUrl ? 'easel' : st.activeCanvas));
+    worldStore.setLastActiveCanvas(target);
 
     if (prompt && prompt.canvas === target && prompt.fusedFeature.length === VISION_FUSED_DIM) {
       return this.teachDoodleConcept(
@@ -2005,7 +2206,8 @@ class MiCortexRuntime {
     });
 
     this.persistTaughtDrawingsToIdb();
-    this.bumpRevision(true);
+    // Flush dirty B1/B2/B3 tiers immediately after an explicit Teach event!
+    this.bumpRevision(true, ['B1', 'B2', 'B3'], true);
     return proto;
   }
 

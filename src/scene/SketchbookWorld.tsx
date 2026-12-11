@@ -1924,12 +1924,34 @@ function TripleTapInspectController() {
       detector.onPointerDown(e.clientX, e.clientY, e.pointerId, performance.now());
     };
 
+    const hitsMiCharacterCollider = (clientX: number, clientY: number): boolean => {
+      const miRoot = scene.getObjectByName('mi_character_root');
+      if (!miRoot || !miRoot.visible) return false;
+      const rect = dom.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(ndc, camera);
+      const miHits = raycaster.intersectObject(miRoot, true);
+      for (let i = 0; i < miHits.length; i++) {
+        const obj = miHits[i].object;
+        if (!obj.visible || obj.type === 'Sprite') continue;
+        return true;
+      }
+      return false;
+    };
+
     const onPointerCancel = () => {
       detector.reset();
     };
 
     const onPointerUp = (e: PointerEvent) => {
       if (shouldIgnoreEvent(e)) {
+        detector.reset();
+        return;
+      }
+      // Raycast Mi's character collider FIRST so rapid pokes/pats on Mi NEVER enter triple-tap inspect
+      if (hitsMiCharacterCollider(e.clientX, e.clientY)) {
         detector.reset();
         return;
       }

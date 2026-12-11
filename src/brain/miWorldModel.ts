@@ -334,14 +334,14 @@ export class MiWorldModel {
   }
 
   /**
-   * Re-embeds all 3D world objects & user-taught memories with the active Semantic Ears
-   * encoder (`bge_large` 1024d, `bge_base` 768d->1024d, `minilm` 384d->1024d) whenever
-   * Ears loads OR whenever the user switches Ears tiers in Settings -> Mind.
+   * Re-embeds all 3D world objects & stale user-taught memories whose `encoderId` differs from the
+   * newly active Semantic Ears encoder (`Xenova/bge-large-en-v1.5`, `Xenova/bge-base-en-v1.5`,
+   * `Xenova/all-MiniLM-L6-v2`) whenever Ears loads OR whenever the user switches Ears tiers.
    */
-  public async refreshEmbeddingsWithOnnx(): Promise<void> {
+  public async refreshEmbeddingsWithOnnx(): Promise<number> {
     if (!onnxSenses.isEarsReady()) {
       this.rebuildFallbackEmbeddings();
-      return;
+      return 0;
     }
     const encoderId = onnxSenses.getActiveEarsEncoderId();
     for (const def of STATIC_WORLD_OBJECTS) {
@@ -362,15 +362,28 @@ export class MiWorldModel {
     );
     this.objectEmbeddings.set('ball', adaptEmbeddingDimension(ballRes.vector, EARS_EMBED_DIM));
 
+    let reencodedCount = 0;
+    const now = Date.now();
     for (const mem of this.taughtMemories) {
+      if (mem.encoderId === encoderId && Array.isArray(mem.embedding1024) && mem.embedding1024.length === EARS_EMBED_DIM) {
+        continue;
+      }
       const res = await onnxSenses.embedText(`${mem.label} ${mem.text}`);
       const adapted = adaptEmbeddingDimension(res.vector, EARS_EMBED_DIM);
       mem.embedding1024 = Array.from(adapted);
       mem.embedding768 = Array.from(adapted);
       mem.encoderId = encoderId;
+      mem.updatedAt = now;
+      reencodedCount++;
     }
-    this.persistMemories();
+    if (reencodedCount > 0) {
+      this.persistMemories();
+      onnxSenses.logMemoryEvent(
+        `Re-encoded ${reencodedCount} taught ${reencodedCount === 1 ? 'memory' : 'memories'} for ${encoderId}`,
+      );
+    }
     this.emit();
+    return reencodedCount;
   }
 
   // --- Short-Term Causal Event Memory (ring buffer of last 15 timestamped events) ---
