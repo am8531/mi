@@ -9,12 +9,14 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "patch:android": "node scripts/patch-android-plugins.mjs",
+    "postinstall": "node scripts/patch-android-plugins.mjs"
   },
   "dependencies": {
-    "@capacitor/core": "^9.2.0",
-    "@capacitor/file-transfer": "^3.0.0",
-    "@capacitor/filesystem": "^9.0.0",
+    "@capacitor/core": "^8.0.0",
+    "@capacitor/file-transfer": "^2.0.7",
+    "@capacitor/filesystem": "^8.1.6",
     "@google/genai": "^3.6.1",
     "@huggingface/transformers": "^4.3.2",
     "@huggingface/transformers-structured-output": "^4.3.2",

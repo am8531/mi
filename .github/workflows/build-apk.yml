@@ -36,6 +36,7 @@ jobs:
       - name: Install Capacitor 8 & configure Android
         run: |
           npm install --legacy-peer-deps @capacitor/core@8 @capacitor/cli@8 @capacitor/android@8
+          node scripts/patch-android-plugins.mjs
           WEB_DIR="dist"
           if [ ! -d "$WEB_DIR" ] && [ -d "build" ]; then WEB_DIR="build"; fi
           cat <<EOF > capacitor.config.json
@@ -51,12 +52,14 @@ jobs:
           rm -rf android
           npx cap add android
           npx cap sync android
+          node scripts/patch-android-plugins.mjs
 
       - name: Compile Android Debug APK
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --stacktrace
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep "libllama-cpp-arm64.so"
 
       - name: Upload Mi APK
         uses: actions/upload-artifact@v4
