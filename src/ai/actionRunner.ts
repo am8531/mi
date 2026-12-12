@@ -680,35 +680,6 @@ class ActionRunner {
           onnxSenses.logVoiceGuardRejection(nativeGen.packet.reply || nativeGen.rawText);
         }
       }
-    } else if (onnxSenses.isLlmReady()) {
-      worldStore.setThinking(true);
-      const generated = await onnxSenses.generateLocalLlmReply({
-        verifiedFact: enrichedVerifiedFact,
-        mood: params.mood,
-        userMessage: params.cleanInput,
-        recentExchanges: params.includeLastExchange ? this.getRecentVoiceExchanges(1) : null,
-        mode: 'inspect',
-        maxNewTokens: 28,
-      });
-      if (generated) {
-        const rawForLog = generated.rawText || generated.text || '(empty)';
-        onnxSenses.logVoiceRaw(generated.modelLabel, rawForLog);
-        const verdict = verifyGroundedVoiceReply({
-          rawReply: generated.rawText,
-          cleanedReply: generated.text,
-          requiredKeywords: params.requiredKeywords ?? [],
-          verifiedFact: params.verifiedFact,
-          isPositiveFact: params.isPositiveFact,
-        });
-        if (verdict.accepted && generated.text.length >= 2) {
-          spokenLine = generated.text;
-          voiceLabel = generated.modelLabel;
-          tokenCount = generated.tokenCount;
-          totalLatencyMs = generated.latencyMs;
-        } else {
-          onnxSenses.logVoiceGuardRejection(rawForLog);
-        }
-      }
     }
 
     worldStore.setThinking(false);
@@ -749,9 +720,8 @@ class ActionRunner {
   ): Promise<{ response: CompanionResponse; summary: string; voiceLabel: string; tokenCount: number }> {
     const stNow = worldStore.getState();
 
-    // Tier 3: Native C++ llama.cpp GGUF (Android APK) OR Loaded Web Preview ONNX Voice LLM
-    // Uses Single-Pass Grammar-Locked / Schema-Locked Cognitive JSON (thought + mood + action + target + memory + reply)
-    if (miNativeLlm.isReady() || onnxSenses.isLlmReady()) {
+    // Tier 3: Native C++ llama.cpp GGUF (Android APK) with GBNF Cognitive JSON
+    if (miNativeLlm.isReady()) {
       const mood: CompanionMood =
         sentiment === 'scold'
           ? 'sad'
@@ -872,63 +842,6 @@ class ActionRunner {
             'native llama.cpp',
           );
           if (built) return built;
-        }
-      }
-
-      // Priority B: Web Preview ONNX Voice LLM (StructuredOutputProcessor Cognitive JSON -> plain fallback)
-      if (onnxSenses.isLlmReady()) {
-        const structuredGen = await onnxSenses.generateStructuredCognitiveReply({
-          verifiedFact,
-          mood,
-          userMessage: cleanInput,
-          recentExchanges,
-          mode: 'chat',
-          maxNewTokens: 112,
-        });
-        if (structuredGen) {
-          const built = buildFromCognitivePacket(
-            structuredGen.packet,
-            structuredGen.rawText,
-            structuredGen.modelLabel,
-            structuredGen.tokenCount,
-            structuredGen.structuredUsed ? 'structured json' : 'offline voice',
-          );
-          if (built) return built;
-        }
-
-        const generated = await onnxSenses.generateLocalLlmReply({
-          verifiedFact,
-          mood,
-          userMessage: cleanInput,
-          recentExchanges,
-          mode: 'chat',
-          maxNewTokens: 32,
-        });
-        if (generated) {
-          const rawForLog = generated.rawText || generated.text || '(empty)';
-          onnxSenses.logVoiceRaw(generated.modelLabel, rawForLog);
-          const verdict = verifyGroundedVoiceReply({
-            rawReply: generated.rawText,
-            cleanedReply: generated.text,
-            requiredKeywords: [],
-            verifiedFact,
-          });
-          if (verdict.accepted && generated.text.length >= 2) {
-            onnxSenses.logVoiceReply(generated.modelLabel, generated.tokenCount, 'chat');
-            return {
-              summary: `offline voice (${generated.modelLabel}) + 9.2M neural`,
-              voiceLabel: generated.modelLabel,
-              tokenCount: generated.tokenCount,
-              response: {
-                mood,
-                steps: [
-                  { type: 'emote', emotion: mood, gesture: 'tilt' },
-                  { type: 'speak', text: generated.text, emotion: mood },
-                ],
-              },
-            };
-          }
-          onnxSenses.logVoiceGuardRejection(rawForLog);
         }
       }
     }

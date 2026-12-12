@@ -126,6 +126,7 @@ import {
   onnxSenses,
   type OnnxSensesSnapshot,
 } from './onnxSenses';
+import { miNativeLlm } from './miNativeLlm';
 import { emotionToCompanionMood } from './miEmotions';
 import {
   miFirstPersonVision,
@@ -1059,14 +1060,11 @@ class MiCortexRuntime {
     ) {
       return;
     }
-    // Chat/interaction/unified cadence guard: skip periodic pulses while interacting or within 7s for EmbeddingGemma 2
+    // Smooth Ears cadence: parallel Slot 2 (`--parallel 2`) runs Ears and Eyes concurrently
+    // without blocking each other; skip only if user is actively typing/dragging or Settings is open.
     if (reason === 'periodic') {
       if (worldStore.isUserActivelyInteracting(1500)) return;
-      const now = Date.now();
-      if (onnxSenses.isUnifiedReady() && now - this.lastPeriodicSpatialPulseAt < 7000) {
-        return;
-      }
-      this.lastPeriodicSpatialPulseAt = now;
+      this.lastPeriodicSpatialPulseAt = Date.now();
     }
     if (this.spatialPulseBusy) return;
     this.spatialPulseBusy = true;
@@ -1325,7 +1323,7 @@ class MiCortexRuntime {
     primaryFocus: PrimaryAttentionFocus | null,
     notableEvent: string,
   ): Promise<void> {
-    if (this.deepReflectionBusy || !onnxSenses.isLlmReady()) return;
+    if (this.deepReflectionBusy || !miNativeLlm.isReady()) return;
     this.deepReflectionBusy = true;
     this.lastDeepReflectionAt = Date.now();
     try {
@@ -1333,7 +1331,7 @@ class MiCortexRuntime {
       const sight = primaryFocus
         ? `${primaryFocus.label} (${primaryFocus.distance.toFixed(1)}m ${primaryFocus.relativeDir}, ${primaryFocus.liveState})`
         : 'the quiet paper clearing';
-      const reply = await onnxSenses.generateLocalLlmReply(
+      const reply = await miNativeLlm.generateShortReflection(
         'You are Mi’s quiet private inner voice. Write ONE very short first-person inner thought (max 14 words, lowercase, no quotes) grounded strictly in what she sees.',
         `${neuralCtx}\nSeeing right now: ${sight}\nRecent event: ${notableEvent}\nInner thought:`,
         28,

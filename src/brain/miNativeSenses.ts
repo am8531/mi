@@ -2,12 +2,14 @@
  * Native Android Upstream `llama.cpp` Unified Multimodal Senses (`miNativeSenses.ts`)
  * -----------------------------------------------------------------------------------
  * Runs `ggml-org/embeddinggemma-2-GGUF` (Text + Vision `mmproj` ONLY — zero audio!)
- * natively outside Android WebView on loopback `127.0.0.1:18082` via `MiLlamaServer`:
+ * natively outside Android WebView on loopback `127.0.0.1:18082` (`--parallel 2`) via `MiLlamaServer`:
  *   - `embeddinggemma-2-Q8_0.gguf` (~310 MB)
  *   - `mmproj-embeddinggemma-2-Q8_0.gguf` (~109 MB)
  *
- * Inside Web Preview (`!Capacitor.isNativePlatform()`), stays safely inert so WebView
- * classic BGE/CLIP & ONNX EmbeddingGemma 2 continue working automatically.
+ * Ears (`embedText`) and Eyes (`embedImage`) run on completely independent lanes (zero shared mutex)
+ * so ~30ms text embeddings never stall behind an ongoing 192x192 vision frame!
+ * Inside Web Preview (`!Capacitor.isNativePlatform()`), stays cleanly inert while Mi's built-in
+ * 9.48M local JS cortex provides instant embeddings & telemetry.
  */
 
 import { useSyncExternalStore } from 'react';
@@ -27,6 +29,7 @@ import {
   NATIVE_MODELS_SUBDIR,
   stripFileUriScheme,
 } from './miNativeLlm';
+import { computePacketsPerSec } from './neuralWaveformMath';
 import {
   scoreUnifiedImageAgainstLabels,
   UNIFIED_EMBED_DIM,
@@ -35,6 +38,11 @@ import {
 
 export const NATIVE_SENSES_REPO = 'ggml-org/embeddinggemma-2-GGUF';
 export const NATIVE_SENSES_ENCODER_ID = 'ggml-org/embeddinggemma-2-GGUF';
+export const LIVE_EYES_CAPTURE_SIZE = 192;
+export const LIVE_EYES_JPEG_QUALITY = 0.65;
+export const LIVE_EYES_INTERVAL_MS = 2500;
+
+const LIVE_EYES_STORAGE_KEY = 'mi_native_live_eyes_v1';
 
 export interface NativeSensesFileSpec {
   id: 'model' | 'mmproj';
@@ -85,10 +93,23 @@ export interface NativeSensesDiskFile {
   isLoaded: boolean;
 }
 
+export interface NativeSensesLaneTelemetry {
+  earsLatencyMs: number;
+  earsPacketsPerSec: number;
+  earsLastPulseAt: number;
+  earsTotalCount: number;
+  eyesLatencyMs: number;
+  eyesPacketsPerSec: number;
+  eyesLastPulseAt: number;
+  eyesTotalCount: number;
+}
+
 export interface NativeSensesSnapshot {
   isNativePlatform: boolean;
   port: number;
   status: NativeSensesStatus;
+  liveEyesEnabled: boolean;
+  visionInFlight: boolean;
   activeFile: string;
   downloadedBytes: number;
   totalBytes: number;
@@ -97,13 +118,15 @@ export interface NativeSensesSnapshot {
   totalDiskBytes: number;
   allFilesOnDisk: boolean;
   lastLatencyMs: number;
+  earsLatencyMs: number;
+  eyesLatencyMs: number;
   lastError: string | null;
   scannedAt: number;
 }
 
 type NativeSensesLogSink = (
   level: 'info' | 'ok' | 'warn' | 'error',
-  category: 'UNIFIED' | 'CACHE',
+  category: 'UNIFIED' | 'EYES' | 'EARS' | 'CACHE',
   message: string,
 ) => void;
 
@@ -132,42 +155,78 @@ export function computeCombinedSensesProgress(params: {
 }
 
 /**
- * Encodes a 224x224 RGBA buffer into a compact JPEG data URL (`data:image/jpeg;base64,...`)
- * using a single lazily-allocated offscreen canvas (zero per-frame canvas leaks).
+ * Encodes an RGBA frame (e.g. `224x224`) into a lightweight `192x192` JPEG data URL (`quality: 0.65`)
+ * using pre-allocated offscreen canvases (zero per-frame canvas allocations).
+ * Must always be called asynchronously outside `requestAnimationFrame`.
  */
-let _jpegScratchCanvas: HTMLCanvasElement | null = null;
-let _jpegScratchImageData: ImageData | null = null;
+let _srcScratchCanvas: HTMLCanvasElement | null = null;
+let _srcScratchImageData: ImageData | null = null;
+let _jpegOutCanvas: HTMLCanvasElement | null = null;
 
 export function encodeRgba224ToJpegDataUrl(
-  rgba224: Uint8ClampedArray,
-  width = 224,
-  height = 224,
-  quality = 0.85,
+  rgba: Uint8ClampedArray,
+  srcWidth = 224,
+  srcHeight = 224,
+  quality = LIVE_EYES_JPEG_QUALITY,
+  dstSize = LIVE_EYES_CAPTURE_SIZE,
 ): string | null {
-  if (typeof document === 'undefined' || rgba224.length < width * height * 4) {
+  if (typeof document === 'undefined' || rgba.length < srcWidth * srcHeight * 4) {
     return null;
   }
-  if (!_jpegScratchCanvas) {
-    _jpegScratchCanvas = document.createElement('canvas');
-    _jpegScratchCanvas.width = width;
-    _jpegScratchCanvas.height = height;
+  if (!_srcScratchCanvas) {
+    _srcScratchCanvas = document.createElement('canvas');
+    _srcScratchCanvas.width = srcWidth;
+    _srcScratchCanvas.height = srcHeight;
   }
-  if (_jpegScratchCanvas.width !== width || _jpegScratchCanvas.height !== height) {
-    _jpegScratchCanvas.width = width;
-    _jpegScratchCanvas.height = height;
-    _jpegScratchImageData = null;
+  if (_srcScratchCanvas.width !== srcWidth || _srcScratchCanvas.height !== srcHeight) {
+    _srcScratchCanvas.width = srcWidth;
+    _srcScratchCanvas.height = srcHeight;
+    _srcScratchImageData = null;
   }
-  const ctx = _jpegScratchCanvas.getContext('2d');
-  if (!ctx) return null;
-  if (!_jpegScratchImageData) {
-    _jpegScratchImageData = ctx.createImageData(width, height);
+  const srcCtx = _srcScratchCanvas.getContext('2d');
+  if (!srcCtx) return null;
+  if (!_srcScratchImageData) {
+    _srcScratchImageData = srcCtx.createImageData(srcWidth, srcHeight);
   }
-  _jpegScratchImageData.data.set(rgba224.subarray(0, width * height * 4));
-  ctx.putImageData(_jpegScratchImageData, 0, 0);
+  _srcScratchImageData.data.set(rgba.subarray(0, srcWidth * srcHeight * 4));
+  srcCtx.putImageData(_srcScratchImageData, 0, 0);
+
+  if (dstSize === srcWidth && dstSize === srcHeight) {
+    try {
+      return _srcScratchCanvas.toDataURL('image/jpeg', quality);
+    } catch {
+      return null;
+    }
+  }
+
+  if (!_jpegOutCanvas) {
+    _jpegOutCanvas = document.createElement('canvas');
+    _jpegOutCanvas.width = dstSize;
+    _jpegOutCanvas.height = dstSize;
+  }
+  if (_jpegOutCanvas.width !== dstSize || _jpegOutCanvas.height !== dstSize) {
+    _jpegOutCanvas.width = dstSize;
+    _jpegOutCanvas.height = dstSize;
+  }
+  const outCtx = _jpegOutCanvas.getContext('2d');
+  if (!outCtx) return null;
+  outCtx.imageSmoothingEnabled = true;
+  outCtx.drawImage(_srcScratchCanvas, 0, 0, dstSize, dstSize);
   try {
-    return _jpegScratchCanvas.toDataURL('image/jpeg', quality);
+    return _jpegOutCanvas.toDataURL('image/jpeg', quality);
   } catch {
     return null;
+  }
+}
+
+function loadLiveEyesPref(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return true;
+    const saved = localStorage.getItem(LIVE_EYES_STORAGE_KEY);
+    if (saved === '0' || saved === 'false') return false;
+    return true;
+  } catch {
+    return true;
   }
 }
 
@@ -179,6 +238,8 @@ class MiNativeSensesManager {
   private readonly threads = 4;
 
   private status: NativeSensesStatus = 'not_downloaded';
+  private liveEyesEnabled: boolean = loadLiveEyesPref();
+  private visionInFlight = false;
   private activeFile = '';
   private downloadedBytes = 0;
   private totalBytes = NATIVE_SENSES_APPROX_TOTAL_MB * 1024 * 1024;
@@ -189,6 +250,18 @@ class MiNativeSensesManager {
   private scannedAt = 0;
   private busy = false;
   private unloadHooksInstalled = false;
+  private loggedFirstEyesOk = false;
+
+  // Independent per-lane telemetry (zero shared lock between Ears & Eyes!)
+  private earsLatencyMs = 0;
+  private earsLastPulseAt = 0;
+  private earsTotalCount = 0;
+  private earsTimestamps: number[] = [];
+
+  private eyesLatencyMs = 0;
+  private eyesLastPulseAt = 0;
+  private eyesTotalCount = 0;
+  private eyesTimestamps: number[] = [];
 
   // Cached classification label vectors so repeated glances don't re-embed labels every time
   private labelEmbedCache = new Map<string, Float32Array>();
@@ -234,7 +307,7 @@ class MiNativeSensesManager {
 
   private log(
     level: 'info' | 'ok' | 'warn' | 'error',
-    category: 'UNIFIED' | 'CACHE',
+    category: 'UNIFIED' | 'EYES' | 'EARS' | 'CACHE',
     message: string,
   ): void {
     this.logSink?.(level, category, message);
@@ -254,6 +327,8 @@ class MiNativeSensesManager {
       isNativePlatform: this.isNative,
       port: this.port,
       status: this.status,
+      liveEyesEnabled: this.liveEyesEnabled,
+      visionInFlight: this.visionInFlight,
       activeFile: this.activeFile,
       downloadedBytes: this.downloadedBytes,
       totalBytes: this.totalBytes,
@@ -262,6 +337,8 @@ class MiNativeSensesManager {
       totalDiskBytes,
       allFilesOnDisk,
       lastLatencyMs: this.lastLatencyMs,
+      earsLatencyMs: this.earsLatencyMs,
+      eyesLatencyMs: this.eyesLatencyMs,
       lastError: this.lastError,
       scannedAt: this.scannedAt,
     };
@@ -283,6 +360,77 @@ class MiNativeSensesManager {
 
   public isBusy(): boolean {
     return this.busy || this.status === 'downloading' || this.status === 'loading';
+  }
+
+  public isLiveEyesEnabled(): boolean {
+    return this.liveEyesEnabled;
+  }
+
+  public setLiveEyesEnabled(enabled: boolean): void {
+    if (this.liveEyesEnabled === enabled) return;
+    this.liveEyesEnabled = enabled;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(LIVE_EYES_STORAGE_KEY, enabled ? '1' : '0');
+      }
+    } catch {
+      // ignore storage failure
+    }
+    this.log(
+      'info',
+      'EYES',
+      enabled
+        ? '[EYES] Continuous Live Eyes loop resumed (2.5s cadence, 192x192 JPEG).'
+        : '[EYES] Continuous Live Eyes loop paused (manual Glance Now still available).',
+    );
+    this.emit();
+  }
+
+  public isVisionInFlight(): boolean {
+    return this.visionInFlight;
+  }
+
+  public setVisionInFlight(active: boolean): void {
+    this.visionInFlight = active;
+  }
+
+  /**
+   * Records a completed Ears or Eyes embedding pulse (either native 18082 or local JS fallback)
+   * without triggering React re-renders — read at 60 FPS by Brain Flow waveform canvas!
+   */
+  public recordLanePulse(lane: 'ears' | 'eyes', latencyMs: number): void {
+    const now = Date.now();
+    const safeMs = Math.max(1, Math.round(latencyMs));
+    if (lane === 'ears') {
+      this.earsLatencyMs = safeMs;
+      this.earsLastPulseAt = now;
+      this.earsTotalCount += 1;
+      this.earsTimestamps.push(now);
+      if (this.earsTimestamps.length > 64) {
+        this.earsTimestamps.splice(0, this.earsTimestamps.length - 64);
+      }
+    } else {
+      this.eyesLatencyMs = safeMs;
+      this.eyesLastPulseAt = now;
+      this.eyesTotalCount += 1;
+      this.eyesTimestamps.push(now);
+      if (this.eyesTimestamps.length > 64) {
+        this.eyesTimestamps.splice(0, this.eyesTimestamps.length - 64);
+      }
+    }
+  }
+
+  public getLaneTelemetry(nowMs = Date.now()): NativeSensesLaneTelemetry {
+    return {
+      earsLatencyMs: this.earsLatencyMs,
+      earsPacketsPerSec: computePacketsPerSec(this.earsTimestamps, nowMs, 10_000),
+      earsLastPulseAt: this.earsLastPulseAt,
+      earsTotalCount: this.earsTotalCount,
+      eyesLatencyMs: this.eyesLatencyMs,
+      eyesPacketsPerSec: computePacketsPerSec(this.eyesTimestamps, nowMs, 10_000),
+      eyesLastPulseAt: this.eyesLastPulseAt,
+      eyesTotalCount: this.eyesTotalCount,
+    };
   }
 
   private installLifecycleHooks(): void {
@@ -520,7 +668,7 @@ class MiNativeSensesManager {
 
   /**
    * Starts the native EmbeddingGemma 2 sidecar on `127.0.0.1:18082` (`slot: 'embed'`,
-   * `ctxSize: 8192`, `batchSize: 2048`, `threads: 4`, `embeddings: true`, `mmprojPath`).
+   * `ctxSize: 8192`, `batchSize: 2048`, `threads: 4`, `embeddings: true`, `--parallel 2`, `mmprojPath`).
    */
   public async load(): Promise<boolean> {
     if (!this.isNative) {
@@ -541,14 +689,14 @@ class MiNativeSensesManager {
       const mmprojFile = files.find((f) => f.id === 'mmproj');
 
       if (!modelFile?.present || !mmprojFile?.present) {
-        throw new Error('Download both EmbeddingGemma 2 GGUF & mmproj files first.');
+        throw new Error('Download or import both EmbeddingGemma 2 GGUF & mmproj files first.');
       }
 
       const t0 = performance.now();
       this.log(
         'info',
         'UNIFIED',
-        `[NATIVE SENSES] Launching upstream llama-server (EmbeddingGemma 2 + Vision mmproj) on 127.0.0.1:${this.port}...`,
+        `[NATIVE SENSES] Launching upstream llama-server (EmbeddingGemma 2 + Vision mmproj · --parallel 2) on 127.0.0.1:${this.port}...`,
       );
 
       const started = await MiLlamaServer.startServer({
@@ -567,6 +715,7 @@ class MiNativeSensesManager {
       }
 
       this.labelEmbedCache.clear();
+      this.loggedFirstEyesOk = false;
       this.status = 'ready';
       this.lastError = null;
       this.diskFiles = this.diskFiles.map((f) => ({ ...f, isLoaded: f.present }));
@@ -575,7 +724,7 @@ class MiNativeSensesManager {
       this.log(
         'ok',
         'UNIFIED',
-        `[NATIVE SENSES] EmbeddingGemma 2 (768d Text + Vision) active on 127.0.0.1:${started.port} in ${elapsedSec}s (zero WebView RAM).`,
+        `[NATIVE SENSES] EmbeddingGemma 2 (768d Text + Vision · --parallel 2) active on 127.0.0.1:${started.port} in ${elapsedSec}s.`,
       );
       this.statusChangeHooks.forEach((fn) => fn(true));
       return true;
@@ -600,6 +749,8 @@ class MiNativeSensesManager {
       // ignore if already stopped
     }
     this.labelEmbedCache.clear();
+    this.loggedFirstEyesOk = false;
+    this.visionInFlight = false;
     this.diskFiles = this.diskFiles.map((f) => ({ ...f, isLoaded: false }));
     this.status = this.diskFiles.every((f) => f.present) ? 'on_disk' : 'not_downloaded';
     if (wasReady) {
@@ -666,7 +817,7 @@ class MiNativeSensesManager {
 
   /**
    * Generates a 768-dim L2-normalized text embedding via native `127.0.0.1:18082/v1/embeddings`
-   * formatted with exact EmbeddingGemma 2 task prefixes.
+   * formatted with exact EmbeddingGemma 2 task prefixes. Completely independent of Eyes lane!
    */
   public async embedText(
     text: string,
@@ -685,27 +836,44 @@ class MiNativeSensesManager {
         timeoutMs: 25_000,
       });
       if (resp.status < 200 || resp.status >= 300) {
+        this.log(
+          'warn',
+          'EARS',
+          `[EARS] HTTP ${resp.status} from 127.0.0.1:${this.port}/v1/embeddings: ${resp.body.slice(0, 180)}`,
+        );
         return null;
       }
       const vec = parseOpenAiEmbeddingResponse(resp.body, UNIFIED_EMBED_DIM);
       if (!vec) return null;
       const latencyMs = Math.max(1, Math.round(performance.now() - t0));
       this.lastLatencyMs = latencyMs;
+      this.recordLanePulse('ears', latencyMs);
       return { vector: vec, latencyMs };
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log('warn', 'EARS', `[EARS] Native text embedding error: ${msg}`);
       return null;
     }
   }
 
   /**
    * Generates a 768-dim L2-normalized visual embedding via native `127.0.0.1:18082/v1/embeddings`
-   * sending a compact `224x224` JPEG data URL with ZERO text prefix.
+   * sending a lightweight `192x192` JPEG (`quality: 0.65`) inside `{ input: [{ content: [{ type: "image_url", ... }] }] }`
+   * with ZERO text prefix. Completely independent of Ears lane!
    */
   public async embedImage(
     rgba224: Uint8ClampedArray,
+    srcWidth = 224,
+    srcHeight = 224,
   ): Promise<{ vector: Float32Array; latencyMs: number } | null> {
     if (!this.isReady()) return null;
-    const jpegUrl = encodeRgba224ToJpegDataUrl(rgba224, 224, 224, 0.85);
+    const jpegUrl = encodeRgba224ToJpegDataUrl(
+      rgba224,
+      srcWidth,
+      srcHeight,
+      LIVE_EYES_JPEG_QUALITY,
+      LIVE_EYES_CAPTURE_SIZE,
+    );
     if (!jpegUrl) return null;
 
     const t0 = performance.now();
@@ -719,14 +887,37 @@ class MiNativeSensesManager {
         timeoutMs: 30_000,
       });
       if (resp.status < 200 || resp.status >= 300) {
+        this.log(
+          'error',
+          'EYES',
+          `[EYES] HTTP ${resp.status} from 127.0.0.1:${this.port}/v1/embeddings: ${resp.body.slice(0, 220)}`,
+        );
         return null;
       }
       const vec = parseOpenAiEmbeddingResponse(resp.body, UNIFIED_EMBED_DIM);
-      if (!vec) return null;
+      if (!vec) {
+        this.log(
+          'warn',
+          'EYES',
+          `[EYES] Empty or non-768d embedding from 127.0.0.1:${this.port}: ${resp.body.slice(0, 140)}`,
+        );
+        return null;
+      }
       const latencyMs = Math.max(1, Math.round(performance.now() - t0));
       this.lastLatencyMs = latencyMs;
+      this.recordLanePulse('eyes', latencyMs);
+      if (!this.loggedFirstEyesOk) {
+        this.loggedFirstEyesOk = true;
+        this.log(
+          'ok',
+          'EYES',
+          `[EYES] Native EmbeddingGemma 2 multimodal vision active (dim=${vec.length} · ${LIVE_EYES_CAPTURE_SIZE}x${LIVE_EYES_CAPTURE_SIZE} JPEG · ${latencyMs}ms).`,
+        );
+      }
       return { vector: vec, latencyMs };
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log('error', 'EYES', `[EYES] Native image embedding error: ${msg}`);
       return null;
     }
   }

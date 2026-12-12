@@ -11,6 +11,7 @@ import { miBrainRuntime } from '../brain/miBrainRuntime';
 import { miCortexRuntime } from '../brain/miCortexRuntime';
 import { miWorldModel } from '../brain/miWorldModel';
 import { onnxSenses } from '../brain/onnxSenses';
+import { miNativeSenses } from '../brain/miNativeSenses';
 import {
   FIRST_PERSON_CAPTURE_SIZE,
   flipRgbaRowsVertically,
@@ -1193,33 +1194,35 @@ export function ChibiCharacter() {
     }
 
     const isSceneHidden = typeof document !== 'undefined' && document.hidden;
+    const isSettingsOpen = storeState.activeDrawer === 'settings';
     const isOnnxBusy = onnxSenses.isAnyModelBusy();
-    const isUserBusy = worldStore.isUserActivelyInteracting(1500);
-    const hasActiveEyes = onnxSenses.isEyesReady();
-    const visionStreamOpen = !isSceneHidden && miFirstPersonVision.isVisionStreamNeeded();
-    const dueManual = !isSceneHidden && pendingGlanceReasonRef.current !== null;
+    const visionInFlight = miNativeSenses.isVisionInFlight();
+    const isNativeEyesReady = miNativeSenses.isReady();
+    const isLiveEyesOn = isNativeEyesReady && miNativeSenses.isLiveEyesEnabled();
+    const visionStreamOpen = !isSceneHidden && !isSettingsOpen && miFirstPersonVision.isVisionStreamNeeded();
+    const dueManual = !isSceneHidden && !visionInFlight && pendingGlanceReasonRef.current !== null;
     const dueArrival =
       !isSceneHidden &&
+      !isSettingsOpen &&
       !isOnnxBusy &&
-      !isUserBusy &&
-      (hasActiveEyes || visionStreamOpen) &&
+      !visionInFlight &&
+      (isLiveEyesOn || visionStreamOpen) &&
       scheduledArrivalGlanceAtRef.current > 0 &&
       nowMs >= scheduledArrivalGlanceAtRef.current;
-    const periodicCadenceMs = onnxSenses.isUnifiedReady()
-      ? 7000
-      : isMovingNow || headTurning
-        ? 4500
-        : 6000;
+    // Continuous Live Eyes runs every 2.5s whenever Native Slot 2 is ready and Live Eyes is On
+    // (paused only when Settings covers the screen or the document is hidden).
+    const periodicCadenceMs = 2500;
     const duePeriodicClip =
       !isSceneHidden &&
+      !isSettingsOpen &&
       !isOnnxBusy &&
-      !isUserBusy &&
-      hasActiveEyes &&
+      !visionInFlight &&
+      isLiveEyesOn &&
       nowMs - lastAutoClipMsRef.current >= periodicCadenceMs;
     const dueStreamFrame = visionStreamOpen && nowMs - lastVisionStreamMsRef.current >= 1500;
 
     const shouldRunClip = dueManual || dueArrival || duePeriodicClip;
-    const shouldCaptureEye = !isSceneHidden && (dueStreamFrame || shouldRunClip);
+    const shouldCaptureEye = !isSceneHidden && !isSettingsOpen && (dueStreamFrame || shouldRunClip);
 
     if (shouldCaptureEye && rootRef.current) {
       lastVisionStreamMsRef.current = nowMs;
@@ -1361,11 +1364,19 @@ export function ChibiCharacter() {
         memoryMatchLabel,
       });
 
-      if (shouldRunClip) {
-        void miCortexRuntime.runFirstPersonClipGlance(
-          new Uint8ClampedArray(eyeFlippedPixels),
-          clipReason,
-        );
+      if (shouldRunClip && !miNativeSenses.isVisionInFlight()) {
+        const frameCopy = new Uint8ClampedArray(eyeFlippedPixels);
+        const reasonForGlance = clipReason;
+        miNativeSenses.setVisionInFlight(true);
+        // Dispatch JPEG encoding + HTTP POST asynchronously OUTSIDE requestAnimationFrame
+        // so the 3D WebGL render loop never stalls waiting on Canvas.toDataURL or fetch.
+        window.setTimeout(() => {
+          void miCortexRuntime
+            .runFirstPersonClipGlance(frameCopy, reasonForGlance)
+            .finally(() => {
+              miNativeSenses.setVisionInFlight(false);
+            });
+        }, 0);
       }
     }
 

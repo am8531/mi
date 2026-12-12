@@ -1,15 +1,33 @@
 package com.am8531.mi;
 
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+
+import androidx.activity.result.ActivityResult;
+
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -19,7 +37,10 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -32,11 +53,11 @@ import java.util.regex.Pattern;
  * Embedded Native Sidecar Plugin for upstream `llama.cpp` (`libllama_server.so`).
  *
  * Supports two independent loopback-only slots inside a single Android APK:
- *   - "llm"   (default port 18081): Native Brain LLM (LFM3-1.7B / LFM2.5-1.2B / LFM2.5-2.6B)
- *   - "embed" (default port 18082): Native Unified Multimodal Senses (EmbeddingGemma 2 + mmproj)
+ *   - "llm"   (default port 18081): Native Brain LLM (LFM3-1.7B / LFM2.5-1.2B / LFM2.5-2.6B / custom .gguf)
+ *   - "embed" (default port 18082): Native Unified Multimodal Senses (EmbeddingGemma 2 + mmproj, --parallel 2)
  *
- * All HTTP traffic is routed natively over 127.0.0.1 via HttpURLConnection on a background
- * ExecutorService, bypassing Android WebView CORS / Mixed-Content restrictions on https://localhost.
+ * Also provides zero-WebView-RAM streaming `.gguf` Export (`MediaStore.Downloads/MiModels`)
+ * and Multi-Select Import (`ACTION_OPEN_DOCUMENT`) using 1 MB chunked buffers on a background thread.
  */
 @CapacitorPlugin(name = "MiLlamaServer")
 public class MiLlamaServerPlugin extends Plugin {
@@ -44,6 +65,10 @@ public class MiLlamaServerPlugin extends Plugin {
     private static final int MAX_LOG_LINES = 80;
     private static final int HEALTH_POLL_INTERVAL_MS = 250;
     private static final long HEALTH_TIMEOUT_MS = 60_000L;
+    private static final int STREAM_BUFFER_BYTES = 1024 * 1024; // 1 MB chunked streaming buffer
+    private static final long PROGRESS_THROTTLE_MS = 200L;
+    private static final String MODELS_DIR_NAME = "models";
+    private static final String EXPORT_SUBDIR = "MiModels";
     private static final Pattern PID_PATTERN = Pattern.compile("pid=(\\d+)");
 
     private static final class SlotHandle {
@@ -124,7 +149,7 @@ public class MiLlamaServerPlugin extends Plugin {
 
     private static String normalizeSlot(String raw) {
         if (raw == null) return "llm";
-        String trimmed = raw.trim().toLowerCase();
+        String trimmed = raw.trim().toLowerCase(Locale.ROOT);
         if ("embed".equals(trimmed)) return "embed";
         return "llm";
     }
@@ -136,6 +161,18 @@ public class MiLlamaServerPlugin extends Plugin {
             p = p.substring("file://".length());
         }
         return p;
+    }
+
+    private static String sanitizeGgufFileName(String rawName) {
+        if (rawName == null) return null;
+        String base = new File(rawName.trim()).getName().trim();
+        if (base.isEmpty() || base.contains("..") || base.contains("/") || base.contains("\\")) {
+            return null;
+        }
+        if (!base.toLowerCase(Locale.ROOT).endsWith(".gguf")) {
+            return null;
+        }
+        return base;
     }
 
     private static long extractPid(Process process) {
@@ -161,7 +198,7 @@ public class MiLlamaServerPlugin extends Plugin {
             int code = conn.getResponseCode();
             if (code == 200) {
                 String body = readStreamUtf8(conn.getInputStream());
-                return body == null || !body.toLowerCase().contains("loading");
+                return body == null || !body.toLowerCase(Locale.ROOT).contains("loading");
             }
             return false;
         } catch (Exception ignored) {
@@ -182,6 +219,138 @@ public class MiLlamaServerPlugin extends Plugin {
                 out.write(buf, 0, n);
             }
             return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private File getModelsDir() {
+        File dir = new File(getContext().getFilesDir(), MODELS_DIR_NAME);
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private void emitTransferProgress(
+            String mode,
+            String fileName,
+            long bytesCopied,
+            long totalBytes
+    ) {
+        int percent = totalBytes > 0
+                ? (int) Math.max(0L, Math.min(100L, Math.round((bytesCopied * 100.0) / totalBytes)))
+                : 0;
+        JSObject payload = new JSObject();
+        payload.put("mode", mode);
+        payload.put("fileName", fileName);
+        payload.put("bytesCopied", bytesCopied);
+        payload.put("totalBytes", Math.max(bytesCopied, totalBytes));
+        payload.put("percent", percent);
+        notifyListeners("modelTransferProgress", payload);
+    }
+
+    private long streamCopyWithProgress(
+            InputStream in,
+            OutputStream out,
+            String mode,
+            String fileName,
+            long totalBytes
+    ) throws IOException {
+        byte[] buffer = new byte[STREAM_BUFFER_BYTES];
+        long copied = 0L;
+        long lastEmitMs = 0L;
+        emitTransferProgress(mode, fileName, 0L, totalBytes);
+
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+            out.write(buffer, 0, read);
+            copied += read;
+            long now = System.currentTimeMillis();
+            if (now - lastEmitMs >= PROGRESS_THROTTLE_MS) {
+                lastEmitMs = now;
+                emitTransferProgress(mode, fileName, copied, totalBytes);
+            }
+        }
+        out.flush();
+        emitTransferProgress(mode, fileName, copied, Math.max(copied, totalBytes));
+        return copied;
+    }
+
+    private long exportSingleFileInternal(File srcFile, String safeFileName) throws IOException {
+        long totalBytes = srcFile.length();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver resolver = getContext().getContentResolver();
+            String relativePath = Environment.DIRECTORY_DOWNLOADS + "/" + EXPORT_SUBDIR;
+            String relativePathWithSlash = relativePath + "/";
+
+            // Delete any existing copy with the same filename in Download/MiModels before writing
+            String selection = MediaStore.Downloads.DISPLAY_NAME + "=? AND ("
+                    + MediaStore.Downloads.RELATIVE_PATH + "=? OR "
+                    + MediaStore.Downloads.RELATIVE_PATH + "=?)";
+            String[] selectionArgs = new String[]{safeFileName, relativePathWithSlash, relativePath};
+            try (Cursor cursor = resolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    new String[]{MediaStore.Downloads._ID},
+                    selection,
+                    selectionArgs,
+                    null
+            )) {
+                if (cursor != null) {
+                    int idCol = cursor.getColumnIndex(MediaStore.Downloads._ID);
+                    while (cursor.moveToNext()) {
+                        if (idCol >= 0) {
+                            long existingId = cursor.getLong(idCol);
+                            Uri existingUri = ContentUris.withAppendedId(
+                                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                                    existingId
+                            );
+                            resolver.delete(existingUri, null, null);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                // Proceed to insert if prior cleanup query fails
+            }
+
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Downloads.DISPLAY_NAME, safeFileName);
+            values.put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
+            values.put(MediaStore.Downloads.RELATIVE_PATH, relativePath);
+            values.put(MediaStore.Downloads.IS_PENDING, 1);
+
+            Uri targetUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (targetUri == null) {
+                throw new IOException("MediaStore.Downloads.insert returned null for " + safeFileName);
+            }
+
+            try (InputStream in = new FileInputStream(srcFile);
+                 OutputStream out = resolver.openOutputStream(targetUri, "w")) {
+                if (out == null) {
+                    throw new IOException("Could not open MediaStore output stream for " + safeFileName);
+                }
+                long copied = streamCopyWithProgress(in, out, "export", safeFileName, totalBytes);
+                ContentValues publishValues = new ContentValues();
+                publishValues.put(MediaStore.Downloads.IS_PENDING, 0);
+                resolver.update(targetUri, publishValues, null, null);
+                return copied;
+            } catch (IOException | RuntimeException e) {
+                try {
+                    resolver.delete(targetUri, null, null);
+                } catch (Exception ignored) {
+                    // ignore cleanup failure
+                }
+                throw e;
+            }
+        } else {
+            File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            File miModelsDir = new File(downloadsDir, EXPORT_SUBDIR);
+            if (!miModelsDir.exists()) {
+                miModelsDir.mkdirs();
+            }
+            File dstFile = new File(miModelsDir, safeFileName);
+            try (InputStream in = new FileInputStream(srcFile);
+                 OutputStream out = new FileOutputStream(dstFile, false)) {
+                return streamCopyWithProgress(in, out, "export", safeFileName, totalBytes);
+            }
         }
     }
 
@@ -267,6 +436,8 @@ public class MiLlamaServerPlugin extends Plugin {
 
                 if (embeddings) {
                     cmd.add("--embeddings");
+                    cmd.add("--parallel");
+                    cmd.add("2");
                 }
 
                 if (!mmprojPath.isEmpty()) {
@@ -383,7 +554,7 @@ public class MiLlamaServerPlugin extends Plugin {
     public void httpRequest(PluginCall call) {
         final Integer portObj = call.getInt("port");
         final String path = call.getString("path", "/health");
-        final String method = call.getString("method", "GET").trim().toUpperCase();
+        final String method = call.getString("method", "GET").trim().toUpperCase(Locale.ROOT);
         final String body = call.getString("body", null);
         final int timeoutMs = Math.max(2000, Math.min(180_000, call.getInt("timeoutMs", 45_000)));
 
@@ -433,6 +604,212 @@ public class MiLlamaServerPlugin extends Plugin {
                 if (conn != null) {
                     conn.disconnect();
                 }
+            }
+        });
+    }
+
+    /**
+     * Streams a single `.gguf` from `filesDir/models/<fileName>` to `Download/MiModels/<fileName>`
+     * via MediaStore.Downloads (API 29+, zero storage permissions, survives APK uninstalls).
+     */
+    @PluginMethod
+    public void exportModel(PluginCall call) {
+        final String safeFileName = sanitizeGgufFileName(call.getString("fileName", ""));
+        if (safeFileName == null) {
+            call.reject("Valid .gguf fileName is required");
+            return;
+        }
+
+        executor.execute(() -> {
+            try {
+                File srcFile = new File(getModelsDir(), safeFileName);
+                if (!srcFile.exists() || !srcFile.isFile()) {
+                    call.reject("Model file not found in app storage: " + safeFileName);
+                    return;
+                }
+                long copied = exportSingleFileInternal(srcFile, safeFileName);
+                JSObject result = new JSObject();
+                result.put("ok", true);
+                result.put("fileName", safeFileName);
+                result.put("bytesCopied", copied);
+                result.put("destination", "Download/" + EXPORT_SUBDIR + "/" + safeFileName);
+                call.resolve(result);
+            } catch (Exception e) {
+                call.reject("Failed to export " + safeFileName + ": " + e.getMessage(), e);
+            }
+        });
+    }
+
+    /**
+     * Streams ALL `.gguf` files from `filesDir/models/` into `Download/MiModels/`.
+     */
+    @PluginMethod
+    public void exportAllModels(PluginCall call) {
+        executor.execute(() -> {
+            try {
+                File modelsDir = getModelsDir();
+                File[] listed = modelsDir.listFiles((dir, name) ->
+                        name != null && name.toLowerCase(Locale.ROOT).endsWith(".gguf"));
+                JSArray exportedArr = new JSArray();
+                if (listed != null && listed.length > 0) {
+                    Arrays.sort(listed, Comparator.comparing(File::getName));
+                    for (File f : listed) {
+                        if (!f.isFile()) continue;
+                        String safeName = sanitizeGgufFileName(f.getName());
+                        if (safeName == null) continue;
+                        long copied = exportSingleFileInternal(f, safeName);
+                        JSObject item = new JSObject();
+                        item.put("fileName", safeName);
+                        item.put("bytesCopied", copied);
+                        item.put("destination", "Download/" + EXPORT_SUBDIR + "/" + safeName);
+                        exportedArr.put(item);
+                    }
+                }
+                JSObject result = new JSObject();
+                result.put("ok", true);
+                result.put("exported", exportedArr);
+                call.resolve(result);
+            } catch (Exception e) {
+                call.reject("Failed to export models: " + e.getMessage(), e);
+            }
+        });
+    }
+
+    /**
+     * Launches Android's native system file picker (`ACTION_OPEN_DOCUMENT`) with multi-select enabled
+     * so the user can import `.gguf` files from `Downloads/MiModels` or anywhere on device storage.
+     */
+    @PluginMethod
+    public void importModels(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        startActivityForResult(call, intent, "handleImportModelsResult");
+    }
+
+    @ActivityCallback
+    private void handleImportModelsResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result == null || result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            JSObject cancelled = new JSObject();
+            cancelled.put("imported", new JSArray());
+            cancelled.put("skipped", new JSArray());
+            cancelled.put("cancelled", true);
+            call.resolve(cancelled);
+            return;
+        }
+
+        Intent data = result.getData();
+        final List<Uri> uris = new ArrayList<>();
+        ClipData clipData = data.getClipData();
+        if (clipData != null && clipData.getItemCount() > 0) {
+            for (int i = 0; i < clipData.getItemCount(); i++) {
+                Uri u = clipData.getItemAt(i).getUri();
+                if (u != null) {
+                    uris.add(u);
+                }
+            }
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+
+        if (uris.isEmpty()) {
+            JSObject empty = new JSObject();
+            empty.put("imported", new JSArray());
+            empty.put("skipped", new JSArray());
+            empty.put("cancelled", true);
+            call.resolve(empty);
+            return;
+        }
+
+        executor.execute(() -> {
+            ContentResolver resolver = getContext().getContentResolver();
+            File modelsDir = getModelsDir();
+            JSArray importedArr = new JSArray();
+            JSArray skippedArr = new JSArray();
+
+            try {
+                for (Uri uri : uris) {
+                    String displayName = null;
+                    long declaredSize = 0L;
+                    try (Cursor cursor = resolver.query(
+                            uri,
+                            new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},
+                            null,
+                            null,
+                            null
+                    )) {
+                        if (cursor != null && cursor.moveToFirst()) {
+                            int nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                            int sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE);
+                            if (nameIdx >= 0) {
+                                displayName = cursor.getString(nameIdx);
+                            }
+                            if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                                declaredSize = Math.max(0L, cursor.getLong(sizeIdx));
+                            }
+                        }
+                    }
+
+                    if (displayName == null || displayName.trim().isEmpty()) {
+                        String segment = uri.getLastPathSegment();
+                        displayName = segment != null ? new File(segment).getName() : "";
+                    }
+
+                    String safeName = sanitizeGgufFileName(displayName);
+                    if (safeName == null) {
+                        skippedArr.put(displayName != null ? displayName : uri.toString());
+                        continue;
+                    }
+
+                    File dstFile = new File(modelsDir, safeName);
+                    File tmpFile = new File(modelsDir, safeName + ".importing");
+                    long copied;
+                    try (InputStream in = resolver.openInputStream(uri);
+                         OutputStream out = new FileOutputStream(tmpFile, false)) {
+                        if (in == null) {
+                            throw new IOException("Could not open input stream for " + safeName);
+                        }
+                        copied = streamCopyWithProgress(in, out, "import", safeName, declaredSize);
+                    } catch (IOException | RuntimeException e) {
+                        if (tmpFile.exists()) {
+                            tmpFile.delete();
+                        }
+                        throw e;
+                    }
+
+                    if (dstFile.exists()) {
+                        dstFile.delete();
+                    }
+                    if (!tmpFile.renameTo(dstFile)) {
+                        // Fallback direct copy if rename across mount ever fails
+                        try (InputStream in = new FileInputStream(tmpFile);
+                             OutputStream out = new FileOutputStream(dstFile, false)) {
+                            byte[] buf = new byte[STREAM_BUFFER_BYTES];
+                            int n;
+                            while ((n = in.read(buf)) != -1) {
+                                out.write(buf, 0, n);
+                            }
+                        } finally {
+                            tmpFile.delete();
+                        }
+                    }
+
+                    JSObject item = new JSObject();
+                    item.put("fileName", safeName);
+                    item.put("sizeBytes", copied);
+                    item.put("path", dstFile.getAbsolutePath());
+                    importedArr.put(item);
+                }
+
+                JSObject res = new JSObject();
+                res.put("imported", importedArr);
+                res.put("skipped", skippedArr);
+                res.put("cancelled", false);
+                call.resolve(res);
+            } catch (Exception e) {
+                call.reject("Failed to import GGUF models: " + e.getMessage(), e);
             }
         });
     }

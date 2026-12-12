@@ -5,37 +5,6 @@ import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-function copyOrtWasmRuntimeFiles(targetDir: string): void {
-  const sourceDirs = [
-    path.resolve(__dirname, 'node_modules/onnxruntime-web/dist'),
-    path.resolve(__dirname, 'node_modules/@huggingface/transformers/dist'),
-  ];
-  fs.mkdirSync(targetDir, { recursive: true });
-  for (const srcDir of sourceDirs) {
-    if (!fs.existsSync(srcDir)) continue;
-    for (const entry of fs.readdirSync(srcDir)) {
-      if (!/\.wasm$/i.test(entry) && !/^ort-wasm.*\.mjs$/i.test(entry)) {
-        continue;
-      }
-      const srcPath = path.join(srcDir, entry);
-      const dstPath = path.join(targetDir, entry);
-      try {
-        const srcStat = fs.statSync(srcPath);
-        if (!srcStat.isFile()) continue;
-        if (fs.existsSync(dstPath)) {
-          const dstStat = fs.statSync(dstPath);
-          if (dstStat.size === srcStat.size && dstStat.mtimeMs >= srcStat.mtimeMs) {
-            continue;
-          }
-        }
-        fs.copyFileSync(srcPath, dstPath);
-      } catch {
-        /* ignore transient copy errors */
-      }
-    }
-  }
-}
-
 export default defineConfig(() => {
   return {
     plugins: [
@@ -121,53 +90,6 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
-      // Copies ONNX Runtime WebAssembly binaries (*.wasm) and loaders (ort-wasm*.mjs)
-      // locally into /ort/ (public/ort in dev, dist/ort in build) so Android APKs never
-      // need to fetch WASM runtimes from external CDNs.
-      {
-        name: 'bundle-ort-wasm-runtime',
-        buildStart(): void {
-          copyOrtWasmRuntimeFiles(path.resolve(__dirname, 'public/ort'));
-        },
-        configureServer(server): void {
-          const publicOrtDir = path.resolve(__dirname, 'public/ort');
-          copyOrtWasmRuntimeFiles(publicOrtDir);
-          server.middlewares.use('/ort', (req, res, next) => {
-            const rawUrl = (req.url ?? '').split('?')[0].split('#')[0];
-            const fileName = path.basename(rawUrl);
-            if (!fileName || (!fileName.endsWith('.wasm') && !fileName.endsWith('.mjs'))) {
-              next();
-              return;
-            }
-            const fullPath = path.join(publicOrtDir, fileName);
-            if (!fs.existsSync(fullPath)) {
-              next();
-              return;
-            }
-            const stat = fs.statSync(fullPath);
-            res.setHeader(
-              'Content-Type',
-              fileName.endsWith('.wasm') ? 'application/wasm' : 'application/javascript; charset=utf-8',
-            );
-            res.setHeader('Content-Length', String(stat.size));
-            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-            if (req.method === 'HEAD') {
-              res.end();
-              return;
-            }
-            fs.createReadStream(fullPath).pipe(res);
-          });
-        },
-        closeBundle(error?: Error): void {
-          if (error) {
-            return;
-          }
-          const distDir = path.resolve(__dirname, 'dist');
-          if (fs.existsSync(distDir)) {
-            copyOrtWasmRuntimeFiles(path.resolve(distDir, 'ort'));
-          }
-        },
-      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

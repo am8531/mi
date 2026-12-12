@@ -28,6 +28,14 @@ import {
   SURPRISE_INVESTIGATE_THRESHOLD,
   useActiveInferenceSnapshot,
 } from '../brain/miActiveInference';
+import {
+  miNativeSenses,
+  useNativeSensesSnapshot,
+} from '../brain/miNativeSenses';
+import {
+  computeNeuralLaneTarget,
+  smoothWaveformLevel,
+} from '../brain/neuralWaveformMath';
 
 type VisionMode = 'understood' | 'minds_eye' | 'raw';
 
@@ -648,8 +656,8 @@ function MiMindInspectorOpen({
       // Col 1: 4 Live Inputs
       const unifiedActive = cortex.onnx.unified.status === 'ready';
       const inputs = [
-        { label: unifiedActive ? 'Ears · G2' : 'Ears (BGE)', key: 'ears' as const, y: 34, color: PLUM },
-        { label: unifiedActive ? 'Eyes · G2' : 'Eyes (CLIP)', key: 'eyes' as const, y: 74, color: INDIGO },
+        { label: unifiedActive ? 'Ears · G2' : 'Ears · 9.48M', key: 'ears' as const, y: 34, color: PLUM },
+        { label: unifiedActive ? 'Eyes · G2' : 'Eyes · 9.48M', key: 'eyes' as const, y: 74, color: INDIGO },
         { label: '3D World', key: 'world' as const, y: 114, color: SAGE },
         { label: 'Drives', key: 'drives' as const, y: 154, color: ROSE },
       ];
@@ -1011,7 +1019,7 @@ function MiMindInspectorOpen({
     { label: 'Shyness', pct: Math.round(brain.drives.shyness * 100), color: PLUM },
   ];
 
-  const llmReady = cortex.onnx.localLlmModel !== 'none' && cortex.onnx.llm.status === 'ready';
+  const llmReady = cortex.onnx.llm.status === 'ready';
 
   return (
     <aside
@@ -1330,12 +1338,14 @@ function MiMindInspectorOpen({
                 className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#faf6ef] border border-[#2b2633]/14 font-sketch-mono text-[9px] text-[#313466]"
               >
                 <span className="truncate">
-                  {unifiedReady ? 'Unified 768d' : 'Ears (BGE)'} · {stream.earsCaption}
+                  {unifiedReady ? 'Unified 768d · G2' : 'Ears · 9.48M'} · {stream.earsCaption}
                 </span>
                 <span className="shrink-0 text-[#6c6876] tabular-nums">
                   {vision.lastClipAt ? `Eyes · ${vision.lastClipLatencyMs}ms` : 'Eyes · live'}
                 </span>
               </div>
+
+              <SmoothNeuralWaveformCard />
 
               {unifiedReady && cortex.onnx.lastCrossModalMatches.length > 0 && (
                 <div
@@ -1608,3 +1618,191 @@ function MiMindInspectorOpen({
     </aside>
   );
 }
+
+/**
+ * Smooth 60 FPS Continuous Dual Neural Waveform (`Ears` + `Eyes`) inside `Brain Flow`:
+ * - Uses exponential smoothing (`0.88 * prev + 0.12 * target`) so Ears & Eyes never hiccup or drop flat.
+ * - Shows a subtle living baseline whenever Slot 2 (or Mi's built-in 9.48M cortex) is active,
+ *   spiking cleanly on real text/vision embedding pulses with live `ms` latency & `pkt/s`.
+ */
+function SmoothNeuralWaveformCard() {
+  const nativeSenses = useNativeSensesSnapshot();
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [hud, setHud] = useState(() => miNativeSenses.getLaneTelemetry());
+
+  // Lightweight 350ms HUD telemetry refresh (never calls setState inside requestAnimationFrame)
+  useEffect(() => {
+    const refresh = () => setHud(miNativeSenses.getLaneTelemetry());
+    refresh();
+    const id = window.setInterval(refresh, 350);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // 60 FPS canvas waveform loop (active ONLY while Brain Flow tab is mounted & visible)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const W = 352;
+    const H = 86;
+    if (canvas.width !== W || canvas.height !== H) {
+      canvas.width = W;
+      canvas.height = H;
+    }
+
+    const SAMPLES = 96;
+    const earsRing = new Float32Array(SAMPLES).fill(0.14);
+    const eyesRing = new Float32Array(SAMPLES).fill(0.14);
+    let earsLevel = 0.14;
+    let eyesLevel = 0.14;
+    let rafId = 0;
+    let lastSampleAt = 0;
+
+    const render = (ts: number) => {
+      const now = Date.now();
+      const sSnap = miMindStream.getSnapshot();
+      const laneTel = miNativeSenses.getLaneTelemetry();
+      const slot2Connected = miNativeSenses.isReady();
+      const liveEyesOn = miNativeSenses.isLiveEyesEnabled();
+      const connected = slot2Connected || true; // Built-in 9.48M local cortex is always alive
+
+      const earsPulseAt = Math.max(laneTel.earsLastPulseAt, sSnap.pulses.ears || 0);
+      const eyesPulseAt = Math.max(laneTel.eyesLastPulseAt, sSnap.pulses.eyes || 0);
+
+      const earsTarget = computeNeuralLaneTarget({
+        connected,
+        nowMs: now,
+        lastPulseAt: earsPulseAt,
+        phaseRad: ts * 0.0042,
+      });
+      const eyesTarget = computeNeuralLaneTarget({
+        connected: slot2Connected ? liveEyesOn : true,
+        nowMs: now,
+        lastPulseAt: eyesPulseAt,
+        phaseRad: ts * 0.0036 + 1.9,
+      });
+
+      earsLevel = smoothWaveformLevel(earsLevel, earsTarget);
+      eyesLevel = smoothWaveformLevel(eyesLevel, eyesTarget);
+
+      // Push ring buffer at ~30 Hz for crisp horizontal sweep speed while drawing smoothly at 60 FPS
+      if (ts - lastSampleAt >= 32) {
+        lastSampleAt = ts;
+        earsRing.copyWithin(0, 1);
+        earsRing[SAMPLES - 1] = earsLevel;
+        eyesRing.copyWithin(0, 1);
+        eyesRing[SAMPLES - 1] = eyesLevel;
+      }
+
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = PAPER;
+      ctx.fillRect(0, 0, W, H);
+
+      // Subtle paper reference gridlines
+      ctx.save();
+      ctx.strokeStyle = 'rgba(43, 38, 51, 0.10)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 3]);
+      for (const yLine of [22, 43, 64]) {
+        ctx.beginPath();
+        ctx.moveTo(0, yLine);
+        ctx.lineTo(W, yLine);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      const drawLane = (
+        ring: Float32Array,
+        topY: number,
+        laneH: number,
+        stroke: string,
+        fill: string,
+      ) => {
+        const baseY = topY + laneH;
+        const stepX = W / (SAMPLES - 1);
+
+        ctx.beginPath();
+        for (let i = 0; i < SAMPLES; i++) {
+          const x = i * stepX;
+          const y = baseY - ring[i] * (laneH - 4);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+
+        // Soft shaded fill beneath curve
+        ctx.save();
+        ctx.lineTo(W, baseY);
+        ctx.lineTo(0, baseY);
+        ctx.closePath();
+        ctx.fillStyle = fill;
+        ctx.fill();
+        ctx.restore();
+
+        // Crisp ink stroke
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 1.6;
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+      };
+
+      // Top lane: Ears (Plum), Bottom lane: Eyes (Indigo)
+      drawLane(earsRing, 4, 36, PLUM, 'rgba(90, 47, 82, 0.12)');
+      drawLane(eyesRing, 46, 36, INDIGO, 'rgba(49, 52, 102, 0.12)');
+
+      // Crisp corner labels inside canvas
+      ctx.font = '600 8px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = PLUM;
+      ctx.fillText('EARS', 6, 13);
+      ctx.fillStyle = INDIGO;
+      ctx.fillText('EYES', 6, 55);
+
+      rafId = window.requestAnimationFrame(render);
+    };
+
+    rafId = window.requestAnimationFrame(render);
+    return () => window.cancelAnimationFrame(rafId);
+  }, []);
+
+  const slot2Ready = nativeSenses.status === 'ready';
+
+  return (
+    <div
+      data-testid="neural-waveform-card"
+      className="p-2 rounded-md bg-[#faf6ef] border border-[#2b2633]/16 space-y-1.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-1.5 font-sketch-mono text-[8.8px]">
+        <span
+          data-testid="ears-telemetry-readout"
+          className="inline-flex items-center gap-1 text-[#5a2f52] font-semibold tabular-nums"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-[#5a2f52]" />
+          <span>
+            Ears: {hud.earsLatencyMs > 0 ? `${hud.earsLatencyMs}ms` : slot2Ready ? 'live' : 'local'} ·{' '}
+            {hud.earsPacketsPerSec.toFixed(1)} pkt/s
+          </span>
+        </span>
+        <span
+          data-testid="eyes-telemetry-readout"
+          className="inline-flex items-center gap-1 text-[#313466] font-semibold tabular-nums"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-[#313466]" />
+          <span>
+            Eyes: {hud.eyesLatencyMs > 0 ? `${hud.eyesLatencyMs}ms` : slot2Ready ? (nativeSenses.liveEyesEnabled ? '2.5s' : 'paused') : 'local'} ·{' '}
+            {hud.eyesPacketsPerSec.toFixed(1)} pkt/s
+          </span>
+        </span>
+      </div>
+
+      <canvas
+        ref={canvasRef}
+        data-testid="neural-waveform-canvas"
+        width={352}
+        height={86}
+        className="w-full h-[86px] rounded border border-[#2b2633]/14 bg-[#faf6ef] block"
+      />
+    </div>
+  );
+}
+

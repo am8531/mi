@@ -4,11 +4,12 @@
  * Automatically detects `Capacitor.isNativePlatform()`:
  *  - Inside the Android APK: streams 1.2B–2.6B LiquidAI `.gguf` models directly to
  *    `Directory.Data/models/<filename>` via `@capacitor/file-transfer` (zero WebView RAM spike),
+ *    also detects ANY user-imported custom `.gguf` file in `Directory.Data/models/`,
  *    runs latest upstream `libllama_server.so` (Arm KleidiAI) on loopback `127.0.0.1:18081`
  *    (`n_ctx=4096`, `threads=4`), and enforces strict single-pass Cognitive JSON via OpenAI
  *    `response_format: { type: "json_schema" }`.
- *  - Inside Web Preview / Browser: stays safely inert with zero errors while exposing the catalog
- *    for Settings -> Mind and Settings -> Files, allowing Web Preview's ONNX Voice worker to run.
+ *  - Inside Web Preview / Browser: stays safely inert with zero errors while Mi runs her
+ *    instant built-in 9.48M local JS brain.
  */
 
 import { useSyncExternalStore } from 'react';
@@ -23,6 +24,7 @@ import {
 } from './cognitiveJsonSchema';
 import {
   buildChatCompletionsRequestBody,
+  classifyGgufFilename,
   LLAMA_LLM_PORT,
   MiLlamaServer,
   parseChatCompletionsResponse,
@@ -108,6 +110,7 @@ export interface NativeGgufModelState {
 export interface NativeDiskGgufFile {
   filename: string;
   modelKey: NativeGgufModelKey | null;
+  isCustom: boolean;
   displayName: string;
   sizeBytes: number;
   uri: string;
@@ -120,10 +123,13 @@ export interface NativeLlmSnapshot {
   port: number;
   models: Record<NativeGgufModelKey, NativeGgufModelState>;
   diskFiles: NativeDiskGgufFile[];
+  customDiskFiles: NativeDiskGgufFile[];
   totalDiskBytes: number;
   activeModelKey: NativeGgufModelKey | null;
+  activeCustomFilename: string | null;
   activeModelLabel: string | null;
   busyModelKey: NativeGgufModelKey | null;
+  busyCustomFilename: string | null;
   nThreads: number;
   nCtx: number;
   lastLatencyMs: number;
@@ -138,7 +144,7 @@ export interface NativeCognitiveGenerationResult {
   tokenCount: number;
   latencyMs: number;
   tokensPerSec: number | null;
-  modelKey: NativeGgufModelKey;
+  modelKey: NativeGgufModelKey | 'custom';
   modelLabel: string;
 }
 
@@ -207,10 +213,9 @@ export function getRecommendedNativeThreads(hardwareConcurrency?: number): numbe
   return cores >= 4 ? 4 : Math.max(2, cores);
 }
 
-/** Identifies files belonging to the Native Unified Senses slot so LLM disk scans never double-count them. */
-function isNativeSensesGgufFilename(filename: string): boolean {
-  const lower = filename.toLowerCase();
-  return lower.includes('embeddinggemma') || lower.startsWith('mmproj-');
+/** Formats a custom imported `.gguf` filename into a clean short label. */
+export function formatCustomGgufLabel(filename: string): string {
+  return filename.replace(/\.gguf$/i, '').slice(0, 34);
 }
 
 function createInitialModelState(spec: NativeGgufModelSpec): NativeGgufModelState {
@@ -237,7 +242,9 @@ class MiNativeLlmManager {
   private models: Record<NativeGgufModelKey, NativeGgufModelState>;
   private diskFiles: NativeDiskGgufFile[] = [];
   private activeModelKey: NativeGgufModelKey | null = null;
+  private activeCustomFilename: string | null = null;
   private busyModelKey: NativeGgufModelKey | null = null;
+  private busyCustomFilename: string | null = null;
   private lastLatencyMs = 0;
   private lastTokensPerSec: number | null = null;
   private lastError: string | null = null;
@@ -298,17 +305,28 @@ class MiNativeLlmManager {
       lfm25_1_2b: { ...this.models.lfm25_1_2b },
       lfm25_2_6b: { ...this.models.lfm25_2_6b },
     };
-    const totalDiskBytes = this.diskFiles.reduce((acc, f) => acc + f.sizeBytes, 0);
+    const diskCopy = this.diskFiles.map((f) => ({ ...f }));
+    const customDiskFiles = diskCopy.filter((f) => f.isCustom);
+    const totalDiskBytes = diskCopy.reduce((acc, f) => acc + f.sizeBytes, 0);
+    const activeModelLabel = this.activeModelKey
+      ? this.models[this.activeModelKey].spec.shortLabel
+      : this.activeCustomFilename
+        ? `${formatCustomGgufLabel(this.activeCustomFilename)} Native`
+        : null;
+
     this.snapshotCache = {
       isNativePlatform: this.isNative,
       platform: this.platformName,
       port: this.port,
       models: modelsCopy,
-      diskFiles: this.diskFiles.map((f) => ({ ...f })),
+      diskFiles: diskCopy,
+      customDiskFiles,
       totalDiskBytes,
       activeModelKey: this.activeModelKey,
-      activeModelLabel: this.activeModelKey ? this.models[this.activeModelKey].spec.shortLabel : null,
+      activeCustomFilename: this.activeCustomFilename,
+      activeModelLabel,
       busyModelKey: this.busyModelKey,
+      busyCustomFilename: this.busyCustomFilename,
       nThreads: this.nThreads,
       nCtx: this.nCtx,
       lastLatencyMs: this.lastLatencyMs,
@@ -329,18 +347,24 @@ class MiNativeLlmManager {
   }
 
   public isReady(): boolean {
-    return this.isNative && this.activeModelKey !== null;
+    return this.isNative && (this.activeModelKey !== null || this.activeCustomFilename !== null);
+  }
+
+  public isBusy(): boolean {
+    return this.busyModelKey !== null || this.busyCustomFilename !== null;
   }
 
   public getActiveModelLabel(): string | null {
-    return this.activeModelKey ? this.models[this.activeModelKey].spec.shortLabel : null;
+    if (this.activeModelKey) return this.models[this.activeModelKey].spec.shortLabel;
+    if (this.activeCustomFilename) return `${formatCustomGgufLabel(this.activeCustomFilename)} Native`;
+    return null;
   }
 
   private installLifecycleHooks(): void {
     if (this.unloadHooksInstalled || typeof window === 'undefined') return;
     this.unloadHooksInstalled = true;
     const stopSafe = () => {
-      if (this.activeModelKey) {
+      if (this.activeModelKey || this.activeCustomFilename) {
         void this.unloadModel();
       }
     };
@@ -370,8 +394,8 @@ class MiNativeLlmManager {
   }
 
   /**
-   * Scans `Directory.Data/models/` for Brain LLM `.gguf` files (excluding EmbeddingGemma 2 senses files).
-   * Called lazily on Settings -> Files or user actions — never on Settings open!
+   * Scans `Directory.Data/models/` for Brain LLM `.gguf` files (both catalog & user-imported custom GGUFs,
+   * excluding EmbeddingGemma 2 / mmproj senses files). Called lazily on Settings -> Files or user actions.
    */
   public async scanDiskModels(): Promise<NativeDiskGgufFile[]> {
     if (!this.isNative) {
@@ -384,7 +408,7 @@ class MiNativeLlmManager {
     await this.ensureModelsDirectory();
 
     const found: NativeDiskGgufFile[] = [];
-    const byFilename = new Map<string, NativeDiskGgufFile>();
+    const byLowerName = new Map<string, NativeDiskGgufFile>();
 
     try {
       const listing = await Filesystem.readdir({
@@ -395,7 +419,7 @@ class MiNativeLlmManager {
       for (const entry of listing.files) {
         const name = typeof entry === 'string' ? entry : entry.name;
         if (!name || !name.toLowerCase().endsWith('.gguf')) continue;
-        if (isNativeSensesGgufFilename(name)) continue;
+        if (classifyGgufFilename(name) === 'catalog_senses') continue;
 
         let sizeBytes = typeof entry === 'string' ? 0 : Number(entry.size) || 0;
         let uri = typeof entry === 'string' ? '' : entry.uri || '';
@@ -420,17 +444,22 @@ class MiNativeLlmManager {
           }
         }
 
-        const matchedSpec = NATIVE_GGUF_MODELS.find((m) => m.filename === name) ?? null;
+        const matchedSpec =
+          NATIVE_GGUF_MODELS.find((m) => m.filename.toLowerCase() === name.toLowerCase()) ?? null;
+        const isCustom = matchedSpec === null;
         const record: NativeDiskGgufFile = {
           filename: name,
           modelKey: matchedSpec?.id ?? null,
-          displayName: matchedSpec?.displayName ?? name,
+          isCustom,
+          displayName: matchedSpec?.displayName ?? formatCustomGgufLabel(name),
           sizeBytes,
           uri,
-          isLoaded: Boolean(matchedSpec && this.activeModelKey === matchedSpec.id),
+          isLoaded: matchedSpec
+            ? this.activeModelKey === matchedSpec.id
+            : this.activeCustomFilename === name,
         };
         found.push(record);
-        byFilename.set(name, record);
+        byLowerName.set(name.toLowerCase(), record);
       }
     } catch (err) {
       this.log(
@@ -446,7 +475,7 @@ class MiNativeLlmManager {
 
     for (const spec of NATIVE_GGUF_MODELS) {
       const st = this.models[spec.id];
-      const disk = byFilename.get(spec.filename);
+      const disk = byLowerName.get(spec.filename.toLowerCase());
       if (st.status === 'downloading' || st.status === 'loading') continue;
 
       if (disk && disk.sizeBytes >= MIN_VALID_GGUF_BYTES) {
@@ -480,7 +509,7 @@ class MiNativeLlmManager {
       this.log('warn', 'LLM', 'Native GGUF download is only available inside the Android APK.');
       return false;
     }
-    if (this.busyModelKey) {
+    if (this.isBusy()) {
       this.log('warn', 'LLM', 'Another native model operation is already in progress.');
       return false;
     }
@@ -595,19 +624,20 @@ class MiNativeLlmManager {
   }
 
   /**
-   * Starts the native upstream `llama-server` sidecar process on loopback `127.0.0.1:18081`.
+   * Starts the native upstream `llama-server` sidecar process on loopback `127.0.0.1:18081`
+   * for a catalog LiquidAI GGUF model.
    */
   public async loadModel(modelKey: NativeGgufModelKey): Promise<boolean> {
     if (!this.isNative) {
       this.log('warn', 'LLM', 'Native llama.cpp sidecar is only available inside the Android APK.');
       return false;
     }
-    if (this.busyModelKey) {
+    if (this.isBusy()) {
       this.log('warn', 'LLM', 'Another native model operation is already in progress.');
       return false;
     }
 
-    if (this.activeModelKey === modelKey) {
+    if (this.activeModelKey === modelKey && !this.activeCustomFilename) {
       return true;
     }
 
@@ -623,11 +653,10 @@ class MiNativeLlmManager {
         await this.scanDiskModels();
       }
       if (!st.diskUri || st.diskSizeBytes < MIN_VALID_GGUF_BYTES) {
-        throw new Error(`Model file ${spec.filename} is not on disk. Download it first.`);
+        throw new Error(`Model file ${spec.filename} is not on disk. Download or import it first.`);
       }
 
-      // Stop any previously loaded native LLM sidecar slot first
-      if (this.activeModelKey) {
+      if (this.activeModelKey || this.activeCustomFilename) {
         await this.unloadModelInternal();
       }
 
@@ -658,6 +687,7 @@ class MiNativeLlmManager {
       }
 
       this.activeModelKey = modelKey;
+      this.activeCustomFilename = null;
       st.status = 'ready';
       st.loadProgressPercent = 100;
       st.error = null;
@@ -685,9 +715,86 @@ class MiNativeLlmManager {
     }
   }
 
+  /**
+   * Starts Slot 1 (`127.0.0.1:18081`) with ANY user-imported custom `.gguf` file on disk!
+   */
+  public async loadCustomModel(filename: string): Promise<boolean> {
+    if (!this.isNative) {
+      this.log('warn', 'LLM', 'Native llama.cpp sidecar is only available inside the Android APK.');
+      return false;
+    }
+    if (this.isBusy()) {
+      this.log('warn', 'LLM', 'Another native model operation is already in progress.');
+      return false;
+    }
+    if (this.activeCustomFilename === filename && !this.activeModelKey) {
+      return true;
+    }
+
+    this.busyCustomFilename = filename;
+    this.lastError = null;
+    this.emit();
+
+    try {
+      const files = await this.scanDiskModels();
+      const target = files.find((f) => f.filename === filename);
+      if (!target || target.sizeBytes < MIN_VALID_GGUF_BYTES) {
+        throw new Error(`Custom GGUF file ${filename} not found or incomplete on disk.`);
+      }
+
+      if (this.activeModelKey || this.activeCustomFilename) {
+        await this.unloadModelInternal();
+      }
+
+      const posixPath = stripFileUriScheme(target.uri);
+      const t0 = performance.now();
+      this.log(
+        'info',
+        'LLM',
+        `[NATIVE LLM] Launching custom GGUF ${filename} on 127.0.0.1:${this.port} (ctx=${this.nCtx}, threads=${this.nThreads})...`,
+      );
+
+      const started = await MiLlamaServer.startServer({
+        slot: 'llm',
+        modelPath: posixPath,
+        port: this.port,
+        ctxSize: this.nCtx,
+        threads: this.nThreads,
+        embeddings: false,
+      });
+
+      if (!started.ok) {
+        throw new Error('MiLlamaServer.startServer returned ok=false');
+      }
+
+      this.activeModelKey = null;
+      this.activeCustomFilename = filename;
+
+      const elapsedSec = ((performance.now() - t0) / 1000).toFixed(1);
+      this.log(
+        'ok',
+        'LLM',
+        `[NATIVE LLM] Custom model ${formatCustomGgufLabel(filename)} ready on 127.0.0.1:${started.port} in ${elapsedSec}s.`,
+      );
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.lastError = msg;
+      this.activeCustomFilename = null;
+      this.log('error', 'LLM', `[NATIVE LLM] Failed to start custom model ${filename}: ${msg}`);
+      return false;
+    } finally {
+      this.busyCustomFilename = null;
+      this.syncDiskLoadedFlags();
+      this.emit();
+    }
+  }
+
   private async unloadModelInternal(): Promise<void> {
     const prevKey = this.activeModelKey;
+    const prevCustom = this.activeCustomFilename;
     this.activeModelKey = null;
+    this.activeCustomFilename = null;
     try {
       await MiLlamaServer.stopServer({ slot: 'llm' });
     } catch {
@@ -698,6 +805,8 @@ class MiNativeLlmManager {
       st.status = st.diskSizeBytes >= MIN_VALID_GGUF_BYTES ? 'on_disk' : 'not_downloaded';
       st.loadProgressPercent = 0;
       this.log('info', 'LLM', `[NATIVE LLM] Stopped ${st.spec.shortLabel} sidecar.`);
+    } else if (prevCustom) {
+      this.log('info', 'LLM', `[NATIVE LLM] Stopped custom model ${prevCustom} sidecar.`);
     }
     this.syncDiskLoadedFlags();
   }
@@ -710,8 +819,13 @@ class MiNativeLlmManager {
 
   public async deleteDiskFile(filename: string): Promise<boolean> {
     if (!this.isNative || !filename) return false;
-    const matched = NATIVE_GGUF_MODELS.find((m) => m.filename === filename);
-    if (matched && this.activeModelKey === matched.id) {
+    const matched = NATIVE_GGUF_MODELS.find(
+      (m) => m.filename.toLowerCase() === filename.toLowerCase(),
+    );
+    if (
+      (matched && this.activeModelKey === matched.id) ||
+      this.activeCustomFilename === filename
+    ) {
       await this.unloadModelInternal();
     }
     try {
@@ -752,7 +866,9 @@ class MiNativeLlmManager {
   private syncDiskLoadedFlags(): void {
     this.diskFiles = this.diskFiles.map((f) => ({
       ...f,
-      isLoaded: Boolean(f.modelKey && f.modelKey === this.activeModelKey),
+      isLoaded: f.modelKey
+        ? f.modelKey === this.activeModelKey
+        : f.filename === this.activeCustomFilename,
     }));
   }
 
@@ -763,12 +879,12 @@ class MiNativeLlmManager {
   public async generateCognitivePacket(
     input: CognitivePromptInput & { maxTokens?: number },
   ): Promise<NativeCognitiveGenerationResult | null> {
-    if (!this.isReady() || !this.activeModelKey) {
+    if (!this.isReady()) {
       return null;
     }
 
-    const modelKey = this.activeModelKey;
-    const modelLabel = this.models[modelKey].spec.shortLabel;
+    const modelKey: NativeGgufModelKey | 'custom' = this.activeModelKey ?? 'custom';
+    const modelLabel = this.getActiveModelLabel() ?? 'Native GGUF';
     const messages = buildCognitiveMessages(input);
     const payload = buildChatCompletionsRequestBody(messages, {
       maxTokens: input.maxTokens ?? 130,
@@ -839,6 +955,44 @@ class MiNativeLlmManager {
       this.lastError = msg;
       this.log('warn', 'LLM', `[NATIVE LLM] Inference error (${modelLabel}): ${msg}`);
       this.emit();
+      return null;
+    }
+  }
+
+  /**
+   * Short private inner reflection generation for Deep Inner Reflection when Native LLM is loaded.
+   */
+  public async generateShortReflection(
+    systemPrompt: string,
+    userPrompt: string,
+    maxTokens = 28,
+  ): Promise<{ text: string; model: string } | null> {
+    if (!this.isReady()) return null;
+    const modelLabel = this.getActiveModelLabel() ?? 'Native GGUF';
+    const payload = buildChatCompletionsRequestBody(
+      [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+      {
+        maxTokens,
+        temperature: 0.35,
+        useCognitiveJsonSchema: false,
+      },
+    );
+    try {
+      const resp = await MiLlamaServer.httpRequest({
+        port: this.port,
+        path: '/v1/chat/completions',
+        method: 'POST',
+        body: JSON.stringify(payload),
+        timeoutMs: 25_000,
+      });
+      if (resp.status < 200 || resp.status >= 300) return null;
+      const parsed = parseChatCompletionsResponse(resp.body);
+      if (!parsed?.content) return null;
+      return { text: parsed.content.replace(/^["']|["']$/g, '').trim(), model: modelLabel };
+    } catch {
       return null;
     }
   }

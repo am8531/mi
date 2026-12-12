@@ -2,10 +2,11 @@
  * Native Capacitor Sidecar Bridge (`miLlamaServerBridge.ts`)
  * ----------------------------------------------------------
  * TypeScript bridge to `MiLlamaServerPlugin.java` (`libllama_server.so` with Arm KleidiAI).
- * All HTTP traffic stays strictly on Android loopback `127.0.0.1` via native `HttpURLConnection`.
+ * All HTTP traffic stays strictly on Android loopback `127.0.0.1` via native `HttpURLConnection`,
+ * and GGUF backup/restore streams in 1 MB chunks natively with 0 MB WebView RAM usage.
  */
 
-import { registerPlugin } from '@capacitor/core';
+import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { COGNITIVE_JSON_SCHEMA } from './cognitiveJsonSchema';
 import type { VoiceChatMessage } from './voicePromptAndParser';
 import {
@@ -60,11 +61,54 @@ export interface LlamaHttpRequestResult {
   body: string;
 }
 
+export interface ModelTransferProgressEvent {
+  mode: 'export' | 'import';
+  fileName: string;
+  bytesCopied: number;
+  totalBytes: number;
+  percent: number;
+}
+
+export interface ExportModelResult {
+  ok: boolean;
+  fileName: string;
+  bytesCopied: number;
+  destination: string;
+}
+
+export interface ExportAllModelsResult {
+  ok: boolean;
+  exported: Array<{
+    fileName: string;
+    bytesCopied: number;
+    destination: string;
+  }>;
+}
+
+export interface ImportedModelEntry {
+  fileName: string;
+  sizeBytes: number;
+  path: string;
+}
+
+export interface ImportModelsResult {
+  imported: ImportedModelEntry[];
+  skipped?: string[];
+  cancelled?: boolean;
+}
+
 export interface MiLlamaServerPlugin {
   startServer(options: StartLlamaServerOptions): Promise<StartLlamaServerResult>;
   stopServer(options: StopLlamaServerOptions): Promise<{ ok: boolean }>;
   getStatus(options: { slot: LlamaServerSlot }): Promise<LlamaServerStatusResult>;
   httpRequest(options: LlamaHttpRequestOptions): Promise<LlamaHttpRequestResult>;
+  exportModel(options: { fileName: string }): Promise<ExportModelResult>;
+  exportAllModels(): Promise<ExportAllModelsResult>;
+  importModels(): Promise<ImportModelsResult>;
+  addListener(
+    eventName: 'modelTransferProgress',
+    listenerFunc: (event: ModelTransferProgressEvent) => void,
+  ): Promise<PluginListenerHandle>;
 }
 
 export const MiLlamaServer = registerPlugin<MiLlamaServerPlugin>('MiLlamaServer');
@@ -162,30 +206,44 @@ export function parseChatCompletionsResponse(rawBody: string): ParsedChatComplet
 
 /**
  * Pure request builder for EmbeddingGemma 2 text embeddings on `llama-server` `/v1/embeddings`.
- * Applies exact EmbeddingGemma 2 task prefixes (`query`, `document`, `classification`).
+ * Always sends `{ "input": ["<formatted prefix + text>"] }` with exact EmbeddingGemma 2 task prefixes
+ * (`search result`, `classification`, or `title: ... | text: ...`).
  */
 export function buildEmbeddingTextRequestBody(
   text: string,
   purpose: UnifiedTextPurpose = 'query',
   title?: string | null,
-): Record<string, unknown> {
+): { input: string[] } {
   return {
-    input: formatUnifiedTextForPurpose(text, purpose, title),
+    input: [formatUnifiedTextForPurpose(text, purpose, title)],
   };
 }
 
 /**
  * Pure request builder for EmbeddingGemma 2 multimodal image embeddings on `llama-server` `/v1/embeddings`.
+ * Upstream `llama-server` requires image parts nested inside an item `content` array:
+ *   `{ "input": [{ "content": [{ "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,..." } }] }] }`
  * CRITICAL: NEVER attach any text prefix to image inputs!
  */
-export function buildEmbeddingImageRequestBody(jpegDataUrl: string): Record<string, unknown> {
+export function buildEmbeddingImageRequestBody(jpegDataUrl: string): {
+  input: Array<{
+    content: Array<{
+      type: 'image_url';
+      image_url: { url: string };
+    }>;
+  }>;
+} {
   return {
     input: [
       {
-        type: 'image_url',
-        image_url: {
-          url: jpegDataUrl,
-        },
+        content: [
+          {
+            type: 'image_url',
+            image_url: {
+              url: jpegDataUrl,
+            },
+          },
+        ],
       },
     ],
   };
@@ -219,4 +277,39 @@ export function parseOpenAiEmbeddingResponse(
   } catch {
     return null;
   }
+}
+
+export type ClassifiedGgufKind = 'catalog_llm' | 'catalog_senses' | 'custom_llm' | 'unknown';
+
+const KNOWN_CATALOG_LLM_FILENAMES = new Set([
+  'lfm3-1.7b-q4_k_m.gguf',
+  'lfm2.5-1.2b-instruct-q4_k_m.gguf',
+  'lfm2.5-2.6b-q4_k_m.gguf',
+]);
+
+const KNOWN_SENSES_FILENAMES = new Set([
+  'embeddinggemma-2-q8_0.gguf',
+  'mmproj-embeddinggemma-2-q8_0.gguf',
+]);
+
+/**
+ * Pure helper: classifies any `.gguf` filename on disk or freshly imported via Android file picker
+ * into catalog Brain LLM, catalog Unified Senses, Custom Imported LLM (loadable on Slot 1), or unknown.
+ */
+export function classifyGgufFilename(filename: string): ClassifiedGgufKind {
+  const lower = filename.trim().toLowerCase();
+  if (!lower.endsWith('.gguf')) {
+    return 'unknown';
+  }
+  if (
+    KNOWN_SENSES_FILENAMES.has(lower) ||
+    lower.includes('embeddinggemma') ||
+    lower.startsWith('mmproj-')
+  ) {
+    return 'catalog_senses';
+  }
+  if (KNOWN_CATALOG_LLM_FILENAMES.has(lower)) {
+    return 'catalog_llm';
+  }
+  return 'custom_llm';
 }
