@@ -15,6 +15,11 @@ import {
   loadAllWorldMemories,
 } from '../brain/brainStorage';
 import { miCortexRuntime, useCortexSnapshot } from '../brain/miCortexRuntime';
+import {
+  formatGgufSize,
+  miNativeLlm,
+  useNativeLlmSnapshot,
+} from '../brain/miNativeLlm';
 import { onnxSenses } from '../brain/onnxSenses';
 
 function formatQuotaLabel(quotaMb: number): string {
@@ -31,21 +36,25 @@ function formatQuotaLabel(quotaMb: number): string {
  */
 export function SettingsFilesTab() {
   const cortex = useCortexSnapshot();
+  const nativeLlm = useNativeLlmSnapshot();
   const cacheReport = cortex.onnx.cacheReport;
 
   const [refreshingCache, setRefreshingCache] = useState(false);
   const [confirmDeleteModelId, setConfirmDeleteModelId] = useState<string | null>(null);
   const [deletingModelId, setDeletingModelId] = useState<string | null>(null);
   const [deletingDtypeKey, setDeletingDtypeKey] = useState<string | null>(null);
+  const [confirmDeleteGguf, setConfirmDeleteGguf] = useState<string | null>(null);
+  const [deletingGguf, setDeletingGguf] = useState<string | null>(null);
   const [cleaningPartial, setCleaningPartial] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
   const [resetStep, setResetStep] = useState<0 | 1 | 2>(0);
   const [resettingWeights, setResettingWeights] = useState(false);
 
-  // Read-only disk cache scan whenever Files tab opens (ZERO network calls)
+  // Read-only disk cache & native GGUF scan whenever Files tab opens (ZERO network calls)
   useEffect(() => {
     void onnxSenses.refreshCacheInspection();
+    void miNativeLlm.scanDiskModels();
   }, []);
 
   const neuralWeightsMb = (cortex.totalHybridParams * 4) / (1024 * 1024);
@@ -62,9 +71,22 @@ export function SettingsFilesTab() {
   const handleRefreshScan = async () => {
     setRefreshingCache(true);
     try {
-      await onnxSenses.refreshCacheInspection();
+      await Promise.all([
+        onnxSenses.refreshCacheInspection(),
+        miNativeLlm.scanDiskModels(),
+      ]);
     } finally {
       setRefreshingCache(false);
+    }
+  };
+
+  const handleConfirmDeleteGguf = async (filename: string) => {
+    setDeletingGguf(filename);
+    try {
+      await miNativeLlm.deleteDiskFile(filename);
+    } finally {
+      setDeletingGguf(null);
+      setConfirmDeleteGguf(null);
     }
   };
 
@@ -264,6 +286,18 @@ export function SettingsFilesTab() {
           </div>
           <div className="py-1.5 flex items-center justify-between gap-2">
             <span className="text-[#43414c]">
+              Native APK Brain Files (Directory.Data/models/*.gguf)
+            </span>
+            <span
+              data-testid="files-native-gguf-size"
+              className="tabular-nums font-semibold text-[#242329] shrink-0"
+            >
+              {formatGgufSize(nativeLlm.totalDiskBytes)} ({nativeLlm.diskFiles.length}{' '}
+              {nativeLlm.diskFiles.length === 1 ? 'file' : 'files'})
+            </span>
+          </div>
+          <div className="py-1.5 flex items-center justify-between gap-2">
+            <span className="text-[#43414c]">
               Mi&apos;s Brain &amp; Taught Memories (IndexedDB)
             </span>
             <span
@@ -277,7 +311,99 @@ export function SettingsFilesTab() {
         </div>
       </section>
 
-      {/* 2. Downloaded ONNX Models List */}
+      {/* 2. Native APK Brain Files (GGUF) */}
+      <section
+        data-testid="native-gguf-files-section"
+        className="p-3.5 rounded-xl bg-white border border-[#242329]/22 space-y-2.5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-sm font-medium text-[#242329]">
+            Native APK Brain Files (GGUF)
+          </div>
+          <span className="font-sketch-mono text-[10px] text-[#6c6a74] tabular-nums">
+            {formatGgufSize(nativeLlm.totalDiskBytes)} on disk
+          </span>
+        </div>
+
+        {nativeLlm.diskFiles.length === 0 ? (
+          <div
+            data-testid="native-gguf-files-empty"
+            className="p-3 rounded-lg bg-[#faf6ef] border border-[#242329]/12 font-sketch-mono text-[10px] text-[#6c6876] text-center"
+          >
+            {nativeLlm.isNativePlatform
+              ? 'No native .gguf models stored in Directory.Data/models yet. Download 1.2B–2.6B brains from the Mind tab.'
+              : 'Native APK storage (Directory.Data/models/*.gguf) — manage downloaded 1.2B–2.6B GGUF files here inside the Android APK build.'}
+          </div>
+        ) : (
+          <div data-testid="native-gguf-files-list" className="space-y-2">
+            {nativeLlm.diskFiles.map((file) => {
+              const isConfirming = confirmDeleteGguf === file.filename;
+              const isDeleting = deletingGguf === file.filename;
+              return (
+                <div
+                  key={file.filename}
+                  data-testid={`native-gguf-file-${file.filename}`}
+                  className="p-2.5 rounded-lg bg-[#faf9f5] border border-[#242329]/14 space-y-1.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="text-xs font-medium text-[#242329] truncate">
+                        {file.displayName}
+                      </div>
+                      <div className="font-sketch-mono text-[9.5px] text-[#6c6a74] truncate">
+                        models/{file.filename} · {formatGgufSize(file.sizeBytes)}
+                      </div>
+                    </div>
+                    <span
+                      className={`px-1.5 py-0.5 rounded border font-sketch-mono text-[9px] font-medium shrink-0 ${
+                        file.isLoaded
+                          ? 'bg-[#e8f4ec] text-[#265c3e] border-[#265c3e]/30'
+                          : 'bg-[#e8f0fa] text-[#264b7a] border-[#264b7a]/30'
+                      }`}
+                    >
+                      {file.isLoaded ? 'Active in C++ RAM' : 'On Disk'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-1.5">
+                    {isConfirming ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isDeleting}
+                          onClick={() => void handleConfirmDeleteGguf(file.filename)}
+                          className="px-2 py-1 rounded bg-[#8f3636] text-[#f8f7f3] hover:bg-[#732a2a] disabled:opacity-50 font-sketch-mono text-[9.5px] cursor-pointer"
+                        >
+                          {isDeleting ? 'Deleting...' : `Confirm Delete (${formatGgufSize(file.sizeBytes)})`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteGguf(null)}
+                          className="px-2 py-1 rounded bg-white border border-[#242329]/25 text-[#242329] hover:bg-[#e5e2da] font-sketch-mono text-[9.5px] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid={`delete-native-gguf-${file.filename}`}
+                        onClick={() => setConfirmDeleteGguf(file.filename)}
+                        className="px-2 py-1 rounded bg-[#faecea] border border-[#8f3636]/30 text-[#8f3636] hover:bg-[#f4dad6] font-sketch-mono text-[9.5px] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Delete</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* 3. Downloaded ONNX Models List */}
       <section
         data-testid="downloaded-models-manager"
         className="p-3.5 rounded-xl bg-white border border-[#242329]/22 space-y-2.5"

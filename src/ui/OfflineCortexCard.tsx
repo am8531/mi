@@ -37,6 +37,13 @@ import {
   type QuantizationDtype,
 } from '../brain/onnxSenses';
 import { useWorldStore, worldStore } from '../store/worldStore';
+import {
+  formatGgufProgress,
+  formatGgufSize,
+  miNativeLlm,
+  NATIVE_GGUF_MODELS,
+  useNativeLlmSnapshot,
+} from '../brain/miNativeLlm';
 
 function formatSenseBadge(
   sense: OnnxSenseState,
@@ -311,6 +318,7 @@ export function OfflineCortexCard({
 }: { onOpenFilesTab?: () => void } = {}) {
   const moe = useBrainSnapshot();
   const cortex = useCortexSnapshot();
+  const nativeLlm = useNativeLlmSnapshot();
   const offlineFirstRouting = useWorldStore((s) => s.settings.offlineFirstRouting);
   const threshold = useWorldStore((s) => s.settings.earsEscalationThreshold);
 
@@ -321,9 +329,10 @@ export function OfflineCortexCard({
   const [reprobing, setReprobing] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // Run read-only disk-cache inspection whenever Settings -> Mind opens (ZERO network calls)
+  // Run read-only disk-cache & native GGUF inspection whenever Settings -> Mind opens (ZERO network calls)
   useEffect(() => {
     void onnxSenses.refreshCacheInspection();
+    void miNativeLlm.scanDiskModels();
   }, []);
 
   // Tick 1s elapsed timer ONLY while any model is actively in the Compiling / Initializing stage
@@ -691,28 +700,40 @@ export function OfflineCortexCard({
               </tr>
               <tr>
                 <td className="py-1 px-1.5 truncate max-w-[110px]">
-                  {cortex.onnx.localLlmModel === 'none'
-                    ? 'Neural Voice 9.2M'
-                    : activeLlmOpt.shortLabel}
+                  {nativeLlm.activeModelLabel
+                    ? nativeLlm.activeModelLabel
+                    : cortex.onnx.localLlmModel === 'none'
+                      ? 'Neural Voice 9.2M'
+                      : activeLlmOpt.shortLabel}
                 </td>
                 <td className="py-1 px-1.5">
-                  {cortex.onnx.localLlmModel === 'none'
-                    ? 'Local JS'
-                    : formatTableBackend(cortex.onnx.llm, 'Not Loaded')}
+                  {nativeLlm.activeModelLabel
+                    ? 'C++ llama.cpp'
+                    : cortex.onnx.localLlmModel === 'none'
+                      ? 'Local JS'
+                      : formatTableBackend(cortex.onnx.llm, 'Not Loaded')}
                 </td>
                 <td data-testid="table-llm-dtype" className="py-1 px-1.5">
-                  {cortex.onnx.localLlmModel === 'none'
-                    ? 'fp32'
-                    : cortex.onnx.llm.status === 'ready'
-                      ? cortex.onnx.llm.dtype
-                      : cortex.onnx.llm.selectedDtype}
+                  {nativeLlm.activeModelLabel
+                    ? 'GGUF'
+                    : cortex.onnx.localLlmModel === 'none'
+                      ? 'fp32'
+                      : cortex.onnx.llm.status === 'ready'
+                        ? cortex.onnx.llm.dtype
+                        : cortex.onnx.llm.selectedDtype}
                 </td>
                 <td className="py-1 px-1.5 text-right">
-                  {cortex.onnx.llm.lastTokensPerSec
-                    ? `${cortex.onnx.llm.lastTokensPerSec} tok/s`
-                    : cortex.onnx.llm.lastLatencyMs > 0
-                      ? `${cortex.onnx.llm.lastLatencyMs}ms`
-                      : '—'}
+                  {nativeLlm.activeModelLabel
+                    ? nativeLlm.lastTokensPerSec
+                      ? `${nativeLlm.lastTokensPerSec} tok/s`
+                      : nativeLlm.lastLatencyMs > 0
+                        ? `${nativeLlm.lastLatencyMs}ms`
+                        : '—'
+                    : cortex.onnx.llm.lastTokensPerSec
+                      ? `${cortex.onnx.llm.lastTokensPerSec} tok/s`
+                      : cortex.onnx.llm.lastLatencyMs > 0
+                        ? `${cortex.onnx.llm.lastLatencyMs}ms`
+                        : '—'}
                 </td>
               </tr>
             </tbody>
@@ -913,6 +934,179 @@ export function OfflineCortexCard({
               )}
             </div>
           )}
+        </div>
+
+        {/* Native APK Engine · llama.cpp (1.2B–2.6B In-Process GGUF with GBNF Cognitive JSON) */}
+        <div
+          data-testid="native-apk-llm-card"
+          className="p-2 rounded-lg bg-white border border-[#242329]/18 space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Cpu className="w-3.5 h-3.5 text-[#313466] shrink-0" />
+              <span className="text-[11px] font-semibold text-[#242329]">
+                Native APK Engine · llama.cpp
+              </span>
+            </div>
+            <span
+              data-testid="native-apk-status-badge"
+              className={`px-1.5 py-0.5 rounded border font-sketch-mono text-[9px] font-medium shrink-0 ${
+                nativeLlm.activeModelLabel
+                  ? 'bg-[#e8f4ec] text-[#265c3e] border-[#265c3e]/30'
+                  : nativeLlm.isNativePlatform
+                    ? 'bg-[#e8f0fa] text-[#264b7a] border-[#264b7a]/30'
+                    : 'bg-[#f4f2ec] text-[#5e5c66] border-[#242329]/20'
+              }`}
+            >
+              {nativeLlm.activeModelLabel
+                ? `Active · ${nativeLlm.activeModelLabel}`
+                : nativeLlm.isNativePlatform
+                  ? `C++ Ready · ${nativeLlm.nThreads}t · mmap`
+                  : 'Android APK Only · Web uses ONNX below'}
+            </span>
+          </div>
+
+          <p className="font-sketch-mono text-[8.8px] text-[#5e5c66] leading-snug">
+            {nativeLlm.isNativePlatform
+              ? `In-process C++ llama.cpp (n_ctx=${nativeLlm.nCtx}, ${nativeLlm.nThreads} threads, mmap) streaming GGUF directly to device disk with GBNF single-pass JSON cognition.`
+              : 'Inside the Android APK, stream 1.2B–2.6B LiquidAI GGUF models directly to disk and run them in native C++ RAM (zero WebView memory cap). Web Preview uses the ONNX Voice below.'}
+          </p>
+
+          <div className="space-y-1.5">
+            {NATIVE_GGUF_MODELS.map((spec) => {
+              const st = nativeLlm.models[spec.id];
+              const isBusyOther =
+                nativeLlm.busyModelKey !== null && nativeLlm.busyModelKey !== spec.id;
+              const dlProg = formatGgufProgress(st.downloadedBytes, st.totalBytes);
+              const badgeClass =
+                spec.badgeTone === 'recommended'
+                  ? 'bg-[#e8f4ec] text-[#265c3e] border-[#265c3e]/30'
+                  : spec.badgeTone === 'flagship'
+                    ? 'bg-[#e8f0fa] text-[#264b7a] border-[#264b7a]/30'
+                    : 'bg-[#fbf1df] text-[#805224] border-[#805224]/30';
+
+              return (
+                <div
+                  key={spec.id}
+                  data-testid={`native-gguf-row-${spec.id}`}
+                  className="p-2 rounded-md bg-[#faf9f5] border border-[#242329]/12 space-y-1"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10.5px] font-semibold text-[#242329]">
+                          {spec.displayName}
+                        </span>
+                        <span className="font-sketch-mono text-[9px] text-[#6c6a74] tabular-nums">
+                          {st.diskSizeBytes > 0
+                            ? formatGgufSize(st.diskSizeBytes)
+                            : `~${spec.approxSizeMb >= 1000 ? `${(spec.approxSizeMb / 1000).toFixed(2)} GB` : `${spec.approxSizeMb} MB`}`}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span
+                          className={`px-1.5 py-0.5 rounded border font-sketch-mono text-[8.5px] font-medium ${badgeClass}`}
+                        >
+                          {spec.badge}
+                        </span>
+                        {st.status === 'ready' && (
+                          <span className="px-1.5 py-0.5 rounded border bg-[#e8f4ec] text-[#265c3e] border-[#265c3e]/30 font-sketch-mono text-[8.5px] font-semibold">
+                            Active in C++ RAM
+                          </span>
+                        )}
+                        {st.status === 'on_disk' && (
+                          <span className="px-1.5 py-0.5 rounded border bg-[#e8f0fa] text-[#264b7a] border-[#264b7a]/30 font-sketch-mono text-[8.5px]">
+                            On Disk
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="shrink-0 flex items-center gap-1">
+                      {st.status === 'ready' ? (
+                        <button
+                          type="button"
+                          data-testid={`native-unload-${spec.id}`}
+                          onClick={() => void miNativeLlm.unloadModel()}
+                          className="px-2 py-1 rounded bg-[#f4f2ec] border border-[#242329]/25 text-[#242329] hover:bg-[#e5e2da] font-sketch-mono text-[9.5px] cursor-pointer"
+                        >
+                          Unload
+                        </button>
+                      ) : st.status === 'on_disk' ? (
+                        <button
+                          type="button"
+                          data-testid={`native-load-${spec.id}`}
+                          disabled={!nativeLlm.isNativePlatform || isBusyOther}
+                          onClick={() => void miNativeLlm.loadModel(spec.id)}
+                          className="px-2 py-1 rounded bg-[#264b7a] text-[#f8f7f3] hover:bg-[#1e3c63] disabled:opacity-45 font-sketch-mono text-[9.5px] cursor-pointer"
+                        >
+                          Load in C++
+                        </button>
+                      ) : st.status === 'downloading' ? (
+                        <span className="px-2 py-1 rounded bg-[#eef1fa] border border-[#313466]/25 text-[#313466] font-sketch-mono text-[9.5px] tabular-nums">
+                          {dlProg.percent}%
+                        </span>
+                      ) : st.status === 'loading' ? (
+                        <span className="px-2 py-1 rounded bg-[#f4ecfa] border border-[#5a2f52]/25 text-[#5a2f52] font-sketch-mono text-[9.5px] tabular-nums">
+                          {st.loadProgressPercent}%
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid={`native-download-${spec.id}`}
+                          disabled={!nativeLlm.isNativePlatform || isBusyOther}
+                          title={
+                            nativeLlm.isNativePlatform
+                              ? `Stream ${spec.filename} to device storage`
+                              : 'Available inside Android APK build'
+                          }
+                          onClick={() => void miNativeLlm.downloadModel(spec.id)}
+                          className="px-2 py-1 rounded bg-[#313466] text-[#f8f7f3] hover:bg-[#242329] disabled:opacity-40 font-sketch-mono text-[9.5px] cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          Download
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {st.status === 'downloading' && (
+                    <div className="space-y-0.5 pt-0.5">
+                      <div className="h-1.5 w-full rounded-full bg-[#e5e2da] overflow-hidden">
+                        <div
+                          className="h-full bg-[#313466] transition-all duration-200"
+                          style={{ width: `${Math.max(2, dlProg.percent)}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between font-sketch-mono text-[8.8px] text-[#5c5766] tabular-nums">
+                        <span className="truncate">{spec.filename}</span>
+                        <span className="shrink-0">{dlProg.label}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {st.status === 'loading' && (
+                    <div className="space-y-0.5 pt-0.5">
+                      <div className="h-1.5 w-full rounded-full bg-[#e5e2da] overflow-hidden">
+                        <div
+                          className="h-full bg-[#5a2f52] animate-pulse transition-all duration-200"
+                          style={{ width: `${Math.max(8, st.loadProgressPercent)}%` }}
+                        />
+                      </div>
+                      <div className="font-sketch-mono text-[8.8px] text-[#5a2f52] tabular-nums">
+                        Initializing native C++ context ({st.loadProgressPercent}%)...
+                      </div>
+                    </div>
+                  )}
+
+                  {st.error && (
+                    <p className="font-sketch-mono text-[8.8px] text-[#8f3636] break-words">
+                      {st.error}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         {/* Offline Voice Generator (ALWAYS runs WITH 9.2M Neural + Ears + Eyes) */}

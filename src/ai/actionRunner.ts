@@ -28,6 +28,12 @@ import {
   type EarsIntentId,
 } from '../brain/miEarsBrain';
 import { onnxSenses } from '../brain/onnxSenses';
+import { miNativeLlm } from '../brain/miNativeLlm';
+import {
+  cognitivePacketToExecutionPlan,
+  type CognitiveExecutionPlan,
+  type CognitivePacket,
+} from '../brain/cognitiveJsonSchema';
 import {
   buildBoardVerifiedFact,
   estimateTokenCount,
@@ -567,11 +573,49 @@ class ActionRunner {
   }
 
   /**
-   * Zero-Silence Voice Wrapper + Hard Hallucination Guard:
+   * Commits private inner thought, optional remembered fact / diary note, and world-trigger
+   * side effects from a parsed single-pass `CognitivePacket`.
+   */
+  private applyCognitivePlanSideEffects(
+    plan: CognitiveExecutionPlan,
+    options: { allowWorldActions: boolean },
+  ): ActionStep[] {
+    if (plan.thought) {
+      miMindStream.pushThought('DECIDE', plan.thought, 'inner_thought', false, true);
+    }
+    if (plan.memoryToAdd) {
+      worldStore.addMemory(plan.memoryToAdd, 'fact');
+      void miWorldModel.teachFact(plan.memoryToAdd, 'remembered');
+      onnxSenses.logMemoryEvent(`[MEM] Saved cognitive memory: "${plan.memoryToAdd}"`);
+    }
+    if (plan.diaryNoteToAdd) {
+      worldStore.addDiaryEntry(plan.diaryNoteToAdd, plan.mood);
+    }
+
+    const extraSteps: ActionStep[] = [];
+    if (options.allowWorldActions) {
+      extraSteps.push(...plan.stepsBeforeSpeak);
+      if (plan.windCarousel) {
+        worldStore.windCarousel('companion');
+      }
+      if (plan.playBall) {
+        const existingBall = worldStore.getState().props.find((p) => p.kind === 'ball');
+        extraSteps.push(
+          existingBall
+            ? { type: 'interact_prop', propId: existingBall.id, interaction: 'kick' }
+            : { type: 'spawn_prop', propKind: 'ball' },
+        );
+      }
+    }
+    return extraSteps;
+  }
+
+  /**
+   * Zero-Silence Voice Wrapper + Hard Hallucination Guard + Single-Pass Cognitive JSON:
    * 1. Logs `[VOICE FACT]` to the Runtime Log.
-   * 2. If an Offline Voice LLM is loaded, generates a deterministic 1-sentence reply using
-   *    the plain-English Fact/Question prompt (0 prior turns for direct inspection queries).
-   * 3. Logs `[VOICE RAW]` and validates against `requiredKeywords` + positive-fact negation + filler guard.
+   * 2. Priority A: Native C++ `llama.cpp` GGUF engine (Android APK) with GBNF Cognitive JSON.
+   *    Priority B: Isolated Web Preview ONNX Voice LLM (plain grounded fact prompt).
+   * 3. Validates spoken reply against `requiredKeywords` + positive-fact negation + filler guard.
    * 4. If rejected or empty, logs `[VOICE GUARD]` and immediately speaks the grounded neural line.
    */
   private async speakWithVoiceFallback(params: {
@@ -589,13 +633,48 @@ class ActionRunner {
     includeLastExchange?: boolean;
   }): Promise<void> {
     let spokenLine = params.neuralFallbackLine;
+    let chosenMood: CompanionMood = params.mood;
+    let chosenGesture: CompanionGesture | undefined = params.gesture;
     let voiceLabel = 'Neural';
     let tokenCount = estimateTokenCount(spokenLine);
     let totalLatencyMs = params.latencyMs;
 
     onnxSenses.logVoiceFact(params.verifiedFact);
 
-    if (onnxSenses.isLlmReady()) {
+    if (miNativeLlm.isReady()) {
+      worldStore.setThinking(true);
+      const nativeGen = await miNativeLlm.generateCognitivePacket({
+        verifiedFact: params.verifiedFact,
+        mood: params.mood,
+        userMessage: params.cleanInput,
+        recentExchanges: params.includeLastExchange ? this.getRecentVoiceExchanges(1) : null,
+        mode: 'inspect',
+      });
+      if (nativeGen) {
+        onnxSenses.logVoiceRaw(nativeGen.modelLabel, nativeGen.rawText);
+        const verdict = verifyGroundedVoiceReply({
+          rawReply: nativeGen.packet.reply,
+          cleanedReply: nativeGen.packet.reply,
+          requiredKeywords: params.requiredKeywords ?? [],
+          verifiedFact: params.verifiedFact,
+          isPositiveFact: params.isPositiveFact,
+        });
+        if (verdict.accepted && nativeGen.packet.reply.length >= 2) {
+          const plan = cognitivePacketToExecutionPlan(nativeGen.packet, {
+            allowWorldActions: false,
+          });
+          this.applyCognitivePlanSideEffects(plan, { allowWorldActions: false });
+          spokenLine = plan.reply;
+          chosenMood = plan.mood;
+          if (plan.gesture !== 'none') chosenGesture = plan.gesture;
+          voiceLabel = nativeGen.modelLabel;
+          tokenCount = nativeGen.tokenCount;
+          totalLatencyMs = nativeGen.latencyMs;
+        } else {
+          onnxSenses.logVoiceGuardRejection(nativeGen.packet.reply || nativeGen.rawText);
+        }
+      }
+    } else if (onnxSenses.isLlmReady()) {
       worldStore.setThinking(true);
       const generated = await onnxSenses.generateLocalLlmReply({
         verifiedFact: params.verifiedFact,
@@ -631,15 +710,15 @@ class ActionRunner {
 
     const steps: ActionStep[] = [
       ...(params.extraStepsBeforeSpeak ?? []),
-      ...(params.gesture && params.gesture !== 'none'
-        ? [{ type: 'emote' as const, emotion: params.mood, gesture: params.gesture }]
+      ...(chosenGesture && chosenGesture !== 'none'
+        ? [{ type: 'emote' as const, emotion: chosenMood, gesture: chosenGesture }]
         : []),
-      { type: 'speak', text: spokenLine, emotion: params.mood },
+      { type: 'speak', text: spokenLine, emotion: chosenMood },
     ];
 
     await this.executeResponse(
       {
-        mood: params.mood,
+        mood: chosenMood,
         steps,
       },
       params.signal,
@@ -664,8 +743,9 @@ class ActionRunner {
   ): Promise<{ response: CompanionResponse; summary: string; voiceLabel: string; tokenCount: number }> {
     const stNow = worldStore.getState();
 
-    // Tier 3: Loaded Offline Voice LLM with compact 1-line Fact + BGE memory recall (> 0.62) + 1-2 exchanges
-    if (onnxSenses.isLlmReady()) {
+    // Tier 3: Native C++ llama.cpp GGUF (Android APK) OR Loaded Web Preview ONNX Voice LLM
+    // Uses Single-Pass Grammar-Locked / Schema-Locked Cognitive JSON (thought + mood + action + target + memory + reply)
+    if (miNativeLlm.isReady() || onnxSenses.isLlmReady()) {
       const mood: CompanionMood =
         sentiment === 'scold'
           ? 'sad'
@@ -717,40 +797,129 @@ class ActionRunner {
         recalledMemoryText: recalledMem?.text ?? null,
       });
 
+      const recentExchanges = this.getRecentVoiceExchanges(2);
       onnxSenses.logVoiceFact(verifiedFact);
-      const generated = await onnxSenses.generateLocalLlmReply({
-        verifiedFact,
-        mood,
-        userMessage: cleanInput,
-        recentExchanges: this.getRecentVoiceExchanges(2),
-        mode: 'chat',
-        maxNewTokens: 32,
-      });
-      if (generated) {
-        const rawForLog = generated.rawText || generated.text || '(empty)';
-        onnxSenses.logVoiceRaw(generated.modelLabel, rawForLog);
+
+      const buildFromCognitivePacket = (
+        packet: CognitivePacket,
+        rawText: string,
+        modelLabel: string,
+        tokenCount: number,
+        engineTag: string,
+      ) => {
+        onnxSenses.logVoiceRaw(modelLabel, rawText);
         const verdict = verifyGroundedVoiceReply({
-          rawReply: generated.rawText,
-          cleanedReply: generated.text,
+          rawReply: packet.reply,
+          cleanedReply: packet.reply,
           requiredKeywords: [],
           verifiedFact,
         });
-        if (verdict.accepted && generated.text.length >= 2) {
-          onnxSenses.logVoiceReply(generated.modelLabel, generated.tokenCount, 'chat');
-          return {
-            summary: `offline voice (${generated.modelLabel}) + 9.2M neural`,
-            voiceLabel: generated.modelLabel,
-            tokenCount: generated.tokenCount,
-            response: {
-              mood,
-              steps: [
-                { type: 'emote', emotion: mood, gesture: 'tilt' },
-                { type: 'speak', text: generated.text, emotion: mood },
-              ],
-            },
-          };
+        if (!verdict.accepted || packet.reply.length < 2) {
+          onnxSenses.logVoiceGuardRejection(packet.reply || rawText);
+          return null;
         }
-        onnxSenses.logVoiceGuardRejection(rawForLog);
+        const plan = cognitivePacketToExecutionPlan(packet, { allowWorldActions: true });
+        const actionSteps = this.applyCognitivePlanSideEffects(plan, { allowWorldActions: true });
+        onnxSenses.logVoiceReply(
+          modelLabel,
+          tokenCount,
+          packet.action !== 'none' ? `${engineTag} · ${packet.action}` : engineTag,
+        );
+        return {
+          summary: `${engineTag} (${modelLabel}) + 9.2M neural`,
+          voiceLabel: modelLabel,
+          tokenCount,
+          response: {
+            mood: plan.mood,
+            steps: [
+              ...actionSteps,
+              {
+                type: 'emote' as const,
+                emotion: plan.mood,
+                gesture: plan.gesture !== 'none' ? plan.gesture : ('tilt' as const),
+              },
+              { type: 'speak' as const, text: plan.reply, emotion: plan.mood },
+            ],
+          },
+        };
+      };
+
+      // Priority A: Native C++ llama.cpp GGUF (Android APK) with GBNF Cognitive JSON
+      if (miNativeLlm.isReady()) {
+        const nativeGen = await miNativeLlm.generateCognitivePacket({
+          verifiedFact,
+          mood,
+          userMessage: cleanInput,
+          recentExchanges,
+          mode: 'chat',
+        });
+        if (nativeGen) {
+          const built = buildFromCognitivePacket(
+            nativeGen.packet,
+            nativeGen.rawText,
+            nativeGen.modelLabel,
+            nativeGen.tokenCount,
+            'native llama.cpp',
+          );
+          if (built) return built;
+        }
+      }
+
+      // Priority B: Web Preview ONNX Voice LLM (StructuredOutputProcessor Cognitive JSON -> plain fallback)
+      if (onnxSenses.isLlmReady()) {
+        const structuredGen = await onnxSenses.generateStructuredCognitiveReply({
+          verifiedFact,
+          mood,
+          userMessage: cleanInput,
+          recentExchanges,
+          mode: 'chat',
+          maxNewTokens: 112,
+        });
+        if (structuredGen) {
+          const built = buildFromCognitivePacket(
+            structuredGen.packet,
+            structuredGen.rawText,
+            structuredGen.modelLabel,
+            structuredGen.tokenCount,
+            structuredGen.structuredUsed ? 'structured json' : 'offline voice',
+          );
+          if (built) return built;
+        }
+
+        const generated = await onnxSenses.generateLocalLlmReply({
+          verifiedFact,
+          mood,
+          userMessage: cleanInput,
+          recentExchanges,
+          mode: 'chat',
+          maxNewTokens: 32,
+        });
+        if (generated) {
+          const rawForLog = generated.rawText || generated.text || '(empty)';
+          onnxSenses.logVoiceRaw(generated.modelLabel, rawForLog);
+          const verdict = verifyGroundedVoiceReply({
+            rawReply: generated.rawText,
+            cleanedReply: generated.text,
+            requiredKeywords: [],
+            verifiedFact,
+          });
+          if (verdict.accepted && generated.text.length >= 2) {
+            onnxSenses.logVoiceReply(generated.modelLabel, generated.tokenCount, 'chat');
+            return {
+              summary: `offline voice (${generated.modelLabel}) + 9.2M neural`,
+              voiceLabel: generated.modelLabel,
+              tokenCount: generated.tokenCount,
+              response: {
+                mood,
+                steps: [
+                  { type: 'emote', emotion: mood, gesture: 'tilt' },
+                  { type: 'speak', text: generated.text, emotion: mood },
+                ],
+              },
+            };
+          }
+          onnxSenses.logVoiceGuardRejection(rawForLog);
+        }
       }
     }
 
@@ -1712,7 +1881,7 @@ class ActionRunner {
       const openChatRoute = decideOpenChatRoute({
         isOffline,
         hasValidGeminiKey,
-        isLocalLlmReady: onnxSenses.isLlmReady(),
+        isLocalLlmReady: miNativeLlm.isReady() || onnxSenses.isLlmReady(),
         forceCloudGemini,
       });
 

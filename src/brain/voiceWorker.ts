@@ -1,6 +1,8 @@
 /// <reference lib="webworker" />
 
 import { env, ModelRegistry, pipeline } from '@huggingface/transformers';
+import { StructuredOutputProcessor } from '@huggingface/transformers-structured-output';
+import { COGNITIVE_JSON_SCHEMA } from './cognitiveJsonSchema';
 import {
   deleteOtherQuantizationsFromCache,
   getDefaultQuantizationForModel,
@@ -147,6 +149,7 @@ interface VoiceWorkerRequest {
   userPrompt?: string;
   maxNewTokens?: number;
   mode?: 'inspect' | 'chat';
+  structuredCognitive?: boolean;
 }
 
 type DisposableObj = {
@@ -639,6 +642,13 @@ async function ensureLlmLoaded(
           });
           const warmupMs = Math.max(1, Math.round(performance.now() - tWarm0));
           postLog('info', 'LLM', formatWarmupCompleteStage(warmupMs));
+          if (pipe.tokenizer) {
+            try {
+              StructuredOutputProcessor.warmup(pipe.tokenizer);
+            } catch {
+              /* optional structured-output vocab cache warmup */
+            }
+          }
           return pipe;
         };
 
@@ -787,6 +797,7 @@ self.onmessage = async (event: MessageEvent<VoiceWorkerRequest>) => {
             ];
 
       let templatedPromptPrefix: string | undefined;
+      let structuredUsed = false;
       const runGen = async () => {
         let inputPayload: unknown = messages;
         if (llmPipe?.tokenizer?.apply_chat_template) {
@@ -810,6 +821,48 @@ self.onmessage = async (event: MessageEvent<VoiceWorkerRequest>) => {
           }
         }
         const genMode: 'inspect' | 'chat' = req.mode ?? 'inspect';
+
+        if (req.structuredCognitive) {
+          let processor: StructuredOutputProcessor | null = null;
+          if (llmPipe?.tokenizer) {
+            try {
+              processor = new StructuredOutputProcessor(llmPipe.tokenizer, {
+                type: 'json_schema',
+                json_schema: COGNITIVE_JSON_SCHEMA,
+              });
+            } catch (procErr) {
+              postLog(
+                'warn',
+                'LLM',
+                `StructuredOutputProcessor unavailable for ${cfg.modelId}: ${procErr instanceof Error ? procErr.message : String(procErr)}`,
+              );
+              processor = null;
+            }
+          }
+          const structuredOpts: Record<string, unknown> = {
+            max_new_tokens: req.maxNewTokens ?? 112,
+            do_sample: false,
+            repetition_penalty: 1.05,
+            return_full_text: false,
+          };
+          if (processor) {
+            structuredOpts.logits_processor = processor;
+            structuredUsed = true;
+            try {
+              return await llmPipe!(inputPayload, structuredOpts);
+            } catch (structRunErr) {
+              structuredUsed = false;
+              postLog(
+                'warn',
+                'LLM',
+                `Structured JSON decoding fallback (${structRunErr instanceof Error ? structRunErr.message : String(structRunErr)})`,
+              );
+              delete structuredOpts.logits_processor;
+            }
+          }
+          return await llmPipe!(inputPayload, structuredOpts);
+        }
+
         // Deterministic decoding for factual inspection queries (zero topic drift);
         // ultra-low-temperature sampling for normal chat so replies feel warm yet grounded.
         const genOpts: Record<string, unknown> =
@@ -855,7 +908,7 @@ self.onmessage = async (event: MessageEvent<VoiceWorkerRequest>) => {
       }
 
       const rawReply = extractLocalLlmReplyText(out, templatedPromptPrefix);
-      const cleanText = cleanOfflineLlmSpeech(rawReply);
+      const cleanText = req.structuredCognitive ? rawReply : cleanOfflineLlmSpeech(rawReply);
       const ms = Math.max(1, Math.round(performance.now() - t0));
       const tokenCount = Math.max(1, estimateTokenCount(cleanText || rawReply));
       const tokensPerSec = Number(((tokenCount / ms) * 1000).toFixed(1));
@@ -863,7 +916,7 @@ self.onmessage = async (event: MessageEvent<VoiceWorkerRequest>) => {
         cleanText ? 'info' : 'warn',
         'LLM',
         cleanText
-          ? `Generated ${tokenCount} tok on ${loaded.device}/${loaded.dtype} (${tokensPerSec} tok/s, ${ms}ms)`
+          ? `Generated ${tokenCount} tok on ${loaded.device}/${loaded.dtype}${structuredUsed ? ' [JSON schema]' : ''} (${tokensPerSec} tok/s, ${ms}ms)`
           : `Empty/filtered output after ${ms}ms — falling back to Built-In Fast Neural Voice`,
       );
       self.postMessage({
@@ -874,6 +927,7 @@ self.onmessage = async (event: MessageEvent<VoiceWorkerRequest>) => {
         latencyMs: ms,
         tokenCount,
         tokensPerSec,
+        structuredUsed,
         rawText: rawReply,
         text: cleanText,
       });

@@ -33,6 +33,13 @@ import {
   estimateTokenCount,
   type CompactVoicePromptInput,
 } from './voicePromptAndParser';
+import {
+  buildCognitiveMessages,
+  parseCognitiveJsonPacket,
+  type CognitivePacket,
+  type CognitivePromptInput,
+} from './cognitiveJsonSchema';
+import { miNativeLlm } from './miNativeLlm';
 
 export {
   buildCompactVoiceMessages,
@@ -768,6 +775,10 @@ class OnnxSensesManager {
 
   constructor() {
     this.restorePrefs();
+    miNativeLlm.setLogSink((level, category, message) => {
+      this.pushLog(level, category, message);
+      this.emit();
+    });
     if (typeof window !== 'undefined') {
       this.checkVoiceCrashGuardOnStartup();
       void this.requestStoragePersistenceOnce();
@@ -2999,6 +3010,65 @@ class OnnxSensesManager {
         tokensPerSec: tps,
         model: this.localLlmModel,
         modelLabel,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Runs single-pass JSON-schema-constrained cognition in the isolated Web Preview Voice Worker
+   * using `@huggingface/transformers-structured-output`. Returns `null` if parsing fails so the
+   * caller can seamlessly fall back to plain grounded text generation.
+   */
+  public async generateStructuredCognitiveReply(
+    input: CognitivePromptInput & { maxNewTokens?: number },
+  ): Promise<{
+    packet: CognitivePacket;
+    rawText: string;
+    tokenCount: number;
+    latencyMs: number;
+    tokensPerSec: number | null;
+    modelLabel: string;
+    structuredUsed: boolean;
+  } | null> {
+    if (!this.isLlmReady() || this.localLlmModel === 'none') return null;
+    try {
+      const res = await this.voiceRpc({
+        type: 'generate_llm',
+        llmModel: this.localLlmModel,
+        dtype: this.llmState.selectedDtype,
+        computeBackend: this.computeBackend,
+        messages: buildCognitiveMessages(input),
+        mode: input.mode ?? 'chat',
+        maxNewTokens: input.maxNewTokens ?? 112,
+        structuredCognitive: true,
+      });
+      const rawText = String(res.rawText ?? res.text ?? '').trim();
+      const ms = Number(res.latencyMs) || 1;
+      const tps = typeof res.tokensPerSec === 'number' ? res.tokensPerSec : null;
+      const tokenCount = Number(res.tokenCount) || Math.max(1, estimateTokenCount(rawText));
+      const modelLabel = this.getActiveLlmShortLabel();
+      this.llmState = {
+        ...this.llmState,
+        device: (res.device as OnnxBackendDevice) ?? this.llmState.device,
+        dtype: String(res.dtype ?? this.llmState.selectedDtype),
+        lastLatencyMs: ms,
+        lastTokensPerSec: tps,
+      };
+      this.emit();
+
+      const packet = parseCognitiveJsonPacket(rawText);
+      if (!packet) return null;
+
+      return {
+        packet,
+        rawText,
+        tokenCount,
+        latencyMs: ms,
+        tokensPerSec: tps,
+        modelLabel,
+        structuredUsed: Boolean(res.structuredUsed),
       };
     } catch {
       return null;
