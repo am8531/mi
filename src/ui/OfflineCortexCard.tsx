@@ -49,6 +49,12 @@ import {
   NATIVE_GGUF_MODELS,
   useNativeLlmSnapshot,
 } from '../brain/miNativeLlm';
+import {
+  miNativeSenses,
+  NATIVE_SENSES_APPROX_TOTAL_MB,
+  NATIVE_SENSES_FILES,
+  useNativeSensesSnapshot,
+} from '../brain/miNativeSenses';
 
 function formatSenseBadge(
   sense: OnnxSenseState,
@@ -324,6 +330,7 @@ export function OfflineCortexCard({
   const moe = useBrainSnapshot();
   const cortex = useCortexSnapshot();
   const nativeLlm = useNativeLlmSnapshot();
+  const nativeSenses = useNativeSensesSnapshot();
   const offlineFirstRouting = useWorldStore((s) => s.settings.offlineFirstRouting);
   const threshold = useWorldStore((s) => s.settings.earsEscalationThreshold);
 
@@ -341,12 +348,6 @@ export function OfflineCortexCard({
     return onnxSenses.subscribeProgress(() => {
       setLiveProgress(onnxSenses.getProgressSnapshot());
     });
-  }, []);
-
-  // Run read-only disk-cache & native GGUF inspection whenever Settings -> Mind opens (ZERO network calls)
-  useEffect(() => {
-    void onnxSenses.refreshCacheInspection();
-    void miNativeLlm.scanDiskModels();
   }, []);
 
   const earsSense: OnnxSenseState = { ...cortex.onnx.ears, ...liveProgress.ears };
@@ -370,11 +371,17 @@ export function OfflineCortexCard({
 
   const earsBadge = formatSenseBadge(earsSense, nowMs);
   const eyesBadge = formatSenseBadge(eyesSense, nowMs);
-  const unifiedBadge = formatSenseBadge(unifiedSense, nowMs);
+  const unifiedBadge =
+    nativeSenses.status === 'ready'
+      ? {
+          text: `Active · Native Sidecar (:${nativeSenses.port})${nativeSenses.lastLatencyMs > 0 ? ` · ${nativeSenses.lastLatencyMs}ms` : ''}`,
+          tone: 'bg-[#e8f4ec] text-[#265c3e] border-[#265c3e]/30',
+        }
+      : formatSenseBadge(unifiedSense, nowMs);
   const llmBadge = formatSenseBadge(llmSense, nowMs);
   const cacheReport = cortex.onnx.cacheReport;
   const isUnifiedMode = cortex.onnx.sensesMode === 'unified';
-  const isUnifiedActive = unifiedSense.status === 'ready';
+  const isUnifiedActive = nativeSenses.status === 'ready' || unifiedSense.status === 'ready';
 
   const activeEarsOpt =
     EARS_MODEL_OPTIONS.find((o) => o.id === cortex.onnx.earsVariant) ??
@@ -888,10 +895,135 @@ export function OfflineCortexCard({
           </div>
 
           <p className="font-sketch-mono text-[8.8px] text-[#5c5766] leading-snug">
-            Shared 768-dim Text + Vision space ({UNIFIED_EMBEDDING_MODEL_ID}) — lets Mi recall diary
-            entries, mailbox notes &amp; taught facts directly from what she sees. Audio encoder is
-            skipped (0 MB). RAM Guard auto-unloads standalone BGE/CLIP when loaded.
+            Shared 768-dim Text + Vision space — lets Mi recall diary entries, mailbox notes &amp;
+            taught facts directly from what she sees. Audio encoder is skipped (0 MB). Activating
+            Unified Senses automatically frees standalone BGE/CLIP memory.
           </p>
+
+          {/* Native Android APK Sidecar: EmbeddingGemma 2 GGUF + Vision mmproj (127.0.0.1:18082) */}
+          <div
+            data-testid="native-apk-senses-card"
+            className="p-2 rounded-md bg-white border border-[#313466]/24 space-y-1.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Cpu className="w-3 h-3 text-[#5a2f52] shrink-0" />
+                <span className="text-[10.5px] font-semibold text-[#242329]">
+                  Native APK Unified Senses · llama.cpp (:{nativeSenses.port})
+                </span>
+              </div>
+              <span
+                data-testid="native-senses-status-badge"
+                className={`px-1.5 py-0.5 rounded border font-sketch-mono text-[8.5px] font-medium shrink-0 ${
+                  nativeSenses.status === 'ready'
+                    ? 'bg-[#e8f4ec] text-[#265c3e] border-[#265c3e]/30'
+                    : nativeSenses.status === 'on_disk'
+                      ? 'bg-[#e8f0fa] text-[#264b7a] border-[#264b7a]/30'
+                      : nativeSenses.status === 'downloading' || nativeSenses.status === 'loading'
+                        ? 'bg-[#f4ecfa] text-[#5a2f52] border-[#5a2f52]/30'
+                        : 'bg-[#f4f2ec] text-[#5e5c66] border-[#242329]/20'
+                }`}
+              >
+                {nativeSenses.status === 'ready'
+                  ? `Active · Native 768d${nativeSenses.lastLatencyMs > 0 ? ` · ${nativeSenses.lastLatencyMs}ms` : ''}`
+                  : nativeSenses.status === 'on_disk'
+                    ? `On Disk · ${formatGgufSize(nativeSenses.totalDiskBytes)}`
+                    : nativeSenses.status === 'downloading'
+                      ? `Downloading ${nativeSenses.progressPercent}%`
+                      : nativeSenses.status === 'loading'
+                        ? 'Starting Sidecar...'
+                        : nativeSenses.isNativePlatform
+                          ? `Ready to Download (~${NATIVE_SENSES_APPROX_TOTAL_MB} MB)`
+                          : 'Android APK Only · Web uses ONNX below'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-sketch-mono text-[8.5px] text-[#5c5766] leading-snug min-w-0 flex-1">
+                {NATIVE_SENSES_FILES[0].filename} (~310 MB) + {NATIVE_SENSES_FILES[1].filename} (~109 MB) ·
+                100% outside WebView (zero Adreno lag, zero audio).
+              </div>
+              <div className="shrink-0 flex items-center gap-1">
+                {nativeSenses.status === 'ready' ? (
+                  <button
+                    type="button"
+                    data-testid="native-senses-unload"
+                    onClick={() => void miNativeSenses.unload()}
+                    className="px-2 py-1 rounded bg-[#f4f2ec] border border-[#242329]/25 text-[#242329] hover:bg-[#e5e2da] font-sketch-mono text-[9px] cursor-pointer"
+                  >
+                    Unload
+                  </button>
+                ) : nativeSenses.status === 'on_disk' || nativeSenses.allFilesOnDisk ? (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="native-senses-load"
+                      disabled={!nativeSenses.isNativePlatform || nativeSenses.status === 'loading'}
+                      onClick={() => void miNativeSenses.load()}
+                      className="px-2 py-1 rounded bg-[#264b7a] text-[#f8f7f3] hover:bg-[#1e3c63] disabled:opacity-45 font-sketch-mono text-[9px] cursor-pointer"
+                    >
+                      Load Native
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="native-senses-delete"
+                      disabled={!nativeSenses.isNativePlatform || nativeSenses.status === 'loading'}
+                      onClick={() => void miNativeSenses.deleteAllFiles()}
+                      className="px-1.5 py-1 rounded bg-[#faecea] border border-[#8f3636]/30 text-[#8f3636] hover:bg-[#f4dad6] disabled:opacity-45 font-sketch-mono text-[9px] cursor-pointer"
+                    >
+                      Delete
+                    </button>
+                  </>
+                ) : nativeSenses.status === 'downloading' ? (
+                  <span className="px-2 py-1 rounded bg-[#eef1fa] border border-[#313466]/25 text-[#313466] font-sketch-mono text-[9px] tabular-nums">
+                    {nativeSenses.progressPercent}%
+                  </span>
+                ) : nativeSenses.status === 'loading' ? (
+                  <span className="px-2 py-1 rounded bg-[#f4ecfa] border border-[#5a2f52]/25 text-[#5a2f52] font-sketch-mono text-[9px]">
+                    Starting...
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="native-senses-download"
+                    disabled={!nativeSenses.isNativePlatform}
+                    title={
+                      nativeSenses.isNativePlatform
+                        ? 'Download EmbeddingGemma 2 GGUF + Vision mmproj directly to disk'
+                        : 'Available inside Android APK build'
+                    }
+                    onClick={() => void miNativeSenses.downloadFiles()}
+                    className="px-2 py-1 rounded bg-[#313466] text-[#f8f7f3] hover:bg-[#242329] disabled:opacity-40 font-sketch-mono text-[9px] cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    Download (~{NATIVE_SENSES_APPROX_TOTAL_MB} MB)
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {nativeSenses.status === 'downloading' && (
+              <div className="space-y-0.5 pt-0.5">
+                <div className="h-1.5 w-full rounded-full bg-[#e5e2da] overflow-hidden">
+                  <div
+                    className="h-full bg-[#5a2f52] transition-all duration-200"
+                    style={{ width: `${Math.max(2, nativeSenses.progressPercent)}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between font-sketch-mono text-[8.5px] text-[#5c5766] tabular-nums">
+                  <span className="truncate">{nativeSenses.activeFile || 'EmbeddingGemma 2'}</span>
+                  <span className="shrink-0">
+                    {formatGgufProgress(nativeSenses.downloadedBytes, nativeSenses.totalBytes).label}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {nativeSenses.lastError && (
+              <p className="font-sketch-mono text-[8.5px] text-[#8f3636] break-words">
+                {nativeSenses.lastError}
+              </p>
+            )}
+          </div>
 
           <div className="flex items-center gap-1.5">
             <label
@@ -1190,17 +1322,17 @@ export function OfflineCortexCard({
               }`}
             >
               {nativeLlm.activeModelLabel
-                ? `Active · ${nativeLlm.activeModelLabel}`
+                ? `Active · ${nativeLlm.activeModelLabel} (:${nativeLlm.port})`
                 : nativeLlm.isNativePlatform
-                  ? `C++ Ready · ${nativeLlm.nThreads}t · mmap`
+                  ? `Sidecar Ready · KleidiAI · ${nativeLlm.nThreads}t`
                   : 'Android APK Only · Web uses ONNX below'}
             </span>
           </div>
 
           <p className="font-sketch-mono text-[8.8px] text-[#5e5c66] leading-snug">
             {nativeLlm.isNativePlatform
-              ? `In-process C++ llama.cpp (n_ctx=${nativeLlm.nCtx}, ${nativeLlm.nThreads} threads, mmap) streaming GGUF directly to device disk with GBNF single-pass JSON cognition.`
-              : 'Inside the Android APK, stream 1.2B–2.6B LiquidAI GGUF models directly to disk and run them in native C++ RAM (zero WebView memory cap). Web Preview uses the ONNX Voice below.'}
+              ? `Latest upstream llama.cpp sidecar with Arm KleidiAI (127.0.0.1:${nativeLlm.port}, n_ctx=${nativeLlm.nCtx}, ${nativeLlm.nThreads} threads) streaming GGUF to disk with strict JSON Schema single-pass cognition.`
+              : 'Inside the Android APK, run latest upstream llama.cpp (Arm KleidiAI, 127.0.0.1:18081) with 1.2B–2.6B LiquidAI GGUF models outside WebView RAM. Web Preview uses the ONNX Voice below.'}
           </p>
 
           <div className="space-y-1.5">
@@ -1242,7 +1374,7 @@ export function OfflineCortexCard({
                         </span>
                         {st.status === 'ready' && (
                           <span className="px-1.5 py-0.5 rounded border bg-[#e8f4ec] text-[#265c3e] border-[#265c3e]/30 font-sketch-mono text-[8.5px] font-semibold">
-                            Active in C++ RAM
+                            Active Sidecar
                           </span>
                         )}
                         {st.status === 'on_disk' && (
@@ -1271,7 +1403,7 @@ export function OfflineCortexCard({
                           onClick={() => void miNativeLlm.loadModel(spec.id)}
                           className="px-2 py-1 rounded bg-[#264b7a] text-[#f8f7f3] hover:bg-[#1e3c63] disabled:opacity-45 font-sketch-mono text-[9.5px] cursor-pointer"
                         >
-                          Load in C++
+                          Load Sidecar
                         </button>
                       ) : st.status === 'downloading' ? (
                         <span className="px-2 py-1 rounded bg-[#eef1fa] border border-[#313466]/25 text-[#313466] font-sketch-mono text-[9.5px] tabular-nums">

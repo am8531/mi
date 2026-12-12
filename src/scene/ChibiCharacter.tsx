@@ -1192,30 +1192,31 @@ export function ChibiCharacter() {
       scheduledArrivalGlanceAtRef.current = nowMs + 300;
     }
 
-    const isSceneHidden =
-      (typeof document !== 'undefined' && document.hidden) ||
-      storeState.activeDrawer === 'settings';
+    const isSceneHidden = typeof document !== 'undefined' && document.hidden;
     const isOnnxBusy = onnxSenses.isAnyModelBusy();
     const isUserBusy = worldStore.isUserActivelyInteracting(1500);
+    const hasActiveEyes = onnxSenses.isEyesReady();
     const visionStreamOpen = !isSceneHidden && miFirstPersonVision.isVisionStreamNeeded();
     const dueManual = !isSceneHidden && pendingGlanceReasonRef.current !== null;
     const dueArrival =
       !isSceneHidden &&
       !isOnnxBusy &&
       !isUserBusy &&
+      (hasActiveEyes || visionStreamOpen) &&
       scheduledArrivalGlanceAtRef.current > 0 &&
       nowMs >= scheduledArrivalGlanceAtRef.current;
     const periodicCadenceMs = onnxSenses.isUnifiedReady()
       ? 7000
       : isMovingNow || headTurning
-        ? 2200
-        : 4000;
+        ? 4500
+        : 6000;
     const duePeriodicClip =
       !isSceneHidden &&
       !isOnnxBusy &&
       !isUserBusy &&
+      hasActiveEyes &&
       nowMs - lastAutoClipMsRef.current >= periodicCadenceMs;
-    const dueStreamFrame = visionStreamOpen && nowMs - lastVisionStreamMsRef.current >= 280;
+    const dueStreamFrame = visionStreamOpen && nowMs - lastVisionStreamMsRef.current >= 1500;
 
     const shouldRunClip = dueManual || dueArrival || duePeriodicClip;
     const shouldCaptureEye = !isSceneHidden && (dueStreamFrame || shouldRunClip);

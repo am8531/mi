@@ -24,6 +24,54 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Resolve Android NDK & Cache Latest Upstream llama.cpp (arm64-v8a + KleidiAI)
+        id: ndk
+        run: |
+          NDK_DIR=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$NDK_DIR" ] && [ -n "${ANDROID_NDK_LATEST_HOME:-}" ]; then
+            NDK_DIR="$ANDROID_NDK_LATEST_HOME"
+          fi
+          echo "ndk_dir=$NDK_DIR" >> "$GITHUB_OUTPUT"
+          echo "Using Android NDK: $NDK_DIR"
+          LLAMA_REV=$(git ls-remote https://github.com/ggml-org/llama.cpp.git HEAD | awk '{print substr($1,1,12)}')
+          echo "llama_rev=$LLAMA_REV" >> "$GITHUB_OUTPUT"
+          echo "Latest upstream llama.cpp commit: $LLAMA_REV"
+
+      - name: Restore cached Android llama-server binary
+        id: cache-llama
+        uses: actions/cache@v4
+        with:
+          path: .llama-android-bin
+          key: llama-server-android-arm64-kleidiai-${{ steps.ndk.outputs.llama_rev }}
+
+      - name: Cross-compile latest llama.cpp llama-server for Android arm64-v8a
+        if: steps.cache-llama.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
+          git clone --depth 1 https://github.com/ggml-org/llama.cpp.git /tmp/llama.cpp
+          cmake -S /tmp/llama.cpp -B /tmp/llama-build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${{ steps.ndk.outputs.ndk_dir }}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 \
+            -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DGGML_OPENMP=OFF \
+            -DGGML_LLAMAFILE=OFF \
+            -DGGML_CPU_KLEIDIAI=ON \
+            -DLLAMA_CURL=OFF \
+            -DLLAMA_BUILD_TESTS=OFF \
+            -DLLAMA_BUILD_EXAMPLES=OFF \
+            -DLLAMA_BUILD_TOOLS=ON \
+            -DLLAMA_BUILD_SERVER=ON \
+            -DCMAKE_C_FLAGS="-march=armv8.2-a+dotprod+fp16" \
+            -DCMAKE_CXX_FLAGS="-march=armv8.2-a+dotprod+fp16"
+          cmake --build /tmp/llama-build --target llama-server -j$(nproc)
+          mkdir -p .llama-android-bin
+          cp /tmp/llama-build/bin/llama-server .llama-android-bin/libllama_server.so
+          "${{ steps.ndk.outputs.ndk_dir }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded .llama-android-bin/libllama_server.so || true
+          ls -lh .llama-android-bin/libllama_server.so
+
       - name: Install project dependencies
         run: npm install --legacy-peer-deps
 
@@ -36,7 +84,6 @@ jobs:
       - name: Install Capacitor 8 & configure Android
         run: |
           npm install --legacy-peer-deps @capacitor/core@8 @capacitor/cli@8 @capacitor/android@8
-          node scripts/patch-android-plugins.mjs
           WEB_DIR="dist"
           if [ ! -d "$WEB_DIR" ] && [ -d "build" ]; then WEB_DIR="build"; fi
           cat <<EOF > capacitor.config.json
@@ -54,7 +101,7 @@ jobs:
           npx cap sync android
           node scripts/patch-android-plugins.mjs
 
-      - name: Bundle libc++_shared.so & patch Android config
+      - name: Bundle libllama_server.so, libc++_shared.so & patch Android config
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if ! grep -q 'android:largeHeap' "$MANIFEST"; then
@@ -63,12 +110,14 @@ jobs:
           if ! grep -q 'android:extractNativeLibs' "$MANIFEST"; then
             sed -i 's/<application/<application android:extractNativeLibs="true"/' "$MANIFEST"
           fi
+          if ! grep -q 'android:usesCleartextTraffic' "$MANIFEST"; then
+            sed -i 's/<application/<application android:usesCleartextTraffic="true"/' "$MANIFEST"
+          fi
 
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
-          LIBCPP=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk" -path "*/aarch64-linux-android/libc++_shared.so" 2>/dev/null | sort -V | tail -n 1)
-          if [ -z "$LIBCPP" ] && [ -n "${ANDROID_NDK_LATEST_HOME:-}" ]; then
-            LIBCPP=$(find "$ANDROID_NDK_LATEST_HOME" -path "*/aarch64-linux-android/libc++_shared.so" 2>/dev/null | head -n 1)
-          fi
+          cp .llama-android-bin/libllama_server.so android/app/src/main/jniLibs/arm64-v8a/libllama_server.so
+
+          LIBCPP=$(find "${{ steps.ndk.outputs.ndk_dir }}" -path "*/aarch64-linux-android/libc++_shared.so" 2>/dev/null | head -n 1)
           if [ -n "$LIBCPP" ]; then
             cp "$LIBCPP" android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
             echo "Bundled: $LIBCPP"
@@ -77,7 +126,7 @@ jobs:
             exit 1
           fi
 
-          if ! grep -q 'libc++_shared.so' android/app/build.gradle; then
+          if ! grep -q 'useLegacyPackaging' android/app/build.gradle; then
             printf '\nandroid {\n    packaging {\n        jniLibs {\n            pickFirsts.add("**/libc++_shared.so")\n            useLegacyPackaging = true\n        }\n    }\n}\n' >> android/app/build.gradle
           fi
 
@@ -86,10 +135,8 @@ jobs:
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace
-          echo "=== Native .so libraries in APK ==="
+          echo "=== Native binaries & .so libraries in APK ==="
           unzip -l app/build/outputs/apk/debug/app-debug.apk | grep '\.so$'
-          echo "=== Registered Capacitor plugins ==="
-          unzip -p app/build/outputs/apk/debug/app-debug.apk assets/capacitor.plugins.json || true
 
       - name: Upload Mi APK
         uses: actions/upload-artifact@v4

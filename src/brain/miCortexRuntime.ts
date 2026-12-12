@@ -563,7 +563,7 @@ class MiCortexRuntime {
   private denseSaveTimer: number | null = null;
   private dirtyDenseTiers = new Set<DenseBrainTierId>();
   private lastDenseFlushAt = 0;
-  private static readonly DENSE_SAVE_INTERVAL_MS = 45_000;
+  private static readonly DENSE_SAVE_INTERVAL_MS = 60_000;
   private worldCogTimer: number | null = null;
   private spatialSemanticTimer: number | null = null;
   private spatialPulseBusy = false;

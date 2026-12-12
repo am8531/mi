@@ -1,70 +1,107 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
-  patchLlamaCppBuildGradle,
-  ensureLargeHeapInManifest,
+  applyAndroidPatches,
   ensureGradleHeapSize,
+  ensureLargeHeapInManifest,
+  patchMainActivityForMiLlamaServer,
 } from './patch-android-plugins.mjs';
 
-test('patchLlamaCppBuildGradle removes broken externalNativeBuild ndkVersion block and adds jniLibs', () => {
-  const sample = `android {
-    namespace "ai.annadata.plugin.capacitor"
-    defaultConfig {
-        ndk {
-            abiFilters 'arm64-v8a'
-        }
-    }
+test('patchMainActivityForMiLlamaServer injects registerPlugin BEFORE super.onCreate on default Capacitor MainActivity', () => {
+  const defaultMainActivity = `package com.am8531.mi;
 
-    externalNativeBuild {
-        cmake {
-            path "src/main/CMakeLists.txt"
-            version "3.22.1"
-            ndkVersion "29.0.13113456"
-        }
-    }
+import com.getcapacitor.BridgeActivity;
 
-    buildTypes {
-        release {
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
-        }
-    }
+public class MainActivity extends BridgeActivity {}
+`;
 
-    sourceSets {
-        main {
-            java {
-                srcDirs = ['src/main/java']
-            }
-        }
-    }
-}`;
-
-  const patched = patchLlamaCppBuildGradle(sample);
-  assert.equal(patched.includes('externalNativeBuild'), false);
-  assert.equal(patched.includes('29.0.13113456'), false);
-  assert.equal(patched.includes("getDefaultProguardFile('proguard-android-optimize.txt')"), true);
-  assert.equal(patched.includes("srcDirs = ['src/main/jniLibs']"), true);
+  const patched = patchMainActivityForMiLlamaServer(defaultMainActivity);
+  assert.equal(patched.includes('import android.os.Bundle;'), true);
+  assert.equal(patched.includes('registerPlugin(MiLlamaServerPlugin.class);'), true);
+  assert.equal(
+    patched.indexOf('registerPlugin(MiLlamaServerPlugin.class);') <
+      patched.indexOf('super.onCreate(savedInstanceState);'),
+    true,
+  );
 
   // Idempotent on second run
-  const patchedTwice = patchLlamaCppBuildGradle(patched);
-  assert.equal(patchedTwice, patched);
+  assert.equal(patchMainActivityForMiLlamaServer(patched), patched);
 });
 
-test('patchLlamaCppBuildGradle cleanly handles the real installed llama-cpp-pro build.gradle', () => {
-  const realPath = path.resolve(process.cwd(), 'node_modules/llama-cpp-pro/android/build.gradle');
-  assert.equal(fs.existsSync(realPath), true);
-  const raw = fs.readFileSync(realPath, 'utf8');
-  const patched = patchLlamaCppBuildGradle(raw);
+test('patchMainActivityForMiLlamaServer injects registerPlugin BEFORE existing super.onCreate', () => {
+  const existingOnCreate = `package com.am8531.mi;
 
-  assert.equal(patched.includes('externalNativeBuild'), false);
-  assert.equal(patched.includes('ndkVersion'), false);
-  assert.equal(patched.includes("srcDirs = ['src/main/jniLibs']"), true);
+import android.os.Bundle;
+import com.getcapacitor.BridgeActivity;
 
-  // Balanced braces check to ensure valid Groovy structure
-  const openCount = (patched.match(/\{/g) || []).length;
-  const closeCount = (patched.match(/\}/g) || []).length;
-  assert.equal(openCount, closeCount);
+public class MainActivity extends BridgeActivity {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+    }
+}
+`;
+
+  const patched = patchMainActivityForMiLlamaServer(existingOnCreate);
+  const regIdx = patched.indexOf('registerPlugin(MiLlamaServerPlugin.class);');
+  const superIdx = patched.indexOf('super.onCreate(savedInstanceState);');
+  assert.ok(regIdx > 0 && superIdx > regIdx);
+  assert.equal(patchMainActivityForMiLlamaServer(patched), patched);
+});
+
+test('applyAndroidPatches copies MiLlamaServerPlugin.java and patches Android files end-to-end', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mi-android-patch-'));
+  try {
+    const realPluginSrc = path.resolve(process.cwd(), 'native/android/MiLlamaServerPlugin.java');
+    assert.equal(fs.existsSync(realPluginSrc), true);
+
+    fs.mkdirSync(path.join(tmpRoot, 'native', 'android'), { recursive: true });
+    fs.copyFileSync(
+      realPluginSrc,
+      path.join(tmpRoot, 'native', 'android', 'MiLlamaServerPlugin.java'),
+    );
+
+    const pkgDir = path.join(tmpRoot, 'android', 'app', 'src', 'main', 'java', 'com', 'am8531', 'mi');
+    fs.mkdirSync(pkgDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(pkgDir, 'MainActivity.java'),
+      'package com.am8531.mi;\n\nimport com.getcapacitor.BridgeActivity;\n\npublic class MainActivity extends BridgeActivity {}\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(tmpRoot, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'),
+      '<manifest><application android:allowBackup="true"></application></manifest>',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(tmpRoot, 'android', 'gradle.properties'),
+      'org.gradle.jvmargs=-Xmx1536m\n',
+      'utf8',
+    );
+
+    const first = applyAndroidPatches(tmpRoot);
+    assert.deepEqual(first, {
+      pluginCopied: true,
+      mainActivityPatched: true,
+      manifestPatched: true,
+      gradlePropsPatched: true,
+    });
+    assert.equal(fs.existsSync(path.join(pkgDir, 'MiLlamaServerPlugin.java')), true);
+
+    // Second run is a clean no-op
+    const second = applyAndroidPatches(tmpRoot);
+    assert.deepEqual(second, {
+      pluginCopied: false,
+      mainActivityPatched: false,
+      manifestPatched: false,
+      gradlePropsPatched: false,
+    });
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });
 
 test('ensureLargeHeapInManifest adds android:largeHeap once', () => {

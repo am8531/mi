@@ -148,6 +148,15 @@ function drawSilhouetteIcon(
  */
 export function MiMindInspector() {
   const vision = useFirstPersonVision();
+  if (!vision.inspectorOpen) return null;
+  return <MiMindInspectorOpen vision={vision} />;
+}
+
+function MiMindInspectorOpen({
+  vision,
+}: {
+  vision: ReturnType<typeof useFirstPersonVision>;
+}) {
   const stream = useMindStream();
   const brain = useBrainSnapshot();
   const cortex = useCortexSnapshot();

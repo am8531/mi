@@ -454,7 +454,7 @@ export class MiActiveInferenceEngine {
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
       void this.flushToIndexedDb();
-    }, 900);
+    }, 60_000);
   }
 
   public async flushToIndexedDb(): Promise<void> {

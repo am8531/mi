@@ -316,12 +316,27 @@ class MiBrainRuntime {
       this.tickReflex();
     }, 33);
 
-    // Throttled Mind Inspector / Weights Lab UI stream (~4 Hz ONLY when a UI component is subscribed!)
+    // Throttled Mind Inspector / Weights Lab UI stream (2 Hz = 500ms ONLY when subscribed)
     this.uiTimer = window.setInterval(() => {
       if (this.uiListeners.size > 0) {
         this.emitUiSnapshot();
       }
-    }, 260);
+    }, 500);
+
+    // Flush dirty brain weights immediately when app backgrounds or closes
+    const flushMindNow = () => {
+      if (this.saveDebounceTimer !== null) {
+        clearTimeout(this.saveDebounceTimer);
+        this.saveDebounceTimer = null;
+        void saveMiMindToStorage(this.brain.serializeMind());
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) flushMindNow();
+      });
+    }
+    window.addEventListener('pagehide', flushMindNow);
   }
 
   public stop(): void {
@@ -342,11 +357,11 @@ class MiBrainRuntime {
   }
 
   private scheduleDebouncedSave(): void {
-    if (this.saveDebounceTimer !== null) clearTimeout(this.saveDebounceTimer);
+    if (this.saveDebounceTimer !== null) return;
     this.saveDebounceTimer = window.setTimeout(() => {
       this.saveDebounceTimer = null;
       void saveMiMindToStorage(this.brain.serializeMind());
-    }, 900);
+    }, 60_000);
   }
 
   public subscribeUi(listener: () => void): () => void {

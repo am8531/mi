@@ -10,6 +10,7 @@ import {
   isWebGpuRuntimeError,
   parseHfCacheUrl,
   planBackendsForSingleQuantization,
+  readCachedResponseSizeHeaderOnly,
   selectSafeDtypes,
   selectUrlsToDeleteForOtherQuantizations,
   summarizeCacheEntries,
@@ -664,6 +665,55 @@ test('EmbeddingGemma 2 enforces q4/q8-only guard, blocks fp16/q4f16, and tracks 
   assert.ok(fullReport.models[0].sizeMb >= 284);
   assert.deepEqual(fullReport.models[0].dtypes, ['q4']);
 });
+
+test('readCachedResponseSizeHeaderOnly reads Content-Length or manifest without ever calling blob()/arrayBuffer()', () => {
+  const manifest: Record<string, number> = {
+    'https://huggingface.co/cached/no-header.onnx': 42_000_000,
+  };
+  let blobTouched = false;
+  const fakeWithHeader = {
+    headers: new Headers({ 'content-length': '123456789' }),
+    blob: () => {
+      blobTouched = true;
+      throw new Error('must not call blob()');
+    },
+  };
+  const fakeWithoutHeader = {
+    headers: new Headers(),
+    blob: () => {
+      blobTouched = true;
+      throw new Error('must not call blob()');
+    },
+  };
+
+  assert.equal(
+    readCachedResponseSizeHeaderOnly(
+      'https://huggingface.co/cached/with-header.onnx',
+      fakeWithHeader,
+      manifest,
+    ),
+    123456789,
+  );
+  assert.equal(manifest['https://huggingface.co/cached/with-header.onnx'], 123456789);
+  assert.equal(
+    readCachedResponseSizeHeaderOnly(
+      'https://huggingface.co/cached/no-header.onnx',
+      fakeWithoutHeader,
+      manifest,
+    ),
+    42_000_000,
+  );
+  assert.equal(
+    readCachedResponseSizeHeaderOnly(
+      'https://huggingface.co/cached/unknown.onnx',
+      fakeWithoutHeader,
+      manifest,
+    ),
+    0,
+  );
+  assert.equal(blobTouched, false);
+});
+
 
 
 

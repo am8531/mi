@@ -6,9 +6,56 @@
  */
 
 export const TRANSFORMERS_CACHE_NAME = 'transformers-cache';
+export const CACHE_SIZE_MANIFEST_KEY = 'mi_onnx_cache_size_manifest_v1';
 
 export type ModelSenseKind = 'ears' | 'eyes' | 'llm' | 'unified';
 export type CacheIntegrityStatus = 'cached' | 'partial';
+
+function readSizeManifest(): Record<string, number> {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(CACHE_SIZE_MANIFEST_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n > 0) out[k] = n;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeSizeManifest(manifest: Record<string, number>): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(CACHE_SIZE_MANIFEST_KEY, JSON.stringify(manifest));
+  } catch {
+    /* ignore storage quota */
+  }
+}
+
+/**
+ * Pure, zero-allocation cached response size reader:
+ * Reads ONLY `content-length` header or falls back to the lightweight stored manifest.
+ * NEVER calls `response.blob()` or `response.arrayBuffer()` (which would read 300MB–1GB into RAM!).
+ */
+export function readCachedResponseSizeHeaderOnly(
+  url: string,
+  response: Pick<Response, 'headers'> | null | undefined,
+  manifest: Record<string, number>,
+): number {
+  const cl = response?.headers?.get?.('content-length');
+  const parsed = cl ? Number(cl) : NaN;
+  if (Number.isFinite(parsed) && parsed > 0) {
+    manifest[url] = parsed;
+    return parsed;
+  }
+  const fromManifest = manifest[url];
+  return Number.isFinite(fromManifest) && fromManifest > 0 ? fromManifest : 0;
+}
 
 export interface ParsedCacheEntry {
   url: string;
@@ -927,20 +974,21 @@ export async function deleteOtherQuantizationsFromCache(
     );
     let deletedCount = 0;
     let freedBytes = 0;
+    const manifest = readSizeManifest();
     for (const req of keys) {
       if (!toDelete.has(req.url)) continue;
       try {
         const resp = await cache.match(req);
-        if (resp) {
-          const cl = Number(resp.headers.get('content-length'));
-          if (Number.isFinite(cl) && cl > 0) freedBytes += cl;
-          else freedBytes += (await resp.clone().blob()).size;
-        }
+        freedBytes += readCachedResponseSizeHeaderOnly(req.url, resp, manifest);
       } catch {
         /* ignore */
       }
-      if (await cache.delete(req)) deletedCount += 1;
+      if (await cache.delete(req)) {
+        delete manifest[req.url];
+        deletedCount += 1;
+      }
     }
+    writeSizeManifest(manifest);
     return { deletedCount, freedBytes };
   } catch {
     return { deletedCount: 0, freedBytes: 0 };
@@ -970,6 +1018,7 @@ export async function deleteSingleQuantizationFromCache(
     const keys = await cache.keys();
     let deletedCount = 0;
     let freedBytes = 0;
+    const manifest = readSizeManifest();
     for (const req of keys) {
       const parsed = parseHfCacheUrl(req.url);
       if (
@@ -979,17 +1028,17 @@ export async function deleteSingleQuantizationFromCache(
       ) {
         try {
           const resp = await cache.match(req);
-          if (resp) {
-            const cl = Number(resp.headers.get('content-length'));
-            if (Number.isFinite(cl) && cl > 0) freedBytes += cl;
-            else freedBytes += (await resp.clone().blob()).size;
-          }
+          freedBytes += readCachedResponseSizeHeaderOnly(req.url, resp, manifest);
         } catch {
           /* ignore */
         }
-        if (await cache.delete(req)) deletedCount += 1;
+        if (await cache.delete(req)) {
+          delete manifest[req.url];
+          deletedCount += 1;
+        }
       }
     }
+    writeSizeManifest(manifest);
     return { deletedCount, freedBytes };
   } catch {
     return { deletedCount: 0, freedBytes: 0 };
@@ -1059,26 +1108,26 @@ export async function inspectTransformersCache(): Promise<TransformersCacheRepor
     const cache = await caches.open(TRANSFORMERS_CACHE_NAME);
     const keys = await cache.keys();
     const rawEntries: Array<{ url: string; sizeBytes: number }> = [];
+    const manifest = readSizeManifest();
+    const seenUrls = new Set<string>();
 
     for (const req of keys) {
+      seenUrls.add(req.url);
       let sizeBytes = 0;
       try {
         const resp = await cache.match(req);
-        if (resp) {
-          const cl = resp.headers.get('content-length');
-          const parsedLen = cl ? Number(cl) : NaN;
-          if (Number.isFinite(parsedLen) && parsedLen > 0) {
-            sizeBytes = parsedLen;
-          } else {
-            const blob = await resp.clone().blob();
-            sizeBytes = blob.size;
-          }
-        }
+        sizeBytes = readCachedResponseSizeHeaderOnly(req.url, resp, manifest);
       } catch {
-        sizeBytes = 0;
+        sizeBytes = manifest[req.url] ?? 0;
       }
       rawEntries.push({ url: req.url, sizeBytes });
     }
+
+    // Prune stale manifest keys that are no longer in transformers-cache
+    for (const key of Object.keys(manifest)) {
+      if (!seenUrls.has(key)) delete manifest[key];
+    }
+    writeSizeManifest(manifest);
 
     return summarizeCacheEntries(rawEntries, storageEstimate, true);
   } catch {
@@ -1104,6 +1153,7 @@ export async function deleteModelFromTransformersCache(
     const keys = await cache.keys();
     let deletedCount = 0;
     let freedBytes = 0;
+    const manifest = readSizeManifest();
     const encodedId = modelId.split('/').map(encodeURIComponent).join('/');
 
     for (const req of keys) {
@@ -1115,22 +1165,18 @@ export async function deleteModelFromTransformersCache(
       ) {
         try {
           const resp = await cache.match(req);
-          if (resp) {
-            const cl = Number(resp.headers.get('content-length'));
-            if (Number.isFinite(cl) && cl > 0) {
-              freedBytes += cl;
-            } else {
-              const blob = await resp.clone().blob();
-              freedBytes += blob.size;
-            }
-          }
+          freedBytes += readCachedResponseSizeHeaderOnly(req.url, resp, manifest);
         } catch {
           /* ignore size measurement error */
         }
         const ok = await cache.delete(req);
-        if (ok) deletedCount += 1;
+        if (ok) {
+          delete manifest[req.url];
+          deletedCount += 1;
+        }
       }
     }
+    writeSizeManifest(manifest);
     return { deletedCount, freedBytes };
   } catch {
     return { deletedCount: 0, freedBytes: 0 };

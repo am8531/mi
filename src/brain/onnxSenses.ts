@@ -40,6 +40,7 @@ import {
   type CognitivePromptInput,
 } from './cognitiveJsonSchema';
 import { miNativeLlm } from './miNativeLlm';
+import { miNativeSenses, NATIVE_SENSES_ENCODER_ID } from './miNativeSenses';
 import {
   DEFAULT_UNIFIED_BACKEND,
   UNIFIED_ALLOWED_DTYPES,
@@ -852,11 +853,27 @@ class OnnxSensesManager {
       this.pushLog(level, category, message);
       this.emit();
     });
+    miNativeSenses.setLogSink((level, category, message) => {
+      this.pushLog(level, category, message);
+      this.emit();
+    });
+    miNativeSenses.onStatusChange((ready) => {
+      if (ready) {
+        // Automatically dispose WebView BGE / CLIP / EmbeddingGemma ONNX workers to free WebView RAM
+        void this.unloadEars();
+        void this.unloadEyes();
+        void this.unloadUnifiedSenses();
+        this.onEarsReadyHooks.forEach((fn) => fn());
+        this.onEyesReadyHooks.forEach((fn) => fn());
+      }
+      this.onEarsChangedHooks.forEach((fn) => fn());
+      this.onEyesChangedHooks.forEach((fn) => fn());
+      this.emit();
+    });
     if (typeof window !== 'undefined') {
       this.checkVoiceCrashGuardOnStartup();
       void this.requestStoragePersistenceOnce();
       void this.probeHardwareMainThreadQuietly();
-      void this.refreshCacheInspection();
     }
   }
 
@@ -1649,7 +1666,7 @@ class OnnxSensesManager {
   }
 
   public isUnifiedReady(): boolean {
-    return this.unifiedState.status === 'ready';
+    return miNativeSenses.isReady() || this.unifiedState.status === 'ready';
   }
 
   public isEarsReady(): boolean {
@@ -1665,12 +1682,14 @@ class OnnxSensesManager {
   }
 
   public getActiveEyesEncoderId(): string {
-    if (this.isUnifiedReady()) return this.unifiedState.modelId;
+    if (miNativeSenses.isReady()) return NATIVE_SENSES_ENCODER_ID;
+    if (this.unifiedState.status === 'ready') return this.unifiedState.modelId;
     return this.eyesState.status === 'ready' ? this.eyesState.modelId : 'fallback';
   }
 
   public getActiveEarsEncoderId(): string {
-    if (this.isUnifiedReady()) return this.unifiedState.modelId;
+    if (miNativeSenses.isReady()) return NATIVE_SENSES_ENCODER_ID;
+    if (this.unifiedState.status === 'ready') return this.unifiedState.modelId;
     return this.earsState.status === 'ready' ? this.earsState.modelId : 'fallback';
   }
 
@@ -3373,6 +3392,16 @@ class OnnxSensesManager {
     latencyMs: number;
   }> {
     const t0 = performance.now();
+    if (miNativeSenses.isReady()) {
+      const nativeRes = await miNativeSenses.embedText(
+        text,
+        opts?.purpose ?? 'query',
+        opts?.title ?? null,
+      );
+      if (nativeRes) {
+        return { vector: nativeRes.vector, backend: 'onnx', latencyMs: nativeRes.latencyMs };
+      }
+    }
     if (this.unifiedState.status === 'ready') {
       try {
         const res = await this.rpc({
@@ -3438,6 +3467,17 @@ class OnnxSensesManager {
     encoderId: string;
   }> {
     const t0 = performance.now();
+    if (rgba224 && miNativeSenses.isReady()) {
+      const nativeRes = await miNativeSenses.embedImage(rgba224);
+      if (nativeRes) {
+        return {
+          vector: nativeRes.vector,
+          backend: 'onnx',
+          latencyMs: nativeRes.latencyMs,
+          encoderId: NATIVE_SENSES_ENCODER_ID,
+        };
+      }
+    }
     if (rgba224 && this.unifiedState.status === 'ready') {
       try {
         const copy = new Uint8ClampedArray(rgba224);
@@ -3515,6 +3555,18 @@ class OnnxSensesManager {
     mode: 'sketch' | 'world_scene' = 'sketch',
   ): Promise<ClipSketchScoreResult> {
     const t0 = performance.now();
+    if (rgba224 && miNativeSenses.isReady() && labels.length > 0) {
+      const nativeRes = await miNativeSenses.scoreImageAgainstLabels(rgba224, labels);
+      if (nativeRes) {
+        return {
+          vector: nativeRes.vector,
+          scores: nativeRes.scores,
+          backend: 'onnx',
+          device: 'wasm',
+          latencyMs: nativeRes.latencyMs,
+        };
+      }
+    }
     if (rgba224 && this.unifiedState.status === 'ready' && labels.length > 0) {
       try {
         const copy = new Uint8ClampedArray(rgba224);

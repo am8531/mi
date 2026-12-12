@@ -75,10 +75,23 @@ const OUTFIT_SWATCHES: {
  * - Style: Wardrobe, hair & cloak palettes
  * - World: 24-Hour Circadian Clock, Offline PWA Install Card, weather, visuals, sound & backup
  */
+function CircadianClockReadout() {
+  const brainSnap = useBrainSnapshot();
+  return (
+    <span className="font-sketch-mono text-xs text-[#313466] font-medium tabular-nums">
+      {brainSnap.circadianTime} · {brainSnap.circadianPhase}
+    </span>
+  );
+}
+
 export function SettingsModal() {
   const activeDrawer = useWorldStore((s) => s.activeDrawer);
+  if (activeDrawer !== 'settings') return null;
+  return <SettingsModalContent />;
+}
+
+function SettingsModalContent() {
   const settings = useWorldStore((s) => s.settings);
-  const brainSnap = useBrainSnapshot();
 
   const [tab, setTab] = useState<SettingsTab>('api');
   const [serverStatus, setServerStatus] = useState<ServerProviderStatus | null>(
@@ -90,18 +103,12 @@ export function SettingsModal() {
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
   const [confirmResetWorld, setConfirmResetWorld] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    const isOpen = activeDrawer === 'settings';
-    if (!isOpen) {
-      wasOpenRef.current = false;
-      return;
-    }
-    if (!wasOpenRef.current) {
-      wasOpenRef.current = true;
-      setCustomSlugDraft(settings.customAiStudioModel);
-    }
+    setCustomSlugDraft(settings.customAiStudioModel);
+  }, [settings.customAiStudioModel]);
+
+  useEffect(() => {
     let mounted = true;
     fetchProviderStatus().then((st) => {
       if (mounted) setServerStatus(st);
@@ -109,9 +116,7 @@ export function SettingsModal() {
     return () => {
       mounted = false;
     };
-  }, [activeDrawer, settings.customAiStudioModel]);
-
-  if (activeDrawer !== 'settings') return null;
+  }, []);
 
   const customSlugInvalid =
     customSlugDraft.trim().length > 0 &&
@@ -975,9 +980,7 @@ export function SettingsModal() {
                       24-Hour Circadian Clock
                     </div>
                   </div>
-                  <span className="font-sketch-mono text-xs text-[#313466] font-medium tabular-nums">
-                    {brainSnap.circadianTime} · {brainSnap.circadianPhase}
-                  </span>
+                  <CircadianClockReadout />
                 </div>
 
                 <div className="grid grid-cols-3 gap-1.5">

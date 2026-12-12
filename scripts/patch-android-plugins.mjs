@@ -3,56 +3,39 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 /**
- * Strips the broken `externalNativeBuild { cmake { ... ndkVersion "29.0.13113456" } }`
- * block from `llama-cpp-pro/android/build.gradle` so Android builds package the
- * prebuilt 16KB-aligned `src/main/jniLibs/arm64-v8a/libllama-cpp-arm64.so` directly
- * without requiring an unavailable preview NDK or triggering duplicate `.so` merges.
+ * Patches `MainActivity.java` so Capacitor registers `MiLlamaServerPlugin.class`
+ * right BEFORE `super.onCreate(savedInstanceState);`.
+ * Idempotent: running multiple times produces the exact same output.
  */
-export function patchLlamaCppBuildGradle(gradleContent) {
-  let next = gradleContent;
-
-  // Remove the externalNativeBuild { cmake { ... } } block (nested braces safe)
-  const extIdx = next.indexOf('externalNativeBuild');
-  if (extIdx !== -1) {
-    const openBrace = next.indexOf('{', extIdx);
-    if (openBrace !== -1) {
-      let depth = 0;
-      let endIdx = -1;
-      for (let i = openBrace; i < next.length; i += 1) {
-        if (next[i] === '{') depth += 1;
-        else if (next[i] === '}') {
-          depth -= 1;
-          if (depth === 0) {
-            endIdx = i + 1;
-            break;
-          }
-        }
-      }
-      if (endIdx !== -1) {
-        // Trim leading horizontal whitespace on the line of `externalNativeBuild`
-        let startIdx = extIdx;
-        while (startIdx > 0 && (next[startIdx - 1] === ' ' || next[startIdx - 1] === '\t')) {
-          startIdx -= 1;
-        }
-        next =
-          next.slice(0, startIdx) +
-          '    // Patched: use prebuilt arm64-v8a/libllama-cpp-arm64.so from jniLibs\n' +
-          next.slice(endIdx);
-      }
-    }
+export function patchMainActivityForMiLlamaServer(javaContent) {
+  if (javaContent.includes('registerPlugin(MiLlamaServerPlugin.class)')) {
+    return javaContent;
   }
 
-  // Upgrade deprecated proguard-android.txt -> proguard-android-optimize.txt for AGP 8+/9+
-  next = next.replace(
-    /getDefaultProguardFile\(['"]proguard-android\.txt['"]\)/g,
-    "getDefaultProguardFile('proguard-android-optimize.txt')",
-  );
+  let next = javaContent;
 
-  // Explicitly ensure prebuilt jniLibs directory is declared in sourceSets.main
-  if (!/jniLibs\s*\{/.test(next)) {
+  // Ensure android.os.Bundle import exists when injecting onCreate override
+  if (!next.includes('import android.os.Bundle;')) {
     next = next.replace(
-      /(sourceSets\s*\{\s*main\s*\{\s*java\s*\{\s*srcDirs\s*=\s*\['src\/main\/java'\]\s*\})/,
-      "$1\n            jniLibs {\n                srcDirs = ['src/main/jniLibs']\n            }",
+      /(package\s+[\w.]+;\s*\n)/,
+      '$1\nimport android.os.Bundle;\n',
+    );
+  }
+
+  // Case 1: MainActivity already overrides onCreate -> insert registerPlugin right BEFORE super.onCreate(...)
+  if (/super\.onCreate\s*\(\s*savedInstanceState\s*\)\s*;/.test(next)) {
+    return next.replace(
+      /([ \t]*)super\.onCreate\s*\(\s*savedInstanceState\s*\)\s*;/,
+      '$1registerPlugin(MiLlamaServerPlugin.class);\n$1super.onCreate(savedInstanceState);',
+    );
+  }
+
+  // Case 2: Standard Capacitor MainActivity (`public class MainActivity extends BridgeActivity {}`)
+  const classBodyPattern = /(public\s+class\s+MainActivity\s+extends\s+BridgeActivity\s*\{)([\s\S]*?)(\}\s*)$/;
+  if (classBodyPattern.test(next)) {
+    return next.replace(
+      classBodyPattern,
+      `$1\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(MiLlamaServerPlugin.class);\n        super.onCreate(savedInstanceState);\n    }\n$2$3`,
     );
   }
 
@@ -61,7 +44,7 @@ export function patchLlamaCppBuildGradle(gradleContent) {
 
 /**
  * Adds `android:largeHeap="true"` to `<application ...>` in AndroidManifest.xml
- * so native GGUF + ONNX + Three.js WebGL have ample memory headroom on Android.
+ * so native GGUF sidecars + WebView + Three.js WebGL have ample memory headroom on Android.
  */
 export function ensureLargeHeapInManifest(manifestXml) {
   if (/android:largeHeap\s*=/.test(manifestXml)) {
@@ -87,38 +70,51 @@ export function ensureGradleHeapSize(gradleProps) {
 
 export function applyAndroidPatches(rootDir = process.cwd()) {
   const results = {
-    llamaGradlePatched: false,
+    pluginCopied: false,
+    mainActivityPatched: false,
     manifestPatched: false,
     gradlePropsPatched: false,
   };
 
-  // 1. Patch node_modules/llama-cpp-pro/android/build.gradle if prebuilt .so exists
-  const llamaRoot = path.join(rootDir, 'node_modules', 'llama-cpp-pro', 'android');
-  const llamaGradlePath = path.join(llamaRoot, 'build.gradle');
-  const prebuiltSoPath = path.join(
-    llamaRoot,
+  const androidJavaPkgDir = path.join(
+    rootDir,
+    'android',
+    'app',
     'src',
     'main',
-    'jniLibs',
-    'arm64-v8a',
-    'libllama-cpp-arm64.so',
+    'java',
+    'com',
+    'am8531',
+    'mi',
   );
 
-  if (fs.existsSync(llamaGradlePath)) {
-    if (!fs.existsSync(prebuiltSoPath)) {
-      throw new Error(
-        `Prebuilt native library missing at ${prebuiltSoPath}; cannot skip CMake safely.`,
-      );
-    }
-    const orig = fs.readFileSync(llamaGradlePath, 'utf8');
-    const patched = patchLlamaCppBuildGradle(orig);
-    if (patched !== orig) {
-      fs.writeFileSync(llamaGradlePath, patched, 'utf8');
-      results.llamaGradlePatched = true;
+  // 1. Copy native/android/MiLlamaServerPlugin.java into android/app/src/main/java/com/am8531/mi/
+  const pluginSrcPath = path.join(rootDir, 'native', 'android', 'MiLlamaServerPlugin.java');
+  const pluginDestPath = path.join(androidJavaPkgDir, 'MiLlamaServerPlugin.java');
+  if (fs.existsSync(pluginSrcPath) && fs.existsSync(path.join(rootDir, 'android'))) {
+    fs.mkdirSync(androidJavaPkgDir, { recursive: true });
+    const srcContent = fs.readFileSync(pluginSrcPath, 'utf8');
+    const destContent = fs.existsSync(pluginDestPath)
+      ? fs.readFileSync(pluginDestPath, 'utf8')
+      : null;
+    if (destContent !== srcContent) {
+      fs.writeFileSync(pluginDestPath, srcContent, 'utf8');
+      results.pluginCopied = true;
     }
   }
 
-  // 2. Patch android/app/src/main/AndroidManifest.xml (if android/ has been generated)
+  // 2. Patch MainActivity.java to call registerPlugin(MiLlamaServerPlugin.class) BEFORE super.onCreate
+  const mainActivityPath = path.join(androidJavaPkgDir, 'MainActivity.java');
+  if (fs.existsSync(mainActivityPath)) {
+    const orig = fs.readFileSync(mainActivityPath, 'utf8');
+    const patched = patchMainActivityForMiLlamaServer(orig);
+    if (patched !== orig) {
+      fs.writeFileSync(mainActivityPath, patched, 'utf8');
+      results.mainActivityPatched = true;
+    }
+  }
+
+  // 3. Patch android/app/src/main/AndroidManifest.xml (if android/ has been generated)
   const manifestPath = path.join(rootDir, 'android', 'app', 'src', 'main', 'AndroidManifest.xml');
   if (fs.existsSync(manifestPath)) {
     const orig = fs.readFileSync(manifestPath, 'utf8');
@@ -129,7 +125,7 @@ export function applyAndroidPatches(rootDir = process.cwd()) {
     }
   }
 
-  // 3. Patch android/gradle.properties heap size (if android/ has been generated)
+  // 4. Patch android/gradle.properties heap size (if android/ has been generated)
   const gradlePropsPath = path.join(rootDir, 'android', 'gradle.properties');
   if (fs.existsSync(gradlePropsPath)) {
     const orig = fs.readFileSync(gradlePropsPath, 'utf8');

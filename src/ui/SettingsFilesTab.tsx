@@ -20,6 +20,10 @@ import {
   miNativeLlm,
   useNativeLlmSnapshot,
 } from '../brain/miNativeLlm';
+import {
+  miNativeSenses,
+  useNativeSensesSnapshot,
+} from '../brain/miNativeSenses';
 import { onnxSenses } from '../brain/onnxSenses';
 
 function formatQuotaLabel(quotaMb: number): string {
@@ -37,6 +41,7 @@ function formatQuotaLabel(quotaMb: number): string {
 export function SettingsFilesTab() {
   const cortex = useCortexSnapshot();
   const nativeLlm = useNativeLlmSnapshot();
+  const nativeSenses = useNativeSensesSnapshot();
   const cacheReport = cortex.onnx.cacheReport;
 
   const [refreshingCache, setRefreshingCache] = useState(false);
@@ -45,17 +50,24 @@ export function SettingsFilesTab() {
   const [deletingDtypeKey, setDeletingDtypeKey] = useState<string | null>(null);
   const [confirmDeleteGguf, setConfirmDeleteGguf] = useState<string | null>(null);
   const [deletingGguf, setDeletingGguf] = useState<string | null>(null);
+  const [confirmDeleteSensesGguf, setConfirmDeleteSensesGguf] = useState<string | null>(null);
+  const [deletingSensesGguf, setDeletingSensesGguf] = useState<string | null>(null);
   const [cleaningPartial, setCleaningPartial] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
   const [resetStep, setResetStep] = useState<0 | 1 | 2>(0);
   const [resettingWeights, setResettingWeights] = useState(false);
 
-  // Read-only disk cache & native GGUF scan whenever Files tab opens (ZERO network calls)
+  // Lazy read-only disk cache & native GGUF scan ONLY when Files tab opens (ZERO network calls)
   useEffect(() => {
     void onnxSenses.refreshCacheInspection();
     void miNativeLlm.scanDiskModels();
+    void miNativeSenses.scanDiskFiles();
   }, []);
+
+  const presentNativeSensesFiles = nativeSenses.diskFiles.filter((f) => f.sizeBytes > 0);
+  const combinedNativeGgufBytes = nativeLlm.totalDiskBytes + nativeSenses.totalDiskBytes;
+  const combinedNativeGgufCount = nativeLlm.diskFiles.length + presentNativeSensesFiles.length;
 
   const neuralWeightsMb = (cortex.totalHybridParams * 4) / (1024 * 1024);
   const partialOrOrphanCount =
@@ -75,6 +87,7 @@ export function SettingsFilesTab() {
       await Promise.all([
         onnxSenses.refreshCacheInspection(),
         miNativeLlm.scanDiskModels(),
+        miNativeSenses.scanDiskFiles(),
       ]);
     } finally {
       setRefreshingCache(false);
@@ -88,6 +101,16 @@ export function SettingsFilesTab() {
     } finally {
       setDeletingGguf(null);
       setConfirmDeleteGguf(null);
+    }
+  };
+
+  const handleConfirmDeleteSensesGguf = async (filename: string) => {
+    setDeletingSensesGguf(filename);
+    try {
+      await miNativeSenses.deleteDiskFile(filename);
+    } finally {
+      setDeletingSensesGguf(null);
+      setConfirmDeleteSensesGguf(null);
     }
   };
 
@@ -287,14 +310,14 @@ export function SettingsFilesTab() {
           </div>
           <div className="py-1.5 flex items-center justify-between gap-2">
             <span className="text-[#43414c]">
-              Native APK Brain Files (Directory.Data/models/*.gguf)
+              Native APK GGUF Models (Brain + Unified Senses)
             </span>
             <span
               data-testid="files-native-gguf-size"
               className="tabular-nums font-semibold text-[#242329] shrink-0"
             >
-              {formatGgufSize(nativeLlm.totalDiskBytes)} ({nativeLlm.diskFiles.length}{' '}
-              {nativeLlm.diskFiles.length === 1 ? 'file' : 'files'})
+              {formatGgufSize(combinedNativeGgufBytes)} ({combinedNativeGgufCount}{' '}
+              {combinedNativeGgufCount === 1 ? 'file' : 'files'})
             </span>
           </div>
           <div className="py-1.5 flex items-center justify-between gap-2">
@@ -390,6 +413,100 @@ export function SettingsFilesTab() {
                         type="button"
                         data-testid={`delete-native-gguf-${file.filename}`}
                         onClick={() => setConfirmDeleteGguf(file.filename)}
+                        className="px-2 py-1 rounded bg-[#faecea] border border-[#8f3636]/30 text-[#8f3636] hover:bg-[#f4dad6] font-sketch-mono text-[9.5px] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Delete</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* 2B. Native APK Unified Senses Files (EmbeddingGemma 2 GGUF + Vision mmproj) */}
+      <section
+        data-testid="native-senses-gguf-section"
+        className="p-3.5 rounded-xl bg-white border border-[#242329]/22 space-y-2.5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-sm font-medium text-[#242329]">
+            Native APK Unified Senses (EmbeddingGemma 2 GGUF)
+          </div>
+          <span className="font-sketch-mono text-[10px] text-[#6c6a74] tabular-nums">
+            {formatGgufSize(nativeSenses.totalDiskBytes)} on disk
+          </span>
+        </div>
+
+        {presentNativeSensesFiles.length === 0 ? (
+          <div
+            data-testid="native-senses-gguf-empty"
+            className="p-3 rounded-lg bg-[#faf6ef] border border-[#242329]/12 font-sketch-mono text-[10px] text-[#6c6876] text-center"
+          >
+            {nativeSenses.isNativePlatform
+              ? 'No native EmbeddingGemma 2 GGUF / mmproj files on disk yet. Download them from Settings -> Mind.'
+              : 'Native APK Unified Senses (models/embeddinggemma-2-Q8_0.gguf + mmproj) — manage exact disk files here inside the Android APK build.'}
+          </div>
+        ) : (
+          <div data-testid="native-senses-gguf-list" className="space-y-2">
+            {presentNativeSensesFiles.map((file) => {
+              const isConfirming = confirmDeleteSensesGguf === file.filename;
+              const isDeleting = deletingSensesGguf === file.filename;
+              return (
+                <div
+                  key={file.filename}
+                  data-testid={`native-senses-file-${file.filename}`}
+                  className="p-2.5 rounded-lg bg-[#faf9f5] border border-[#242329]/14 space-y-1.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="text-xs font-medium text-[#242329] truncate">
+                        {file.displayName}
+                      </div>
+                      <div className="font-sketch-mono text-[9.5px] text-[#6c6a74] truncate">
+                        models/{file.filename} · {formatGgufSize(file.sizeBytes)}
+                      </div>
+                    </div>
+                    <span
+                      className={`px-1.5 py-0.5 rounded border font-sketch-mono text-[9px] font-medium shrink-0 ${
+                        file.isLoaded
+                          ? 'bg-[#e8f4ec] text-[#265c3e] border-[#265c3e]/30'
+                          : 'bg-[#e8f0fa] text-[#264b7a] border-[#264b7a]/30'
+                      }`}
+                    >
+                      {file.isLoaded ? 'Active Sidecar (:18082)' : 'On Disk'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-1.5">
+                    {isConfirming ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isDeleting}
+                          onClick={() => void handleConfirmDeleteSensesGguf(file.filename)}
+                          className="px-2 py-1 rounded bg-[#8f3636] text-[#f8f7f3] hover:bg-[#732a2a] disabled:opacity-50 font-sketch-mono text-[9.5px] cursor-pointer"
+                        >
+                          {isDeleting
+                            ? 'Deleting...'
+                            : `Confirm Delete (${formatGgufSize(file.sizeBytes)})`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteSensesGguf(null)}
+                          className="px-2 py-1 rounded bg-white border border-[#242329]/25 text-[#242329] hover:bg-[#e5e2da] font-sketch-mono text-[9.5px] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid={`delete-native-senses-${file.filename}`}
+                        onClick={() => setConfirmDeleteSensesGguf(file.filename)}
                         className="px-2 py-1 rounded bg-[#faecea] border border-[#8f3636]/30 text-[#8f3636] hover:bg-[#f4dad6] font-sketch-mono text-[9.5px] inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Trash2 className="w-3 h-3" />

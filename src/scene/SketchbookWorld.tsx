@@ -31,7 +31,6 @@ import { createTripleTapDetector } from '../utils/tripleTapDetector';
 import { useWorldStore, worldStore } from '../store/worldStore';
 import { miBrainRuntime } from '../brain/miBrainRuntime';
 import { miWorldModel } from '../brain/miWorldModel';
-import { onnxSenses } from '../brain/onnxSenses';
 import { actionRunner } from '../ai/actionRunner';
 import { soundEngine } from '../audio/soundEngine';
 import type { GardenWeather, TimeOfDay } from '../types';
@@ -2099,20 +2098,11 @@ export function SketchbookWorld() {
   const [isPageHidden, setIsPageHidden] = useState(
     () => typeof document !== 'undefined' && document.hidden,
   );
-  const isSettingsOpen = useWorldStore((s) => s.activeDrawer === 'settings');
-  const [isModelBusy, setIsModelBusy] = useState(() => onnxSenses.isAnyModelBusy());
   const timeOfDay = useWorldStore((s) => s.settings.timeOfDay);
   const weather = useWorldStore((s) => s.settings.weather);
   const ambientLife = useWorldStore((s) => s.settings.ambientLife);
   const shadowsEnabled = useWorldStore((s) => s.settings.shadowsEnabled);
   const cameraFov = useWorldStore((s) => s.settings.cameraFov);
-
-  useEffect(() => {
-    setIsModelBusy(onnxSenses.isAnyModelBusy());
-    return onnxSenses.subscribeBusy(() => {
-      setIsModelBusy(onnxSenses.isAnyModelBusy());
-    });
-  }, []);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -2125,11 +2115,10 @@ export function SketchbookWorld() {
     };
   }, []);
 
-  // Fully pause rAF while backgrounded or full-screen Settings is open; when a model
-  // downloads/compiles in the background with Settings closed, step gently (~5.5 FPS)
-  // so WebView CPU/GPU stays free while the 3D scene NEVER blanks out.
-  const isWorldPaused = isPageHidden || isSettingsOpen;
-  const useDemandPacer = !isWorldPaused && (swWebGL || isModelBusy);
+  // Only pause rAF when the browser tab / Android app is genuinely hidden (`document.hidden`).
+  // Never freeze the 3D scene while Settings is open or models download in native sidecars.
+  const isWorldPaused = isPageHidden;
+  const useDemandPacer = !isWorldPaused && swWebGL;
   const activeFrameloop: 'never' | 'demand' | 'always' = isWorldPaused
     ? 'never'
     : useDemandPacer
@@ -2141,7 +2130,7 @@ export function SketchbookWorld() {
       className="fixed inset-0 z-0 select-none bg-[#f8f7f3]"
       data-testid="world-canvas"
       data-paused={isWorldPaused ? 'true' : 'false'}
-      data-throttled={!isWorldPaused && isModelBusy ? 'true' : 'false'}
+      data-throttled="false"
       onPointerDownCapture={() => worldStore.markUserInteraction()}
       onWheelCapture={() => worldStore.markUserInteraction()}
     >
@@ -2163,10 +2152,7 @@ export function SketchbookWorld() {
         }}
       >
         <WebGLContextGuard isPageHidden={isWorldPaused} />
-        <SoftwareWebGLPacer
-          enabled={useDemandPacer}
-          intervalMs={isModelBusy ? 180 : 90}
-        />
+        <SoftwareWebGLPacer enabled={useDemandPacer} intervalMs={90} />
         <LiveRendererControls />
         <CameraSensoryBridge />
         <TripleTapInspectController />

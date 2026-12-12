@@ -111,7 +111,7 @@ export function UserSubtitle() {
       );
     };
     sync();
-    const id = window.setInterval(sync, 320);
+    const id = window.setInterval(sync, 500);
     return () => clearInterval(id);
   }, [showAiStateCard]);
 
