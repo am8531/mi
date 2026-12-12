@@ -22,7 +22,9 @@ import {
   computeFallbackTextEmbedding,
   EARS_EMBED_DIM,
   onnxSenses,
+  UNIFIED_EMBED_DIM,
 } from './onnxSenses';
+import type { CrossModalMemoryCandidate } from './unifiedSensesUtils';
 import { WORLD_STATE_DIM } from './miDenseBrain';
 
 export type EgocentricDirection =
@@ -277,6 +279,7 @@ export class MiWorldModel {
   private causalEvents: CausalEventRecord[] = [];
   private taughtMemories: StoredWorldMemory[] = [];
   private objectEmbeddings = new Map<string, Float32Array>();
+  private crossModalDocCache = new Map<string, { encoderId: string; vector: Float32Array }>();
   private drawingLabels: Record<'floor' | 'easel', { label: string; confidence: number; taught: boolean } | null> = {
     floor: null,
     easel: null,
@@ -354,11 +357,13 @@ export class MiWorldModel {
             : '';
       const res = await onnxSenses.embedText(
         `${def.canonicalName} ${nick ?? ''} ${def.semanticDescription}${extra}`.trim(),
+        { purpose: 'document', title: nick || def.canonicalName },
       );
       this.objectEmbeddings.set(def.id, adaptEmbeddingDimension(res.vector, EARS_EMBED_DIM));
     }
     const ballRes = await onnxSenses.embedText(
       `white gray round ball toy ${this.getNicknameForObject('ball') ?? ''}`,
+      { purpose: 'document', title: this.getNicknameForObject('ball') || 'ball' },
     );
     this.objectEmbeddings.set('ball', adaptEmbeddingDimension(ballRes.vector, EARS_EMBED_DIM));
 
@@ -368,7 +373,10 @@ export class MiWorldModel {
       if (mem.encoderId === encoderId && Array.isArray(mem.embedding1024) && mem.embedding1024.length === EARS_EMBED_DIM) {
         continue;
       }
-      const res = await onnxSenses.embedText(`${mem.label} ${mem.text}`);
+      const res = await onnxSenses.embedText(`${mem.label} ${mem.text}`, {
+        purpose: 'document',
+        title: mem.label,
+      });
       const adapted = adaptEmbeddingDimension(res.vector, EARS_EMBED_DIM);
       mem.embedding1024 = Array.from(adapted);
       mem.embedding768 = Array.from(adapted);
@@ -456,7 +464,9 @@ export class MiWorldModel {
     const canonical = def?.canonicalName ?? objectId;
     const text = `the ${canonical} is named ${cleanNick}`;
     const vec = adaptEmbeddingDimension(
-      embedVec ?? (await onnxSenses.embedText(`${cleanNick} ${text}`)).vector,
+      embedVec ??
+        (await onnxSenses.embedText(`${cleanNick} ${text}`, { purpose: 'document', title: cleanNick }))
+          .vector,
       EARS_EMBED_DIM,
     );
     const encoderId = onnxSenses.getActiveEarsEncoderId();
@@ -516,7 +526,9 @@ export class MiWorldModel {
     const clean = factText.trim().slice(0, 180);
     const cleanLabel = label.trim().slice(0, 40) || 'user fact';
     const vec = adaptEmbeddingDimension(
-      embedVec ?? (await onnxSenses.embedText(`${cleanLabel} ${clean}`)).vector,
+      embedVec ??
+        (await onnxSenses.embedText(`${cleanLabel} ${clean}`, { purpose: 'document', title: cleanLabel }))
+          .vector,
       EARS_EMBED_DIM,
     );
     const encoderId = onnxSenses.getActiveEarsEncoderId();
@@ -551,7 +563,12 @@ export class MiWorldModel {
     const nextLabel = patch.label !== undefined ? patch.label.trim().slice(0, 40) : target.label;
     const nextText = patch.text !== undefined ? patch.text.trim().slice(0, 180) : target.text;
     const vec = adaptEmbeddingDimension(
-      (await onnxSenses.embedText(`${nextLabel} ${nextText}`)).vector,
+      (
+        await onnxSenses.embedText(`${nextLabel} ${nextText}`, {
+          purpose: 'document',
+          title: nextLabel || target.label,
+        })
+      ).vector,
       EARS_EMBED_DIM,
     );
     const encoderId = onnxSenses.getActiveEarsEncoderId();
@@ -600,6 +617,96 @@ export class MiWorldModel {
     }
     scored.sort((a, b) => b.similarity - a.similarity);
     return scored.slice(0, topK);
+  }
+
+  /**
+   * Returns 768-dim text memory vectors in the active Unified EmbeddingGemma 2 space
+   * (User-Taught Facts/Nicknames + Episodic Diary entries + Mailbox Notes) so every
+   * visual glance can perform true cross-modal Image -> Text Memory recall by dot product.
+   */
+  public async getCrossModalMemoryCandidates(maxLazyEncodes = 3): Promise<CrossModalMemoryCandidate[]> {
+    if (!onnxSenses.isUnifiedReady()) return [];
+    const encoderId = onnxSenses.getActiveEarsEncoderId();
+    const out: CrossModalMemoryCandidate[] = [];
+
+    // 1. User-taught world memories & nicknames
+    for (const mem of this.taughtMemories) {
+      const raw = mem.embedding1024 ?? mem.embedding768;
+      if (mem.encoderId === encoderId && raw && raw.length >= UNIFIED_EMBED_DIM) {
+        out.push({
+          id: mem.id,
+          kind: mem.kind === 'nickname' ? 'nickname' : 'fact',
+          label: mem.label,
+          text: mem.text,
+          embedding: Float32Array.from(raw.slice(0, UNIFIED_EMBED_DIM)),
+        });
+      }
+    }
+
+    const st = worldStore.getState();
+    let lazyCount = 0;
+
+    // 2. Episodic Diary entries
+    for (const entry of st.diary.slice(-12)) {
+      const key = `diary:${entry.id}`;
+      const cached = this.crossModalDocCache.get(key);
+      let vec: Float32Array | null =
+        cached && cached.encoderId === encoderId ? cached.vector : null;
+      const body = entry.text.trim();
+      if (!vec && lazyCount < maxLazyEncodes && body.length > 2) {
+        lazyCount++;
+        const emb = await onnxSenses.embedText(body, {
+          purpose: 'document',
+          title: `diary ${entry.mood}`,
+        });
+        if (emb.backend === 'onnx' && emb.vector.length >= UNIFIED_EMBED_DIM) {
+          vec = Float32Array.from(emb.vector.slice(0, UNIFIED_EMBED_DIM));
+          this.crossModalDocCache.set(key, { encoderId, vector: vec });
+        }
+      }
+      if (vec) {
+        out.push({
+          id: key,
+          kind: 'diary',
+          label: `Diary (${entry.mood})`,
+          text: body,
+          embedding: vec,
+        });
+      }
+    }
+
+    // 3. Mailbox Notes
+    const recentLetters = st.mailboxLetters.slice(-8);
+    for (let i = 0; i < recentLetters.length; i++) {
+      const body = recentLetters[i].trim();
+      if (body.length <= 2) continue;
+      const key = `mailbox:${i}:${body.slice(0, 32)}`;
+      const cached = this.crossModalDocCache.get(key);
+      let vec: Float32Array | null =
+        cached && cached.encoderId === encoderId ? cached.vector : null;
+      if (!vec && lazyCount < maxLazyEncodes) {
+        lazyCount++;
+        const emb = await onnxSenses.embedText(body, {
+          purpose: 'document',
+          title: 'mailbox note',
+        });
+        if (emb.backend === 'onnx' && emb.vector.length >= UNIFIED_EMBED_DIM) {
+          vec = Float32Array.from(emb.vector.slice(0, UNIFIED_EMBED_DIM));
+          this.crossModalDocCache.set(key, { encoderId, vector: vec });
+        }
+      }
+      if (vec) {
+        out.push({
+          id: key,
+          kind: 'mailbox',
+          label: 'Mailbox Note',
+          text: body,
+          embedding: vec,
+        });
+      }
+    }
+
+    return out;
   }
 
   // --- Live Egocentric World Snapshot ---

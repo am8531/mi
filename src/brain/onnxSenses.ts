@@ -40,6 +40,14 @@ import {
   type CognitivePromptInput,
 } from './cognitiveJsonSchema';
 import { miNativeLlm } from './miNativeLlm';
+import {
+  UNIFIED_ALLOWED_DTYPES,
+  UNIFIED_EMBEDDING_MODEL_ID,
+  UNIFIED_EMBED_DIM,
+  coerceUnifiedDtype,
+  type CrossModalMatchResult,
+  type UnifiedTextPurpose,
+} from './unifiedSensesUtils';
 
 export {
   buildCompactVoiceMessages,
@@ -52,11 +60,16 @@ export {
   inspectTransformersCache,
   isModelDtypeCached,
   QUANTIZATION_META,
+  UNIFIED_ALLOWED_DTYPES,
+  UNIFIED_EMBEDDING_MODEL_ID,
+  UNIFIED_EMBED_DIM,
   type CachedModelSummary,
   type CompactVoicePromptInput,
+  type CrossModalMatchResult,
   type QuantizationDtype,
   type StorageEstimateInfo,
   type TransformersCacheReport,
+  type UnifiedTextPurpose,
 };
 
 export const EARS_EMBED_DIM = 1024;
@@ -126,11 +139,13 @@ export interface HardwareProbeReport {
   userAgent: string;
 }
 
+export type SensesMode = 'classic' | 'unified';
+
 export interface RuntimeLogEntry {
   id: number;
   ts: number;
   level: 'info' | 'ok' | 'warn' | 'error';
-  category: 'HW' | 'EARS' | 'EYES' | 'LLM' | 'VOICE' | 'CACHE' | 'MEM';
+  category: 'HW' | 'EARS' | 'EYES' | 'UNIFIED' | 'LLM' | 'VOICE' | 'CACHE' | 'MEM';
   message: string;
 }
 
@@ -330,7 +345,7 @@ export type OnnxSenseStatus =
   | 'error';
 
 export interface OnnxSenseState {
-  id: 'ears' | 'eyes' | 'llm';
+  id: 'ears' | 'eyes' | 'llm' | 'unified';
   label: string;
   modelId: string;
   approxSizeMb: number;
@@ -357,7 +372,10 @@ export interface OnnxSenseState {
 export interface OnnxSensesSnapshot {
   ears: OnnxSenseState;
   eyes: OnnxSenseState;
+  unified: OnnxSenseState;
   llm: OnnxSenseState;
+  sensesMode: SensesMode;
+  lastCrossModalMatches: CrossModalMatchResult[];
   computeBackend: ComputeBackendPref;
   autoLoadCachedSenses: boolean;
   replaceOlderQuantization: boolean;
@@ -684,6 +702,8 @@ class OnnxSensesManager {
   private hardware: HardwareProbeReport = createEmptyHardwareReport();
   private runtimeLogs: RuntimeLogEntry[] = [];
 
+  private sensesMode: SensesMode = 'classic';
+  private lastCrossModalMatches: CrossModalMatchResult[] = [];
   private earsVariant: EarsModelVariant = 'bge_base';
   private eyesVariant: EyesModelVariant = 'clip_b16';
   private localLlmModel: LocalLlmModelId = 'none';
@@ -691,10 +711,12 @@ class OnnxSensesManager {
   // Deduplication promises + generation counters so Cancel immediately resets UI & ignores stale callbacks
   private earsLoadPromise: Promise<boolean> | null = null;
   private eyesLoadPromise: Promise<boolean> | null = null;
+  private unifiedLoadPromise: Promise<boolean> | null = null;
   private llmLoadPromise: Promise<boolean> | null = null;
-  private loadGen: Record<'ears' | 'eyes' | 'llm', number> = {
+  private loadGen: Record<'ears' | 'eyes' | 'unified' | 'llm', number> = {
     ears: 0,
     eyes: 0,
+    unified: 0,
     llm: 0,
   };
 
@@ -739,6 +761,31 @@ class OnnxSensesManager {
     dtype: 'q8',
     selectedDtype: 'q8',
     availableDtypes: getValidQuantizationsForModel('eyes', EYES_CLIP_B16_MODEL_ID),
+    compileStartedAt: null,
+    suggestedSwitchDtype: null,
+    loadTimeMs: 0,
+    lastLatencyMs: 0,
+    lastTokensPerSec: null,
+    error: null,
+    activeFile: '',
+  };
+
+  private unifiedState: OnnxSenseState = {
+    id: 'unified',
+    label: 'Unified Senses (EmbeddingGemma 2 · 768d)',
+    modelId: UNIFIED_EMBEDDING_MODEL_ID,
+    approxSizeMb: 284,
+    status: 'not_downloaded',
+    progress: 0,
+    loadedBytes: 0,
+    totalBytes: 0,
+    cachedSizeMb: 0,
+    cachedDtypes: [],
+    isPartialCache: false,
+    device: 'fallback',
+    dtype: 'q4',
+    selectedDtype: 'q4',
+    availableDtypes: [...UNIFIED_ALLOWED_DTYPES],
     compileStartedAt: null,
     suggestedSwitchDtype: null,
     loadTimeMs: 0,
@@ -901,6 +948,8 @@ class OnnxSensesManager {
         computeBackend: ComputeBackendPref;
         autoLoadCachedSenses: boolean;
         replaceOlderQuantization: boolean;
+        sensesMode: SensesMode;
+        unifiedDtype: QuantizationDtype;
         earsVariant: EarsModelVariant;
         eyesVariant: EyesModelVariant;
         localLlmModel: LocalLlmModelId;
@@ -923,6 +972,18 @@ class OnnxSensesManager {
       }
       if (typeof p.replaceOlderQuantization === 'boolean') {
         this.replaceOlderQuantization = p.replaceOlderQuantization;
+      }
+      if (p.sensesMode === 'classic' || p.sensesMode === 'unified') {
+        this.sensesMode = p.sensesMode;
+      }
+      if (p.unifiedDtype) {
+        const safeDtype = coerceUnifiedDtype(p.unifiedDtype);
+        this.unifiedState = {
+          ...this.unifiedState,
+          selectedDtype: safeDtype,
+          dtype: safeDtype,
+          approxSizeMb: safeDtype === 'q8' ? 520 : 284,
+        };
       }
       if (p.earsVariant === 'minilm' || p.earsVariant === 'bge_base' || p.earsVariant === 'bge_large') {
         this.earsVariant = p.earsVariant;
@@ -988,6 +1049,8 @@ class OnnxSensesManager {
           computeBackend: this.computeBackend,
           autoLoadCachedSenses: this.autoLoadCachedSenses,
           replaceOlderQuantization: this.replaceOlderQuantization,
+          sensesMode: this.sensesMode,
+          unifiedDtype: this.unifiedState.selectedDtype,
           earsVariant: this.earsVariant,
           eyesVariant: this.eyesVariant,
           localLlmModel: this.localLlmModel,
@@ -1062,6 +1125,7 @@ class OnnxSensesManager {
   private reconcileStatesFromCacheReport(clearErrors = false): void {
     this.earsState = this.reconcileSingleSense(this.earsState, { clearError: clearErrors });
     this.eyesState = this.reconcileSingleSense(this.eyesState, { clearError: clearErrors });
+    this.unifiedState = this.reconcileSingleSense(this.unifiedState, { clearError: clearErrors });
     this.llmState = this.reconcileSingleSense(this.llmState, {
       clearError: clearErrors,
       skipCacheStatus: this.localLlmModel === 'none',
@@ -1271,6 +1335,7 @@ class OnnxSensesManager {
       `Models:`,
       `  - Ears (${this.earsState.modelId}): ${this.earsState.status} | ${formatBackendLabel(this.earsState.device)} | ${this.earsState.dtype} | ${this.earsState.lastLatencyMs}ms`,
       `  - Eyes (${this.eyesState.modelId}): ${this.eyesState.status} | ${formatBackendLabel(this.eyesState.device)} | ${this.eyesState.dtype} | ${this.eyesState.lastLatencyMs}ms`,
+      `  - Unified (${this.unifiedState.modelId}): ${this.unifiedState.status} | ${formatBackendLabel(this.unifiedState.device)} | ${this.unifiedState.dtype} | ${this.unifiedState.lastLatencyMs}ms`,
       `  - Voice LLM (${this.llmState.modelId}): ${this.llmState.status} | ${formatBackendLabel(this.llmState.device)} | ${this.llmState.dtype} | ${this.llmState.lastTokensPerSec ? `${this.llmState.lastTokensPerSec} tok/s` : `${this.llmState.lastLatencyMs}ms`}`,
       `--- Event Log (${this.runtimeLogs.length}) ---`,
     ];
@@ -1393,14 +1458,18 @@ class OnnxSensesManager {
 
   private computeEstimatedRamMb(): number {
     let total = 37;
-    if (this.earsState.status === 'ready') total += this.earsState.approxSizeMb;
-    if (this.eyesState.status === 'ready') total += this.eyesState.approxSizeMb;
+    if (this.unifiedState.status === 'ready') {
+      total += this.unifiedState.approxSizeMb;
+    } else {
+      if (this.earsState.status === 'ready') total += this.earsState.approxSizeMb;
+      if (this.eyesState.status === 'ready') total += this.eyesState.approxSizeMb;
+    }
     if (this.llmState.status === 'ready') total += this.llmState.approxSizeMb;
     return total;
   }
 
   private resolveActiveBackend(): OnnxRuntimeBackend {
-    for (const s of [this.earsState, this.eyesState, this.llmState]) {
+    for (const s of [this.unifiedState, this.earsState, this.eyesState, this.llmState]) {
       if (s.status === 'ready' && s.device !== 'fallback') {
         return s.device;
       }
@@ -1421,11 +1490,18 @@ class OnnxSensesManager {
         cachedDtypes: [...this.eyesState.cachedDtypes],
         availableDtypes: [...this.eyesState.availableDtypes],
       },
+      unified: {
+        ...this.unifiedState,
+        cachedDtypes: [...this.unifiedState.cachedDtypes],
+        availableDtypes: [...this.unifiedState.availableDtypes],
+      },
       llm: {
         ...this.llmState,
         cachedDtypes: [...this.llmState.cachedDtypes],
         availableDtypes: [...this.llmState.availableDtypes],
       },
+      sensesMode: this.sensesMode,
+      lastCrossModalMatches: this.lastCrossModalMatches.map((m) => ({ ...m })),
       computeBackend: this.computeBackend,
       autoLoadCachedSenses: this.autoLoadCachedSenses,
       replaceOlderQuantization: this.replaceOlderQuantization,
@@ -1469,12 +1545,16 @@ class OnnxSensesManager {
     return this.snapshotCache!;
   }
 
+  public isUnifiedReady(): boolean {
+    return this.unifiedState.status === 'ready';
+  }
+
   public isEarsReady(): boolean {
-    return this.earsState.status === 'ready';
+    return this.isUnifiedReady() || this.earsState.status === 'ready';
   }
 
   public isEyesReady(): boolean {
-    return this.eyesState.status === 'ready';
+    return this.isUnifiedReady() || this.eyesState.status === 'ready';
   }
 
   public isLlmReady(): boolean {
@@ -1482,11 +1562,59 @@ class OnnxSensesManager {
   }
 
   public getActiveEyesEncoderId(): string {
+    if (this.isUnifiedReady()) return this.unifiedState.modelId;
     return this.eyesState.status === 'ready' ? this.eyesState.modelId : 'fallback';
   }
 
   public getActiveEarsEncoderId(): string {
+    if (this.isUnifiedReady()) return this.unifiedState.modelId;
     return this.earsState.status === 'ready' ? this.earsState.modelId : 'fallback';
+  }
+
+  public setLastCrossModalMatches(matches: CrossModalMatchResult[]): void {
+    this.lastCrossModalMatches = matches.slice(0, 4).map((m) => ({ ...m }));
+    this.emit();
+  }
+
+  public setSensesMode(mode: SensesMode): void {
+    if (this.sensesMode === mode) return;
+    this.sensesMode = mode;
+    this.savePrefs({ sensesMode: mode });
+    this.pushLog(
+      'info',
+      'UNIFIED',
+      mode === 'unified'
+        ? 'Senses Mode set to Unified Multimodal (EmbeddingGemma 2 · Shared 768d Vision + Language).'
+        : 'Senses Mode set to Classic Separate Senses (BGE Ears + CLIP Eyes).',
+    );
+    this.emit();
+  }
+
+  public setUnifiedDtype(dtype: QuantizationDtype): void {
+    const safe = coerceUnifiedDtype(dtype);
+    if (this.unifiedState.selectedDtype === safe) return;
+    if (this.unifiedState.status === 'ready' && this.worker) {
+      void this.rpc({ type: 'dispose_unified' }).catch(() => {});
+    }
+    this.unifiedState = {
+      ...this.unifiedState,
+      status: 'not_downloaded',
+      selectedDtype: safe,
+      dtype: safe,
+      approxSizeMb: safe === 'q8' ? 520 : 284,
+      progress: 0,
+      loadedBytes: 0,
+      totalBytes: 0,
+      device: 'fallback',
+      compileStartedAt: null,
+      suggestedSwitchDtype: null,
+      error: null,
+      activeFile: '',
+    };
+    this.reconcileStatesFromCacheReport(true);
+    this.savePrefs({ unifiedDtype: safe });
+    this.pushLog('info', 'UNIFIED', `EmbeddingGemma 2 quantization set to ${safe} (fp16/q4f16 blocked).`);
+    this.emit();
   }
 
   public setComputeBackend(pref: ComputeBackendPref): void {
@@ -1501,10 +1629,12 @@ class OnnxSensesManager {
 
     const wasEarsReady = this.earsState.status === 'ready';
     const wasEyesReady = this.eyesState.status === 'ready';
+    const wasUnifiedReady = this.unifiedState.status === 'ready';
     const wasLlmReady = this.llmState.status === 'ready';
     if (this.worker) {
       if (wasEarsReady) void this.rpc({ type: 'dispose_ears' }).catch(() => {});
       if (wasEyesReady) void this.rpc({ type: 'dispose_eyes' }).catch(() => {});
+      if (wasUnifiedReady) void this.rpc({ type: 'dispose_unified' }).catch(() => {});
     }
     if (this.voiceWorker && wasLlmReady) {
       void this.voiceRpc({ type: 'unload_llm' }).catch(() => {});
@@ -1523,6 +1653,17 @@ class OnnxSensesManager {
     if (wasEyesReady) {
       this.eyesState = {
         ...this.eyesState,
+        status: 'not_downloaded',
+        progress: 0,
+        loadedBytes: 0,
+        totalBytes: 0,
+        device: 'fallback',
+        error: null,
+      };
+    }
+    if (wasUnifiedReady) {
+      this.unifiedState = {
+        ...this.unifiedState,
         status: 'not_downloaded',
         progress: 0,
         loadedBytes: 0,
@@ -1776,7 +1917,7 @@ class OnnxSensesManager {
           return;
         }
         if (msg.type === 'progress') {
-          const sense = msg.sense as 'ears' | 'eyes' | 'llm';
+          const sense = msg.sense as 'ears' | 'eyes' | 'unified' | 'llm';
           const phase: 'loading_cache' | 'downloading' | 'compiling' =
             msg.phase === 'compiling'
               ? 'compiling'
@@ -1822,6 +1963,8 @@ class OnnxSensesManager {
             this.earsState = applyProgress(this.earsState);
           } else if (sense === 'eyes') {
             this.eyesState = applyProgress(this.eyesState);
+          } else if (sense === 'unified') {
+            this.unifiedState = applyProgress(this.unifiedState);
           } else if (sense === 'llm') {
             this.llmState = applyProgress(this.llmState);
           }
@@ -2066,7 +2209,7 @@ class OnnxSensesManager {
     void this.refreshCacheInspection(true);
   }
 
-  private respawnWorkerAfterCancel(cancelledSense: 'ears' | 'eyes'): void {
+  private respawnWorkerAfterCancel(cancelledSense: 'ears' | 'eyes' | 'unified'): void {
     const oldWorker = this.worker;
     if (oldWorker) {
       try {
@@ -2103,14 +2246,17 @@ class OnnxSensesManager {
 
     this.earsLoadPromise = null;
     this.eyesLoadPromise = null;
+    this.unifiedLoadPromise = null;
     this.loadGen.ears += 1;
     this.loadGen.eyes += 1;
+    this.loadGen.unified += 1;
     this.earsState = resetLoadedToDisk(this.earsState);
     this.eyesState = resetLoadedToDisk(this.eyesState);
+    this.unifiedState = resetLoadedToDisk(this.unifiedState);
 
     this.pushLog(
       'warn',
-      cancelledSense === 'ears' ? 'EARS' : 'EYES',
+      cancelledSense === 'ears' ? 'EARS' : cancelledSense === 'eyes' ? 'EYES' : 'UNIFIED',
       'Cancelled compiling session — respawned Senses Web Worker cleanly (disk cache preserved).',
     );
     this.reconcileStatesFromCacheReport(true);
@@ -2118,9 +2264,15 @@ class OnnxSensesManager {
     void this.refreshCacheInspection(true);
   }
 
-  public cancelActiveLoad(sense: 'ears' | 'eyes' | 'llm'): void {
+  public cancelActiveLoad(sense: 'ears' | 'eyes' | 'unified' | 'llm'): void {
     const state =
-      sense === 'ears' ? this.earsState : sense === 'eyes' ? this.eyesState : this.llmState;
+      sense === 'ears'
+        ? this.earsState
+        : sense === 'eyes'
+          ? this.eyesState
+          : sense === 'unified'
+            ? this.unifiedState
+            : this.llmState;
     const wasStuckCompiling = state.status === 'compiling' || state.status === 'loading_cache';
 
     this.loadGen[sense] += 1;
@@ -2166,10 +2318,24 @@ class OnnxSensesManager {
         error: null,
         activeFile: '',
       };
-    } else {
+    } else if (sense === 'eyes') {
       this.eyesLoadPromise = null;
       this.eyesState = {
         ...this.eyesState,
+        status: 'not_downloaded',
+        progress: 0,
+        loadedBytes: 0,
+        totalBytes: 0,
+        device: 'fallback',
+        compileStartedAt: null,
+        suggestedSwitchDtype: null,
+        error: null,
+        activeFile: '',
+      };
+    } else {
+      this.unifiedLoadPromise = null;
+      this.unifiedState = {
+        ...this.unifiedState,
         status: 'not_downloaded',
         progress: 0,
         loadedBytes: 0,
@@ -2197,7 +2363,8 @@ class OnnxSensesManager {
 
   /**
    * Startup auto-loader: inspects real `transformers-cache` (zero network calls)
-   * and loads already-cached Ears & Eyes sequentially if `autoLoadCachedSenses` is On.
+   * and loads already-cached Unified EmbeddingGemma 2 or classic Ears & Eyes sequentially
+   * if `autoLoadCachedSenses` is On.
    */
   public warmUpCachedInBackground(): void {
     if (typeof window === 'undefined') return;
@@ -2205,6 +2372,10 @@ class OnnxSensesManager {
       void (async () => {
         await this.refreshCacheInspection();
         if (!this.autoLoadCachedSenses) return;
+        if (this.sensesMode === 'unified' && this.unifiedState.status === 'cached_on_disk') {
+          await this.loadUnifiedSenses();
+          return;
+        }
         if (this.earsState.status === 'cached_on_disk') {
           await this.loadEars();
         }
@@ -2215,6 +2386,157 @@ class OnnxSensesManager {
     }, 1500);
   }
 
+  public async loadUnifiedSenses(): Promise<boolean> {
+    if (this.unifiedState.status === 'ready') return true;
+    if (this.unifiedLoadPromise) return this.unifiedLoadPromise;
+
+    const myGen = ++this.loadGen.unified;
+    const requestedDtype = coerceUnifiedDtype(this.unifiedState.selectedDtype);
+    const run = async (): Promise<boolean> => {
+      const fromDisk = this.unifiedState.status === 'cached_on_disk';
+      this.sensesMode = 'unified';
+      this.unifiedState = {
+        ...this.unifiedState,
+        status: fromDisk ? 'loading_cache' : 'downloading',
+        progress: fromDisk ? 15 : 4,
+        loadedBytes: 0,
+        totalBytes: 0,
+        selectedDtype: requestedDtype,
+        dtype: requestedDtype,
+        compileStartedAt: null,
+        suggestedSwitchDtype: null,
+        error: null,
+        activeFile: fromDisk
+          ? 'Loading EmbeddingGemma 2 from local cache...'
+          : 'Downloading EmbeddingGemma 2 (Text + Vision, audio skipped)...',
+      };
+      this.emit();
+
+      try {
+        const res = await this.rpc({
+          type: 'load_unified',
+          dtype: requestedDtype,
+          replaceOlderQuantization: this.replaceOlderQuantization,
+          computeBackend: this.computeBackend,
+        });
+        if (myGen !== this.loadGen.unified) return false;
+
+        // RAM Guard: standalone BGE & CLIP were disposed by the worker before loading Unified
+        if (this.earsState.status === 'ready') {
+          this.earsState = {
+            ...this.earsState,
+            status: 'not_downloaded',
+            progress: 0,
+            device: 'fallback',
+            loadTimeMs: 0,
+            lastLatencyMs: 0,
+            error: null,
+            activeFile: '',
+          };
+        }
+        if (this.eyesState.status === 'ready') {
+          this.eyesState = {
+            ...this.eyesState,
+            status: 'not_downloaded',
+            progress: 0,
+            device: 'fallback',
+            loadTimeMs: 0,
+            lastLatencyMs: 0,
+            error: null,
+            activeFile: '',
+          };
+        }
+
+        const resolvedDtype = coerceUnifiedDtype(String(res.dtype ?? requestedDtype));
+        this.unifiedState = {
+          ...this.unifiedState,
+          status: 'ready',
+          progress: 100,
+          loadedBytes: 0,
+          totalBytes: 0,
+          device: (res.device as OnnxBackendDevice) ?? 'wasm',
+          selectedDtype: resolvedDtype,
+          dtype: resolvedDtype,
+          approxSizeMb: resolvedDtype === 'q8' ? 520 : 284,
+          compileStartedAt: null,
+          suggestedSwitchDtype: null,
+          loadTimeMs: Number(res.loadTimeMs) || Number(res.latencyMs) || 0,
+          lastLatencyMs: Number(res.latencyMs) || 0,
+          error: null,
+          activeFile: '',
+        };
+        this.savePrefs({ sensesMode: 'unified', unifiedDtype: resolvedDtype });
+        this.reconcileStatesFromCacheReport(true);
+        this.emit();
+        void this.refreshCacheInspection();
+
+        // Notify listeners so miWorldModel & miCortexRuntime auto-re-embed taught memories & sketches to 768d unified space
+        this.onEarsChangedHooks.forEach((fn) => fn());
+        this.onEyesChangedHooks.forEach((fn) => fn());
+        this.onEarsReadyHooks.forEach((fn) => fn());
+        this.onEyesReadyHooks.forEach((fn) => fn());
+        return true;
+      } catch (err) {
+        if (myGen !== this.loadGen.unified) return false;
+        const cancelled = this.isCancelledError(err);
+        const suggested =
+          !cancelled && err && typeof err === 'object' && 'suggestedSwitchDtype' in err
+            ? ((err as { suggestedSwitchDtype?: QuantizationDtype | null }).suggestedSwitchDtype ??
+              null)
+            : null;
+        this.unifiedState = {
+          ...this.unifiedState,
+          status: cancelled ? 'not_downloaded' : 'error',
+          progress: 0,
+          loadedBytes: 0,
+          totalBytes: 0,
+          device: 'fallback',
+          compileStartedAt: null,
+          suggestedSwitchDtype: suggested ? coerceUnifiedDtype(suggested) : null,
+          error: cancelled
+            ? null
+            : err instanceof Error
+              ? err.message
+              : 'EmbeddingGemma 2 download unavailable offline',
+          activeFile: '',
+        };
+        await this.refreshCacheInspection(cancelled);
+        return false;
+      } finally {
+        if (myGen === this.loadGen.unified) {
+          this.unifiedLoadPromise = null;
+        }
+      }
+    };
+
+    this.unifiedLoadPromise = run();
+    return this.unifiedLoadPromise;
+  }
+
+  public async unloadUnifiedSenses(): Promise<void> {
+    if (this.worker) {
+      try {
+        await this.rpc({ type: 'dispose_unified' });
+      } catch {
+        /* ignore */
+      }
+    }
+    this.lastCrossModalMatches = [];
+    this.unifiedState = {
+      ...this.unifiedState,
+      status: 'not_downloaded',
+      progress: 0,
+      loadedBytes: 0,
+      totalBytes: 0,
+      device: 'fallback',
+      loadTimeMs: 0,
+      lastLatencyMs: 0,
+      error: null,
+      activeFile: '',
+    };
+    await this.refreshCacheInspection(true);
+  }
+
   public async loadEars(): Promise<boolean> {
     if (this.earsState.status === 'ready') return true;
     if (this.earsLoadPromise) return this.earsLoadPromise;
@@ -2223,6 +2545,7 @@ class OnnxSensesManager {
     const requestedDtype = this.earsState.selectedDtype;
     const run = async (): Promise<boolean> => {
       const fromDisk = this.earsState.status === 'cached_on_disk';
+      this.sensesMode = 'classic';
       this.earsState = {
         ...this.earsState,
         status: fromDisk ? 'loading_cache' : 'downloading',
@@ -2246,6 +2569,19 @@ class OnnxSensesManager {
           computeBackend: this.computeBackend,
         });
         if (myGen !== this.loadGen.ears) return false;
+        if (this.unifiedState.status === 'ready') {
+          this.lastCrossModalMatches = [];
+          this.unifiedState = {
+            ...this.unifiedState,
+            status: 'not_downloaded',
+            progress: 0,
+            device: 'fallback',
+            loadTimeMs: 0,
+            lastLatencyMs: 0,
+            error: null,
+            activeFile: '',
+          };
+        }
         this.earsState = {
           ...this.earsState,
           status: 'ready',
@@ -2261,7 +2597,8 @@ class OnnxSensesManager {
           error: null,
           activeFile: '',
         };
-        this.savePrefs({ earsCached: true, earsDtype: requestedDtype });
+        this.savePrefs({ sensesMode: 'classic', earsCached: true, earsDtype: requestedDtype });
+        this.reconcileStatesFromCacheReport(true);
         this.emit();
         void this.refreshCacheInspection();
         this.onEarsReadyHooks.forEach((fn) => fn());
@@ -2311,6 +2648,7 @@ class OnnxSensesManager {
     const requestedDtype = this.eyesState.selectedDtype;
     const run = async (): Promise<boolean> => {
       const fromDisk = this.eyesState.status === 'cached_on_disk';
+      this.sensesMode = 'classic';
       this.eyesState = {
         ...this.eyesState,
         status: fromDisk ? 'loading_cache' : 'downloading',
@@ -2334,6 +2672,19 @@ class OnnxSensesManager {
           computeBackend: this.computeBackend,
         });
         if (myGen !== this.loadGen.eyes) return false;
+        if (this.unifiedState.status === 'ready') {
+          this.lastCrossModalMatches = [];
+          this.unifiedState = {
+            ...this.unifiedState,
+            status: 'not_downloaded',
+            progress: 0,
+            device: 'fallback',
+            loadTimeMs: 0,
+            lastLatencyMs: 0,
+            error: null,
+            activeFile: '',
+          };
+        }
         this.eyesState = {
           ...this.eyesState,
           status: 'ready',
@@ -2349,7 +2700,8 @@ class OnnxSensesManager {
           error: null,
           activeFile: '',
         };
-        this.savePrefs({ eyesCached: true, eyesDtype: requestedDtype });
+        this.savePrefs({ sensesMode: 'classic', eyesCached: true, eyesDtype: requestedDtype });
+        this.reconcileStatesFromCacheReport(true);
         this.emit();
         this.onEyesReadyHooks.forEach((fn) => fn());
         void this.refreshCacheInspection();
@@ -2627,6 +2979,21 @@ class OnnxSensesManager {
         activeFile: '',
       };
     }
+    if (this.unifiedState.modelId === modelId) {
+      this.lastCrossModalMatches = [];
+      this.unifiedState = {
+        ...this.unifiedState,
+        status: 'not_downloaded',
+        progress: 0,
+        loadedBytes: 0,
+        totalBytes: 0,
+        device: 'fallback',
+        loadTimeMs: 0,
+        lastLatencyMs: 0,
+        error: null,
+        activeFile: '',
+      };
+    }
     if (this.llmState.modelId === modelId) {
       this.llmState = {
         ...this.llmState,
@@ -2695,6 +3062,16 @@ class OnnxSensesManager {
     if (this.eyesState.modelId === modelId && this.eyesState.dtype === dtype) {
       this.eyesState = {
         ...this.eyesState,
+        status: 'not_downloaded',
+        progress: 0,
+        device: 'fallback',
+        error: null,
+      };
+    }
+    if (this.unifiedState.modelId === modelId && this.unifiedState.dtype === dtype) {
+      this.lastCrossModalMatches = [];
+      this.unifiedState = {
+        ...this.unifiedState,
         status: 'not_downloaded',
         progress: 0,
         device: 'fallback',
@@ -2772,6 +3149,7 @@ class OnnxSensesManager {
       }
     }
     this.savePrefs({ earsCached: false, eyesCached: false });
+    this.lastCrossModalMatches = [];
     this.earsState = {
       ...this.earsState,
       status: 'not_downloaded',
@@ -2789,6 +3167,21 @@ class OnnxSensesManager {
     };
     this.eyesState = {
       ...this.eyesState,
+      status: 'not_downloaded',
+      progress: 0,
+      loadedBytes: 0,
+      totalBytes: 0,
+      cachedSizeMb: 0,
+      cachedDtypes: [],
+      isPartialCache: false,
+      device: 'fallback',
+      loadTimeMs: 0,
+      lastLatencyMs: 0,
+      error: null,
+      activeFile: '',
+    };
+    this.unifiedState = {
+      ...this.unifiedState,
       status: 'not_downloaded',
       progress: 0,
       loadedBytes: 0,
@@ -2822,12 +3215,40 @@ class OnnxSensesManager {
     await this.refreshCacheInspection(true);
   }
 
-  public async embedText(text: string): Promise<{
+  public async embedText(
+    text: string,
+    opts?: { purpose?: UnifiedTextPurpose; title?: string },
+  ): Promise<{
     vector: Float32Array;
     backend: 'onnx' | 'fallback';
     latencyMs: number;
   }> {
     const t0 = performance.now();
+    if (this.unifiedState.status === 'ready') {
+      try {
+        const res = await this.rpc({
+          type: 'embed_text',
+          text,
+          useUnified: true,
+          textPurpose: opts?.purpose ?? 'query',
+          textTitle: opts?.title ?? null,
+          dtype: this.unifiedState.selectedDtype,
+          computeBackend: this.computeBackend,
+        });
+        const vec = res.vector as Float32Array;
+        const ms = Number(res.latencyMs) || Math.max(1, Math.round(performance.now() - t0));
+        this.unifiedState = {
+          ...this.unifiedState,
+          device: (res.device as OnnxBackendDevice) ?? this.unifiedState.device,
+          dtype: String(res.dtype ?? this.unifiedState.selectedDtype),
+          lastLatencyMs: ms,
+        };
+        this.emit();
+        return { vector: vec, backend: 'onnx', latencyMs: ms };
+      } catch {
+        // Fallback smoothly
+      }
+    }
     if (this.earsState.status === 'ready') {
       try {
         const res = await this.rpc({
@@ -2867,6 +3288,40 @@ class OnnxSensesManager {
     encoderId: string;
   }> {
     const t0 = performance.now();
+    if (rgba224 && this.unifiedState.status === 'ready') {
+      try {
+        const copy = new Uint8ClampedArray(rgba224);
+        const res = await this.rpc(
+          {
+            type: 'embed_image',
+            rgba: copy,
+            width: 224,
+            height: 224,
+            useUnified: true,
+            dtype: this.unifiedState.selectedDtype,
+            computeBackend: this.computeBackend,
+          },
+          [copy.buffer],
+        );
+        const vec = res.vector as Float32Array;
+        const ms = Number(res.latencyMs) || Math.max(1, Math.round(performance.now() - t0));
+        this.unifiedState = {
+          ...this.unifiedState,
+          device: (res.device as OnnxBackendDevice) ?? this.unifiedState.device,
+          dtype: String(res.dtype ?? this.unifiedState.selectedDtype),
+          lastLatencyMs: ms,
+        };
+        this.emit();
+        return {
+          vector: vec,
+          backend: 'onnx',
+          latencyMs: ms,
+          encoderId: this.unifiedState.modelId,
+        };
+      } catch {
+        // Fallback smoothly
+      }
+    }
     if (rgba224 && this.eyesState.status === 'ready') {
       try {
         const copy = new Uint8ClampedArray(rgba224);
@@ -2909,6 +3364,41 @@ class OnnxSensesManager {
     mode: 'sketch' | 'world_scene' = 'sketch',
   ): Promise<ClipSketchScoreResult> {
     const t0 = performance.now();
+    if (rgba224 && this.unifiedState.status === 'ready' && labels.length > 0) {
+      try {
+        const copy = new Uint8ClampedArray(rgba224);
+        const res = await this.rpc(
+          {
+            type: 'score_clip_sketch',
+            rgba: copy,
+            width: 224,
+            height: 224,
+            labels,
+            mode,
+            useUnified: true,
+            dtype: this.unifiedState.selectedDtype,
+            computeBackend: this.computeBackend,
+          },
+          [copy.buffer],
+        );
+        const vec = res.vector as Float32Array;
+        const scores = Array.isArray(res.scores)
+          ? (res.scores as Array<{ label: string; score: number }>)
+          : [];
+        const ms = Number(res.latencyMs) || Math.max(1, Math.round(performance.now() - t0));
+        const dev = (res.device as OnnxBackendDevice) ?? this.unifiedState.device;
+        this.unifiedState = {
+          ...this.unifiedState,
+          device: dev,
+          dtype: String(res.dtype ?? this.unifiedState.selectedDtype),
+          lastLatencyMs: ms,
+        };
+        this.emit();
+        return { vector: vec, scores, backend: 'onnx', device: dev, latencyMs: ms };
+      } catch {
+        // Fallback smoothly
+      }
+    }
     if (rgba224 && this.eyesState.status === 'ready' && labels.length > 0) {
       try {
         const copy = new Uint8ClampedArray(rgba224);

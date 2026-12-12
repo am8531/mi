@@ -7,7 +7,7 @@
 
 export const TRANSFORMERS_CACHE_NAME = 'transformers-cache';
 
-export type ModelSenseKind = 'ears' | 'eyes' | 'llm';
+export type ModelSenseKind = 'ears' | 'eyes' | 'llm' | 'unified';
 export type CacheIntegrityStatus = 'cached' | 'partial';
 
 export interface ParsedCacheEntry {
@@ -70,6 +70,7 @@ const KNOWN_FRIENDLY_NAMES: Record<string, string> = {
   'onnx-community/Qwen2.5-0.5B-Instruct': 'Qwen2.5-0.5B Voice',
   'onnx-community/Qwen3-0.6B-ONNX': 'Qwen3-0.6B Voice',
   'onnx-community/gemma-3-1b-it-ONNX-GQA': 'Gemma 3 1B Voice',
+  'onnx-community/embeddinggemma-2-ONNX': 'EmbeddingGemma 2 (Unified 768d)',
 };
 
 export function getFriendlyModelName(modelId: string): string {
@@ -246,16 +247,17 @@ export function summarizeCacheEntries(
   grouped.forEach((b, modelId) => {
     totalModelBytes += b.sizeBytes;
     const lowerId = modelId.toLowerCase();
-    const isKnownLlm =
+    const isKnownSplitWeights =
       lowerId.includes('lfm2.5') ||
       lowerId.includes('lfm25') ||
       lowerId.includes('qwen') ||
       lowerId.includes('smollm') ||
-      lowerId.includes('gemma-3');
-    // If an LLM only cached a tiny < 5 MB `.onnx` graph without its companion `.onnx_data*`
-    // weights (e.g. interrupted LFM2.5 download), flag it as `partial` so Clean Partial catches it!
+      lowerId.includes('gemma-3') ||
+      lowerId.includes('embeddinggemma-2');
+    // If a split-weight model only cached a tiny < 5 MB `.onnx` graph without its companion `.onnx_data*`
+    // weights (e.g. interrupted LFM2.5 or EmbeddingGemma 2 download), flag it as `partial` so Clean Partial catches it!
     const missingLlmExternalData =
-      isKnownLlm &&
+      isKnownSplitWeights &&
       b.hasOnnxWeight &&
       !b.hasExternalDataFile &&
       b.onnxWeightBytes > 0 &&
@@ -326,6 +328,11 @@ export function isDtypeCompatibleWithBackend(params: {
     return false;
   }
 
+  // EmbeddingGemma 2 overflows FP16 into NaN — strictly allow q4 and q8 ONLY!
+  if (kind === 'unified' || lowerId.includes('embeddinggemma-2')) {
+    return dtype === 'q4' || dtype === 'q8';
+  }
+
   // CLIP & BGE MUST NEVER use q8 on WebGPU (causes setPipeline / MatMulNBits/QLinear errors)
   if ((kind === 'ears' || kind === 'eyes') && device === 'webgpu' && dtype === 'q8') {
     return false;
@@ -361,7 +368,10 @@ export function selectSafeDtypes(params: {
 
   // Base safe preference list for this (kind, modelId, device, shaderF16)
   let base: string[];
-  if (kind === 'llm') {
+  if (kind === 'unified' || lowerId.includes('embeddinggemma-2')) {
+    // EmbeddingGemma 2: strictly q4 or q8 ONLY (never fp16/q4f16 which overflow to NaN)
+    base = ['q4', 'q8'];
+  } else if (kind === 'llm') {
     if (lowerId.includes('gemma-3')) {
       // Gemma 3 1B: ALWAYS q4 (never q4f16 due to bf16 overflow on WebGPU)
       base = ['q4'];
@@ -486,7 +496,10 @@ export function getValidQuantizationsForModel(
 ): QuantizationDtype[] {
   const lowerId = modelId.toLowerCase();
   let curated: QuantizationDtype[];
-  if (kind === 'llm') {
+  if (kind === 'unified' || lowerId.includes('embeddinggemma-2')) {
+    // EmbeddingGemma 2 overflows fp16/q4f16 into NaN — strictly q4 and q8 ONLY!
+    curated = ['q4', 'q8'];
+  } else if (kind === 'llm') {
     if (lowerId.includes('gemma-3')) {
       // Gemma 3 overflows fp16 on WebGPU; keep clean q4 & q8
       curated = ['q4', 'q8'];
@@ -516,6 +529,9 @@ export function getDefaultQuantizationForModel(
   shaderF16: boolean,
 ): QuantizationDtype {
   const lowerId = modelId.toLowerCase();
+  if (kind === 'unified' || lowerId.includes('embeddinggemma-2')) {
+    return 'q4';
+  }
   if (kind === 'ears' || kind === 'eyes') {
     return 'q8';
   }
@@ -585,6 +601,18 @@ export function planBackendsForSingleQuantization(params: {
       suggestedSwitchDtype: 'q4',
       blockedReason:
         'Gemma 3 overflows fp16 on WebGPU — switch quantization to q4.',
+    };
+  }
+
+  // Block EmbeddingGemma 2 fp16/q4f16 outright (fp16 NaN overflow)
+  if ((kind === 'unified' || lowerId.includes('embeddinggemma-2')) && (dtype === 'fp16' || dtype === 'q4f16' || dtype === 'fp32')) {
+    return {
+      chain: [],
+      skippedReasons,
+      canFallbackToWasmSameFile: false,
+      suggestedSwitchDtype: 'q4',
+      blockedReason:
+        'EmbeddingGemma 2 overflows FP16 into NaN — use q4 (~284 MB) or q8 (~500 MB+) only.',
     };
   }
 

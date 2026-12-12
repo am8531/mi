@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Check, Pencil, Plus, RefreshCw, Settings, Trash2, X } from 'lucide-react';
 import { worldStore, useWorldStore } from '../store/worldStore';
 import { miCortexRuntime, useCortexSnapshot } from '../brain/miCortexRuntime';
+import { useActiveInferenceSnapshot } from '../brain/miActiveInference';
 import { miWorldModel } from '../brain/miWorldModel';
 import type { StoredWorldMemory } from '../brain/brainStorage';
 
@@ -18,6 +19,7 @@ export function NotebookModal() {
   const diary = useWorldStore((s) => s.diary);
   const sketches = useWorldStore((s) => s.sketches);
   const cortex = useCortexSnapshot();
+  const activeInf = useActiveInferenceSnapshot();
 
   const [tab, setTab] = useState<NotebookTab>('memories');
   const [newRule, setNewRule] = useState('');
@@ -502,6 +504,60 @@ export function NotebookModal() {
                               </button>
                             </div>
                           )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              {/* Learned World Expectations (Active Inference) */}
+              <section
+                data-testid="notebook-world-expectations"
+                className="space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-sketch-mono text-[11px] font-semibold text-[#313466] uppercase tracking-wide">
+                    Learned World Expectations ({activeInf.learnedTargetCount})
+                  </h3>
+                  <span className="font-sketch-mono text-[9.5px] text-[#6c6a74] tabular-nums">
+                    surprise {activeInf.currentSurprisePct}%
+                  </span>
+                </div>
+                {activeInf.expectations.length === 0 ? (
+                  <p className="font-sketch-mono text-xs text-[#6c6a74] italic">
+                    as Mi glances around her clearing and easel, she builds visual priors for each landmark so changes spark genuine curiosity.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {activeInf.expectations.map((exp) => {
+                      const statusClass =
+                        exp.status === 'surprised'
+                          ? 'bg-[#fdf0e8] text-[#a14328] border-[#a14328]/35'
+                          : exp.status === 'updating'
+                            ? 'bg-[#eef1fa] text-[#313466] border-[#313466]/30'
+                            : 'bg-[#ebf5ef] text-[#2d5e43] border-[#2d5e43]/30';
+                      return (
+                        <div
+                          key={exp.target}
+                          className="px-2.5 py-2 rounded-lg bg-white border border-[#242329]/20 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="font-sketch-mono text-[11px] font-semibold text-[#242329] truncate">
+                              {exp.displayName}
+                            </div>
+                            <div className="font-sketch-mono text-[9.5px] text-[#6c6a74] truncate tabular-nums">
+                              {exp.observationCount}{' '}
+                              {exp.observationCount === 1 ? 'glance' : 'glances'} · last surprise{' '}
+                              {exp.lastSurprisePct}%
+                              {exp.lastLabel ? ` · ${exp.lastLabel}` : ''}
+                            </div>
+                          </div>
+                          <span
+                            className={`px-1.5 py-0.5 rounded border font-sketch-mono text-[9px] font-medium capitalize shrink-0 ${statusClass}`}
+                          >
+                            {exp.status}
+                          </span>
                         </div>
                       );
                     })}

@@ -29,6 +29,7 @@ import {
 } from '../brain/miEarsBrain';
 import { onnxSenses } from '../brain/onnxSenses';
 import { miNativeLlm } from '../brain/miNativeLlm';
+import { miActiveInference } from '../brain/miActiveInference';
 import {
   cognitivePacketToExecutionPlan,
   type CognitiveExecutionPlan,
@@ -639,12 +640,17 @@ class ActionRunner {
     let tokenCount = estimateTokenCount(spokenLine);
     let totalLatencyMs = params.latencyMs;
 
-    onnxSenses.logVoiceFact(params.verifiedFact);
+    const surpriseCtx = miActiveInference.formatSurpriseContextForLlm();
+    const enrichedVerifiedFact = surpriseCtx
+      ? `${params.verifiedFact} ${surpriseCtx}.`
+      : params.verifiedFact;
+
+    onnxSenses.logVoiceFact(enrichedVerifiedFact);
 
     if (miNativeLlm.isReady()) {
       worldStore.setThinking(true);
       const nativeGen = await miNativeLlm.generateCognitivePacket({
-        verifiedFact: params.verifiedFact,
+        verifiedFact: enrichedVerifiedFact,
         mood: params.mood,
         userMessage: params.cleanInput,
         recentExchanges: params.includeLastExchange ? this.getRecentVoiceExchanges(1) : null,
@@ -677,7 +683,7 @@ class ActionRunner {
     } else if (onnxSenses.isLlmReady()) {
       worldStore.setThinking(true);
       const generated = await onnxSenses.generateLocalLlmReply({
-        verifiedFact: params.verifiedFact,
+        verifiedFact: enrichedVerifiedFact,
         mood: params.mood,
         userMessage: params.cleanInput,
         recentExchanges: params.includeLastExchange ? this.getRecentVoiceExchanges(1) : null,
@@ -788,7 +794,7 @@ class ActionRunner {
         ? miWorldModel.retrieveRelevantMemories(queryVec, 1, 0.62)[0]?.memory ?? null
         : null;
 
-      const verifiedFact = buildCompactChatFactLine({
+      const baseVerifiedFact = buildCompactChatFactLine({
         mood,
         facingOrNearSummary: nearText,
         topClipLabel: topClip,
@@ -796,6 +802,10 @@ class ActionRunner {
         activeDrawingSurface,
         recalledMemoryText: recalledMem?.text ?? null,
       });
+      const surpriseCtx = miActiveInference.formatSurpriseContextForLlm();
+      const verifiedFact = surpriseCtx
+        ? `${baseVerifiedFact} ${surpriseCtx}.`
+        : baseVerifiedFact;
 
       const recentExchanges = this.getRecentVoiceExchanges(2);
       onnxSenses.logVoiceFact(verifiedFact);
@@ -1235,9 +1245,9 @@ class ActionRunner {
     try {
       const st = worldStore.getState();
 
-      // Step 1: Run Semantic Ears embedding (768-dim BGE-Base / fallback) + Tier B1 (~1.65M) forward pass
+      // Step 1: Run Semantic Ears embedding (Unified EmbeddingGemma 2 / BGE-Base / fallback) + Tier B1 (~1.65M) forward pass
       const embedRes = cleanInput
-        ? await onnxSenses.embedText(cleanInput)
+        ? await onnxSenses.embedText(cleanInput, { purpose: 'query' })
         : null;
       const route = embedRes
         ? miCortexRuntime.ears.classify(cleanInput, embedRes.vector)

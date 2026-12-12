@@ -64,6 +64,7 @@ export function SettingsFilesTab() {
   const isModelLoadedInRam = (modelId: string): boolean =>
     (cortex.onnx.ears.status === 'ready' && cortex.onnx.ears.modelId === modelId) ||
     (cortex.onnx.eyes.status === 'ready' && cortex.onnx.eyes.modelId === modelId) ||
+    (cortex.onnx.unified.status === 'ready' && cortex.onnx.unified.modelId === modelId) ||
     (cortex.onnx.localLlmModel !== 'none' &&
       cortex.onnx.llm.status === 'ready' &&
       cortex.onnx.llm.modelId === modelId);
@@ -422,8 +423,8 @@ export function SettingsFilesTab() {
             data-testid="downloaded-models-empty"
             className="p-3 rounded-lg bg-[#faf6ef] border border-[#242329]/12 font-sketch-mono text-[10px] text-[#6c6876] text-center"
           >
-            No ONNX models stored in transformers-cache yet. Download Ears, Eyes, or Offline Voice
-            from the Mind tab.
+            No ONNX models stored in transformers-cache yet. Download Unified EmbeddingGemma 2,
+            Ears, Eyes, or Offline Voice from the Mind tab.
           </div>
         ) : (
           <div

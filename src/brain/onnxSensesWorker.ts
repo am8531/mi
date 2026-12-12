@@ -1,11 +1,24 @@
 /// <reference lib="webworker" />
 
 import {
+  AutoConfig,
+  AutoModel,
+  AutoProcessor,
   env,
   ModelRegistry,
   pipeline,
   RawImage,
 } from '@huggingface/transformers';
+import {
+  coerceUnifiedDtype,
+  formatUnifiedClassificationText,
+  formatUnifiedTextForPurpose,
+  l2NormalizeStrict,
+  scoreUnifiedImageAgainstLabels,
+  UNIFIED_EMBED_DIM,
+  UNIFIED_EMBEDDING_MODEL_ID,
+  type UnifiedTextPurpose,
+} from './unifiedSensesUtils';
 import {
   cleanPartialOrphanedCache,
   deleteModelFromTransformersCache,
@@ -114,11 +127,13 @@ interface WorkerRequest {
     | 'probe_available_dtypes'
     | 'load_ears'
     | 'load_eyes'
+    | 'load_unified'
     | 'embed_text'
     | 'embed_image'
     | 'score_clip_sketch'
     | 'dispose_ears'
     | 'dispose_eyes'
+    | 'dispose_unified'
     | 'cancel_load'
     | 'delete_model_cache'
     | 'delete_model_dtype'
@@ -132,6 +147,9 @@ interface WorkerRequest {
   computeBackend?: ComputeBackendPref;
   earsVariant?: EarsModelVariant;
   eyesVariant?: EyesModelVariant;
+  useUnified?: boolean;
+  textPurpose?: UnifiedTextPurpose;
+  textTitle?: string;
   text?: string;
   rgba?: Uint8ClampedArray;
   width?: number;
@@ -210,20 +228,41 @@ let eyesBackendUsed: ComputeBackendPref = 'auto';
 let loggedRealClipEmbedDim = false;
 const clipTextCache = new Map<string, { native: Float32Array; adapted768: Float32Array }>();
 
-// Per-role URL-matched AbortController plumbing so Ears & Eyes download AND cancel independently!
+// Unified Multimodal Senses (`onnx-community/embeddinggemma-2-ONNX`, Text + Vision ONLY, 768d shared space)
+type UnifiedEmbeddingModel = ((inputs: Record<string, unknown>) => Promise<{
+  sentence_embedding?: { data?: ArrayLike<number>; dims?: number[] };
+  last_hidden_state?: { data?: ArrayLike<number>; dims?: number[] };
+}>) &
+  DisposableObj;
+type UnifiedEmbeddingProcessor = (
+  text: string | string[] | null,
+  images?: RawImage | RawImage[] | null,
+) => Promise<Record<string, unknown>>;
+
+let unifiedModel: UnifiedEmbeddingModel | null = null;
+let unifiedProcessor: UnifiedEmbeddingProcessor | null = null;
+let unifiedDevice: OnnxDevice = 'wasm';
+let unifiedDtype: QuantizationDtype = 'q4';
+let unifiedBackendUsed: ComputeBackendPref = 'auto';
+let loggedUnifiedActive = false;
+const unifiedLabelCache = new Map<string, Float32Array>();
+
+// Per-role URL-matched AbortController plumbing so Ears, Eyes & Unified download AND cancel independently!
 const activeModelIds: Record<ModelSenseKind, string | null> = {
   ears: null,
   eyes: null,
   llm: null,
+  unified: null,
 };
 const abortControllers: Record<ModelSenseKind, AbortController | null> = {
   ears: null,
   eyes: null,
   llm: null,
+  unified: null,
 };
 
 function matchSenseForUrl(url: string): ModelSenseKind | null {
-  for (const role of ['ears', 'eyes', 'llm'] as const) {
+  for (const role of ['ears', 'eyes', 'llm', 'unified'] as const) {
     const modelId = activeModelIds[role];
     if (!modelId) continue;
     const encoded = modelId.split('/').map(encodeURIComponent).join('/');
@@ -261,7 +300,7 @@ function enqueueGpuOp<T>(fn: () => Promise<T>): Promise<T> {
 
 function postLog(
   level: 'info' | 'ok' | 'warn' | 'error',
-  category: 'HW' | 'EARS' | 'EYES' | 'LLM' | 'CACHE',
+  category: 'HW' | 'EARS' | 'EYES' | 'UNIFIED' | 'LLM' | 'CACHE',
   message: string,
 ) {
   self.postMessage({
@@ -319,6 +358,15 @@ async function disposeEyes(): Promise<void> {
   loggedRealClipEmbedDim = false;
   clipTextCache.clear();
   await safeDispose(oldZs);
+}
+
+async function disposeUnified(): Promise<void> {
+  const oldModel = unifiedModel;
+  unifiedModel = null;
+  unifiedProcessor = null;
+  loggedUnifiedActive = false;
+  unifiedLabelCache.clear();
+  await safeDispose(oldModel);
 }
 
 async function probeWebGPU(): Promise<WebGpuProbeInfo> {
@@ -548,7 +596,8 @@ function createProgressCallback(
   const tracker = new MultiFileDownloadTracker({
     isLlm: false,
     fromCache: initialPhase === 'loading_cache',
-    logPrefix: sense === 'ears' ? '[EARS DL]' : '[EYES DL]',
+    logPrefix:
+      sense === 'ears' ? '[EARS DL]' : sense === 'unified' ? '[UNIFIED DL]' : '[EYES DL]',
   });
 
   const enterCompiling = (fileLabel = '') => {
@@ -721,7 +770,7 @@ async function isCachedOnDiskForDtype(
 }
 
 async function maybeReplaceOlderQuantizations(
-  category: 'EARS' | 'EYES' | 'LLM',
+  category: 'EARS' | 'EYES' | 'UNIFIED' | 'LLM' | 'CACHE',
   modelId: string,
   keepDtype: QuantizationDtype,
   replaceOlder: boolean,
@@ -1215,8 +1264,274 @@ async function ensureEyesLoaded(
   }
 }
 
+async function runUnifiedTextVectors(
+  texts: string[],
+): Promise<Float32Array[]> {
+  if (!unifiedModel || !unifiedProcessor || texts.length === 0) return [];
+  const outVecs: Float32Array[] = [];
+  // Batch cleanly (or process small groups) and validate zero NaN values on every vector
+  const batchSize = 8;
+  for (let i = 0; i < texts.length; i += batchSize) {
+    const slice = texts.slice(i, i + batchSize);
+    const inputs = await unifiedProcessor(slice);
+    const out = await unifiedModel(inputs);
+    const tensor = out.sentence_embedding ?? out.last_hidden_state;
+    const rawData = tensor?.data;
+    const dims = tensor?.dims;
+    if (!rawData || rawData.length === 0) {
+      throw new Error('EmbeddingGemma 2 returned empty sentence_embedding for text');
+    }
+    const dim =
+      Array.isArray(dims) && dims.length >= 2
+        ? dims[dims.length - 1]
+        : Math.floor(rawData.length / slice.length);
+    for (let r = 0; r < slice.length; r++) {
+      const start = r * dim;
+      const row = new Float32Array(dim);
+      for (let k = 0; k < dim; k++) row[k] = Number(rawData[start + k]);
+      const norm = l2NormalizeStrict(row, UNIFIED_EMBED_DIM);
+      if (!norm) {
+        throw new Error('EmbeddingGemma 2 produced NaN/zero text embedding (FP16 overflow guard)');
+      }
+      outVecs.push(norm);
+    }
+  }
+  return outVecs;
+}
+
+async function runUnifiedImageVector(rawImg: RawImage): Promise<Float32Array> {
+  if (!unifiedModel || !unifiedProcessor) {
+    throw new Error('EmbeddingGemma 2 is not loaded');
+  }
+  // CRITICAL: NEVER pass text prefixes for images! Passing `null` lets EmbeddingGemma2Processor
+  // auto-insert the exact `<|image|>` soft-token placeholder for the vision encoder.
+  const inputs = await unifiedProcessor(null, [rawImg]);
+  const out = await unifiedModel(inputs);
+  const tensor = out.sentence_embedding ?? out.last_hidden_state;
+  const flat = extractFlatVector(tensor);
+  const norm = l2NormalizeStrict(flat, UNIFIED_EMBED_DIM);
+  if (!norm) {
+    throw new Error('EmbeddingGemma 2 produced NaN/zero vision embedding (FP16 overflow guard)');
+  }
+  if (!loggedUnifiedActive) {
+    loggedUnifiedActive = true;
+    postLog('ok', 'UNIFIED', `Real EmbeddingGemma 2 shared 768d vision+text active (${unifiedDevice}/${unifiedDtype})`);
+  }
+  return norm;
+}
+
+async function ensureUnifiedLabelVectors(
+  labels: string[],
+): Promise<Array<{ label: string; vector: Float32Array }>> {
+  const missingLabels: string[] = [];
+  const missingPrompts: string[] = [];
+  for (const label of labels) {
+    const key = label.trim().toLowerCase();
+    if (!key) continue;
+    if (!unifiedLabelCache.has(key) && !missingLabels.includes(key)) {
+      missingLabels.push(key);
+      missingPrompts.push(formatUnifiedClassificationText(label));
+    }
+  }
+  if (missingPrompts.length > 0) {
+    const encoded = await runUnifiedTextVectors(missingPrompts);
+    for (let i = 0; i < missingLabels.length; i++) {
+      if (encoded[i]) {
+        unifiedLabelCache.set(missingLabels[i], encoded[i]);
+      }
+    }
+  }
+  const results: Array<{ label: string; vector: Float32Array }> = [];
+  for (const label of labels) {
+    const key = label.trim().toLowerCase();
+    const vec = unifiedLabelCache.get(key);
+    if (vec) results.push({ label, vector: vec });
+  }
+  return results;
+}
+
+async function ensureUnifiedLoaded(
+  backendPref: ComputeBackendPref,
+  requestedDtype?: QuantizationDtype,
+  replaceOlderQuantization = true,
+  forceWasmOverride = false,
+): Promise<{ device: OnnxDevice; dtype: QuantizationDtype; loadTimeMs: number; fromCache: boolean }> {
+  const modelId = UNIFIED_EMBEDDING_MODEL_ID;
+  const dtype: QuantizationDtype = coerceUnifiedDtype(requestedDtype);
+
+  if (
+    unifiedModel &&
+    unifiedProcessor &&
+    unifiedDtype === dtype &&
+    unifiedBackendUsed === backendPref &&
+    (!forceWasmOverride || unifiedDevice === 'wasm')
+  ) {
+    return { device: unifiedDevice, dtype: unifiedDtype, loadTimeMs: 0, fromCache: true };
+  }
+
+  // RAM Guard: ALWAYS dispose standalone BGE + CLIP BEFORE loading Unified EmbeddingGemma 2
+  // so Android WebView never holds both stacks in RAM simultaneously!
+  if (earsPipe || clipZeroShotPipe) {
+    postLog('info', 'UNIFIED', 'RAM Guard: disposing standalone BGE + CLIP before loading EmbeddingGemma 2.');
+    await Promise.all([disposeEars(), disposeEyes()]);
+  }
+
+  await disposeUnified();
+  const hw = await probeHardware();
+  const cacheReport = await inspectTransformersCache();
+  const fromCache = isModelDtypeCached(cacheReport, modelId, dtype);
+  const quarantineKey = `unified:${modelId}:${dtype}`;
+
+  const plan = planBackendsForSingleQuantization({
+    kind: 'unified',
+    modelId,
+    dtype,
+    computeBackend: backendPref,
+    webgpuAvailable: hw.webgpu.available,
+    shaderF16: hw.webgpu.shaderF16,
+    webnnNpuAvailable: hw.webnn.npu.available,
+    webnnGpuAvailable: hw.webnn.gpu.available,
+    forceWasm: forceWasmOverride || forcedWasmModels.has(quarantineKey),
+  });
+
+  if (plan.blockedReason || plan.chain.length === 0) {
+    const reason = plan.blockedReason ?? `No compatible backend for EmbeddingGemma 2 (${dtype}).`;
+    postLog('error', 'UNIFIED', reason);
+    throw new SuggestedSwitchError(reason, plan.suggestedSwitchDtype);
+  }
+
+  const ctrl = new AbortController();
+  abortControllers.unified = ctrl;
+  activeModelIds.unified = modelId;
+  const t0 = performance.now();
+  let lastErr: unknown = null;
+
+  try {
+    const dummyImg = new RawImage(new Uint8ClampedArray(32 * 32 * 4).fill(240), 32, 32, 4);
+
+    for (const device of plan.chain) {
+      if (ctrl.signal.aborted) throw new DOMException('Load cancelled by user', 'AbortError');
+      const initialPhase = fromCache ? 'loading_cache' : 'downloading';
+      let loggedInitStage = false;
+      const logInitStagesOnce = () => {
+        if (loggedInitStage) return;
+        loggedInitStage = true;
+        postLog('info', 'UNIFIED', formatWeightsReadyStage(fromCache));
+        postLog('info', 'UNIFIED', formatSessionInitStage(device, dtype));
+      };
+      const prog = createProgressCallback('unified', initialPhase, () => {
+        logInitStagesOnce();
+      });
+      postLog(
+        'info',
+        'UNIFIED',
+        `Loading EmbeddingGemma 2 (Text+Vision ONLY, audio_config=null) on ${device} (${dtype})${fromCache ? ' [local cache]' : ''}...`,
+      );
+      if (fromCache) {
+        logInitStagesOnce();
+      }
+
+      let modelPartial: UnifiedEmbeddingModel | null = null;
+      try {
+        const initUnifiedAndWarmup = async () => {
+          // Selective Modality Loading: strip 300M audio encoder completely (`audio_config = null`)
+          const config = await AutoConfig.from_pretrained(modelId);
+          (config as unknown as Record<string, unknown>).audio_config = null;
+
+          const processor = (await AutoProcessor.from_pretrained(modelId, {
+            progress_callback: prog.callback,
+          } as Record<string, unknown>)) as unknown as UnifiedEmbeddingProcessor;
+
+          const model = (await AutoModel.from_pretrained(modelId, {
+            config,
+            device,
+            dtype,
+            progress_callback: prog.callback,
+          } as Record<string, unknown>)) as unknown as UnifiedEmbeddingModel;
+
+          prog.enterCompiling();
+          logInitStagesOnce();
+
+          const tWarm0 = performance.now();
+          // Warmup BOTH text & vision towers and assert zero NaN values in 768d output
+          const textInputs = await processor([formatUnifiedTextForPurpose('paper island', 'query')]);
+          const textOut = await model(textInputs);
+          const textVec = l2NormalizeStrict(
+            extractFlatVector(textOut.sentence_embedding ?? textOut.last_hidden_state),
+            UNIFIED_EMBED_DIM,
+          );
+          if (!textVec) {
+            throw new Error('EmbeddingGemma 2 text warmup produced NaN/empty embedding');
+          }
+
+          const imgInputs = await processor(null, [dummyImg]);
+          const imgOut = await model(imgInputs);
+          const imgVec = l2NormalizeStrict(
+            extractFlatVector(imgOut.sentence_embedding ?? imgOut.last_hidden_state),
+            UNIFIED_EMBED_DIM,
+          );
+          if (!imgVec) {
+            throw new Error('EmbeddingGemma 2 vision warmup produced NaN/empty embedding');
+          }
+
+          const warmupMs = Math.max(1, Math.round(performance.now() - tWarm0));
+          postLog('info', 'UNIFIED', formatWarmupCompleteStage(warmupMs));
+          return { model, processor };
+        };
+
+        const built = await raceWithUserAbort(
+          ctrl,
+          device === 'webgpu' ? enqueueGpuOp(initUnifiedAndWarmup) : initUnifiedAndWarmup(),
+        );
+        modelPartial = built.model;
+
+        unifiedModel = built.model;
+        unifiedProcessor = built.processor;
+        unifiedDevice = device;
+        unifiedDtype = dtype;
+        unifiedBackendUsed = backendPref;
+        loggedUnifiedActive = false;
+        unifiedLabelCache.clear();
+        const loadTimeMs = Math.max(1, Math.round(performance.now() - t0));
+        postLog(
+          'ok',
+          'UNIFIED',
+          `Confirmed EmbeddingGemma 2 (Text+Vision 768d, audio skipped) on ${device} (${dtype})${fromCache ? ' [local cache]' : ''} in ${loadTimeMs}ms`,
+        );
+        await maybeReplaceOlderQuantizations('UNIFIED', modelId, dtype, replaceOlderQuantization);
+        return { device, dtype, loadTimeMs, fromCache };
+      } catch (err) {
+        lastErr = err;
+        await safeDispose(modelPartial);
+        if (isAbortError(err)) {
+          postLog('warn', 'UNIFIED', 'Load cancelled by user.');
+          throw err;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        if (device === 'webgpu' && (isWebGpuRuntimeError(err) || /nan/i.test(msg))) {
+          forcedWasmModels.add(quarantineKey);
+          postLog(
+            'warn',
+            'UNIFIED',
+            `WebGPU failed on EmbeddingGemma 2 ${dtype} (${msg}) — retrying on bundled /ort/ WASM`,
+          );
+          continue;
+        }
+        postLog('warn', 'UNIFIED', `${device} (${dtype}) failed: ${msg}`);
+      }
+    }
+
+    const finalMsg = lastErr instanceof Error ? lastErr.message : 'Failed to load EmbeddingGemma 2';
+    postLog('error', 'UNIFIED', `Load failed: ${finalMsg}`);
+    throw new SuggestedSwitchError(finalMsg, null);
+  } finally {
+    if (abortControllers.unified === ctrl) abortControllers.unified = null;
+    if (activeModelIds.unified === modelId) activeModelIds.unified = null;
+  }
+}
+
 async function clearTransformersCache(): Promise<void> {
-  await Promise.all([disposeEars(), disposeEyes()]);
+  await Promise.all([disposeEars(), disposeEyes(), disposeUnified()]);
   if (typeof caches !== 'undefined') {
     try {
       const names = await caches.keys();
@@ -1242,11 +1557,17 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         abortControllers[targetSense]?.abort();
         postLog(
           'warn',
-          targetSense === 'ears' ? 'EARS' : targetSense === 'eyes' ? 'EYES' : 'LLM',
+          targetSense === 'ears'
+            ? 'EARS'
+            : targetSense === 'eyes'
+              ? 'EYES'
+              : targetSense === 'unified'
+                ? 'UNIFIED'
+                : 'LLM',
           'Cancelled in-flight load.',
         );
       } else {
-        (['ears', 'eyes', 'llm'] as const).forEach((s) => abortControllers[s]?.abort());
+        (['ears', 'eyes', 'llm', 'unified'] as const).forEach((s) => abortControllers[s]?.abort());
       }
       self.postMessage({ id: req.id, ok: true });
       return;
@@ -1290,6 +1611,10 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     }
 
     if (req.type === 'load_ears') {
+      if (unifiedModel) {
+        postLog('info', 'EARS', 'RAM Guard: disposing Unified EmbeddingGemma 2 before loading classic BGE.');
+        await disposeUnified();
+      }
       const variant = req.earsVariant ?? 'bge_base';
       const loaded = await ensureEarsLoaded(
         variant,
@@ -1311,6 +1636,10 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     }
 
     if (req.type === 'load_eyes') {
+      if (unifiedModel) {
+        postLog('info', 'EYES', 'RAM Guard: disposing Unified EmbeddingGemma 2 before loading classic CLIP.');
+        await disposeUnified();
+      }
       const variant = req.eyesVariant ?? 'clip_b16';
       const loaded = await ensureEyesLoaded(
         variant,
@@ -1331,8 +1660,69 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       return;
     }
 
+    if (req.type === 'load_unified') {
+      const loaded = await ensureUnifiedLoaded(
+        req.computeBackend ?? 'auto',
+        req.dtype,
+        req.replaceOlderQuantization ?? true,
+      );
+      self.postMessage({
+        id: req.id,
+        ok: true,
+        device: loaded.device,
+        dtype: loaded.dtype,
+        loadTimeMs: loaded.loadTimeMs,
+        latencyMs: loaded.loadTimeMs,
+        fromCache: loaded.fromCache,
+        modelId: UNIFIED_EMBEDDING_MODEL_ID,
+      });
+      return;
+    }
+
     if (req.type === 'embed_text') {
       const t0 = performance.now();
+      if (req.useUnified || (unifiedModel && !earsPipe)) {
+        const pref = req.computeBackend ?? unifiedBackendUsed;
+        const targetDtype = coerceUnifiedDtype(req.dtype ?? unifiedDtype);
+        let loaded = await ensureUnifiedLoaded(pref, targetDtype, false);
+        const formatted = formatUnifiedTextForPurpose(
+          req.text ?? '',
+          req.textPurpose ?? 'query',
+          req.textTitle,
+        );
+        const runUnified = async () => (await runUnifiedTextVectors([formatted]))[0];
+        let vec768: Float32Array;
+        try {
+          vec768 = await (loaded.device === 'webgpu' ? enqueueGpuOp(runUnified) : runUnified());
+        } catch (err) {
+          if (loaded.device === 'webgpu' && (isWebGpuRuntimeError(err) || /nan/i.test(String(err)))) {
+            forcedWasmModels.add(`unified:${UNIFIED_EMBEDDING_MODEL_ID}:${loaded.dtype}`);
+            loaded = await ensureUnifiedLoaded(pref, loaded.dtype, false, true);
+            vec768 = await runUnified();
+          } else {
+            throw err;
+          }
+        }
+        // Preserve exact L2-normalized 768d vector in dims [0..767] of 1024d buffer (zero-padded tail)
+        const fixed = new Float32Array(WORKER_EARS_TARGET_DIM);
+        fixed.set(vec768.subarray(0, Math.min(vec768.length, WORKER_EARS_TARGET_DIM)));
+        const ms = Math.max(1, Math.round(performance.now() - t0));
+        self.postMessage(
+          {
+            id: req.id,
+            ok: true,
+            device: loaded.device,
+            dtype: loaded.dtype,
+            latencyMs: ms,
+            vector: fixed,
+            nativeDim: UNIFIED_EMBED_DIM,
+            encoderId: UNIFIED_EMBEDDING_MODEL_ID,
+          },
+          [fixed.buffer],
+        );
+        return;
+      }
+
       const variant = req.earsVariant ?? loadedEarsVariant ?? 'bge_base';
       const pref = req.computeBackend ?? earsBackendUsed;
       const targetDtype = req.dtype ?? earsDtype;
@@ -1387,14 +1777,50 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
     if (req.type === 'embed_image') {
       const t0 = performance.now();
-      const variant = req.eyesVariant ?? loadedEyesVariant ?? 'clip_b16';
-      const pref = req.computeBackend ?? eyesBackendUsed;
-      const targetDtype = req.dtype ?? eyesDtype;
-      let loaded = await ensureEyesLoaded(variant, pref, targetDtype, false);
       const w = req.width ?? 224;
       const h = req.height ?? 224;
       const rgba = req.rgba ?? new Uint8ClampedArray(w * h * 4);
       const rawImg = new RawImage(rgba, w, h, 4);
+
+      if (req.useUnified || (unifiedModel && !clipZeroShotPipe)) {
+        const pref = req.computeBackend ?? unifiedBackendUsed;
+        const targetDtype = coerceUnifiedDtype(req.dtype ?? unifiedDtype);
+        let loaded = await ensureUnifiedLoaded(pref, targetDtype, false);
+        const runImg = async () => runUnifiedImageVector(rawImg);
+        let vec768: Float32Array;
+        try {
+          vec768 = await (loaded.device === 'webgpu' ? enqueueGpuOp(runImg) : runImg());
+        } catch (err) {
+          if (loaded.device === 'webgpu' && (isWebGpuRuntimeError(err) || /nan/i.test(String(err)))) {
+            forcedWasmModels.add(`unified:${UNIFIED_EMBEDDING_MODEL_ID}:${loaded.dtype}`);
+            loaded = await ensureUnifiedLoaded(pref, loaded.dtype, false, true);
+            vec768 = await runImg();
+          } else {
+            throw err;
+          }
+        }
+        const fixed = new Float32Array(vec768);
+        const ms = Math.max(1, Math.round(performance.now() - t0));
+        self.postMessage(
+          {
+            id: req.id,
+            ok: true,
+            device: loaded.device,
+            dtype: loaded.dtype,
+            latencyMs: ms,
+            vector: fixed,
+            nativeDim: UNIFIED_EMBED_DIM,
+            encoderId: UNIFIED_EMBEDDING_MODEL_ID,
+          },
+          [fixed.buffer],
+        );
+        return;
+      }
+
+      const variant = req.eyesVariant ?? loadedEyesVariant ?? 'clip_b16';
+      const pref = req.computeBackend ?? eyesBackendUsed;
+      const targetDtype = req.dtype ?? eyesDtype;
+      let loaded = await ensureEyesLoaded(variant, pref, targetDtype, false);
 
       const runEmbedImg = async (): Promise<{ fixed: Float32Array; nativeDim: number }> => {
         if (clipZeroShotPipe) {
@@ -1459,20 +1885,73 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
     if (req.type === 'score_clip_sketch') {
       const t0 = performance.now();
-      const variant = req.eyesVariant ?? loadedEyesVariant ?? 'clip_b16';
-      const pref = req.computeBackend ?? eyesBackendUsed;
-      const targetDtype = req.dtype ?? eyesDtype;
-      let loaded = await ensureEyesLoaded(variant, pref, targetDtype, false);
       const w = req.width ?? 224;
       const h = req.height ?? 224;
       const rgba = req.rgba ?? new Uint8ClampedArray(w * h * 4);
       const labels = (req.labels ?? []).slice(0, 64);
       const mode = req.mode ?? 'sketch';
+      const rawImg = new RawImage(rgba, w, h, 4);
+
+      if (req.useUnified || (unifiedModel && !clipZeroShotPipe)) {
+        const pref = req.computeBackend ?? unifiedBackendUsed;
+        const targetDtype = coerceUnifiedDtype(req.dtype ?? unifiedDtype);
+        let loaded = await ensureUnifiedLoaded(pref, targetDtype, false);
+
+        const runUnifiedScore = async () => {
+          const labelVecs = await ensureUnifiedLabelVectors(labels);
+          const imgVec = await runUnifiedImageVector(rawImg);
+          const ranked = scoreUnifiedImageAgainstLabels(imgVec, labelVecs, 14).map((r) => ({
+            label: r.label,
+            score: r.score,
+          }));
+          return { imageVec: new Float32Array(imgVec), scores: ranked };
+        };
+
+        let scored: { imageVec: Float32Array; scores: Array<{ label: string; score: number }> };
+        try {
+          scored = await (loaded.device === 'webgpu' ? enqueueGpuOp(runUnifiedScore) : runUnifiedScore());
+        } catch (err) {
+          if (loaded.device === 'webgpu' && (isWebGpuRuntimeError(err) || /nan/i.test(String(err)))) {
+            forcedWasmModels.add(`unified:${UNIFIED_EMBEDDING_MODEL_ID}:${loaded.dtype}`);
+            loaded = await ensureUnifiedLoaded(pref, loaded.dtype, false, true);
+            scored = await runUnifiedScore();
+          } else {
+            throw err;
+          }
+        }
+
+        const ms = Math.max(1, Math.round(performance.now() - t0));
+        if (mode === 'world_scene' && scored.scores.length > 0) {
+          postLog(
+            'info',
+            'UNIFIED',
+            `Unified 768d glance (${loaded.device}/${loaded.dtype}): top "${scored.scores[0].label}" (${Math.round(scored.scores[0].score * 100)}%) in ${ms}ms`,
+          );
+        }
+        self.postMessage(
+          {
+            id: req.id,
+            ok: true,
+            device: loaded.device,
+            dtype: loaded.dtype,
+            latencyMs: ms,
+            vector: scored.imageVec,
+            scores: scored.scores,
+            encoderId: UNIFIED_EMBEDDING_MODEL_ID,
+          },
+          [scored.imageVec.buffer],
+        );
+        return;
+      }
+
+      const variant = req.eyesVariant ?? loadedEyesVariant ?? 'clip_b16';
+      const pref = req.computeBackend ?? eyesBackendUsed;
+      const targetDtype = req.dtype ?? eyesDtype;
+      let loaded = await ensureEyesLoaded(variant, pref, targetDtype, false);
       const promptPrefix =
         mode === 'world_scene'
           ? 'a paper sketchbook 3D scene with '
           : 'a minimalist black and white line drawing of a ';
-      const rawImg = new RawImage(rgba, w, h, 4);
 
       const runScore = async (): Promise<{
         imageVec: Float32Array;
@@ -1637,6 +2116,13 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       return;
     }
 
+    if (req.type === 'dispose_unified') {
+      await disposeUnified();
+      postLog('info', 'UNIFIED', 'Unloaded EmbeddingGemma 2 from RAM/GPU (disk cache preserved).');
+      self.postMessage({ id: req.id, ok: true });
+      return;
+    }
+
     if (req.type === 'delete_model_cache') {
       const targetId = req.modelId ?? '';
       if (loadedEarsVariant && EARS_MODEL_IDS[loadedEarsVariant] === targetId) {
@@ -1644,6 +2130,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       }
       if (loadedEyesVariant && EYES_MODEL_IDS[loadedEyesVariant] === targetId) {
         await disposeEyes();
+      }
+      if (unifiedModel && targetId === UNIFIED_EMBEDDING_MODEL_ID) {
+        await disposeUnified();
       }
       const del = await deleteModelFromTransformersCache(targetId);
       const cacheReport = await inspectTransformersCache();
@@ -1667,6 +2156,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       }
       if (loadedEyesVariant && EYES_MODEL_IDS[loadedEyesVariant] === targetId && eyesDtype === targetDtype) {
         await disposeEyes();
+      }
+      if (unifiedModel && targetId === UNIFIED_EMBEDDING_MODEL_ID && unifiedDtype === targetDtype) {
+        await disposeUnified();
       }
       const del = await deleteSingleQuantizationFromCache(targetId, targetDtype);
       const cacheReport = await inspectTransformersCache();

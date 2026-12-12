@@ -24,6 +24,10 @@ import {
   type ThoughtTag,
 } from '../brain/miMindStream';
 import { miWorldModel } from '../brain/miWorldModel';
+import {
+  SURPRISE_INVESTIGATE_THRESHOLD,
+  useActiveInferenceSnapshot,
+} from '../brain/miActiveInference';
 
 type VisionMode = 'understood' | 'minds_eye' | 'raw';
 
@@ -40,6 +44,7 @@ const TAG_STYLE: Record<ThoughtTag, { bg: string; text: string; border: string }
   MEM: { bg: '#faedf1', text: ROSE, border: 'rgba(179,75,104,0.38)' },
   FEEL: { bg: '#f8f0e4', text: '#805224', border: 'rgba(128,82,36,0.32)' },
   DECIDE: { bg: '#ebf5ef', text: SAGE, border: 'rgba(45,94,67,0.32)' },
+  SURPRISE: { bg: '#fdf0e8', text: '#a14328', border: 'rgba(161,67,40,0.38)' },
 };
 
 function formatClock(ts: number): string {
@@ -146,6 +151,7 @@ export function MiMindInspector() {
   const stream = useMindStream();
   const brain = useBrainSnapshot();
   const cortex = useCortexSnapshot();
+  const activeInf = useActiveInferenceSnapshot();
 
   const [visionMode, setVisionMode] = useState<VisionMode>('understood');
 
@@ -631,9 +637,10 @@ export function MiMindInspector() {
       ctx.fillText('TOP-4 ACTIONS', 268, 12);
 
       // Col 1: 4 Live Inputs
+      const unifiedActive = cortex.onnx.unified.status === 'ready';
       const inputs = [
-        { label: 'Ears (BGE)', key: 'ears' as const, y: 34, color: PLUM },
-        { label: 'Eyes (CLIP)', key: 'eyes' as const, y: 74, color: INDIGO },
+        { label: unifiedActive ? 'Ears · G2' : 'Ears (BGE)', key: 'ears' as const, y: 34, color: PLUM },
+        { label: unifiedActive ? 'Eyes · G2' : 'Eyes (CLIP)', key: 'eyes' as const, y: 74, color: INDIGO },
         { label: '3D World', key: 'world' as const, y: 114, color: SAGE },
         { label: 'Drives', key: 'drives' as const, y: 154, color: ROSE },
       ];
@@ -758,6 +765,20 @@ export function MiMindInspector() {
         ctx.fillText(inp.label, 11, inp.y + 14);
       }
 
+      // Draw subtle vertical linking bracket between Ears & Eyes when Unified 768d EmbeddingGemma 2 is active
+      if (unifiedActive) {
+        ctx.save();
+        ctx.strokeStyle = PLUM;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(4, 45);
+        ctx.lineTo(2, 45);
+        ctx.lineTo(2, 85);
+        ctx.lineTo(4, 85);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       // Draw Col 2 Tier B1 6 Experts
       for (const n of b1Nodes) {
         ctx.fillStyle = n.active ? '#eef1fa' : '#f4efe6';
@@ -877,6 +898,7 @@ export function MiMindInspector() {
     cortex.worldCognitiveGateProbs,
     cortex.episodicSteps,
     cortex.episodicAffinity,
+    cortex.onnx.unified.status,
     brain.topActions4,
   ]);
 
@@ -1231,10 +1253,43 @@ export function MiMindInspector() {
         {/* ================================================================= */}
         {/* TAB 2: BRAIN FLOW (4-Tier 9.2M MoE Schematic + 2D Mood Compass)   */}
         {/* ================================================================= */}
-        {vision.activeTab === 'brain' && (
+        {vision.activeTab === 'brain' && (() => {
+          const unifiedReady = cortex.onnx.unified.status === 'ready';
+          const surpriseSamples = activeInf.history;
+          const sparkW = 190;
+          const sparkH = 44;
+          const sparkPadX = 4;
+          const sparkPadY = 4;
+          const sparkInnerW = sparkW - sparkPadX * 2;
+          const sparkInnerH = sparkH - sparkPadY * 2;
+          const thresholdY =
+            sparkPadY + (1 - SURPRISE_INVESTIGATE_THRESHOLD / 100) * sparkInnerH;
+          const sparkPoints = surpriseSamples
+            .map((s, i) => {
+              const x =
+                surpriseSamples.length <= 1
+                  ? sparkPadX + sparkInnerW
+                  : sparkPadX + (i / (surpriseSamples.length - 1)) * sparkInnerW;
+              const y = sparkPadY + (1 - Math.max(0, Math.min(100, s.surprisePct)) / 100) * sparkInnerH;
+              return `${x.toFixed(1)},${y.toFixed(1)}`;
+            })
+            .join(' ');
+          const lastSample = surpriseSamples[surpriseSamples.length - 1] ?? null;
+          const lastX = sparkPadX + sparkInnerW;
+          const lastY = lastSample
+            ? sparkPadY + (1 - Math.max(0, Math.min(100, lastSample.surprisePct)) / 100) * sparkInnerH
+            : sparkPadY + sparkInnerH;
+          const surpriseTone =
+            activeInf.currentStatus === 'surprised'
+              ? { bar: '#a14328', badge: 'bg-[#fdf0e8] text-[#a14328] border-[#a14328]/35' }
+              : activeInf.currentStatus === 'curious'
+                ? { bar: INDIGO, badge: 'bg-[#eef1fa] text-[#313466] border-[#313466]/30' }
+                : { bar: SAGE, badge: 'bg-[#ebf5ef] text-[#2d5e43] border-[#2d5e43]/30' };
+
+          return (
           <div data-testid="head-panel-brain" className="space-y-3">
             <div className="p-2 rounded-lg bg-[#fffdf9] border border-[#2b2633]/18 space-y-1.5">
-              <div className="flex items-center justify-between font-sketch-mono text-[9.5px]">
+              <div className="flex flex-wrap items-center justify-between gap-1 font-sketch-mono text-[9.5px]">
                 <span className="font-semibold text-[#2b2633]">
                   Live 4-Tier MoE Routing (~{(cortex.totalHybridParams / 1_000_000).toFixed(2)}M)
                 </span>
@@ -1242,6 +1297,18 @@ export function MiMindInspector() {
                   B1[E{cortex.semanticEarsActiveExperts[0]},E{cortex.semanticEarsActiveExperts[1]}] · B2[E{cortex.worldCognitiveActiveExperts[0]},E{cortex.worldCognitiveActiveExperts[1]}]
                 </span>
               </div>
+
+              {unifiedReady && (
+                <div
+                  data-testid="unified-senses-pill"
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#f5edf4] border border-[#5a2f52]/35 font-sketch-mono text-[9px] font-semibold text-[#5a2f52]"
+                >
+                  <span>Ears ⇄ Eyes</span>
+                  <span>·</span>
+                  <span>Unified 768d · EmbeddingGemma 2</span>
+                </div>
+              )}
+
               <canvas
                 ref={flowCanvasRef}
                 data-testid="brain-flow-canvas"
@@ -1254,11 +1321,145 @@ export function MiMindInspector() {
                 className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#faf6ef] border border-[#2b2633]/14 font-sketch-mono text-[9px] text-[#313466]"
               >
                 <span className="truncate">
-                  Ears (BGE) · {stream.earsCaption}
+                  {unifiedReady ? 'Unified 768d' : 'Ears (BGE)'} · {stream.earsCaption}
                 </span>
                 <span className="shrink-0 text-[#6c6876] tabular-nums">
                   {vision.lastClipAt ? `Eyes · ${vision.lastClipLatencyMs}ms` : 'Eyes · live'}
                 </span>
+              </div>
+
+              {unifiedReady && cortex.onnx.lastCrossModalMatches.length > 0 && (
+                <div
+                  data-testid="cross-modal-recall-strip"
+                  className="px-2 py-1.5 rounded bg-[#f8f3f7] border border-[#5a2f52]/25 space-y-1 font-sketch-mono text-[8.8px]"
+                >
+                  <div className="font-semibold text-[#5a2f52]">
+                    Cross-Modal Visual → Memory Recall
+                  </div>
+                  {cortex.onnx.lastCrossModalMatches.slice(0, 2).map((m) => (
+                    <div
+                      key={m.id}
+                      className="flex items-center justify-between gap-2 text-[#2b2633]"
+                    >
+                      <span className="truncate">
+                        [{m.kind}] {m.text}
+                      </span>
+                      <span className="shrink-0 tabular-nums text-[#5a2f52] font-semibold">
+                        {Math.round(m.similarity * 100)}%
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Active Inference · Live Surprise Meter & 20-Sample Sparkline */}
+            <div
+              data-testid="active-inference-surprise-card"
+              className="p-2.5 rounded-lg bg-[#fffdf9] border border-[#2b2633]/18 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2 font-sketch-mono text-[9.5px]">
+                <span className="font-semibold text-[#2b2633]">
+                  Surprise Meter · Active Inference
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span
+                    data-testid="surprise-meter-pct"
+                    className="font-bold tabular-nums text-[#2b2633]"
+                  >
+                    {activeInf.currentSurprisePct}%
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.2 rounded border text-[8.5px] font-semibold capitalize ${surpriseTone.badge}`}
+                  >
+                    {activeInf.currentStatus}
+                  </span>
+                </div>
+              </div>
+
+              {/* 0-100% Live Bar */}
+              <div className="h-1.5 w-full rounded-full bg-[#e8e1d5] overflow-hidden">
+                <div
+                  className="h-full rounded-full transition-all duration-300"
+                  style={{
+                    width: `${Math.max(3, activeInf.currentSurprisePct)}%`,
+                    backgroundColor: surpriseTone.bar,
+                  }}
+                />
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                {/* 20-Sample Rolling SVG Sparkline */}
+                <svg
+                  data-testid="surprise-sparkline-svg"
+                  viewBox={`0 0 ${sparkW} ${sparkH}`}
+                  width={sparkW}
+                  height={sparkH}
+                  role="img"
+                  aria-label={`Surprise history sparkline, latest ${activeInf.currentSurprisePct}%`}
+                  className="w-[172px] h-[44px] rounded border border-[#2b2633]/16 bg-[#faf6ef] shrink-0"
+                >
+                  {/* 42% epistemic investigation threshold line */}
+                  <line
+                    x1={sparkPadX}
+                    y1={thresholdY}
+                    x2={sparkW - sparkPadX}
+                    y2={thresholdY}
+                    stroke="rgba(161, 67, 40, 0.35)"
+                    strokeWidth="1"
+                    strokeDasharray="3 3"
+                  />
+                  {surpriseSamples.length > 1 ? (
+                    <polyline
+                      fill="none"
+                      stroke={INK}
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      points={sparkPoints}
+                    />
+                  ) : (
+                    <line
+                      x1={sparkPadX}
+                      y1={sparkH - sparkPadY}
+                      x2={sparkW - sparkPadX}
+                      y2={sparkH - sparkPadY}
+                      stroke="rgba(43, 38, 51, 0.2)"
+                      strokeWidth="1"
+                    />
+                  )}
+                  {lastSample && (
+                    <circle
+                      cx={lastX}
+                      cy={lastY}
+                      r="3"
+                      fill={surpriseTone.bar}
+                      stroke={PAPER}
+                      strokeWidth="1"
+                    />
+                  )}
+                </svg>
+
+                {/* Active Target Expectation Status */}
+                <div className="min-w-0 flex-1 font-sketch-mono text-[8.8px] text-[#4c4757] space-y-0.5 leading-snug">
+                  <div className="text-[#2b2633] font-semibold truncate">
+                    Target: {activeInf.currentTargetLabel}
+                  </div>
+                  <div className="truncate">
+                    {activeInf.lastObservedAt === 0
+                      ? 'Awaiting first visual glance'
+                      : activeInf.currentIsUnseen
+                        ? 'Unseen — building world prior'
+                        : activeInf.lastSeenLabel
+                          ? `Saw: ${activeInf.lastSeenLabel}`
+                          : 'Matching expected world prior'}
+                  </div>
+                  <div className="text-[#6c6876] tabular-nums">
+                    {activeInf.learnedTargetCount}{' '}
+                    {activeInf.learnedTargetCount === 1 ? 'target' : 'targets'} learned ·{' '}
+                    {surpriseSamples.length}/20 pts
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -1308,7 +1509,8 @@ export function MiMindInspector() {
               </div>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* ================================================================= */}
         {/* TAB 3: THOUGHTS (Grounded Inner Monologue + Opt-In LLM Reflection)*/}

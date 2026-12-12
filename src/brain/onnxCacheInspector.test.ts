@@ -560,4 +560,67 @@ test('split .onnx_data and .onnx_data_* shards are paired for size, deletion, an
   assert.deepEqual(partialReport.partialModelIds, ['onnx-community/LFM2.5-350M-ONNX']);
 });
 
+test('EmbeddingGemma 2 enforces q4/q8-only guard, blocks fp16/q4f16, and tracks split .onnx_data weights', () => {
+  const modelId = 'onnx-community/embeddinggemma-2-ONNX';
+  assert.equal(getFriendlyModelName(modelId), 'EmbeddingGemma 2 (Unified 768d)');
+  assert.deepEqual(
+    getValidQuantizationsForModel('unified', modelId, ['fp16', 'q4f16', 'q4', 'q8']),
+    ['q4', 'q8'],
+  );
+  assert.equal(getDefaultQuantizationForModel('unified', modelId, true, true), 'q4');
+
+  // Strictly blocks fp16 and q4f16 (NaN overflow guard)
+  assert.equal(
+    isDtypeCompatibleWithBackend({
+      kind: 'unified',
+      modelId,
+      device: 'webgpu',
+      dtype: 'fp16',
+      shaderF16: true,
+    }),
+    false,
+  );
+  const fp16Plan = planBackendsForSingleQuantization({
+    kind: 'unified',
+    modelId,
+    dtype: 'fp16',
+    computeBackend: 'auto',
+    webgpuAvailable: true,
+    shaderF16: true,
+    webnnNpuAvailable: false,
+    webnnGpuAvailable: false,
+  });
+  assert.deepEqual(fp16Plan.chain, []);
+  assert.equal(fp16Plan.suggestedSwitchDtype, 'q4');
+  assert.ok(fp16Plan.blockedReason?.includes('NaN'));
+
+  // q4 and q8 use WebGPU if available with automatic WASM fallback
+  const q4Plan = planBackendsForSingleQuantization({
+    kind: 'unified',
+    modelId,
+    dtype: 'q4',
+    computeBackend: 'auto',
+    webgpuAvailable: true,
+    shaderF16: true,
+    webnnNpuAvailable: false,
+    webnnGpuAvailable: false,
+  });
+  assert.deepEqual(q4Plan.chain, ['webgpu', 'wasm']);
+  assert.equal(q4Plan.blockedReason, null);
+
+  // Split weights tracking (text + vision .onnx_data)
+  const MB = 1024 * 1024;
+  const fullReport = summarizeCacheEntries([
+    { url: `https://huggingface.co/${modelId}/resolve/main/config.json`, sizeBytes: 4096 },
+    { url: `https://huggingface.co/${modelId}/resolve/main/onnx/model_q4.onnx`, sizeBytes: 512 * 1024 },
+    { url: `https://huggingface.co/${modelId}/resolve/main/onnx/model_q4.onnx_data`, sizeBytes: 175 * MB },
+    { url: `https://huggingface.co/${modelId}/resolve/main/onnx/vision_encoder_q4.onnx`, sizeBytes: 400 * 1024 },
+    { url: `https://huggingface.co/${modelId}/resolve/main/onnx/vision_encoder_q4.onnx_data`, sizeBytes: 109 * MB },
+  ]);
+  assert.equal(fullReport.models[0].status, 'cached');
+  assert.ok(fullReport.models[0].sizeMb >= 284);
+  assert.deepEqual(fullReport.models[0].dtypes, ['q4']);
+});
+
+
 

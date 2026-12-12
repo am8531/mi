@@ -9,6 +9,7 @@ import {
   Eye,
   Grid3X3,
   HardDrive,
+  Layers,
   MessageSquare,
   PenTool,
   RefreshCw,
@@ -29,12 +30,15 @@ import {
   LOCAL_LLM_OPTIONS,
   onnxSenses,
   QUANTIZATION_META,
+  UNIFIED_ALLOWED_DTYPES,
+  UNIFIED_EMBEDDING_MODEL_ID,
   type ComputeBackendPref,
   type EarsModelVariant,
   type EyesModelVariant,
   type LocalLlmModelId,
   type OnnxSenseState,
   type QuantizationDtype,
+  type SensesMode,
 } from '../brain/onnxSenses';
 import { useWorldStore, worldStore } from '../store/worldStore';
 import {
@@ -339,6 +343,7 @@ export function OfflineCortexCard({
   const anyCompiling =
     cortex.onnx.ears.status === 'compiling' ||
     cortex.onnx.eyes.status === 'compiling' ||
+    cortex.onnx.unified.status === 'compiling' ||
     cortex.onnx.llm.status === 'compiling';
 
   useEffect(() => {
@@ -350,8 +355,11 @@ export function OfflineCortexCard({
 
   const earsBadge = formatSenseBadge(cortex.onnx.ears, nowMs);
   const eyesBadge = formatSenseBadge(cortex.onnx.eyes, nowMs);
+  const unifiedBadge = formatSenseBadge(cortex.onnx.unified, nowMs);
   const llmBadge = formatSenseBadge(cortex.onnx.llm, nowMs);
   const cacheReport = cortex.onnx.cacheReport;
+  const isUnifiedMode = cortex.onnx.sensesMode === 'unified';
+  const isUnifiedActive = cortex.onnx.unified.status === 'ready';
 
   const activeEarsOpt =
     EARS_MODEL_OPTIONS.find((o) => o.id === cortex.onnx.earsVariant) ??
@@ -376,19 +384,28 @@ export function OfflineCortexCard({
     cortex.onnx.ears.status === 'compiling' ||
     cortex.onnx.eyes.status === 'downloading' ||
     cortex.onnx.eyes.status === 'loading_cache' ||
-    cortex.onnx.eyes.status === 'compiling';
+    cortex.onnx.eyes.status === 'compiling' ||
+    cortex.onnx.unified.status === 'downloading' ||
+    cortex.onnx.unified.status === 'loading_cache' ||
+    cortex.onnx.unified.status === 'compiling';
 
-  const bothSensesReady =
-    cortex.onnx.ears.status === 'ready' && cortex.onnx.eyes.status === 'ready';
+  const bothSensesReady = isUnifiedMode
+    ? cortex.onnx.unified.status === 'ready'
+    : cortex.onnx.ears.status === 'ready' && cortex.onnx.eyes.status === 'ready';
 
-  const bothSensesOnDiskOrReady =
-    (cortex.onnx.ears.status === 'cached_on_disk' || cortex.onnx.ears.status === 'ready') &&
-    (cortex.onnx.eyes.status === 'cached_on_disk' || cortex.onnx.eyes.status === 'ready');
+  const bothSensesOnDiskOrReady = isUnifiedMode
+    ? cortex.onnx.unified.status === 'cached_on_disk' || cortex.onnx.unified.status === 'ready'
+    : (cortex.onnx.ears.status === 'cached_on_disk' || cortex.onnx.ears.status === 'ready') &&
+      (cortex.onnx.eyes.status === 'cached_on_disk' || cortex.onnx.eyes.status === 'ready');
 
   const handleDownloadOrLoadAll = async () => {
     setBusyDownload(true);
     try {
-      await onnxSenses.downloadAndCacheAll();
+      if (isUnifiedMode) {
+        await onnxSenses.loadUnifiedSenses();
+      } else {
+        await onnxSenses.downloadAndCacheAll();
+      }
     } finally {
       setBusyDownload(false);
     }
@@ -662,42 +679,71 @@ export function OfflineCortexCard({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#2b2633]/10 text-[#2b2633] tabular-nums">
-              <tr>
-                <td className="py-1 px-1.5 truncate max-w-[110px]">{activeEarsOpt.shortLabel}</td>
-                <td className="py-1 px-1.5">
-                  {formatTableBackend(cortex.onnx.ears, 'TS Fallback')}
-                </td>
-                <td data-testid="table-ears-dtype" className="py-1 px-1.5">
-                  {cortex.onnx.ears.status === 'ready'
-                    ? cortex.onnx.ears.dtype
-                    : cortex.onnx.ears.selectedDtype}
-                </td>
-                <td className="py-1 px-1.5 text-right">
-                  {cortex.onnx.ears.lastLatencyMs > 0
-                    ? `${cortex.onnx.ears.lastLatencyMs}ms`
-                    : cortex.onnx.ears.loadTimeMs > 0
-                      ? `${cortex.onnx.ears.loadTimeMs}ms`
-                      : '—'}
-                </td>
-              </tr>
-              <tr>
-                <td className="py-1 px-1.5 truncate max-w-[110px]">{activeEyesOpt.shortLabel}</td>
-                <td className="py-1 px-1.5">
-                  {formatTableBackend(cortex.onnx.eyes, 'TS Fallback')}
-                </td>
-                <td data-testid="table-eyes-dtype" className="py-1 px-1.5">
-                  {cortex.onnx.eyes.status === 'ready'
-                    ? cortex.onnx.eyes.dtype
-                    : cortex.onnx.eyes.selectedDtype}
-                </td>
-                <td className="py-1 px-1.5 text-right">
-                  {cortex.onnx.eyes.lastLatencyMs > 0
-                    ? `${cortex.onnx.eyes.lastLatencyMs}ms`
-                    : cortex.onnx.eyes.loadTimeMs > 0
-                      ? `${cortex.onnx.eyes.loadTimeMs}ms`
-                      : '—'}
-                </td>
-              </tr>
+              {isUnifiedActive || isUnifiedMode ? (
+                <tr>
+                  <td className="py-1 px-1.5 truncate max-w-[120px]">
+                    EmbeddingGemma 2 (768d)
+                  </td>
+                  <td className="py-1 px-1.5">
+                    {formatTableBackend(cortex.onnx.unified, 'TS Fallback')}
+                  </td>
+                  <td data-testid="table-unified-dtype" className="py-1 px-1.5">
+                    {cortex.onnx.unified.status === 'ready'
+                      ? cortex.onnx.unified.dtype
+                      : cortex.onnx.unified.selectedDtype}
+                  </td>
+                  <td className="py-1 px-1.5 text-right">
+                    {cortex.onnx.unified.lastLatencyMs > 0
+                      ? `${cortex.onnx.unified.lastLatencyMs}ms`
+                      : cortex.onnx.unified.loadTimeMs > 0
+                        ? `${cortex.onnx.unified.loadTimeMs}ms`
+                        : '—'}
+                  </td>
+                </tr>
+              ) : (
+                <>
+                  <tr>
+                    <td className="py-1 px-1.5 truncate max-w-[110px]">
+                      {activeEarsOpt.shortLabel}
+                    </td>
+                    <td className="py-1 px-1.5">
+                      {formatTableBackend(cortex.onnx.ears, 'TS Fallback')}
+                    </td>
+                    <td data-testid="table-ears-dtype" className="py-1 px-1.5">
+                      {cortex.onnx.ears.status === 'ready'
+                        ? cortex.onnx.ears.dtype
+                        : cortex.onnx.ears.selectedDtype}
+                    </td>
+                    <td className="py-1 px-1.5 text-right">
+                      {cortex.onnx.ears.lastLatencyMs > 0
+                        ? `${cortex.onnx.ears.lastLatencyMs}ms`
+                        : cortex.onnx.ears.loadTimeMs > 0
+                          ? `${cortex.onnx.ears.loadTimeMs}ms`
+                          : '—'}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-1 px-1.5 truncate max-w-[110px]">
+                      {activeEyesOpt.shortLabel}
+                    </td>
+                    <td className="py-1 px-1.5">
+                      {formatTableBackend(cortex.onnx.eyes, 'TS Fallback')}
+                    </td>
+                    <td data-testid="table-eyes-dtype" className="py-1 px-1.5">
+                      {cortex.onnx.eyes.status === 'ready'
+                        ? cortex.onnx.eyes.dtype
+                        : cortex.onnx.eyes.selectedDtype}
+                    </td>
+                    <td className="py-1 px-1.5 text-right">
+                      {cortex.onnx.eyes.lastLatencyMs > 0
+                        ? `${cortex.onnx.eyes.lastLatencyMs}ms`
+                        : cortex.onnx.eyes.loadTimeMs > 0
+                          ? `${cortex.onnx.eyes.loadTimeMs}ms`
+                          : '—'}
+                    </td>
+                  </tr>
+                </>
+              )}
               <tr>
                 <td className="py-1 px-1.5 truncate max-w-[110px]">
                   {nativeLlm.activeModelLabel
@@ -768,8 +814,130 @@ export function OfflineCortexCard({
         </div>
       </div>
 
-      {/* ONNX Semantic Ears (3 Tiers), Visual Eyes (3 Tiers), & Offline Voice Generator (5 Options) */}
+      {/* Unified Multimodal Senses Mode (EmbeddingGemma 2 · Text + Vision) & Classic Senses */}
       <div className="space-y-1.5">
+        {/* Senses Architecture Toggle + Unified EmbeddingGemma 2 Card */}
+        <div
+          data-testid="onnx-status-unified"
+          className={`p-2 rounded-lg border space-y-1.5 ${
+            isUnifiedMode || isUnifiedActive
+              ? 'bg-[#faf6ef] border-[#313466]/45'
+              : 'bg-white border-[#242329]/16'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Layers className="w-3.5 h-3.5 text-[#5a2f52] shrink-0" />
+              <span className="text-[11px] font-semibold text-[#242329]">
+                Unified Senses · EmbeddingGemma 2
+              </span>
+            </div>
+            <span
+              data-testid="unified-status-badge"
+              className={`px-1.5 py-0.5 rounded border font-sketch-mono text-[9px] font-medium shrink-0 ${unifiedBadge.tone}`}
+            >
+              {unifiedBadge.text}
+            </span>
+          </div>
+
+          {/* Mode Toggle: Classic (BGE + CLIP) vs Unified (EmbeddingGemma 2) */}
+          <div
+            role="group"
+            aria-label="Senses architecture mode"
+            className="grid grid-cols-2 gap-1 p-0.5 rounded-md bg-[#f1ede4] border border-[#242329]/15"
+          >
+            {(
+              [
+                ['classic', 'Classic · BGE + CLIP'],
+                ['unified', 'Unified · EmbeddingGemma 2'],
+              ] as Array<[SensesMode, string]>
+            ).map(([mode, label]) => {
+              const selected = cortex.onnx.sensesMode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  data-testid={`senses-mode-${mode}`}
+                  aria-pressed={selected}
+                  onClick={() => onnxSenses.setSensesMode(mode)}
+                  className={`py-1 px-1.5 rounded font-sketch-mono text-[9.5px] font-medium cursor-pointer transition-colors ${
+                    selected
+                      ? 'bg-[#2b2633] text-[#faf6ef]'
+                      : 'text-[#3b3545] hover:bg-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+
+          <p className="font-sketch-mono text-[8.8px] text-[#5c5766] leading-snug">
+            Shared 768-dim Text + Vision space ({UNIFIED_EMBEDDING_MODEL_ID}) — lets Mi recall diary
+            entries, mailbox notes &amp; taught facts directly from what she sees. Audio encoder is
+            skipped (0 MB). RAM Guard auto-unloads standalone BGE/CLIP when loaded.
+          </p>
+
+          <div className="flex items-center gap-1.5">
+            <label
+              htmlFor="unified-dtype-select"
+              className="font-sketch-mono text-[9px] text-[#6c6a74] shrink-0"
+            >
+              Quant:
+            </label>
+            <select
+              id="unified-dtype-select"
+              data-testid="unified-dtype-select"
+              disabled={
+                cortex.onnx.unified.status === 'downloading' ||
+                cortex.onnx.unified.status === 'compiling' ||
+                cortex.onnx.unified.status === 'loading_cache'
+              }
+              value={cortex.onnx.unified.selectedDtype}
+              onChange={(e) =>
+                onnxSenses.setUnifiedDtype(e.target.value as QuantizationDtype)
+              }
+              className="flex-1 min-w-0 px-1.5 py-1 rounded bg-[#f8f7f3] border border-[#242329]/22 font-sketch-mono text-[9.5px] text-[#242329] disabled:opacity-50"
+            >
+              {UNIFIED_ALLOWED_DTYPES.map((d) => {
+                const isCached =
+                  cortex.onnx.unified.cachedDtypes.includes(d) &&
+                  !cortex.onnx.unified.isPartialCache;
+                const label =
+                  d === 'q4'
+                    ? 'q4 (~284 MB · Recommended & Fastest)'
+                    : 'q8 (~520 MB · High Precision)';
+                return (
+                  <option key={d} value={d}>
+                    {label}
+                    {isCached ? ' · Cached on Disk' : ''}
+                  </option>
+                );
+              })}
+            </select>
+            <SenseActionButton
+              sense={cortex.onnx.unified}
+              testId="unified-action-btn"
+              onLoad={() => void onnxSenses.loadUnifiedSenses()}
+              onUnload={() => void onnxSenses.unloadUnifiedSenses()}
+              onCancel={() => onnxSenses.cancelActiveLoad('unified')}
+            />
+          </div>
+
+          <p className="font-sketch-mono text-[8.5px] text-[#6c6a74] leading-snug">
+            Strict q4/q8 guard: fp16 &amp; q4f16 are disabled for EmbeddingGemma 2 to prevent float16
+            NaN overflow.
+          </p>
+
+          <SenseProgressBar sense={cortex.onnx.unified} nowMs={nowMs} />
+
+          {cortex.onnx.unified.error && (
+            <p className="font-sketch-mono text-[9px] text-[#8f3636] break-words">
+              {cortex.onnx.unified.error} (classic fallback remains active)
+            </p>
+          )}
+        </div>
+
         {/* Semantic Ears Row */}
         <div
           data-testid="onnx-status-ears"
@@ -1232,10 +1400,16 @@ export function OfflineCortexCard({
           <Download className="w-3.5 h-3.5 shrink-0" />
           <span>
             {bothSensesReady
-              ? 'Ears & Eyes Active'
+              ? isUnifiedMode
+                ? 'Unified Senses Active'
+                : 'Ears & Eyes Active'
               : bothSensesOnDiskOrReady
-                ? 'Load Cached Senses'
-                : 'Download & Cache Senses'}
+                ? isUnifiedMode
+                  ? 'Load Cached Unified Senses'
+                  : 'Load Cached Senses'
+                : isUnifiedMode
+                  ? 'Download Unified Senses'
+                  : 'Download & Cache Senses'}
           </span>
         </button>
 

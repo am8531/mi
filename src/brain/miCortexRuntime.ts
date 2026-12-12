@@ -133,6 +133,8 @@ import {
   type PrimaryAttentionFocus,
 } from './miFirstPersonVision';
 import { miMindStream } from './miMindStream';
+import { miActiveInference, canonicalizeSurpriseTarget } from './miActiveInference';
+import { matchCrossModalMemories } from './unifiedSensesUtils';
 
 export type UnifiedLayerGroup =
   | NeuralLayerDescriptor['group']
@@ -675,8 +677,8 @@ class MiCortexRuntime {
       }
     });
 
-    // Restore persisted Cortex weights, ~9.2M+ Dense binary weights, taught drawings, and world memories from IndexedDB
-    await miWorldModel.hydrate();
+    // Restore persisted Cortex weights, ~9.2M+ Dense binary weights, taught drawings, world memories, and Active Inference expectations from IndexedDB
+    await Promise.all([miWorldModel.hydrate(), miActiveInference.hydrate()]);
 
     const [savedCortex, savedDense, savedDrawings] = await Promise.all([
       loadCortexFromStorage<SerializedCortexBundle>(),
@@ -732,11 +734,12 @@ class MiCortexRuntime {
         void this.triggerSpatialSemanticPulse('periodic');
       }, 3000);
 
-      // Flush any dirty per-tier neural weights immediately on tab hide or mobile swipe-close
+      // Flush any dirty per-tier neural weights & Active Inference expectations immediately on tab hide or mobile swipe-close
       const flushOnLifecycle = () => {
         if (this.dirtyDenseTiers.size > 0) {
           void this.flushDirtyDenseTiers();
         }
+        void miActiveInference.flushToIndexedDb();
       };
       if (typeof document !== 'undefined') {
         document.addEventListener('visibilitychange', () => {
@@ -1130,7 +1133,14 @@ class MiCortexRuntime {
    * Computes real per-object curiosity/salience (0..100%) from Tier B2 World-Cognitive MoE
    * combined with live egocentric proximity, forward-facing alignment, and active prop state.
    */
-  public computeObjectSaliencePct(objIdx: number, distance: number, relativeDir: string, liveState: string, isTaught: boolean): number {
+  public computeObjectSaliencePct(
+    objIdx: number,
+    distance: number,
+    relativeDir: string,
+    liveState: string,
+    isTaught: boolean,
+    objectId?: string,
+  ): number {
     const rawCuriosity = this.worldCognitive.lastObjectCuriosity[objIdx % WORLD_COG_ATTN_DIM] ?? 0.35;
     const neuralNorm = clamp(0.5 + rawCuriosity * 0.48, 0.12, 0.96);
     const proxBoost = clamp(1 - distance / 9.5, 0, 1) * 0.28;
@@ -1138,7 +1148,23 @@ class MiCortexRuntime {
     const activeBoost =
       /spinning|playing|fluttering|perched|drawn|glowing|bloomed/i.test(liveState) ? 0.16 : 0;
     const taughtBoost = isTaught ? 0.14 : 0;
-    return Math.round(clamp((neuralNorm * 0.56 + proxBoost + dirBoost + activeBoost + taughtBoost) * 100, 10, 99));
+    let surpriseBoost = 0;
+    if (objectId) {
+      const aiSnap = miActiveInference.getSnapshot();
+      if (
+        aiSnap.currentSurprisePct >= 30 &&
+        canonicalizeSurpriseTarget(objectId) === aiSnap.currentTarget
+      ) {
+        surpriseBoost = clamp((aiSnap.currentSurprisePct / 100) * 0.24, 0, 0.24);
+      }
+    }
+    return Math.round(
+      clamp(
+        (neuralNorm * 0.56 + proxBoost + dirBoost + activeBoost + taughtBoost + surpriseBoost) * 100,
+        10,
+        99,
+      ),
+    );
   }
 
   public resolvePrimaryAttentionFocus(): {
@@ -1160,7 +1186,14 @@ class MiCortexRuntime {
       const obj = objects[i];
       if (!obj.visible) continue;
       const isTaught = Boolean(obj.taughtNickname) || obj.category === 'drawing';
-      const sal = this.computeObjectSaliencePct(i, obj.distance, obj.relativeDir, obj.liveState, isTaught);
+      const sal = this.computeObjectSaliencePct(
+        i,
+        obj.distance,
+        obj.relativeDir,
+        obj.liveState,
+        isTaught,
+        obj.id,
+      );
       if (!best || sal > best.saliencePct) {
         best = {
           objectId: obj.id,
@@ -1290,9 +1323,95 @@ class MiCortexRuntime {
   }
 
   /**
-   * Runs a clean First-Person Eye (`miEyeCamera`) CLIP visual glance inside the Web Worker.
-   * Feeds the resulting 768-dim visual embedding directly into Tier B2 (World-Cog MoE)
-   * and Tier B3 (Episodic Memory), and publishes real Top-3 interpretations to the Mind Inspector.
+   * Feeds a live visual observation into Mi's Active Inference Curiosity Engine,
+   * updates Mi's Curiosity drive, logs `[SURPRISE XX%]` thoughts, and dispatches
+   * a gentle autonomous epistemic investigation beat when idle and surprised (>= 42%).
+   */
+  private applyActiveInferenceObservation(opts: {
+    target: string;
+    embedding: Float32Array | null;
+    confidence: number;
+    label: string;
+    encoderId: string;
+    allowAutonomousBeat?: boolean;
+  }): void {
+    const [mx, , mz] = worldStore.anim.position;
+    const obs = miActiveInference.observe({
+      target: opts.target,
+      embedding: opts.embedding,
+      confidence: opts.confidence,
+      label: opts.label,
+      encoderId: opts.encoderId,
+      worldPos: { x: mx, z: mz },
+    });
+
+    // Feed surprise directly into Mi's Curiosity drive (and gentle arousal bump on high surprise)
+    const drives = miBrainRuntime.brain.drives;
+    drives.curiosity = clamp(drives.curiosity + obs.curiosityDelta, 0.08, 1);
+    if (obs.surprisePct >= 42) {
+      miBrainRuntime.brain.affective4D.arousal = clamp(
+        miBrainRuntime.brain.affective4D.arousal + 0.06,
+        0.08,
+        1,
+      );
+    }
+
+    if (obs.thoughtText) {
+      miMindStream.pushThought(
+        'SURPRISE',
+        obs.thoughtText,
+        `Active Inference · ${obs.displayName}`,
+        true,
+      );
+    }
+
+    // Autonomous Epistemic Investigation when idle and surprise >= 42% (25s cooldown enforced inside engine)
+    if (
+      opts.allowAutonomousBeat &&
+      obs.shouldInvestigate &&
+      this.executeBeat &&
+      !this.isRunnerBusy?.() &&
+      !worldStore.getState().isThinking &&
+      !worldStore.isChatBusy
+    ) {
+      const navigableMap: Record<string, string> = {
+        easel: 'easel',
+        ground: 'floor',
+        carousel: 'carousel',
+        bench: 'bench',
+        gazebo: 'bench',
+        puddle: 'puddle',
+        garden: 'garden',
+        tree: 'tree',
+        mailbox: 'mailbox',
+      };
+      const moveTarget = navigableMap[obs.target];
+      const lookTarget = obs.target === 'ground' ? 'scan_floor' : (moveTarget ?? 'easel');
+      const speechLine = obs.shouldAskUser
+        ? `wait... the ${obs.displayName} looks brand new! what is this?`
+        : `ooh! the ${obs.displayName} looks different than I remembered!`;
+
+      if (obs.shouldAskUser && (obs.target === 'easel' || obs.target === 'ground')) {
+        void this.refreshQuickTeachPrompt(obs.target === 'ground' ? 'floor' : 'easel');
+      }
+
+      void this.executeBeat({
+        mood: 'curious',
+        steps: [
+          ...(moveTarget ? [{ type: 'move_to' as const, target: moveTarget }] : []),
+          { type: 'look_at', target: lookTarget, ms: 750 },
+          { type: 'emote', emotion: 'curious', gesture: 'tilt' },
+          { type: 'speak', text: speechLine, emotion: 'curious' },
+        ],
+      });
+    }
+  }
+
+  /**
+   * Runs a clean First-Person Eye (`miEyeCamera`) visual glance inside the Web Worker
+   * (Unified EmbeddingGemma 2 768d OR classic CLIP). Feeds the resulting visual embedding
+   * directly into Tier B2 (World-Cog MoE), Tier B3 (Episodic Memory), Active Inference Surprise,
+   * and (when Unified mode is active) true Cross-Modal Text Memory Recall!
    */
   public async runFirstPersonClipGlance(
     rgba224: Uint8ClampedArray,
@@ -1332,7 +1451,14 @@ class MiCortexRuntime {
     pushUnique('fluttering butterfly');
 
     try {
+      const visSnapBefore = miFirstPersonVision.getSnapshot();
+      const focusTargetId =
+        visSnapBefore.primaryFocus?.objectId ??
+        objects.find((o) => o.visible && o.category !== 'sky')?.id ??
+        'easel';
+
       if (onnxSenses.isEyesReady()) {
+        const isUnified = onnxSenses.isUnifiedReady();
         const res = await onnxSenses.scoreClipSketch(
           rgba224,
           candidateLabels.slice(0, 32),
@@ -1363,19 +1489,56 @@ class MiCortexRuntime {
           source: 'clip',
         }));
 
+        // True Cross-Modal Recall when Unified EmbeddingGemma 2 is active (Image 768d -> Diary / Facts / Mailbox 768d)
+        let crossModalHitLabel: string | undefined;
+        if (isUnified && res.vector.length === EYES_EMBED_DIM) {
+          const candidates = await miWorldModel.getCrossModalMemoryCandidates(3);
+          const crossMatches = matchCrossModalMemories(res.vector, candidates, 3, 0.22);
+          onnxSenses.setLastCrossModalMatches(crossMatches);
+          if (crossMatches.length > 0) {
+            const topMem = crossMatches[0];
+            crossModalHitLabel = `${topMem.label} (${Math.round(topMem.similarity * 100)}% cross-modal)`;
+            if (topMem.similarity >= 0.28) {
+              miMindStream.recordEpisodicPulse('recalled', topMem.label);
+              miMindStream.pushThought(
+                'MEM',
+                `Cross-modal recall matched "${topMem.label}": ${topMem.text.slice(0, 64)} (${Math.round(topMem.similarity * 100)}%)`,
+                'EmbeddingGemma 2 · 768d',
+                false,
+              );
+            }
+          }
+        }
+
         const taughtHit = top3.find((item) => item.isUserTaught && item.score >= 0.16);
         miFirstPersonVision.publishClipInterpretations({
           items: top3,
           latencyMs: res.latencyMs,
-          backend: `CLIP (${res.device})`,
-          ...(taughtHit ? { memoryMatchLabel: `"${taughtHit.label}"` } : {}),
+          backend: isUnified ? `EmbeddingGemma 2 (${res.device})` : `CLIP (${res.device})`,
+          ...(crossModalHitLabel
+            ? { memoryMatchLabel: crossModalHitLabel }
+            : taughtHit
+              ? { memoryMatchLabel: `"${taughtHit.label}"` }
+              : {}),
         });
+
+        // Active Inference prediction-error & curiosity update
+        if (res.vector.length === EYES_EMBED_DIM) {
+          this.applyActiveInferenceObservation({
+            target: focusTargetId,
+            embedding: res.vector,
+            confidence: top3[0]?.score ?? 0.45,
+            label: top3[0]?.label ?? '',
+            encoderId: onnxSenses.getActiveEyesEncoderId(),
+            allowAutonomousBeat: reason === 'auto',
+          });
+        }
 
         if (top3.length > 0) {
           const top = top3[0];
           miMindStream.pushThought(
             'SEE',
-            `Glanced ahead: looks like ${top.label} (${Math.round(top.score * 100)}% CLIP)${top.isUserTaught ? ' — matches what you taught!' : ''}.`,
+            `Glanced ahead: looks like ${top.label} (${Math.round(top.score * 100)}% ${isUnified ? 'Gemma2' : 'CLIP'})${top.isUserTaught ? ' — matches what you taught!' : ''}.`,
             `${reason} · ${res.latencyMs}ms`,
             true,
           );
@@ -1393,10 +1556,10 @@ class MiCortexRuntime {
         return;
       }
 
-      // When CLIP ONNX is not downloaded yet: derive grounded real top-3 visual interpretations
-      // from what is genuinely inside miEyeCamera's projected frustum + Tier B2 salience scores!
-      const visSnap = miFirstPersonVision.getSnapshot();
-      const inView = [...visSnap.projectedBoxes].sort((a, b) => b.saliencePct - a.saliencePct);
+      // When ONNX Eyes are not downloaded yet: derive grounded real top-3 visual interpretations
+      // from what is genuinely inside miEyeCamera's projected frustum + Tier B2 salience scores,
+      // and feed a compact deterministic frustum descriptor into Active Inference!
+      const inView = [...visSnapBefore.projectedBoxes].sort((a, b) => b.saliencePct - a.saliencePct);
       const sumSal = inView.slice(0, 3).reduce((acc, b) => acc + b.saliencePct, 0) || 1;
       const fallbackTop3: ClipInterpretationItem[] = inView.slice(0, 3).map((b) => ({
         label: b.label,
@@ -1410,6 +1573,22 @@ class MiCortexRuntime {
         latencyMs: 1,
         backend: '3D Frustum + Tier B2',
       });
+
+      const frustumSig = computeFallbackTextEmbedding(
+        inView
+          .slice(0, 4)
+          .map((b) => `${b.objectId} ${b.label} ${Math.round(b.distance)}m`)
+          .join(' ') || 'quiet paper clearing',
+      ).slice(0, 64);
+      this.applyActiveInferenceObservation({
+        target: inView[0]?.objectId ?? focusTargetId,
+        embedding: frustumSig,
+        confidence: fallbackTop3[0]?.score ?? 0.55,
+        label: fallbackTop3[0]?.label ?? '',
+        encoderId: 'frustum_fallback',
+        allowAutonomousBeat: false,
+      });
+
       if (fallbackTop3.length > 0 && reason === 'manual') {
         miMindStream.pushThought(
           'SEE',
@@ -1880,6 +2059,20 @@ class MiCortexRuntime {
       thumbnailDataUrl: extracted.thumbnailDataUrl,
     });
     miMindStream.pulseInput('eyes');
+    this.applyActiveInferenceObservation({
+      target: canvas === 'floor' ? 'ground' : 'easel',
+      embedding: visualVector,
+      confidence: pred.confidence,
+      label: pred.label,
+      encoderId: onnxSenses.getActiveEyesEncoderId(),
+      allowAutonomousBeat: false,
+    });
+    if (onnxSenses.isUnifiedReady()) {
+      void miWorldModel.getCrossModalMemoryCandidates(2).then((candidates) => {
+        const crossMatches = matchCrossModalMemories(visualVector, candidates, 3, 0.22);
+        onnxSenses.setLastCrossModalMatches(crossMatches);
+      });
+    }
     this.emit();
 
     return {
@@ -1967,6 +2160,20 @@ class MiCortexRuntime {
       this.semanticEars.lastMemKey256,
       this.worldCognitive.lastHidden256,
     );
+    this.applyActiveInferenceObservation({
+      target: canvas === 'floor' ? 'ground' : 'easel',
+      embedding: visualVector,
+      confidence: pred.confidence,
+      label: pred.label,
+      encoderId: onnxSenses.getActiveEyesEncoderId(),
+      allowAutonomousBeat: false,
+    });
+    if (onnxSenses.isUnifiedReady()) {
+      void miWorldModel.getCrossModalMemoryCandidates(2).then((candidates) => {
+        const crossMatches = matchCrossModalMemories(visualVector, candidates, 3, 0.22);
+        onnxSenses.setLastCrossModalMatches(crossMatches);
+      });
+    }
     this.emit();
 
     const snap = miBrainRuntime.getUiSnapshot();
@@ -2143,6 +2350,14 @@ class MiCortexRuntime {
     if (strokes.length > 0) {
       this.sketch.learnUserConcept(cleanLabel, strokes);
     }
+
+    // Fast Bayesian expectation confirmation (0.55 / 0.45) in Active Inference
+    miActiveInference.recordExpectationConfirmed(
+      canvas === 'floor' ? 'ground' : 'easel',
+      clipVec,
+      onnxSenses.getActiveEyesEncoderId(),
+      proto.label,
+    );
 
     // Online training step on Tier B1 (~3.62M Semantic Ears), Tier B2 (~4.33M World-Cognitive) & Tier B3 (~1.09M Episodic)
     const labelEmb = computeFallbackTextEmbedding(`drawing sketch of a ${proto.label}`);

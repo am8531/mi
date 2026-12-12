@@ -21,7 +21,7 @@ import type {
 } from './miFirstPersonVision';
 import type { WorldObjectPerception } from './miWorldModel';
 
-export type ThoughtTag = 'SEE' | 'HEAR' | 'MEM' | 'FEEL' | 'DECIDE';
+export type ThoughtTag = 'SEE' | 'HEAR' | 'MEM' | 'FEEL' | 'DECIDE' | 'SURPRISE';
 
 export interface ThoughtStreamEntry {
   id: number;
@@ -388,6 +388,10 @@ class MiMindStreamManager {
     if (tag === 'HEAR') this.pulses.ears = now;
     if (tag === 'DECIDE') this.pulses.world = now;
     if (tag === 'FEEL') this.pulses.drives = now;
+    if (tag === 'SURPRISE') {
+      this.pulses.eyes = now;
+      this.pulses.drives = now;
+    }
     this.emit();
   }
 
