@@ -25,15 +25,19 @@ import { miMindStream } from '../brain/miMindStream';
 import { miWorldModel } from '../brain/miWorldModel';
 import {
   EARS_INTENT_LABELS,
+  isExplicitFarewell,
+  isExplicitGreeting,
+  passesStrictOfflineIntentGate,
+  STRICT_OFFLINE_INTENT_MIN_CONFIDENCE,
+  STRICT_OFFLINE_INTENT_MIN_MARGIN,
   type EarsIntentId,
 } from '../brain/miEarsBrain';
 import { onnxSenses } from '../brain/onnxSenses';
-import { miNativeLlm } from '../brain/miNativeLlm';
+import { formatNativeModelBadgeName, miNativeLlm } from '../brain/miNativeLlm';
 import { miActiveInference } from '../brain/miActiveInference';
 import {
   cognitivePacketToExecutionPlan,
   type CognitiveExecutionPlan,
-  type CognitivePacket,
 } from '../brain/cognitiveJsonSchema';
 import {
   buildBoardVerifiedFact,
@@ -647,6 +651,7 @@ class ActionRunner {
 
     onnxSenses.logVoiceFact(enrichedVerifiedFact);
 
+    let nativeSourceLabel: string | undefined;
     if (miNativeLlm.isReady()) {
       worldStore.setThinking(true);
       const nativeGen = await miNativeLlm.generateCognitivePacket({
@@ -674,6 +679,7 @@ class ActionRunner {
           chosenMood = plan.mood;
           if (plan.gesture !== 'none') chosenGesture = plan.gesture;
           voiceLabel = nativeGen.modelLabel;
+          nativeSourceLabel = nativeGen.badgeLabel;
           tokenCount = nativeGen.tokenCount;
           totalLatencyMs = nativeGen.latencyMs;
         } else {
@@ -701,8 +707,11 @@ class ActionRunner {
       params.signal,
       {
         tier: 'mi_brain',
+        sourceLabel: nativeSourceLabel,
         latencyMs: totalLatencyMs,
-        actionSummary: `${voiceLabel} · ${params.actionSummary}`,
+        actionSummary: nativeSourceLabel
+          ? `native llm · ${params.actionSummary}`
+          : `${voiceLabel} · ${params.actionSummary}`,
       },
     );
   }
@@ -717,10 +726,17 @@ class ActionRunner {
     cleanInput: string,
     sentiment: string,
     queryVec?: Float32Array,
-  ): Promise<{ response: CompanionResponse; summary: string; voiceLabel: string; tokenCount: number }> {
+  ): Promise<{
+    response: CompanionResponse;
+    summary: string;
+    voiceLabel: string;
+    sourceLabel?: string;
+    latencyMs?: number;
+    tokenCount: number;
+  }> {
     const stNow = worldStore.getState();
 
-    // Tier 3: Native C++ llama.cpp GGUF (Android APK) with GBNF Cognitive JSON
+    // Tier 3: Native C++ llama.cpp GGUF (Android APK Slot 1) with JSON Schema + Auto-Retry
     if (miNativeLlm.isReady()) {
       const mood: CompanionMood =
         sentiment === 'scold'
@@ -744,7 +760,6 @@ class ActionRunner {
               .join(' and ')
           : 'the quiet paper courtyard';
 
-      // Active drawing label on the most recently edited canvas (if inked)
       const activeDrawingSurface: 'easel' | 'floor' | null =
         stNow.lastActiveCanvas === 'easel' && stNow.easelDataUrl
           ? 'easel'
@@ -759,7 +774,6 @@ class ActionRunner {
         ? miWorldModel.getDrawingPerception(activeDrawingSurface)
         : null;
 
-      // Top BGE-recalled user nickname / fact if cosine similarity > 0.62
       const recalledMem = queryVec
         ? miWorldModel.retrieveRelevantMemories(queryVec, 1, 0.62)[0]?.memory ?? null
         : null;
@@ -780,73 +794,83 @@ class ActionRunner {
       const recentExchanges = this.getRecentVoiceExchanges(2);
       onnxSenses.logVoiceFact(verifiedFact);
 
-      const buildFromCognitivePacket = (
-        packet: CognitivePacket,
-        rawText: string,
-        modelLabel: string,
-        tokenCount: number,
-        engineTag: string,
-      ) => {
-        onnxSenses.logVoiceRaw(modelLabel, rawText);
+      const nativeGen = await miNativeLlm.generateCognitivePacket({
+        verifiedFact,
+        mood,
+        userMessage: cleanInput,
+        recentExchanges,
+        mode: 'chat',
+      });
+
+      if (nativeGen) {
+        onnxSenses.logVoiceRaw(nativeGen.modelLabel, nativeGen.rawText);
         const verdict = verifyGroundedVoiceReply({
-          rawReply: packet.reply,
-          cleanedReply: packet.reply,
+          rawReply: nativeGen.packet.reply,
+          cleanedReply: nativeGen.packet.reply,
           requiredKeywords: [],
           verifiedFact,
         });
-        if (!verdict.accepted || packet.reply.length < 2) {
-          onnxSenses.logVoiceGuardRejection(packet.reply || rawText);
-          return null;
+        // Accept any clean, non-empty Native LLM reply (only reject blatant AI-identity leaks)
+        if (verdict.accepted && nativeGen.packet.reply.length >= 2) {
+          const plan = cognitivePacketToExecutionPlan(nativeGen.packet, {
+            allowWorldActions: true,
+          });
+          const actionSteps = this.applyCognitivePlanSideEffects(plan, {
+            allowWorldActions: true,
+          });
+          const summaryTag =
+            nativeGen.packet.action !== 'none'
+              ? `native llm · ${nativeGen.packet.action}`
+              : 'native llm';
+          onnxSenses.logVoiceReply(nativeGen.modelLabel, nativeGen.tokenCount, summaryTag);
+          return {
+            summary: summaryTag,
+            voiceLabel: nativeGen.modelLabel,
+            sourceLabel: nativeGen.badgeLabel,
+            latencyMs: nativeGen.latencyMs,
+            tokenCount: nativeGen.tokenCount,
+            response: {
+              mood: plan.mood,
+              steps: [
+                ...actionSteps,
+                {
+                  type: 'emote' as const,
+                  emotion: plan.mood,
+                  gesture: plan.gesture !== 'none' ? plan.gesture : ('tilt' as const),
+                },
+                { type: 'speak' as const, text: plan.reply, emotion: plan.mood },
+              ],
+            },
+          };
         }
-        const plan = cognitivePacketToExecutionPlan(packet, { allowWorldActions: true });
-        const actionSteps = this.applyCognitivePlanSideEffects(plan, { allowWorldActions: true });
-        onnxSenses.logVoiceReply(
-          modelLabel,
-          tokenCount,
-          packet.action !== 'none' ? `${engineTag} · ${packet.action}` : engineTag,
-        );
-        return {
-          summary: `${engineTag} (${modelLabel}) + 9.2M neural`,
-          voiceLabel: modelLabel,
-          tokenCount,
-          response: {
-            mood: plan.mood,
-            steps: [
-              ...actionSteps,
-              {
-                type: 'emote' as const,
-                emotion: plan.mood,
-                gesture: plan.gesture !== 'none' ? plan.gesture : ('tilt' as const),
-              },
-              { type: 'speak' as const, text: plan.reply, emotion: plan.mood },
-            ],
-          },
-        };
-      };
-
-      // Priority A: Native C++ llama.cpp GGUF (Android APK) with GBNF Cognitive JSON
-      if (miNativeLlm.isReady()) {
-        const nativeGen = await miNativeLlm.generateCognitivePacket({
-          verifiedFact,
-          mood,
-          userMessage: cleanInput,
-          recentExchanges,
-          mode: 'chat',
-        });
-        if (nativeGen) {
-          const built = buildFromCognitivePacket(
-            nativeGen.packet,
-            nativeGen.rawText,
-            nativeGen.modelLabel,
-            nativeGen.tokenCount,
-            'native llama.cpp',
-          );
-          if (built) return built;
-        }
+        onnxSenses.logVoiceGuardRejection(nativeGen.packet.reply || nativeGen.rawText);
       }
+
+      // Slot 1 WAS running, yet both Attempt 1 & Attempt 2 failed (or were rejected) — report honestly!
+      const failedBadge = formatNativeModelBadgeName(miNativeLlm.getActiveModelLabel());
+      const errLine =
+        'hmm... my local brain had a hiccup answering that. check Settings → Mind → Runtime Log or tap Test LLM!';
+      const tok = estimateTokenCount(errLine);
+      onnxSenses.logVoiceReply(failedBadge, tok, 'llm error');
+      return {
+        summary: 'llm error (check Runtime Log)',
+        voiceLabel: failedBadge,
+        sourceLabel: failedBadge,
+        latencyMs: miNativeLlm.getSnapshot().lastLatencyMs || 1,
+        tokenCount: tok,
+        response: {
+          mood: 'confused',
+          steps: [
+            { type: 'emote', emotion: 'confused', gesture: 'tilt' },
+            { type: 'speak', text: errLine, emotion: 'confused' },
+          ],
+        },
+      };
     }
 
+    // Tier 4: Slot 1 is NOT running — Built-in instant neural voice
     const lower = cleanInput.toLowerCase();
+    const wordCount = cleanInput.split(/\s+/).filter(Boolean).length;
     const isScold = sentiment === 'scold';
     const isGenuineCompliment =
       sentiment === 'praise' &&
@@ -854,7 +878,51 @@ class ActionRunner {
         lower,
       );
 
-    // Check if the user mentioned a remembered fact or taught nickname!
+    // 1. Explicit greeting check BEFORE general semantic intents or farewell
+    if (isExplicitGreeting(cleanInput) && !cleanInput.includes('?') && wordCount <= 5) {
+      const greetingPool = [
+        'hi!! so happy to see you here in our little paper courtyard!',
+        'hello! i was just wandering by the sketchpad—what should we do today?',
+        'hey!! welcome back! want to draw together or spin the carousel?',
+      ];
+      const line = greetingPool[this.offlineReplyCursor % greetingPool.length];
+      this.offlineReplyCursor += 1;
+      const tok = estimateTokenCount(line);
+      onnxSenses.logVoiceReply('Neural', tok, 'greeting');
+      return {
+        summary: 'offline greeting',
+        voiceLabel: 'Neural',
+        tokenCount: tok,
+        response: {
+          mood: 'happy',
+          steps: [
+            { type: 'emote', emotion: 'happy', gesture: 'wave' },
+            { type: 'speak', text: line, emotion: 'happy' },
+          ],
+        },
+      };
+    }
+
+    // 2. Explicit farewell ONLY (NEVER from loose embedding cosine similarity!)
+    if (isExplicitFarewell(cleanInput)) {
+      const line = 'see you soon! i’ll keep watching over the carousel and garden while you’re away.';
+      const tok = estimateTokenCount(line);
+      onnxSenses.logVoiceReply('Neural', tok, 'farewell');
+      return {
+        summary: 'offline farewell',
+        voiceLabel: 'Neural',
+        tokenCount: tok,
+        response: {
+          mood: 'happy',
+          steps: [
+            { type: 'emote', emotion: 'happy', gesture: 'wave' },
+            { type: 'speak', text: line, emotion: 'happy' },
+          ],
+        },
+      };
+    }
+
+    // 3. Check if the user mentioned a remembered fact or taught nickname
     if (queryVec) {
       const relevantMems = miWorldModel.retrieveRelevantMemories(queryVec, 2, 0.28);
       if (relevantMems.length > 0 && !isScold) {
@@ -938,27 +1006,29 @@ class ActionRunner {
       };
     }
 
-    if (sentiment === 'farewell') {
-      const line = 'see you soon! i’ll keep watching over the carousel and garden while you’re away.';
+    const nearestLabel = nearest
+      ? `${nearest.taughtNickname ? `${nearest.taughtNickname} (the ${nearest.canonicalName})` : `the ${nearest.canonicalName}`} ${nearest.relativeDir}`
+      : 'the paper courtyard';
+
+    // Friendly preference / question response when Slot 1 is unloaded
+    if (/\b(night|twilight|evening)\b/.test(lower) && /\b(day|morning|sun|afternoon)\b/.test(lower)) {
+      const line =
+        'hmm, i love cozy twilight when the string lights glow, but sunny mornings are great for sketching too! which do you like better?';
       const tok = estimateTokenCount(line);
-      onnxSenses.logVoiceReply('Neural', tok, 'farewell');
+      onnxSenses.logVoiceReply('Neural', tok, 'curious chat');
       return {
-        summary: 'offline farewell',
+        summary: 'offline curious reply',
         voiceLabel: 'Neural',
         tokenCount: tok,
         response: {
-          mood: 'happy',
+          mood: 'curious',
           steps: [
-            { type: 'emote', emotion: 'happy', gesture: 'wave' },
-            { type: 'speak', text: line, emotion: 'happy' },
+            { type: 'emote', emotion: 'curious', gesture: 'tilt' },
+            { type: 'speak', text: line, emotion: 'curious' },
           ],
         },
       };
     }
-
-    const nearestLabel = nearest
-      ? `${nearest.taughtNickname ? `${nearest.taughtNickname} (the ${nearest.canonicalName})` : `the ${nearest.canonicalName}`} ${nearest.relativeDir}`
-      : 'the paper courtyard';
 
     const groundedPool = [
       `hmm... i’m standing near ${nearestLabel} right now. want me to draw something or walk over somewhere?`,
@@ -1723,17 +1793,29 @@ class ActionRunner {
       }
 
       const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      const nativeLlmReady = miNativeLlm.isReady();
+      // Native LLM First: when Slot 1 Native LLM is running, route ALL normal conversation
+      // ("hi mi!", "do you like night or day", opinions, memories, roleplay) straight to Native LLM
+      // instead of letting the loose offline intent matcher hijack chat!
       const useOfflineRouter =
         !forceCloudGemini &&
+        !nativeLlmReady &&
         Boolean(cleanInput) &&
         (st.settings.offlineFirstRouting || st.settings.localFastActions || isOffline);
 
-      // Step 2: Offline-First Neural Ears Routing (0 Cloud Gemini calls for world actions & Tic-Tac-Toe)
-      if (useOfflineRouter && route && embedRes) {
-        const threshold = st.settings.earsEscalationThreshold ?? 0.56;
-        const shouldHandleLocally =
-          route.intent !== 'open_conversation' &&
-          (route.confidence >= threshold || Boolean(route.matchedTaughtPhrase));
+      // Step 2: Offline-First Neural Ears Routing (ONLY when Native LLM Slot 1 is NOT running)
+      const isDirectGreetingOrFarewell =
+        isExplicitGreeting(cleanInput) || isExplicitFarewell(cleanInput);
+      if (useOfflineRouter && route && embedRes && !isDirectGreetingOrFarewell) {
+        const threshold = Math.max(
+          st.settings.earsEscalationThreshold ?? 0.56,
+          STRICT_OFFLINE_INTENT_MIN_CONFIDENCE,
+        );
+        const shouldHandleLocally = passesStrictOfflineIntentGate(
+          route,
+          threshold,
+          STRICT_OFFLINE_INTENT_MIN_MARGIN,
+        );
 
         if (shouldHandleLocally) {
           const localResp = await this.buildResponseForEarsIntent(route.intent, cleanInput);
@@ -1797,14 +1879,14 @@ class ActionRunner {
       // EXACT 4-TIER OPEN CHAT ROUTING:
       //   Tier 1: Deterministic Local Actions & Commands (handled above)
       //   Tier 2: Gemini Cloud API (when online AND valid API key is set)
-      //   Tier 3: Loaded Offline Local Voice LLM (ALWAYS used when loaded & Gemini unavailable)
+      //   Tier 3: Loaded Offline Native LLM Slot 1 (ALWAYS used when loaded & Gemini unavailable)
       //   Tier 4: Built-In Fast Neural Voice (instant fallback when no LLM is loaded)
       // =========================================================================
       const hasValidGeminiKey = isOffline ? false : await hasValidGeminiApiKey();
       const openChatRoute = decideOpenChatRoute({
         isOffline,
         hasValidGeminiKey,
-        isLocalLlmReady: miNativeLlm.isReady() || onnxSenses.isLlmReady(),
+        isLocalLlmReady: nativeLlmReady || onnxSenses.isLlmReady(),
         forceCloudGemini,
       });
 
@@ -1817,7 +1899,8 @@ class ActionRunner {
         worldStore.setThinking(false);
         await this.executeResponse(offlineBuilt.response, controller.signal, {
           tier: 'mi_brain',
-          latencyMs: embedRes?.latencyMs ?? 1,
+          sourceLabel: offlineBuilt.sourceLabel,
+          latencyMs: offlineBuilt.latencyMs ?? embedRes?.latencyMs ?? 1,
           actionSummary: offlineBuilt.summary,
         });
         return;
@@ -1838,7 +1921,8 @@ class ActionRunner {
         worldStore.setThinking(false);
         await this.executeResponse(offlineBuilt.response, controller.signal, {
           tier: 'mi_brain',
-          latencyMs: embedRes?.latencyMs ?? 1,
+          sourceLabel: offlineBuilt.sourceLabel,
+          latencyMs: offlineBuilt.latencyMs ?? embedRes?.latencyMs ?? 1,
           actionSummary: offlineBuilt.summary,
         });
         return;
@@ -1876,6 +1960,7 @@ class ActionRunner {
     signal: AbortSignal,
     meta?: {
       tier?: RoutingTier;
+      sourceLabel?: string;
       latencyMs?: number;
       actionSummary?: string;
       skipTranscript?: boolean;
@@ -1909,6 +1994,7 @@ class ActionRunner {
     signal: AbortSignal,
     meta?: {
       tier?: RoutingTier;
+      sourceLabel?: string;
       latencyMs?: number;
       actionSummary?: string;
       skipTranscript?: boolean;
@@ -1980,6 +2066,7 @@ class ActionRunner {
         if (!meta?.skipTranscript) {
           worldStore.addTranscript('companion', cleanText, emotion, {
             tier: meta?.tier,
+            sourceLabel: meta?.sourceLabel,
             latencyMs: meta?.latencyMs,
             actionSummary: meta?.actionSummary,
           });

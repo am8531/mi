@@ -438,6 +438,12 @@ public class MiLlamaServerPlugin extends Plugin {
                     cmd.add("--embeddings");
                     cmd.add("--parallel");
                     cmd.add("2");
+                } else {
+                    // Required so llama-server applies LFM3-1.7B / LFM2.5 GGUF chat templates
+                    // and disables default <think>...</think> token burn on cognitive packets.
+                    cmd.add("--jinja");
+                    cmd.add("--reasoning-budget");
+                    cmd.add("0");
                 }
 
                 if (!mmprojPath.isEmpty()) {

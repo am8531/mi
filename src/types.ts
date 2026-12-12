@@ -260,6 +260,7 @@ export interface TranscriptMessage {
   text: string;
   mood?: CompanionMood;
   tier?: RoutingTier;
+  sourceLabel?: string;
   latencyMs?: number;
   actionSummary?: string;
   timestamp: number;

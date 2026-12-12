@@ -443,6 +443,10 @@ export function validatePersistedWorldData(
               ? (t.mood as CompanionMood)
               : undefined,
           tier: normalizeRoutingTier(t.tier),
+          sourceLabel:
+            typeof t.sourceLabel === 'string' && t.sourceLabel.trim()
+              ? t.sourceLabel.trim().slice(0, 48)
+              : undefined,
           latencyMs:
             typeof t.latencyMs === 'number' && Number.isFinite(t.latencyMs)
               ? Math.max(0, Math.round(t.latencyMs))

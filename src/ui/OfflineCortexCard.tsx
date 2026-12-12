@@ -29,6 +29,7 @@ import {
   NATIVE_GGUF_MODELS,
   useNativeLlmSnapshot,
   type NativeGgufModelState,
+  type NativeLlmDiagnosticResult,
 } from '../brain/miNativeLlm';
 import {
   miNativeSenses,
@@ -154,6 +155,19 @@ export function OfflineCortexCard({
     (s) => s.settings.earsEscalationThreshold,
   );
   const [copiedLog, setCopiedLog] = useState(false);
+  const [testingLlm, setTestingLlm] = useState(false);
+  const [llmTestResult, setLlmTestResult] = useState<NativeLlmDiagnosticResult | null>(null);
+
+  const handleTestNativeLlm = async () => {
+    if (testingLlm) return;
+    setTestingLlm(true);
+    try {
+      const res = await miNativeLlm.runDiagnosticTest();
+      setLlmTestResult(res);
+    } finally {
+      setTestingLlm(false);
+    }
+  };
 
   // Lazy read-only scan of native GGUF files on disk whenever Settings -> Mind mounts
   useEffect(() => {
@@ -266,16 +280,57 @@ export function OfflineCortexCard({
               </div>
             </div>
           </div>
-          {nativeLlm.activeModelLabel && (
-            <span
-              data-testid="slot1-active-pill"
-              className="px-1.5 py-0.5 rounded bg-[#e8f4ec] border border-[#265c3e]/35 font-sketch-mono text-[8.5px] font-semibold text-[#265c3e] shrink-0"
+          <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+            {nativeLlm.activeModelLabel && (
+              <span
+                data-testid="slot1-active-pill"
+                className="px-1.5 py-0.5 rounded bg-[#e8f4ec] border border-[#265c3e]/35 font-sketch-mono text-[8.5px] font-semibold text-[#265c3e] shrink-0"
+              >
+                {nativeLlm.activeModelLabel}
+                {nativeLlm.lastTokensPerSec ? ` · ${nativeLlm.lastTokensPerSec.toFixed(1)} t/s` : ''}
+              </span>
+            )}
+            <button
+              type="button"
+              data-testid="test-native-llm-btn"
+              disabled={testingLlm}
+              onClick={() => void handleTestNativeLlm()}
+              className="px-2 py-0.5 rounded-md bg-[#eef1fa] hover:bg-[#e1e6f7] border border-[#313466]/30 text-[#313466] disabled:opacity-50 font-sketch-mono text-[9px] font-semibold inline-flex items-center gap-1 cursor-pointer"
             >
-              {nativeLlm.activeModelLabel}
-              {nativeLlm.lastTokensPerSec ? ` · ${nativeLlm.lastTokensPerSec.toFixed(1)} t/s` : ''}
-            </span>
-          )}
+              <Zap className="w-2.5 h-2.5 shrink-0" />
+              <span>{testingLlm ? 'Testing...' : 'Test LLM'}</span>
+            </button>
+          </div>
         </div>
+
+        {/* 1-Tap Diagnostic Result Box */}
+        {llmTestResult && (
+          <div
+            data-testid="native-llm-test-result"
+            className={`p-2 rounded-md border font-sketch-mono text-[9px] space-y-0.5 ${
+              llmTestResult.ok
+                ? 'bg-[#f3f9f5] border-[#265c3e]/35 text-[#214f35]'
+                : 'bg-[#fdf5f4] border-[#8f3636]/30 text-[#7d2e2e]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 font-semibold tabular-nums">
+              <span>
+                {llmTestResult.ok ? 'PASS' : 'INFO'}
+                {llmTestResult.modelLabel ? ` · ${llmTestResult.modelLabel}` : ''}
+                {llmTestResult.httpStatus !== null ? ` · HTTP ${llmTestResult.httpStatus}` : ''}
+                {llmTestResult.attemptUsed ? ` · Attempt ${llmTestResult.attemptUsed}` : ''}
+              </span>
+              {llmTestResult.latencyMs > 0 && <span>{llmTestResult.latencyMs}ms</span>}
+            </div>
+            {llmTestResult.reply ? (
+              <div className="text-[#242329] break-words">
+                reply: “{llmTestResult.reply}”
+              </div>
+            ) : llmTestResult.error ? (
+              <div className="break-words">{llmTestResult.error}</div>
+            ) : null}
+          </div>
+        )}
 
         {/* Catalog LLM Models */}
         <div className="space-y-2">
@@ -349,13 +404,24 @@ export function OfflineCortexCard({
                       Streaming to private models/ folder...
                     </span>
                   ) : isActive ? (
-                    <button
-                      type="button"
-                      onClick={() => void miNativeLlm.unloadModel()}
-                      className="px-2.5 py-1 rounded-md bg-white border border-[#8f3636]/35 text-[#8f3636] hover:bg-[#faecea] font-sketch-mono text-[9.5px] cursor-pointer"
-                    >
-                      Unload Sidecar
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void miNativeLlm.unloadModel()}
+                        className="px-2.5 py-1 rounded-md bg-white border border-[#8f3636]/35 text-[#8f3636] hover:bg-[#faecea] font-sketch-mono text-[9.5px] cursor-pointer"
+                      >
+                        Unload Sidecar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={testingLlm}
+                        onClick={() => void handleTestNativeLlm()}
+                        className="px-2.5 py-1 rounded-md bg-[#eef1fa] border border-[#313466]/35 text-[#313466] hover:bg-[#e1e6f7] disabled:opacity-50 font-sketch-mono text-[9.5px] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Zap className="w-3 h-3" />
+                        <span>{testingLlm ? 'Testing...' : 'Test LLM'}</span>
+                      </button>
+                    </>
                   ) : st.status === 'on_disk' ? (
                     <button
                       type="button"

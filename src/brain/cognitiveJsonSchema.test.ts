@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildCognitiveMessages,
+  buildPlainTextCognitivePacket,
   COGNITIVE_ACTIONS,
   COGNITIVE_GBNF_GRAMMAR,
   COGNITIVE_JSON_SCHEMA,
@@ -10,7 +11,15 @@ import {
   cognitivePacketToExecutionPlan,
   mapCognitiveMoodToCompanion,
   parseCognitiveJsonPacket,
+  stripThinkTags,
 } from './cognitiveJsonSchema';
+import {
+  isExplicitFarewell,
+  isExplicitGreeting,
+  MiEarsBrain,
+  passesStrictOfflineIntentGate,
+} from './miEarsBrain';
+import { computeFallbackTextEmbedding } from './onnxSenses';
 
 test('COGNITIVE_JSON_SCHEMA and GBNF grammar include all required 6 fields and enums', () => {
   assert.deepEqual(COGNITIVE_JSON_SCHEMA.required, [
@@ -172,4 +181,100 @@ test('mapCognitiveMoodToCompanion and buildCognitiveMessages work cleanly', () =
     recentExchanges: [{ user: 'hi', assistant: 'hello!' }],
   });
   assert.equal(chatMsgs.length, 4); // system + 1 prior exchange + current user
+
+  const retryMsgs = buildCognitiveMessages(
+    { verifiedFact: 'By the bench.', userMessage: 'hi mi!' },
+    { retryMode: true },
+  );
+  assert.match(retryMsgs[0].content, /NO thinking tags/i);
+  assert.match(retryMsgs[1].content, /compact JSON object/i);
+});
+
+test('stripThinkTags, parseCognitiveJsonPacket, and buildPlainTextCognitivePacket handle LFM3 reasoning & Attempt 2 plain text', () => {
+  assert.equal(stripThinkTags('<think>hmm let me think</think>hello!'), 'hello!');
+  assert.equal(stripThinkTags('<think>unclosed reasoning'), '');
+
+  const wrapped = parseCognitiveJsonPacket(
+    '<think>reasoning about twilight</think>\nSure, here is JSON: {"thought":"cozy twilight","mood":"cozy","action":"none","target":"none","memory":"","reply":"I love twilight when the lanterns glow!"} extra trailing note',
+  );
+  assert.ok(wrapped);
+  assert.equal(wrapped.mood, 'cozy');
+  assert.equal(wrapped.reply, 'I love twilight when the lanterns glow!');
+
+  const plain = buildPlainTextCognitivePacket(
+    '<think>hmm</think> I love twilight best because the string lights sparkle!',
+    'happy',
+  );
+  assert.ok(plain);
+  assert.equal(plain.action, 'none');
+  assert.equal(plain.target, 'none');
+  assert.equal(plain.mood, 'happy');
+  assert.match(plain.reply, /twilight/i);
+});
+
+test('offline farewell guard, explicit greeting check, and strict >=0.76 + >=0.08 margin gate prevent chat hijacking', () => {
+  // Explicit phrase guards
+  assert.equal(isExplicitGreeting('hi mi!'), true);
+  assert.equal(isExplicitGreeting('Good morning Mi'), true);
+  assert.equal(isExplicitFarewell('hi mi!'), false);
+  assert.equal(isExplicitFarewell('do you like night or day'), false);
+  assert.equal(isExplicitFarewell('bye mi, see you later!'), true);
+  assert.equal(isExplicitFarewell('good night mi'), true);
+
+  // MiEarsBrain.analyzeSentiment must NEVER emit farewell for non-farewell chat
+  const ears = new MiEarsBrain();
+  for (const phrase of ['hi mi!', 'do you like night or day', 'what is your favorite color?']) {
+    const emb = computeFallbackTextEmbedding(phrase);
+    const pulse = ears.analyzeSentiment(phrase, emb);
+    assert.notEqual(pulse.dominantSentiment, 'farewell', `"${phrase}" must not trigger farewell`);
+  }
+  const byePulse = ears.analyzeSentiment('bye mi, gotta go!', computeFallbackTextEmbedding('bye mi, gotta go!'));
+  assert.equal(byePulse.dominantSentiment, 'farewell');
+
+  // Strict confidence (>= 0.76) AND margin (>= 0.08) gate
+  assert.equal(
+    passesStrictOfflineIntentGate({
+      intent: 'landmark_lamp',
+      confidence: 0.82,
+      margin: 0.12,
+      matchedTaughtPhrase: null,
+    }),
+    true,
+  );
+  assert.equal(
+    passesStrictOfflineIntentGate({
+      intent: 'landmark_lamp',
+      confidence: 0.74, // below 0.76
+      margin: 0.14,
+      matchedTaughtPhrase: null,
+    }),
+    false,
+  );
+  assert.equal(
+    passesStrictOfflineIntentGate({
+      intent: 'landmark_lamp',
+      confidence: 0.84,
+      margin: 0.05, // below 0.08
+      matchedTaughtPhrase: null,
+    }),
+    false,
+  );
+  assert.equal(
+    passesStrictOfflineIntentGate({
+      intent: 'open_conversation',
+      confidence: 0.99,
+      margin: 0.5,
+      matchedTaughtPhrase: null,
+    }),
+    false,
+  );
+  assert.equal(
+    passesStrictOfflineIntentGate({
+      intent: 'landmark_lamp',
+      confidence: 0.6,
+      margin: 0.02,
+      matchedTaughtPhrase: 'lights up!',
+    }),
+    true,
+  );
 });

@@ -9,6 +9,7 @@ import {
   buildHfGgufUrl,
   formatGgufProgress,
   formatGgufSize,
+  formatNativeModelBadgeName,
   getRecommendedNativeThreads,
   miNativeLlm,
   NATIVE_GGUF_MODELS,
@@ -37,22 +38,20 @@ test('NATIVE_GGUF_MODELS contains the exact 3 verified LiquidAI Android APK GGUF
   assert.match(NATIVE_GGUF_MODELS[2].badge, /Max Reasoning/i);
 });
 
-test('buildChatCompletionsRequestBody includes strict Cognitive JSON Schema & sampling params', () => {
-  const body = buildChatCompletionsRequestBody(
-    [
-      { role: 'system', content: 'You are Mi.' },
-      { role: 'user', content: 'Hello!' },
-    ],
-    { maxTokens: 130 },
-  );
+test('buildChatCompletionsRequestBody includes LFM3 defaults (256 tokens, temp 0.2, enable_thinking: false) and supports Attempt 2 fallback', () => {
+  const body1 = buildChatCompletionsRequestBody([
+    { role: 'system', content: 'You are Mi.' },
+    { role: 'user', content: 'Hello!' },
+  ]);
 
-  assert.equal(body.temperature, 0.15);
-  assert.equal(body.top_k, 50);
-  assert.equal(body.repeat_penalty, 1.08);
-  assert.equal(body.max_tokens, 130);
-  assert.equal(body.stream, false);
+  assert.equal(body1.temperature, 0.2);
+  assert.equal(body1.top_k, 50);
+  assert.equal(body1.repeat_penalty, 1.08);
+  assert.equal(body1.max_tokens, 256);
+  assert.equal(body1.stream, false);
+  assert.deepEqual(body1.chat_template_kwargs, { enable_thinking: false });
 
-  const rf = body.response_format as {
+  const rf = body1.response_format as {
     type: string;
     json_schema: { name: string; strict: boolean; schema: { required: string[] } };
   };
@@ -67,15 +66,23 @@ test('buildChatCompletionsRequestBody includes strict Cognitive JSON Schema & sa
     'memory',
     'reply',
   ]);
+
+  // Attempt 2 omits response_format and chat_template_kwargs when disabled
+  const body2 = buildChatCompletionsRequestBody(
+    [{ role: 'user', content: 'Hi Mi!' }],
+    { useCognitiveJsonSchema: false, includeChatTemplateKwargs: false },
+  );
+  assert.equal('response_format' in body2, false);
+  assert.equal('chat_template_kwargs' in body2, false);
 });
 
-test('parseChatCompletionsResponse extracts OpenAI message content, token counts, and tok/s', () => {
+test('parseChatCompletionsResponse extracts OpenAI content, strips <think> blocks, and returns null on think-only empty output', () => {
   const raw = JSON.stringify({
     choices: [
       {
         message: {
           content:
-            '{"thought":"I see a sun.","mood":"happy","action":"wave","target":"user","memory":null,"reply":"Hi!"}',
+            '<think>deciding between night and day...</think>{"thought":"I like lanterns.","mood":"happy","action":"none","target":"none","memory":"","reply":"I love cozy twilight nights!"}',
         },
       },
     ],
@@ -87,10 +94,16 @@ test('parseChatCompletionsResponse extracts OpenAI message content, token counts
   assert.ok(parsed);
   assert.equal(parsed.completionTokens, 26);
   assert.equal(parsed.tokensPerSec, 34.8);
-  assert.match(parsed.content, /"reply":"Hi!"/);
+  assert.doesNotMatch(parsed.content, /<think>/i);
+  assert.match(parsed.content, /"reply":"I love cozy twilight nights!"/);
+
+  const thinkOnly = JSON.stringify({
+    choices: [{ message: { content: '<think>burning all tokens without closing' } }],
+  });
+  assert.equal(parseChatCompletionsResponse(thinkOnly), null);
 });
 
-test('URL builder, file URI stripper, size & progress formatters, and thread picker work cleanly', () => {
+test('URL builder, file URI stripper, badge name formatter, size & progress formatters, and thread picker work cleanly', () => {
   assert.equal(
     buildHfGgufUrl('LiquidAI/LFM3-1.7B-GGUF', 'LFM3-1.7B-Q4_K_M.gguf'),
     'https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q4_K_M.gguf',
@@ -100,6 +113,10 @@ test('URL builder, file URI stripper, size & progress formatters, and thread pic
     '/data/user/0/com.am8531.mi/files/models/test.gguf',
   );
   assert.equal(stripFileUriScheme('/data/local/test.gguf'), '/data/local/test.gguf');
+
+  assert.equal(formatNativeModelBadgeName('LFM3-1.7B Native'), 'LFM3-1.7B');
+  assert.equal(formatNativeModelBadgeName('LFM2.5-1.2B Native'), 'LFM2.5-1.2B');
+  assert.equal(formatNativeModelBadgeName('LFM2.5-2.6B (Q4_K_M)'), 'LFM2.5-2.6B');
 
   assert.equal(formatGgufSize(730 * 1024 * 1024), '730.0 MB');
   assert.equal(formatGgufSize(1.6 * 1024 * 1024 * 1024), '1.60 GB');
@@ -112,7 +129,7 @@ test('URL builder, file URI stripper, size & progress formatters, and thread pic
   assert.equal(getRecommendedNativeThreads(8), 4);
 });
 
-test('miNativeLlm stays safely inert in non-native Web/Node environment with 4096 ctx and port 18081', async () => {
+test('miNativeLlm stays safely inert in non-native Web/Node environment with 4096 ctx, port 18081, and clean diagnostic test', async () => {
   const snap = miNativeLlm.getSnapshot();
   assert.equal(snap.isNativePlatform, false);
   assert.equal(miNativeLlm.isReady(), false);
@@ -127,4 +144,8 @@ test('miNativeLlm stays safely inert in non-native Web/Node environment with 409
     userMessage: 'what is on the board?',
   });
   assert.equal(gen, null);
+
+  const diag = await miNativeLlm.runDiagnosticTest();
+  assert.equal(diag.ok, false);
+  assert.match(diag.error ?? '', /Web Preview/i);
 });

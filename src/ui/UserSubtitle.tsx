@@ -398,11 +398,12 @@ export function UserSubtitle() {
             ) : (
               transcript.slice(-20).map((item) => {
                 const tierLabel =
-                  item.tier === 'mi_brain'
+                  item.sourceLabel ||
+                  (item.tier === 'mi_brain'
                     ? 'mi brain'
                     : item.tier === 'cloud_llm'
                       ? 'cloud llm'
-                      : null;
+                      : null);
 
                 return (
                   <div key={item.id} className="leading-relaxed">

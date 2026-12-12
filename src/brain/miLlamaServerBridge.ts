@@ -119,11 +119,13 @@ export interface ChatCompletionPayloadOptions {
   topK?: number;
   repeatPenalty?: number;
   useCognitiveJsonSchema?: boolean;
+  includeChatTemplateKwargs?: boolean;
 }
 
 /**
  * Pure request builder for upstream `llama-server` `/v1/chat/completions`
- * with strict JSON Schema constrained single-pass Cognitive Packet generation.
+ * with strict JSON Schema constrained single-pass Cognitive Packet generation
+ * and `chat_template_kwargs: { enable_thinking: false }` for LFM3-1.7B / LFM2.5.
  */
 export function buildChatCompletionsRequestBody(
   messages: ReadonlyArray<VoiceChatMessage>,
@@ -131,12 +133,18 @@ export function buildChatCompletionsRequestBody(
 ): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     messages: messages.map((m) => ({ role: m.role, content: m.content })),
-    temperature: options.temperature ?? 0.15,
+    temperature: options.temperature ?? 0.2,
     top_k: options.topK ?? 50,
     repeat_penalty: options.repeatPenalty ?? 1.08,
-    max_tokens: options.maxTokens ?? 130,
+    max_tokens: options.maxTokens ?? 256,
     stream: false,
   };
+
+  if (options.includeChatTemplateKwargs !== false) {
+    payload.chat_template_kwargs = {
+      enable_thinking: false,
+    };
+  }
 
   if (options.useCognitiveJsonSchema !== false) {
     payload.response_format = {
@@ -154,19 +162,24 @@ export function buildChatCompletionsRequestBody(
 
 export interface ParsedChatCompletion {
   content: string;
+  rawContent: string;
   completionTokens: number | null;
   tokensPerSec: number | null;
 }
 
 /**
  * Pure parser for OpenAI-compatible `/v1/chat/completions` responses from `llama-server`.
+ * Strips `<think>...</think>` reasoning wrappers so LFM3-1.7B replies never break JSON parsing.
  */
 export function parseChatCompletionsResponse(rawBody: string): ParsedChatCompletion | null {
   if (!rawBody || !rawBody.trim()) return null;
   try {
     const parsed = JSON.parse(rawBody) as {
       choices?: Array<{
-        message?: { content?: string | null };
+        message?: {
+          content?: string | null;
+          reasoning_content?: string | null;
+        };
         text?: string | null;
       }>;
       usage?: { completion_tokens?: number };
@@ -177,8 +190,13 @@ export function parseChatCompletionsResponse(rawBody: string): ParsedChatComplet
     };
 
     const first = parsed.choices?.[0];
-    const content = String(first?.message?.content ?? first?.text ?? '').trim();
-    if (!content) return null;
+    const rawContent = String(first?.message?.content ?? first?.text ?? '').trim();
+    const cleanedContent = rawContent
+      .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, ' ')
+      .replace(/<think\b[^>]*>[\s\S]*$/gi, ' ')
+      .replace(/<\/think>/gi, ' ')
+      .trim();
+    if (!cleanedContent) return null;
 
     const completionTokens =
       typeof parsed.usage?.completion_tokens === 'number' && parsed.usage.completion_tokens > 0
@@ -195,7 +213,8 @@ export function parseChatCompletionsResponse(rawBody: string): ParsedChatComplet
         : null;
 
     return {
-      content,
+      content: cleanedContent,
+      rawContent,
       completionTokens,
       tokensPerSec,
     };

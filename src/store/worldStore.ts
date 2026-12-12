@@ -765,6 +765,7 @@ class WorldStore {
     mood?: CompanionMood,
     meta?: {
       tier?: RoutingTier;
+      sourceLabel?: string;
       latencyMs?: number;
       actionSummary?: string;
     },
@@ -777,6 +778,7 @@ class WorldStore {
       text: safeText,
       mood,
       ...(meta?.tier ? { tier: meta.tier } : {}),
+      ...(meta?.sourceLabel ? { sourceLabel: meta.sourceLabel } : {}),
       ...(typeof meta?.latencyMs === 'number'
         ? { latencyMs: Math.max(0, Math.round(meta.latencyMs)) }
         : {}),

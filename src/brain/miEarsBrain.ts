@@ -107,10 +107,45 @@ export interface EarsRouteResult {
   intent: EarsIntentId;
   confidence: number; // 0..1 calibrated
   rawScore: number;
+  margin: number; // best rawScore minus second-best rawScore
   runnerUpIntent: EarsIntentId;
   runnerUpConfidence: number;
   matchedTaughtPhrase: string | null;
   sentiment: EarsSentimentPulse;
+}
+
+export const STRICT_OFFLINE_INTENT_MIN_CONFIDENCE = 0.76;
+export const STRICT_OFFLINE_INTENT_MIN_MARGIN = 0.08;
+
+/**
+ * Explicit farewell phrase guard: offline farewell must NEVER trigger from loose
+ * embedding cosine similarity alone (e.g. "hi mi!" or "do you like night or day").
+ */
+export function isExplicitFarewell(text: string): boolean {
+  return /\b(bye|goodbye|see ya|see you|goodnight|good night|gotta go|have to go|leaving now|talk later)\b/i.test(
+    text.trim(),
+  );
+}
+
+/**
+ * Explicit greeting phrase guard checked BEFORE general semantic intents when offline.
+ */
+export function isExplicitGreeting(text: string): boolean {
+  return /\b(hi|hello|hey|yo|good morning|good evening)\b/i.test(text.trim());
+}
+
+/**
+ * Strict gate for embedding-based offline intent matching: requires BOTH high confidence
+ * (>= 0.76) AND a clear margin (>= 0.08) over the second-best intent, unless explicitly taught.
+ */
+export function passesStrictOfflineIntentGate(
+  route: Pick<EarsRouteResult, 'intent' | 'confidence' | 'margin' | 'matchedTaughtPhrase'>,
+  minConfidence = STRICT_OFFLINE_INTENT_MIN_CONFIDENCE,
+  minMargin = STRICT_OFFLINE_INTENT_MIN_MARGIN,
+): boolean {
+  if (route.intent === 'open_conversation') return false;
+  if (route.matchedTaughtPhrase) return true;
+  return route.confidence >= minConfidence && route.margin >= minMargin;
 }
 
 export interface LearnedSlangPrototype {
@@ -607,7 +642,8 @@ export class MiEarsBrain {
       scores.scold = Math.max(scores.scold, 0.72);
     }
 
-    // Strictly guard praise & comfort so ordinary commands/draw requests/chat NEVER falsely trigger blush!
+    // Strictly guard praise, comfort, and farewell so ordinary chat ("hi mi!", "do you like night or day")
+    // NEVER falsely triggers blush or offline farewell from loose cosine similarity!
     const hasExplicitPraise =
       /\b(love you|i love|good girl|so cute|adorable|sweetheart|so sweet|thank you|thanks|proud of you|amazing job|wonderful|youre the best|you're the best|best artist|great job|nice job|pretty|clever girl)\b/i.test(
         lower,
@@ -616,11 +652,17 @@ export class MiEarsBrain {
       /\b(its okay|it's okay|don't worry|dont worry|you are safe|gentle pat|warm hug|hug you|i'm here for you|im here for you)\b/i.test(
         lower,
       );
+    const hasExplicitFarewell = isExplicitFarewell(lower);
     if (!hasExplicitPraise && scores.praise < 0.58) {
       scores.praise *= 0.32;
     }
     if (!hasExplicitComfort && scores.comfort < 0.58) {
       scores.comfort *= 0.32;
+    }
+    if (hasExplicitFarewell) {
+      scores.farewell = Math.max(scores.farewell, 0.78);
+    } else {
+      scores.farewell = 0;
     }
 
     let bestCluster: SentimentClusterId | 'neutral' = 'neutral';
@@ -772,6 +814,7 @@ export class MiEarsBrain {
       intent: EARS_INTENTS[bestIdx],
       confidence: calibratedConfidence,
       rawScore,
+      margin,
       runnerUpIntent: EARS_INTENTS[secondIdx],
       runnerUpConfidence,
       matchedTaughtPhrase,

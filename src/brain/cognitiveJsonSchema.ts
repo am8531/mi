@@ -111,12 +111,27 @@ export const COGNITIVE_SYSTEM_PROMPT = [
   '- reply: 1 short warm in-character sentence (under 18 words) grounded ONLY in Fact. Never invent objects or introduce yourself.',
 ].join('\n');
 
+export const COGNITIVE_RETRY_SYSTEM_PROMPT = [
+  'You are Mi, a cute, shy girl living on a cozy paper sketchbook island.',
+  'Return a single compact JSON object with NO markdown fences and NO thinking tags:',
+  '{"thought":"...","mood":"happy","action":"none","target":"none","memory":"","reply":"..."}',
+  'Rules:',
+  '- mood must be one of: happy, shy, curious, cozy, sleepy, pouty, excited.',
+  '- action must be one of: none, walk_to, look_at, sit_on, wind_carousel, inspect_canvas, play_ball, remember_fact, write_note.',
+  '- target must be one of: none, easel, ground, carousel, bench, gazebo, puddle, garden, tree, ball, mailbox.',
+  '- reply: 1 short warm in-character sentence (under 20 words) directly answering the user.',
+].join('\n');
+
 export interface CognitivePromptInput {
   verifiedFact: string;
   userMessage: string;
   mood?: string;
   recentExchanges?: ReadonlyArray<VoiceExchangeTurn> | null;
   mode?: 'inspect' | 'chat';
+}
+
+export interface BuildCognitiveMessagesOptions {
+  retryMode?: boolean;
 }
 
 function sanitizeLine(value: string, maxChars: number): string {
@@ -127,14 +142,33 @@ function sanitizeLine(value: string, maxChars: number): string {
   return cleaned.length <= maxChars ? cleaned : cleaned.slice(0, maxChars).trim();
 }
 
-export function buildCognitiveMessages(input: CognitivePromptInput): VoiceChatMessage[] {
+/**
+ * Strips `<think>...</think>` reasoning blocks (including unclosed trailing `<think>...`)
+ * emitted by reasoning-capable models like LFM3-1.7B.
+ */
+export function stripThinkTags(rawText: string): string {
+  if (!rawText || typeof rawText !== 'string') return '';
+  return rawText
+    .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, ' ')
+    .replace(/<think\b[^>]*>[\s\S]*$/gi, ' ')
+    .replace(/<\/think>/gi, ' ')
+    .trim();
+}
+
+export function buildCognitiveMessages(
+  input: CognitivePromptInput,
+  options: BuildCognitiveMessagesOptions = {},
+): VoiceChatMessage[] {
   const fact = sanitizeLine(
     input.verifiedFact || 'The quiet paper courtyard is around me right now.',
     260,
   );
   const userMsg = sanitizeLine(input.userMessage || 'hi', 140);
   const messages: VoiceChatMessage[] = [
-    { role: 'system', content: COGNITIVE_SYSTEM_PROMPT },
+    {
+      role: 'system',
+      content: options.retryMode ? COGNITIVE_RETRY_SYSTEM_PROMPT : COGNITIVE_SYSTEM_PROMPT,
+    },
   ];
 
   if (input.mode !== 'inspect' && Array.isArray(input.recentExchanges) && input.recentExchanges.length > 0) {
@@ -150,16 +184,19 @@ export function buildCognitiveMessages(input: CognitivePromptInput): VoiceChatMe
   }
 
   const moodHint = input.mood ? `\nCurrent mood: ${sanitizeLine(input.mood, 24)}` : '';
+  const tailInstruction = options.retryMode
+    ? 'Reply with ONE compact JSON object {"thought":"...","mood":"...","action":"none","target":"none","memory":"","reply":"..."}:'
+    : 'Return JSON only:';
   messages.push({
     role: 'user',
-    content: `Fact: ${fact}${moodHint}\nUser: ${userMsg}\nReturn JSON only:`,
+    content: `Fact: ${fact}${moodHint}\nUser: ${userMsg}\n${tailInstruction}`,
   });
   return messages;
 }
 
 function clampString(val: unknown, maxChars: number): string {
   if (typeof val !== 'string') return '';
-  const cleaned = stripLocalLlmSpecialTokens(val)
+  const cleaned = stripLocalLlmSpecialTokens(stripThinkTags(val))
     .replace(/[\r\n]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -202,14 +239,50 @@ function normalizeTarget(val: unknown): CognitiveTarget {
 }
 
 /**
- * Safely parses a single-pass JSON cognitive packet from native llama.cpp or Web structured output.
- * Handles markdown fences, special tokens, and trailing text, returning `null` if no valid packet
- * with a non-empty reply can be recovered.
+ * Extracts the first balanced `{ ... }` JSON object substring from mixed text.
+ */
+function extractFirstBalancedJsonObject(text: string): string | null {
+  const start = text.indexOf('{');
+  if (start === -1) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return text.slice(start, i + 1);
+      }
+    }
+  }
+  const lastBrace = text.lastIndexOf('}');
+  return lastBrace > start ? text.slice(start, lastBrace + 1) : null;
+}
+
+/**
+ * Safely parses a single-pass JSON cognitive packet from native llama.cpp.
+ * Strips `<think>...</think>` blocks, markdown code fences, and surrounding text,
+ * returning `null` if no valid packet with a non-empty reply can be recovered.
  */
 export function parseCognitiveJsonPacket(rawText: string): CognitivePacket | null {
   if (!rawText || typeof rawText !== 'string') return null;
 
-  let stripped = stripLocalLlmSpecialTokens(rawText).trim();
+  let stripped = stripLocalLlmSpecialTokens(stripThinkTags(rawText)).trim();
   if (!stripped) return null;
 
   // Strip optional markdown code fences
@@ -218,11 +291,9 @@ export function parseCognitiveJsonPacket(rawText: string): CognitivePacket | nul
     stripped = fenced[1].trim();
   }
 
-  const firstBrace = stripped.indexOf('{');
-  const lastBrace = stripped.lastIndexOf('}');
-  if (firstBrace === -1 || lastBrace <= firstBrace) return null;
+  const jsonSlice = extractFirstBalancedJsonObject(stripped);
+  if (!jsonSlice) return null;
 
-  const jsonSlice = stripped.slice(firstBrace, lastBrace + 1);
   let parsed: unknown;
   try {
     parsed = JSON.parse(jsonSlice);
@@ -233,7 +304,7 @@ export function parseCognitiveJsonPacket(rawText: string): CognitivePacket | nul
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const obj = parsed as Record<string, unknown>;
 
-  const rawReply = clampString(obj.reply, 160);
+  const rawReply = clampString(obj.reply, 200);
   const cleanedReply = cleanOfflineLlmSpeech(rawReply);
   if (!cleanedReply) return null;
 
@@ -253,6 +324,46 @@ export function parseCognitiveJsonPacket(rawText: string): CognitivePacket | nul
     action,
     target,
     memory,
+    reply: cleanedReply,
+  };
+}
+
+/**
+ * Fallback wrapper for Attempt 2 retries when the Native LLM responds with clean natural
+ * prose instead of JSON: strips `<think>...</think>` tags, code fences, and special tokens,
+ * and returns a valid `CognitivePacket` with `action: 'none', target: 'none'`.
+ */
+export function buildPlainTextCognitivePacket(
+  rawText: string,
+  fallbackMood?: string,
+): CognitivePacket | null {
+  if (!rawText || typeof rawText !== 'string') return null;
+  let stripped = stripLocalLlmSpecialTokens(stripThinkTags(rawText))
+    .replace(/```(?:json)?/gi, ' ')
+    .replace(/```/g, ' ')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!stripped) return null;
+
+  // If the text looks like broken/partial JSON containing a "reply": "..." field, salvage it.
+  const partialReplyMatch = stripped.match(/"reply"\s*:\s*"([^"]+)"/i);
+  if (partialReplyMatch?.[1]) {
+    stripped = partialReplyMatch[1].trim();
+  } else if (stripped.startsWith('{') && stripped.includes('"thought"')) {
+    return null;
+  }
+
+  const cleanedReply = cleanOfflineLlmSpeech(stripped.slice(0, 220));
+  if (!cleanedReply || cleanedReply.length < 2) return null;
+
+  return {
+    thought: '',
+    mood: normalizeMood(fallbackMood),
+    action: 'none',
+    target: 'none',
+    memory: '',
     reply: cleanedReply,
   };
 }

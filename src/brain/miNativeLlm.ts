@@ -18,6 +18,7 @@ import { Directory, Filesystem } from '@capacitor/filesystem';
 import { FileTransfer, type ProgressStatus } from '@capacitor/file-transfer';
 import {
   buildCognitiveMessages,
+  buildPlainTextCognitivePacket,
   parseCognitiveJsonPacket,
   type CognitivePacket,
   type CognitivePromptInput,
@@ -146,6 +147,32 @@ export interface NativeCognitiveGenerationResult {
   tokensPerSec: number | null;
   modelKey: NativeGgufModelKey | 'custom';
   modelLabel: string;
+  badgeLabel: string;
+  attemptUsed: 1 | 2;
+  httpStatus: number;
+}
+
+export interface NativeLlmDiagnosticResult {
+  ok: boolean;
+  httpStatus: number | null;
+  latencyMs: number;
+  attemptUsed: 1 | 2 | null;
+  modelLabel: string | null;
+  reply: string | null;
+  rawSnippet: string | null;
+  error: string | null;
+}
+
+/**
+ * Formats a compact model badge name for Quiet Log (e.g., `LFM3-1.7B`, `LFM2.5-1.2B`, `LFM2.5-2.6B`).
+ */
+export function formatNativeModelBadgeName(modelLabel: string | null | undefined): string {
+  const clean = (modelLabel ?? '')
+    .replace(/\s+Native$/i, '')
+    .replace(/\s*\(Q\d[^)]*\)/gi, '')
+    .trim();
+  if (!clean) return 'Native LLM';
+  return clean.length > 22 ? `${clean.slice(0, 21)}…` : clean;
 }
 
 type NativeLogSink = (
@@ -875,6 +902,11 @@ class MiNativeLlmManager {
   /**
    * Executes single-pass JSON-Schema-constrained cognition over native loopback
    * `POST http://127.0.0.1:18081/v1/chat/completions` via `MiLlamaServer.httpRequest`.
+   *
+   * Attempt 1: strict `response_format` JSON schema + `chat_template_kwargs: { enable_thinking: false }`.
+   * Attempt 2 (automatic fallback): if Attempt 1 returns HTTP >= 400, empty `content`, or unparseable JSON,
+   * retries WITHOUT `response_format` (and without `chat_template_kwargs` if HTTP >= 400),
+   * accepting either JSON or clean plain natural text wrapped in a valid `CognitivePacket`.
    */
   public async generateCognitivePacket(
     input: CognitivePromptInput & { maxTokens?: number },
@@ -885,78 +917,249 @@ class MiNativeLlmManager {
 
     const modelKey: NativeGgufModelKey | 'custom' = this.activeModelKey ?? 'custom';
     const modelLabel = this.getActiveModelLabel() ?? 'Native GGUF';
-    const messages = buildCognitiveMessages(input);
-    const payload = buildChatCompletionsRequestBody(messages, {
-      maxTokens: input.maxTokens ?? 130,
-      temperature: 0.15,
+    const badgeLabel = formatNativeModelBadgeName(modelLabel);
+    const maxTokens = input.maxTokens ?? 256;
+
+    const executeRequest = async (
+      attempt: 1 | 2,
+      payload: Record<string, unknown>,
+    ): Promise<{
+      status: number;
+      body: string;
+      latencyMs: number;
+      error?: string;
+    }> => {
+      const t0 = performance.now();
+      try {
+        const resp = await MiLlamaServer.httpRequest({
+          port: this.port,
+          path: '/v1/chat/completions',
+          method: 'POST',
+          body: JSON.stringify(payload),
+          timeoutMs: 45_000,
+        });
+        const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+        const bodyPreview = (resp.body ?? '').replace(/[\r\n]+/g, ' ').slice(0, 200);
+        this.log(
+          resp.status >= 200 && resp.status < 300 ? 'ok' : 'warn',
+          'LLM',
+          `[NATIVE LLM]${attempt === 2 ? ' [Retry]' : ''} HTTP ${resp.status} · ${latencyMs}ms · body=${bodyPreview}`,
+        );
+        return {
+          status: resp.status,
+          body: resp.body ?? '',
+          latencyMs,
+        };
+      } catch (err) {
+        const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+        const msg = err instanceof Error ? err.message : String(err);
+        this.log(
+          'warn',
+          'LLM',
+          `[NATIVE LLM]${attempt === 2 ? ' [Retry]' : ''} Request error · ${latencyMs}ms · ${msg}`,
+        );
+        return {
+          status: 0,
+          body: '',
+          latencyMs,
+          error: msg,
+        };
+      }
+    };
+
+    // --- Attempt 1: Strict JSON Schema + enable_thinking: false ---
+    const messages1 = buildCognitiveMessages(input, { retryMode: false });
+    const payload1 = buildChatCompletionsRequestBody(messages1, {
+      maxTokens,
+      temperature: 0.2,
       topK: 50,
       repeatPenalty: 1.08,
       useCognitiveJsonSchema: true,
+      includeChatTemplateKwargs: true,
     });
 
-    const t0 = performance.now();
-    try {
-      const resp = await MiLlamaServer.httpRequest({
-        port: this.port,
-        path: '/v1/chat/completions',
-        method: 'POST',
-        body: JSON.stringify(payload),
-        timeoutMs: 45_000,
-      });
-
-      const latencyMs = Math.max(1, Math.round(performance.now() - t0));
-
-      if (resp.status < 200 || resp.status >= 300) {
-        this.log(
-          'warn',
-          'LLM',
-          `[NATIVE LLM] HTTP ${resp.status} from 127.0.0.1:${this.port}: ${resp.body.slice(0, 180)}`,
-        );
-        return null;
+    const resp1 = await executeRequest(1, payload1);
+    if (resp1.status >= 200 && resp1.status < 300) {
+      const parsedResp1 = parseChatCompletionsResponse(resp1.body);
+      if (parsedResp1) {
+        const packet1 = parseCognitiveJsonPacket(parsedResp1.content);
+        if (packet1) {
+          const tokenCount =
+            parsedResp1.completionTokens ?? Math.max(1, estimateTokenCount(parsedResp1.content));
+          const tokensPerSec =
+            parsedResp1.tokensPerSec ??
+            (resp1.latencyMs > 0
+              ? Number(((tokenCount / resp1.latencyMs) * 1000).toFixed(1))
+              : null);
+          this.lastLatencyMs = resp1.latencyMs;
+          this.lastTokensPerSec = tokensPerSec;
+          this.lastError = null;
+          this.emit();
+          return {
+            packet: packet1,
+            rawText: parsedResp1.content,
+            tokenCount,
+            latencyMs: resp1.latencyMs,
+            tokensPerSec,
+            modelKey,
+            modelLabel,
+            badgeLabel,
+            attemptUsed: 1,
+            httpStatus: resp1.status,
+          };
+        }
       }
-
-      const parsedResp = parseChatCompletionsResponse(resp.body);
-      if (!parsedResp) {
-        this.log('warn', 'LLM', '[NATIVE LLM] Empty or unparseable completion response.');
-        return null;
-      }
-
-      const rawText = parsedResp.content;
-      const packet = parseCognitiveJsonPacket(rawText);
-      if (!packet) {
-        this.log(
-          'warn',
-          'LLM',
-          `[NATIVE LLM] Cognitive JSON parse failed; falling back. Raw: "${rawText.slice(0, 160)}"`,
-        );
-        return null;
-      }
-
-      const tokenCount = parsedResp.completionTokens ?? Math.max(1, estimateTokenCount(rawText));
-      const tokensPerSec =
-        parsedResp.tokensPerSec ??
-        (latencyMs > 0 ? Number(((tokenCount / latencyMs) * 1000).toFixed(1)) : null);
-
-      this.lastLatencyMs = latencyMs;
-      this.lastTokensPerSec = tokensPerSec;
-      this.emit();
-
-      return {
-        packet,
-        rawText,
-        tokenCount,
-        latencyMs,
-        tokensPerSec,
-        modelKey,
-        modelLabel,
-      };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.lastError = msg;
-      this.log('warn', 'LLM', `[NATIVE LLM] Inference error (${modelLabel}): ${msg}`);
-      this.emit();
-      return null;
     }
+
+    // --- Attempt 2: Automatic Fallback WITHOUT response_format (and without chat_template_kwargs on HTTP >= 400) ---
+    const hadHttpError = resp1.status >= 400 || resp1.status === 0;
+    this.log(
+      'info',
+      'LLM',
+      `[NATIVE LLM] Attempt 1 (${resp1.status === 0 ? 'network/err' : `HTTP ${resp1.status}`}) did not yield a valid packet — retrying without response_format${hadHttpError ? ' or chat_template_kwargs' : ''}.`,
+    );
+
+    const messages2 = buildCognitiveMessages(input, { retryMode: true });
+    const payload2 = buildChatCompletionsRequestBody(messages2, {
+      maxTokens,
+      temperature: 0.25,
+      topK: 50,
+      repeatPenalty: 1.08,
+      useCognitiveJsonSchema: false,
+      includeChatTemplateKwargs: !hadHttpError,
+    });
+
+    const resp2 = await executeRequest(2, payload2);
+    const totalLatencyMs = resp1.latencyMs + resp2.latencyMs;
+    if (resp2.status >= 200 && resp2.status < 300) {
+      const parsedResp2 = parseChatCompletionsResponse(resp2.body);
+      if (parsedResp2) {
+        const packet2 =
+          parseCognitiveJsonPacket(parsedResp2.content) ??
+          buildPlainTextCognitivePacket(parsedResp2.content, input.mood);
+        if (packet2) {
+          const tokenCount =
+            parsedResp2.completionTokens ?? Math.max(1, estimateTokenCount(parsedResp2.content));
+          const tokensPerSec =
+            parsedResp2.tokensPerSec ??
+            (resp2.latencyMs > 0
+              ? Number(((tokenCount / resp2.latencyMs) * 1000).toFixed(1))
+              : null);
+          this.lastLatencyMs = resp2.latencyMs;
+          this.lastTokensPerSec = tokensPerSec;
+          this.lastError = null;
+          this.emit();
+          return {
+            packet: packet2,
+            rawText: parsedResp2.content,
+            tokenCount,
+            latencyMs: resp2.latencyMs,
+            tokensPerSec,
+            modelKey,
+            modelLabel,
+            badgeLabel,
+            attemptUsed: 2,
+            httpStatus: resp2.status,
+          };
+        }
+      }
+    }
+
+    this.lastLatencyMs = totalLatencyMs;
+    this.lastError =
+      resp2.error ??
+      (resp2.status >= 400
+        ? `HTTP ${resp2.status} on retry`
+        : resp1.status >= 400
+          ? `HTTP ${resp1.status}`
+          : 'Empty or unparseable completion from Slot 1');
+    this.log(
+      'warn',
+      'LLM',
+      `[NATIVE LLM] Both Attempt 1 and Attempt 2 failed (${this.lastError}).`,
+    );
+    this.emit();
+    return null;
+  }
+
+  /**
+   * 1-tap diagnostic check for Settings -> Mind ("Test LLM" button):
+   * sends `"Hi Mi! Do you like night or day?"` straight to `127.0.0.1:18081/v1/chat/completions`
+   * and returns exact HTTP status, latency (ms), and parsed reply.
+   */
+  public async runDiagnosticTest(): Promise<NativeLlmDiagnosticResult> {
+    if (!this.isNative) {
+      const msg = 'Web Preview mode — Native Slot 1 runs inside the Android APK.';
+      this.log('info', 'LLM', `[TEST LLM] ${msg}`);
+      return {
+        ok: false,
+        httpStatus: null,
+        latencyMs: 0,
+        attemptUsed: null,
+        modelLabel: null,
+        reply: null,
+        rawSnippet: null,
+        error: msg,
+      };
+    }
+
+    if (!this.isReady()) {
+      const msg = 'Slot 1 sidecar is not loaded. Tap "Load Sidecar" on a downloaded model first.';
+      this.log('warn', 'LLM', `[TEST LLM] ${msg}`);
+      return {
+        ok: false,
+        httpStatus: null,
+        latencyMs: 0,
+        attemptUsed: null,
+        modelLabel: null,
+        reply: null,
+        rawSnippet: null,
+        error: msg,
+      };
+    }
+
+    const modelLabel = this.getActiveModelLabel() ?? 'Native GGUF';
+    this.log('info', 'LLM', `[TEST LLM] Sending diagnostic prompt to 127.0.0.1:${this.port} (${modelLabel})...`);
+    const t0 = performance.now();
+    const res = await this.generateCognitivePacket({
+      verifiedFact: 'Mood: curious. Near: the quiet paper courtyard under soft sky light.',
+      mood: 'curious',
+      userMessage: 'Hi Mi! Do you like night or day?',
+      mode: 'chat',
+      maxTokens: 256,
+    });
+    const elapsedMs = Math.max(1, Math.round(performance.now() - t0));
+
+    if (res) {
+      this.log(
+        'ok',
+        'LLM',
+        `[TEST LLM] PASS · HTTP ${res.httpStatus} · ${res.latencyMs}ms (attempt ${res.attemptUsed}) · reply="${res.packet.reply}"`,
+      );
+      return {
+        ok: true,
+        httpStatus: res.httpStatus,
+        latencyMs: res.latencyMs,
+        attemptUsed: res.attemptUsed,
+        modelLabel: res.badgeLabel,
+        reply: res.packet.reply,
+        rawSnippet: res.rawText.slice(0, 160),
+        error: null,
+      };
+    }
+
+    const errMsg = this.lastError ?? 'Slot 1 failed both Attempt 1 and Attempt 2 (check Runtime Log).';
+    this.log('warn', 'LLM', `[TEST LLM] FAIL · ${elapsedMs}ms · ${errMsg}`);
+    return {
+      ok: false,
+      httpStatus: null,
+      latencyMs: elapsedMs,
+      attemptUsed: 2,
+      modelLabel: formatNativeModelBadgeName(modelLabel),
+      reply: null,
+      rawSnippet: null,
+      error: errMsg,
+    };
   }
 
   /**
@@ -965,7 +1168,7 @@ class MiNativeLlmManager {
   public async generateShortReflection(
     systemPrompt: string,
     userPrompt: string,
-    maxTokens = 28,
+    maxTokens = 48,
   ): Promise<{ text: string; model: string } | null> {
     if (!this.isReady()) return null;
     const modelLabel = this.getActiveModelLabel() ?? 'Native GGUF';
@@ -978,6 +1181,7 @@ class MiNativeLlmManager {
         maxTokens,
         temperature: 0.35,
         useCognitiveJsonSchema: false,
+        includeChatTemplateKwargs: true,
       },
     );
     try {
