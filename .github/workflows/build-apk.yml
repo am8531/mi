@@ -54,12 +54,42 @@ jobs:
           npx cap sync android
           node scripts/patch-android-plugins.mjs
 
+      - name: Bundle libc++_shared.so & patch Android config
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if ! grep -q 'android:largeHeap' "$MANIFEST"; then
+            sed -i 's/<application/<application android:largeHeap="true"/' "$MANIFEST"
+          fi
+          if ! grep -q 'android:extractNativeLibs' "$MANIFEST"; then
+            sed -i 's/<application/<application android:extractNativeLibs="true"/' "$MANIFEST"
+          fi
+
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          LIBCPP=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk" -path "*/aarch64-linux-android/libc++_shared.so" 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$LIBCPP" ] && [ -n "${ANDROID_NDK_LATEST_HOME:-}" ]; then
+            LIBCPP=$(find "$ANDROID_NDK_LATEST_HOME" -path "*/aarch64-linux-android/libc++_shared.so" 2>/dev/null | head -n 1)
+          fi
+          if [ -n "$LIBCPP" ]; then
+            cp "$LIBCPP" android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
+            echo "Bundled: $LIBCPP"
+          else
+            echo "ERROR: Could not locate libc++_shared.so in Android NDK!"
+            exit 1
+          fi
+
+          if ! grep -q 'libc++_shared.so' android/app/build.gradle; then
+            printf '\nandroid {\n    packaging {\n        jniLibs {\n            pickFirsts.add("**/libc++_shared.so")\n            useLegacyPackaging = true\n        }\n    }\n}\n' >> android/app/build.gradle
+          fi
+
       - name: Compile Android Debug APK
         run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace
-          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep "libllama-cpp-arm64.so"
+          echo "=== Native .so libraries in APK ==="
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep '\.so$'
+          echo "=== Registered Capacitor plugins ==="
+          unzip -p app/build/outputs/apk/debug/app-debug.apk assets/capacitor.plugins.json || true
 
       - name: Upload Mi APK
         uses: actions/upload-artifact@v4
