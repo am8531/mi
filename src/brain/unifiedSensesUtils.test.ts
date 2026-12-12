@@ -11,7 +11,9 @@ import {
   isUnifiedModelId,
   l2NormalizeStrict,
   matchCrossModalMemories,
+  PROGRESS_THROTTLE_MS,
   scoreUnifiedImageAgainstLabels,
+  shouldEmitThrottledProgress,
   UNIFIED_ALLOWED_DTYPES,
   UNIFIED_EMBEDDING_MODEL_ID,
 } from './unifiedSensesUtils';
@@ -119,4 +121,22 @@ test('matchCrossModalMemories retrieves matching diary/mailbox memories directly
   assert.equal(matches[0].id, 'm1');
   assert.ok(matches[0].similarity > 0.99);
   assert.equal(matches[1].id, 'm3');
+});
+
+test('shouldEmitThrottledProgress caps worker progress posts at 250ms while passing terminal/compiling events immediately', () => {
+  assert.equal(PROGRESS_THROTTLE_MS, 250);
+  const lastEmitByKey = new Map<string, number>();
+  // First event always emits
+  assert.equal(shouldEmitThrottledProgress({ key: 'unified', nowMs: 1000, lastEmitByKey, status: 'downloading', progress: 12 }), true);
+  // Sub-250ms intermediate downloading updates are throttled
+  assert.equal(shouldEmitThrottledProgress({ key: 'unified', nowMs: 1120, lastEmitByKey, status: 'downloading', progress: 15 }), false);
+  // Once 250ms passes, intermediate update emits
+  assert.equal(shouldEmitThrottledProgress({ key: 'unified', nowMs: 1250, lastEmitByKey, status: 'downloading', progress: 22 }), true);
+  // Compiling, ready, done, error, >=100%, and force:true always pass immediately even at +10ms
+  assert.equal(shouldEmitThrottledProgress({ key: 'unified', nowMs: 1260, lastEmitByKey, phase: 'compiling', progress: 99 }), true);
+  assert.equal(shouldEmitThrottledProgress({ key: 'unified', nowMs: 1260, lastEmitByKey, status: 'done', progress: 100 }), true);
+  assert.equal(shouldEmitThrottledProgress({ key: 'unified', nowMs: 1260, lastEmitByKey, status: 'ready', progress: 100 }), true);
+  assert.equal(shouldEmitThrottledProgress({ key: 'unified', nowMs: 1260, lastEmitByKey, status: 'error', progress: 30 }), true);
+  assert.equal(shouldEmitThrottledProgress({ key: 'unified', nowMs: 1260, lastEmitByKey, status: 'downloading', progress: 100 }), true);
+  assert.equal(shouldEmitThrottledProgress({ key: 'unified', nowMs: 1260, lastEmitByKey, status: 'downloading', progress: 5, force: true }), true);
 });

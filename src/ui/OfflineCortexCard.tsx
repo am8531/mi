@@ -39,6 +39,7 @@ import {
   type OnnxSenseState,
   type QuantizationDtype,
   type SensesMode,
+  type UnifiedBackendPref,
 } from '../brain/onnxSenses';
 import { useWorldStore, worldStore } from '../store/worldStore';
 import {
@@ -332,6 +333,15 @@ export function OfflineCortexCard({
   const [copiedLog, setCopiedLog] = useState(false);
   const [reprobing, setReprobing] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [liveProgress, setLiveProgress] = useState(() => onnxSenses.getProgressSnapshot());
+
+  // Isolate rapid download/compile progress ticks inside Settings so top-level App & 3D world never re-render
+  useEffect(() => {
+    setLiveProgress(onnxSenses.getProgressSnapshot());
+    return onnxSenses.subscribeProgress(() => {
+      setLiveProgress(onnxSenses.getProgressSnapshot());
+    });
+  }, []);
 
   // Run read-only disk-cache & native GGUF inspection whenever Settings -> Mind opens (ZERO network calls)
   useEffect(() => {
@@ -339,12 +349,17 @@ export function OfflineCortexCard({
     void miNativeLlm.scanDiskModels();
   }, []);
 
+  const earsSense: OnnxSenseState = { ...cortex.onnx.ears, ...liveProgress.ears };
+  const eyesSense: OnnxSenseState = { ...cortex.onnx.eyes, ...liveProgress.eyes };
+  const unifiedSense: OnnxSenseState = { ...cortex.onnx.unified, ...liveProgress.unified };
+  const llmSense: OnnxSenseState = { ...cortex.onnx.llm, ...liveProgress.llm };
+
   // Tick 1s elapsed timer ONLY while any model is actively in the Compiling / Initializing stage
   const anyCompiling =
-    cortex.onnx.ears.status === 'compiling' ||
-    cortex.onnx.eyes.status === 'compiling' ||
-    cortex.onnx.unified.status === 'compiling' ||
-    cortex.onnx.llm.status === 'compiling';
+    earsSense.status === 'compiling' ||
+    eyesSense.status === 'compiling' ||
+    unifiedSense.status === 'compiling' ||
+    llmSense.status === 'compiling';
 
   useEffect(() => {
     if (!anyCompiling) return;
@@ -353,13 +368,13 @@ export function OfflineCortexCard({
     return () => window.clearInterval(id);
   }, [anyCompiling]);
 
-  const earsBadge = formatSenseBadge(cortex.onnx.ears, nowMs);
-  const eyesBadge = formatSenseBadge(cortex.onnx.eyes, nowMs);
-  const unifiedBadge = formatSenseBadge(cortex.onnx.unified, nowMs);
-  const llmBadge = formatSenseBadge(cortex.onnx.llm, nowMs);
+  const earsBadge = formatSenseBadge(earsSense, nowMs);
+  const eyesBadge = formatSenseBadge(eyesSense, nowMs);
+  const unifiedBadge = formatSenseBadge(unifiedSense, nowMs);
+  const llmBadge = formatSenseBadge(llmSense, nowMs);
   const cacheReport = cortex.onnx.cacheReport;
   const isUnifiedMode = cortex.onnx.sensesMode === 'unified';
-  const isUnifiedActive = cortex.onnx.unified.status === 'ready';
+  const isUnifiedActive = unifiedSense.status === 'ready';
 
   const activeEarsOpt =
     EARS_MODEL_OPTIONS.find((o) => o.id === cortex.onnx.earsVariant) ??
@@ -379,24 +394,24 @@ export function OfflineCortexCard({
 
   const sensesBusy =
     busyDownload ||
-    cortex.onnx.ears.status === 'downloading' ||
-    cortex.onnx.ears.status === 'loading_cache' ||
-    cortex.onnx.ears.status === 'compiling' ||
-    cortex.onnx.eyes.status === 'downloading' ||
-    cortex.onnx.eyes.status === 'loading_cache' ||
-    cortex.onnx.eyes.status === 'compiling' ||
-    cortex.onnx.unified.status === 'downloading' ||
-    cortex.onnx.unified.status === 'loading_cache' ||
-    cortex.onnx.unified.status === 'compiling';
+    earsSense.status === 'downloading' ||
+    earsSense.status === 'loading_cache' ||
+    earsSense.status === 'compiling' ||
+    eyesSense.status === 'downloading' ||
+    eyesSense.status === 'loading_cache' ||
+    eyesSense.status === 'compiling' ||
+    unifiedSense.status === 'downloading' ||
+    unifiedSense.status === 'loading_cache' ||
+    unifiedSense.status === 'compiling';
 
   const bothSensesReady = isUnifiedMode
-    ? cortex.onnx.unified.status === 'ready'
-    : cortex.onnx.ears.status === 'ready' && cortex.onnx.eyes.status === 'ready';
+    ? unifiedSense.status === 'ready'
+    : earsSense.status === 'ready' && eyesSense.status === 'ready';
 
   const bothSensesOnDiskOrReady = isUnifiedMode
-    ? cortex.onnx.unified.status === 'cached_on_disk' || cortex.onnx.unified.status === 'ready'
-    : (cortex.onnx.ears.status === 'cached_on_disk' || cortex.onnx.ears.status === 'ready') &&
-      (cortex.onnx.eyes.status === 'cached_on_disk' || cortex.onnx.eyes.status === 'ready');
+    ? unifiedSense.status === 'cached_on_disk' || unifiedSense.status === 'ready'
+    : (earsSense.status === 'cached_on_disk' || earsSense.status === 'ready') &&
+      (eyesSense.status === 'cached_on_disk' || eyesSense.status === 'ready');
 
   const handleDownloadOrLoadAll = async () => {
     setBusyDownload(true);
@@ -889,11 +904,11 @@ export function OfflineCortexCard({
               id="unified-dtype-select"
               data-testid="unified-dtype-select"
               disabled={
-                cortex.onnx.unified.status === 'downloading' ||
-                cortex.onnx.unified.status === 'compiling' ||
-                cortex.onnx.unified.status === 'loading_cache'
+                unifiedSense.status === 'downloading' ||
+                unifiedSense.status === 'compiling' ||
+                unifiedSense.status === 'loading_cache'
               }
-              value={cortex.onnx.unified.selectedDtype}
+              value={unifiedSense.selectedDtype}
               onChange={(e) =>
                 onnxSenses.setUnifiedDtype(e.target.value as QuantizationDtype)
               }
@@ -901,8 +916,8 @@ export function OfflineCortexCard({
             >
               {UNIFIED_ALLOWED_DTYPES.map((d) => {
                 const isCached =
-                  cortex.onnx.unified.cachedDtypes.includes(d) &&
-                  !cortex.onnx.unified.isPartialCache;
+                  unifiedSense.cachedDtypes.includes(d) &&
+                  !unifiedSense.isPartialCache;
                 const label =
                   d === 'q4'
                     ? 'q4 (~284 MB · Recommended & Fastest)'
@@ -916,7 +931,7 @@ export function OfflineCortexCard({
               })}
             </select>
             <SenseActionButton
-              sense={cortex.onnx.unified}
+              sense={unifiedSense}
               testId="unified-action-btn"
               onLoad={() => void onnxSenses.loadUnifiedSenses()}
               onUnload={() => void onnxSenses.unloadUnifiedSenses()}
@@ -924,16 +939,64 @@ export function OfflineCortexCard({
             />
           </div>
 
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="font-sketch-mono text-[9px] text-[#6c6a74]">
+                Backend:
+              </span>
+              <span className="font-sketch-mono text-[8.5px] text-[#5c5766]">
+                {cortex.onnx.unifiedBackend === 'wasm'
+                  ? 'Adreno-free · Smooth 60 FPS'
+                  : 'Runs on WebGPU · Fastest Glance'}
+              </span>
+            </div>
+            <div
+              role="group"
+              aria-label="EmbeddingGemma 2 compute backend"
+              className="grid grid-cols-2 gap-1 p-0.5 rounded-md bg-[#f1ede4] border border-[#242329]/15"
+            >
+              {(
+                [
+                  ['wasm', 'WASM · Smooth 60 FPS (Recommended)'],
+                  ['webgpu', 'WebGPU · Fastest Glance'],
+                ] as Array<[UnifiedBackendPref, string]>
+              ).map(([backendOpt, label]) => {
+                const selected = cortex.onnx.unifiedBackend === backendOpt;
+                const disabled =
+                  unifiedSense.status === 'downloading' ||
+                  unifiedSense.status === 'compiling' ||
+                  unifiedSense.status === 'loading_cache';
+                return (
+                  <button
+                    key={backendOpt}
+                    type="button"
+                    data-testid={`unified-backend-${backendOpt}`}
+                    aria-pressed={selected}
+                    disabled={disabled}
+                    onClick={() => onnxSenses.setUnifiedBackend(backendOpt)}
+                    className={`py-1 px-1.5 rounded font-sketch-mono text-[9px] font-medium cursor-pointer transition-colors disabled:opacity-50 ${
+                      selected
+                        ? 'bg-[#2b2633] text-[#faf6ef]'
+                        : 'text-[#3b3545] hover:bg-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <p className="font-sketch-mono text-[8.5px] text-[#6c6a74] leading-snug">
             Strict q4/q8 guard: fp16 &amp; q4f16 are disabled for EmbeddingGemma 2 to prevent float16
             NaN overflow.
           </p>
 
-          <SenseProgressBar sense={cortex.onnx.unified} nowMs={nowMs} />
+          <SenseProgressBar sense={unifiedSense} nowMs={nowMs} />
 
-          {cortex.onnx.unified.error && (
+          {unifiedSense.error && (
             <p className="font-sketch-mono text-[9px] text-[#8f3636] break-words">
-              {cortex.onnx.unified.error} (classic fallback remains active)
+              {unifiedSense.error} (classic fallback remains active)
             </p>
           )}
         </div>
@@ -985,7 +1048,7 @@ export function OfflineCortexCard({
               ))}
             </select>
             <SenseActionButton
-              sense={cortex.onnx.ears}
+              sense={earsSense}
               testId="ears-action-btn"
               onLoad={() => void onnxSenses.loadEars()}
               onUnload={() => void onnxSenses.unloadEars()}
@@ -996,11 +1059,11 @@ export function OfflineCortexCard({
           <QuantizationSelectorRow
             id="ears-dtype-select"
             testId="ears-dtype-select"
-            sense={cortex.onnx.ears}
+            sense={earsSense}
             onSelectDtype={(d) => onnxSenses.setEarsDtype(d)}
           />
 
-          <SenseProgressBar sense={cortex.onnx.ears} nowMs={nowMs} />
+          <SenseProgressBar sense={earsSense} nowMs={nowMs} />
 
           {cortex.onnx.ears.error && (
             <div className="space-y-1">
@@ -1068,7 +1131,7 @@ export function OfflineCortexCard({
               ))}
             </select>
             <SenseActionButton
-              sense={cortex.onnx.eyes}
+              sense={eyesSense}
               testId="eyes-action-btn"
               onLoad={() => void onnxSenses.loadEyes()}
               onUnload={() => void onnxSenses.unloadEyes()}
@@ -1079,11 +1142,11 @@ export function OfflineCortexCard({
           <QuantizationSelectorRow
             id="eyes-dtype-select"
             testId="eyes-dtype-select"
-            sense={cortex.onnx.eyes}
+            sense={eyesSense}
             onSelectDtype={(d) => onnxSenses.setEyesDtype(d)}
           />
 
-          <SenseProgressBar sense={cortex.onnx.eyes} nowMs={nowMs} />
+          <SenseProgressBar sense={eyesSense} nowMs={nowMs} />
 
           {cortex.onnx.eyes.error && (
             <div className="space-y-1">
@@ -1317,7 +1380,7 @@ export function OfflineCortexCard({
             </select>
             {cortex.onnx.localLlmModel !== 'none' && (
               <SenseActionButton
-                sense={cortex.onnx.llm}
+                sense={llmSense}
                 testId="load-local-llm-btn"
                 onLoad={() => void onnxSenses.loadLocalLlm(cortex.onnx.localLlmModel)}
                 onUnload={() => void onnxSenses.unloadLocalLlm()}
@@ -1357,7 +1420,7 @@ export function OfflineCortexCard({
             <QuantizationSelectorRow
               id="llm-dtype-select"
               testId="llm-dtype-select"
-              sense={cortex.onnx.llm}
+              sense={llmSense}
               onSelectDtype={(d) => onnxSenses.setLlmDtype(d)}
             />
           ) : (
@@ -1366,7 +1429,7 @@ export function OfflineCortexCard({
             </p>
           )}
 
-          <SenseProgressBar sense={cortex.onnx.llm} nowMs={nowMs} />
+          <SenseProgressBar sense={llmSense} nowMs={nowMs} />
 
           {cortex.onnx.llm.error && (
             <div className="space-y-1">

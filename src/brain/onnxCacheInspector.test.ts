@@ -444,6 +444,35 @@ test('planBackendsForSingleQuantization enforces single-quant lock and smart WAS
   assert.deepEqual(wasmBlocksQ4f16.chain, []);
   assert.equal(wasmBlocksQ4f16.suggestedSwitchDtype, 'q4');
   assert.ok(wasmBlocksQ4f16.blockedReason);
+
+  // EmbeddingGemma 2 defaults to WASM even when WebGPU is available so Three.js stays at 60 FPS
+  const unifiedDefaultWasm = planBackendsForSingleQuantization({
+    kind: 'unified',
+    modelId: 'onnx-community/embeddinggemma-2-ONNX',
+    dtype: 'q4',
+    computeBackend: 'auto',
+    webgpuAvailable: true,
+    shaderF16: true,
+    webnnNpuAvailable: false,
+    webnnGpuAvailable: false,
+  });
+  assert.deepEqual(unifiedDefaultWasm.chain, ['wasm']);
+  assert.equal(unifiedDefaultWasm.blockedReason, null);
+
+  // Explicit unifiedBackend: 'webgpu' routes EmbeddingGemma 2 to WebGPU with WASM fallback in Auto
+  const unifiedOptInWebgpu = planBackendsForSingleQuantization({
+    kind: 'unified',
+    modelId: 'onnx-community/embeddinggemma-2-ONNX',
+    dtype: 'q4',
+    computeBackend: 'auto',
+    unifiedBackend: 'webgpu',
+    webgpuAvailable: true,
+    shaderF16: true,
+    webnnNpuAvailable: false,
+    webnnGpuAvailable: false,
+  });
+  assert.deepEqual(unifiedOptInWebgpu.chain, ['webgpu', 'wasm']);
+  assert.equal(unifiedOptInWebgpu.blockedReason, null);
 });
 
 test('isModelDtypeCached & selectUrlsToDeleteForOtherQuantizations preserve configs and other models', () => {
@@ -594,8 +623,8 @@ test('EmbeddingGemma 2 enforces q4/q8-only guard, blocks fp16/q4f16, and tracks 
   assert.equal(fp16Plan.suggestedSwitchDtype, 'q4');
   assert.ok(fp16Plan.blockedReason?.includes('NaN'));
 
-  // q4 and q8 use WebGPU if available with automatic WASM fallback
-  const q4Plan = planBackendsForSingleQuantization({
+  // q4 and q8 default to WASM (Adreno-free 60 FPS), with explicit WebGPU opt-in
+  const q4DefaultPlan = planBackendsForSingleQuantization({
     kind: 'unified',
     modelId,
     dtype: 'q4',
@@ -605,8 +634,22 @@ test('EmbeddingGemma 2 enforces q4/q8-only guard, blocks fp16/q4f16, and tracks 
     webnnNpuAvailable: false,
     webnnGpuAvailable: false,
   });
-  assert.deepEqual(q4Plan.chain, ['webgpu', 'wasm']);
-  assert.equal(q4Plan.blockedReason, null);
+  assert.deepEqual(q4DefaultPlan.chain, ['wasm']);
+  assert.equal(q4DefaultPlan.blockedReason, null);
+
+  const q4WebGpuPlan = planBackendsForSingleQuantization({
+    kind: 'unified',
+    modelId,
+    dtype: 'q4',
+    computeBackend: 'auto',
+    unifiedBackend: 'webgpu',
+    webgpuAvailable: true,
+    shaderF16: true,
+    webnnNpuAvailable: false,
+    webnnGpuAvailable: false,
+  });
+  assert.deepEqual(q4WebGpuPlan.chain, ['webgpu', 'wasm']);
+  assert.equal(q4WebGpuPlan.blockedReason, null);
 
   // Split weights tracking (text + vision .onnx_data)
   const MB = 1024 * 1024;

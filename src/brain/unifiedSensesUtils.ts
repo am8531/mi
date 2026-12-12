@@ -15,6 +15,60 @@ export const UNIFIED_EMBED_DIM = 768;
  */
 export const UNIFIED_ALLOWED_DTYPES = ['q4', 'q8'] as const;
 export type UnifiedQuantizationDtype = (typeof UNIFIED_ALLOWED_DTYPES)[number];
+export type UnifiedBackendPref = 'wasm' | 'webgpu';
+export const DEFAULT_UNIFIED_BACKEND: UnifiedBackendPref = 'wasm';
+export const PROGRESS_THROTTLE_MS = 250;
+
+export function sleepMs(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Throttles worker `progress` postMessage events to at most once every `minIntervalMs` (250ms),
+ * while ALWAYS letting `done`, `ready`, `error`, `compiling`, `100%`, and forced events pass immediately.
+ */
+export function shouldEmitThrottledProgress(params: {
+  key: string;
+  nowMs: number;
+  lastEmitByKey: Map<string, number>;
+  force?: boolean;
+  phase?: string;
+  progress?: number;
+  status?: string;
+  minIntervalMs?: number;
+}): boolean {
+  const {
+    key,
+    nowMs,
+    lastEmitByKey,
+    force = false,
+    phase,
+    progress = 0,
+    status,
+    minIntervalMs = PROGRESS_THROTTLE_MS,
+  } = params;
+
+  const isTerminalOrCritical =
+    force ||
+    phase === 'compiling' ||
+    progress >= 100 ||
+    status === 'done' ||
+    status === 'ready' ||
+    status === 'error';
+
+  if (isTerminalOrCritical) {
+    lastEmitByKey.set(key, nowMs);
+    return true;
+  }
+
+  const last = lastEmitByKey.get(key);
+  if (last === undefined || nowMs - last >= minIntervalMs) {
+    lastEmitByKey.set(key, nowMs);
+    return true;
+  }
+  return false;
+}
 
 export interface UnifiedDtypeOptionMeta {
   id: UnifiedQuantizationDtype;

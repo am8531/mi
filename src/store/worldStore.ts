@@ -287,6 +287,9 @@ class WorldStore {
   public lastTripleTapAt = -10000;
   // Chat-priority worker scheduler flag: defers periodic background BGE/CLIP work while a reply is generating
   public isChatBusy = false;
+  // User camera orbit & active input tracking so background EmbeddingGemma glances stay silky-smooth
+  public isUserOrbitingCamera = false;
+  private lastUserInteractionAt = 0;
 
   // Canvas imperative bridges registered by FloorCanvas and EaselProp
   public canvases: Record<CanvasTarget, CanvasBridge | null> = {
@@ -498,6 +501,29 @@ class WorldStore {
     if (this.state.isChatBusy !== busy) {
       this.setState({ isChatBusy: busy });
     }
+  }
+
+  public setUserOrbitingCamera(orbiting: boolean): void {
+    this.isUserOrbitingCamera = orbiting;
+    this.lastUserInteractionAt = Date.now();
+  }
+
+  public markUserInteraction(): void {
+    this.lastUserInteractionAt = Date.now();
+  }
+
+  public isUserActivelyInteracting(withinMs = 1500): boolean {
+    if (
+      this.isChatBusy ||
+      this.state.isThinking ||
+      this.isUserOrbitingCamera ||
+      this.state.isDraggingProp ||
+      this.state.drawMode ||
+      this.state.activeDrawer === 'settings'
+    ) {
+      return true;
+    }
+    return this.lastUserInteractionAt > 0 && Date.now() - this.lastUserInteractionAt < withinMs;
   }
 
   /**

@@ -569,6 +569,7 @@ export function planBackendsForSingleQuantization(params: {
   webnnNpuAvailable: boolean;
   webnnGpuAvailable: boolean;
   forceWasm?: boolean;
+  unifiedBackend?: 'wasm' | 'webgpu';
 }): SingleQuantBackendPlan {
   const {
     kind,
@@ -580,6 +581,7 @@ export function planBackendsForSingleQuantization(params: {
     webnnNpuAvailable,
     webnnGpuAvailable,
     forceWasm = false,
+    unifiedBackend = 'wasm',
   } = params;
 
   const meta = QUANTIZATION_META[dtype];
@@ -633,6 +635,50 @@ export function planBackendsForSingleQuantization(params: {
         ? ['quarantined to wasm after WebGPU failure (same cached file)']
         : [],
       canFallbackToWasmSameFile: true,
+      suggestedSwitchDtype: null,
+      blockedReason: null,
+    };
+  }
+
+  // Dedicated EmbeddingGemma 2 routing: defaults to bundled WASM (/ort/, 1-thread, non-proxied)
+  // so Android Adreno GPU stays 100% free for Three.js 60 FPS unless the user selects WebGPU.
+  if (kind === 'unified' || lowerId.includes('embeddinggemma-2')) {
+    if (unifiedBackend === 'wasm') {
+      return {
+        chain: ['wasm'],
+        skippedReasons: [
+          'EmbeddingGemma 2 defaulted to bundled /ort/ WASM (1-thread, smooth 60 FPS).',
+        ],
+        canFallbackToWasmSameFile: true,
+        suggestedSwitchDtype: null,
+        blockedReason: null,
+      };
+    }
+    if (!webgpuAvailable) {
+      if (computeBackend === 'webgpu') {
+        return {
+          chain: [],
+          skippedReasons,
+          canFallbackToWasmSameFile: true,
+          suggestedSwitchDtype: null,
+          blockedReason:
+            'WebGPU adapter unavailable. Switch EmbeddingGemma 2 backend to WASM CPU.',
+        };
+      }
+      return {
+        chain: ['wasm'],
+        skippedReasons: [
+          'WebGPU unavailable — running EmbeddingGemma 2 on bundled /ort/ WASM.',
+        ],
+        canFallbackToWasmSameFile: true,
+        suggestedSwitchDtype: null,
+        blockedReason: null,
+      };
+    }
+    return {
+      chain: computeBackend === 'webgpu' ? ['webgpu'] : ['webgpu', 'wasm'],
+      skippedReasons,
+      canFallbackToWasmSameFile: computeBackend !== 'webgpu',
       suggestedSwitchDtype: null,
       blockedReason: null,
     };

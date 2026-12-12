@@ -11,12 +11,16 @@ import {
 } from '@huggingface/transformers';
 import {
   coerceUnifiedDtype,
+  DEFAULT_UNIFIED_BACKEND,
   formatUnifiedClassificationText,
   formatUnifiedTextForPurpose,
   l2NormalizeStrict,
+  PROGRESS_THROTTLE_MS,
   scoreUnifiedImageAgainstLabels,
+  shouldEmitThrottledProgress,
   UNIFIED_EMBED_DIM,
   UNIFIED_EMBEDDING_MODEL_ID,
+  type UnifiedBackendPref,
   type UnifiedTextPurpose,
 } from './unifiedSensesUtils';
 import {
@@ -148,6 +152,7 @@ interface WorkerRequest {
   earsVariant?: EarsModelVariant;
   eyesVariant?: EyesModelVariant;
   useUnified?: boolean;
+  unifiedBackend?: UnifiedBackendPref;
   textPurpose?: UnifiedTextPurpose;
   textTitle?: string;
   text?: string;
@@ -244,6 +249,7 @@ let unifiedProcessor: UnifiedEmbeddingProcessor | null = null;
 let unifiedDevice: OnnxDevice = 'wasm';
 let unifiedDtype: QuantizationDtype = 'q4';
 let unifiedBackendUsed: ComputeBackendPref = 'auto';
+let unifiedBackendPrefUsed: UnifiedBackendPref = DEFAULT_UNIFIED_BACKEND;
 let loggedUnifiedActive = false;
 const unifiedLabelCache = new Map<string, Float32Array>();
 
@@ -538,6 +544,8 @@ async function probeHardware(emitLogs = true): Promise<HardwareProbeReport> {
   return report;
 }
 
+const lastProgressEmitBySense = new Map<string, number>();
+
 function postProgress(params: {
   sense: ModelSenseKind;
   phase: 'loading_cache' | 'downloading' | 'compiling';
@@ -546,12 +554,30 @@ function postProgress(params: {
   totalBytes?: number;
   file?: string;
   statusText?: string;
+  rawStatus?: string;
+  force?: boolean;
 }) {
+  const clamped = Math.max(0, Math.min(100, Math.round(params.progress)));
+  const nowMs = Date.now();
+  if (
+    !shouldEmitThrottledProgress({
+      key: params.sense,
+      nowMs,
+      lastEmitByKey: lastProgressEmitBySense,
+      force: params.force,
+      phase: params.phase,
+      progress: clamped,
+      status: params.rawStatus,
+      minIntervalMs: PROGRESS_THROTTLE_MS,
+    })
+  ) {
+    return;
+  }
   self.postMessage({
     type: 'progress',
     sense: params.sense,
     phase: params.phase,
-    progress: Math.max(0, Math.min(100, Math.round(params.progress))),
+    progress: clamped,
     loadedBytes: params.loadedBytes ?? 0,
     totalBytes: params.totalBytes ?? 0,
     file: params.file ?? '',
@@ -615,6 +641,8 @@ function createProgressCallback(
       totalBytes,
       file: fileLabel,
       statusText: 'Compiling / Initializing...',
+      rawStatus: 'done',
+      force: true,
     });
   };
 
@@ -640,6 +668,7 @@ function createProgressCallback(
         loadedBytes: loaded,
         totalBytes: total,
         file,
+        rawStatus: status,
         statusText:
           initialPhase === 'loading_cache' ? 'Loading from local cache...' : 'Downloading...',
       });
@@ -668,6 +697,7 @@ function createProgressCallback(
       loadedBytes: res.displayLoadedBytes,
       totalBytes: res.displayTotalBytes,
       file: res.activeFile || file,
+      rawStatus: status,
       statusText:
         phase === 'loading_cache'
           ? 'Loading from local cache...'
@@ -870,6 +900,7 @@ async function ensureEarsLoaded(
         statusText: fromCache
           ? 'Loading from local cache...'
           : 'Downloading from Hugging Face...',
+        force: true,
       });
       postLog(
         'info',
@@ -1161,6 +1192,7 @@ async function ensureEyesLoaded(
         statusText: fromCache
           ? 'Loading from local cache...'
           : 'Downloading from Hugging Face...',
+        force: true,
       });
       postLog(
         'info',
@@ -1355,6 +1387,7 @@ async function ensureUnifiedLoaded(
   requestedDtype?: QuantizationDtype,
   replaceOlderQuantization = true,
   forceWasmOverride = false,
+  unifiedBackendPref: UnifiedBackendPref = DEFAULT_UNIFIED_BACKEND,
 ): Promise<{ device: OnnxDevice; dtype: QuantizationDtype; loadTimeMs: number; fromCache: boolean }> {
   const modelId = UNIFIED_EMBEDDING_MODEL_ID;
   const dtype: QuantizationDtype = coerceUnifiedDtype(requestedDtype);
@@ -1364,6 +1397,7 @@ async function ensureUnifiedLoaded(
     unifiedProcessor &&
     unifiedDtype === dtype &&
     unifiedBackendUsed === backendPref &&
+    unifiedBackendPrefUsed === unifiedBackendPref &&
     (!forceWasmOverride || unifiedDevice === 'wasm')
   ) {
     return { device: unifiedDevice, dtype: unifiedDtype, loadTimeMs: 0, fromCache: true };
@@ -1392,6 +1426,7 @@ async function ensureUnifiedLoaded(
     webnnNpuAvailable: hw.webnn.npu.available,
     webnnGpuAvailable: hw.webnn.gpu.available,
     forceWasm: forceWasmOverride || forcedWasmModels.has(quarantineKey),
+    unifiedBackend: unifiedBackendPref,
   });
 
   if (plan.blockedReason || plan.chain.length === 0) {
@@ -1411,6 +1446,12 @@ async function ensureUnifiedLoaded(
 
     for (const device of plan.chain) {
       if (ctrl.signal.aborted) throw new DOMException('Load cancelled by user', 'AbortError');
+      if (device === 'wasm') {
+        configureLocalOrtWasm(
+          env as unknown as Parameters<typeof configureLocalOrtWasm>[0],
+          typeof self !== 'undefined' ? self.location?.origin : undefined,
+        );
+      }
       const initialPhase = fromCache ? 'loading_cache' : 'downloading';
       let loggedInitStage = false;
       const logInitStagesOnce = () => {
@@ -1422,10 +1463,19 @@ async function ensureUnifiedLoaded(
       const prog = createProgressCallback('unified', initialPhase, () => {
         logInitStagesOnce();
       });
+      postProgress({
+        sense: 'unified',
+        phase: initialPhase,
+        progress: fromCache ? 18 : 4,
+        statusText: fromCache
+          ? 'Loading EmbeddingGemma 2 from local cache...'
+          : 'Downloading EmbeddingGemma 2...',
+        force: true,
+      });
       postLog(
         'info',
         'UNIFIED',
-        `Loading EmbeddingGemma 2 (Text+Vision ONLY, audio_config=null) on ${device} (${dtype})${fromCache ? ' [local cache]' : ''}...`,
+        `Loading EmbeddingGemma 2 (Text+Vision ONLY, audio_config=null) on ${device} (${dtype}${device === 'wasm' ? ', /ort/ 1-thread' : ''})${fromCache ? ' [local cache]' : ''}...`,
       );
       if (fromCache) {
         logInitStagesOnce();
@@ -1490,6 +1540,7 @@ async function ensureUnifiedLoaded(
         unifiedDevice = device;
         unifiedDtype = dtype;
         unifiedBackendUsed = backendPref;
+        unifiedBackendPrefUsed = unifiedBackendPref;
         loggedUnifiedActive = false;
         unifiedLabelCache.clear();
         const loadTimeMs = Math.max(1, Math.round(performance.now() - t0));
@@ -1665,6 +1716,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         req.computeBackend ?? 'auto',
         req.dtype,
         req.replaceOlderQuantization ?? true,
+        false,
+        req.unifiedBackend ?? unifiedBackendPrefUsed,
       );
       self.postMessage({
         id: req.id,
@@ -1683,8 +1736,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       const t0 = performance.now();
       if (req.useUnified || (unifiedModel && !earsPipe)) {
         const pref = req.computeBackend ?? unifiedBackendUsed;
+        const unifiedPref = req.unifiedBackend ?? unifiedBackendPrefUsed;
         const targetDtype = coerceUnifiedDtype(req.dtype ?? unifiedDtype);
-        let loaded = await ensureUnifiedLoaded(pref, targetDtype, false);
+        let loaded = await ensureUnifiedLoaded(pref, targetDtype, false, false, unifiedPref);
         const formatted = formatUnifiedTextForPurpose(
           req.text ?? '',
           req.textPurpose ?? 'query',
@@ -1697,7 +1751,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         } catch (err) {
           if (loaded.device === 'webgpu' && (isWebGpuRuntimeError(err) || /nan/i.test(String(err)))) {
             forcedWasmModels.add(`unified:${UNIFIED_EMBEDDING_MODEL_ID}:${loaded.dtype}`);
-            loaded = await ensureUnifiedLoaded(pref, loaded.dtype, false, true);
+            loaded = await ensureUnifiedLoaded(pref, loaded.dtype, false, true, unifiedPref);
             vec768 = await runUnified();
           } else {
             throw err;
@@ -1784,8 +1838,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
       if (req.useUnified || (unifiedModel && !clipZeroShotPipe)) {
         const pref = req.computeBackend ?? unifiedBackendUsed;
+        const unifiedPref = req.unifiedBackend ?? unifiedBackendPrefUsed;
         const targetDtype = coerceUnifiedDtype(req.dtype ?? unifiedDtype);
-        let loaded = await ensureUnifiedLoaded(pref, targetDtype, false);
+        let loaded = await ensureUnifiedLoaded(pref, targetDtype, false, false, unifiedPref);
         const runImg = async () => runUnifiedImageVector(rawImg);
         let vec768: Float32Array;
         try {
@@ -1793,7 +1848,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         } catch (err) {
           if (loaded.device === 'webgpu' && (isWebGpuRuntimeError(err) || /nan/i.test(String(err)))) {
             forcedWasmModels.add(`unified:${UNIFIED_EMBEDDING_MODEL_ID}:${loaded.dtype}`);
-            loaded = await ensureUnifiedLoaded(pref, loaded.dtype, false, true);
+            loaded = await ensureUnifiedLoaded(pref, loaded.dtype, false, true, unifiedPref);
             vec768 = await runImg();
           } else {
             throw err;
@@ -1894,8 +1949,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
       if (req.useUnified || (unifiedModel && !clipZeroShotPipe)) {
         const pref = req.computeBackend ?? unifiedBackendUsed;
+        const unifiedPref = req.unifiedBackend ?? unifiedBackendPrefUsed;
         const targetDtype = coerceUnifiedDtype(req.dtype ?? unifiedDtype);
-        let loaded = await ensureUnifiedLoaded(pref, targetDtype, false);
+        let loaded = await ensureUnifiedLoaded(pref, targetDtype, false, false, unifiedPref);
 
         const runUnifiedScore = async () => {
           const labelVecs = await ensureUnifiedLabelVectors(labels);
@@ -1913,7 +1969,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         } catch (err) {
           if (loaded.device === 'webgpu' && (isWebGpuRuntimeError(err) || /nan/i.test(String(err)))) {
             forcedWasmModels.add(`unified:${UNIFIED_EMBEDDING_MODEL_ID}:${loaded.dtype}`);
-            loaded = await ensureUnifiedLoaded(pref, loaded.dtype, false, true);
+            loaded = await ensureUnifiedLoaded(pref, loaded.dtype, false, true, unifiedPref);
             scored = await runUnifiedScore();
           } else {
             throw err;

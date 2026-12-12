@@ -156,6 +156,7 @@ export function CameraRig() {
         userDraggingRef.current = true;
         manualLockRef.current = true;
         presetGlidingRef.current = false;
+        worldStore.setUserOrbitingCamera(true);
         // If user manually drags away from easel/floor focus outside draw mode, unlock focus cleanly
         const st = worldStore.getState();
         if (!st.drawMode && (st.cameraFocus === 'easel' || st.cameraFocus === 'floor')) {
@@ -165,6 +166,7 @@ export function CameraRig() {
       }}
       onEnd={() => {
         userDraggingRef.current = false;
+        worldStore.setUserOrbitingCamera(false);
       }}
     />
   );

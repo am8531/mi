@@ -1183,6 +1183,13 @@ class MiBrainRuntime {
    */
   private tickReflex(): void {
     const now = Date.now();
+    if (
+      (typeof document !== 'undefined' && document.hidden) ||
+      worldStore.getState().activeDrawer === 'settings'
+    ) {
+      this.lastTickMs = now;
+      return;
+    }
     const dtSec = Math.min(0.15, (now - this.lastTickMs) / 1000);
     this.lastTickMs = now;
     this.shyPeekClockSec += dtSec;

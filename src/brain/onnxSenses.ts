@@ -41,11 +41,13 @@ import {
 } from './cognitiveJsonSchema';
 import { miNativeLlm } from './miNativeLlm';
 import {
+  DEFAULT_UNIFIED_BACKEND,
   UNIFIED_ALLOWED_DTYPES,
   UNIFIED_EMBEDDING_MODEL_ID,
   UNIFIED_EMBED_DIM,
   coerceUnifiedDtype,
   type CrossModalMatchResult,
+  type UnifiedBackendPref,
   type UnifiedTextPurpose,
 } from './unifiedSensesUtils';
 
@@ -53,6 +55,7 @@ export {
   buildCompactVoiceMessages,
   cleanOfflineLlmSpeech,
   cleanPartialOrphanedCache,
+  DEFAULT_UNIFIED_BACKEND,
   deleteModelFromTransformersCache,
   deleteSingleQuantizationFromCache,
   getDefaultQuantizationForModel,
@@ -69,6 +72,7 @@ export {
   type QuantizationDtype,
   type StorageEstimateInfo,
   type TransformersCacheReport,
+  type UnifiedBackendPref,
   type UnifiedTextPurpose,
 };
 
@@ -369,12 +373,29 @@ export interface OnnxSenseState {
   activeFile: string;
 }
 
+export interface OnnxProgressSlice {
+  status: OnnxSenseStatus;
+  progress: number;
+  loadedBytes: number;
+  totalBytes: number;
+  compileStartedAt: number | null;
+  activeFile: string;
+}
+
+export interface OnnxProgressSnapshot {
+  ears: OnnxProgressSlice;
+  eyes: OnnxProgressSlice;
+  unified: OnnxProgressSlice;
+  llm: OnnxProgressSlice;
+}
+
 export interface OnnxSensesSnapshot {
   ears: OnnxSenseState;
   eyes: OnnxSenseState;
   unified: OnnxSenseState;
   llm: OnnxSenseState;
   sensesMode: SensesMode;
+  unifiedBackend: UnifiedBackendPref;
   lastCrossModalMatches: CrossModalMatchResult[];
   computeBackend: ComputeBackendPref;
   autoLoadCachedSenses: boolean;
@@ -688,6 +709,10 @@ class OnnxSensesManager {
   private pending = new Map<number, PendingRpc>();
   private voicePending = new Map<number, PendingRpc>();
   private listeners = new Set<() => void>();
+  private progressListeners = new Set<() => void>();
+  private busyListeners = new Set<() => void>();
+  private lastBusyState = false;
+  private progressSnapshotCache: OnnxProgressSnapshot | null = null;
   private onEarsReadyHooks = new Set<() => void>();
   private onEarsChangedHooks = new Set<() => void>();
   private onEyesReadyHooks = new Set<() => void>();
@@ -703,6 +728,7 @@ class OnnxSensesManager {
   private runtimeLogs: RuntimeLogEntry[] = [];
 
   private sensesMode: SensesMode = 'classic';
+  private unifiedBackend: UnifiedBackendPref = DEFAULT_UNIFIED_BACKEND;
   private lastCrossModalMatches: CrossModalMatchResult[] = [];
   private earsVariant: EarsModelVariant = 'bge_base';
   private eyesVariant: EyesModelVariant = 'clip_b16';
@@ -949,6 +975,7 @@ class OnnxSensesManager {
         autoLoadCachedSenses: boolean;
         replaceOlderQuantization: boolean;
         sensesMode: SensesMode;
+        unifiedBackend: UnifiedBackendPref;
         unifiedDtype: QuantizationDtype;
         earsVariant: EarsModelVariant;
         eyesVariant: EyesModelVariant;
@@ -975,6 +1002,9 @@ class OnnxSensesManager {
       }
       if (p.sensesMode === 'classic' || p.sensesMode === 'unified') {
         this.sensesMode = p.sensesMode;
+      }
+      if (p.unifiedBackend === 'wasm' || p.unifiedBackend === 'webgpu') {
+        this.unifiedBackend = p.unifiedBackend;
       }
       if (p.unifiedDtype) {
         const safeDtype = coerceUnifiedDtype(p.unifiedDtype);
@@ -1050,6 +1080,7 @@ class OnnxSensesManager {
           autoLoadCachedSenses: this.autoLoadCachedSenses,
           replaceOlderQuantization: this.replaceOlderQuantization,
           sensesMode: this.sensesMode,
+          unifiedBackend: this.unifiedBackend,
           unifiedDtype: this.unifiedState.selectedDtype,
           earsVariant: this.earsVariant,
           eyesVariant: this.eyesVariant,
@@ -1428,6 +1459,74 @@ class OnnxSensesManager {
     };
   }
 
+  public subscribeProgress(fn: () => void): () => void {
+    this.progressListeners.add(fn);
+    return () => {
+      this.progressListeners.delete(fn);
+    };
+  }
+
+  public subscribeBusy(fn: () => void): () => void {
+    this.busyListeners.add(fn);
+    return () => {
+      this.busyListeners.delete(fn);
+    };
+  }
+
+  private static isSenseBusyState(st: OnnxSenseState): boolean {
+    return (
+      st.status === 'downloading' ||
+      st.status === 'loading_cache' ||
+      st.status === 'compiling'
+    );
+  }
+
+  public isAnyModelBusy(): boolean {
+    return (
+      OnnxSensesManager.isSenseBusyState(this.earsState) ||
+      OnnxSensesManager.isSenseBusyState(this.eyesState) ||
+      OnnxSensesManager.isSenseBusyState(this.unifiedState) ||
+      OnnxSensesManager.isSenseBusyState(this.llmState)
+    );
+  }
+
+  private buildProgressSnapshot(): OnnxProgressSnapshot {
+    const pick = (s: OnnxSenseState): OnnxProgressSlice => ({
+      status: s.status,
+      progress: s.progress,
+      loadedBytes: s.loadedBytes,
+      totalBytes: s.totalBytes,
+      compileStartedAt: s.compileStartedAt,
+      activeFile: s.activeFile,
+    });
+    return {
+      ears: pick(this.earsState),
+      eyes: pick(this.eyesState),
+      unified: pick(this.unifiedState),
+      llm: pick(this.llmState),
+    };
+  }
+
+  public getProgressSnapshot(): OnnxProgressSnapshot {
+    if (!this.progressSnapshotCache) {
+      this.progressSnapshotCache = this.buildProgressSnapshot();
+    }
+    return this.progressSnapshotCache;
+  }
+
+  private emitProgressOnly(): void {
+    this.progressSnapshotCache = this.buildProgressSnapshot();
+    this.progressListeners.forEach((fn) => fn());
+  }
+
+  private notifyBusyIfChanged(): void {
+    const busy = this.isAnyModelBusy();
+    if (busy !== this.lastBusyState) {
+      this.lastBusyState = busy;
+      this.busyListeners.forEach((fn) => fn());
+    }
+  }
+
   public onEarsReady(fn: () => void): () => void {
     this.onEarsReadyHooks.add(fn);
     return () => {
@@ -1501,6 +1600,7 @@ class OnnxSensesManager {
         availableDtypes: [...this.llmState.availableDtypes],
       },
       sensesMode: this.sensesMode,
+      unifiedBackend: this.unifiedBackend,
       lastCrossModalMatches: this.lastCrossModalMatches.map((m) => ({ ...m })),
       computeBackend: this.computeBackend,
       autoLoadCachedSenses: this.autoLoadCachedSenses,
@@ -1537,6 +1637,9 @@ class OnnxSensesManager {
       localLlmModel: this.localLlmModel,
       workerMode: this.workerFailed ? 'fallback' : 'worker',
     };
+    this.progressSnapshotCache = this.buildProgressSnapshot();
+    this.notifyBusyIfChanged();
+    this.progressListeners.forEach((fn) => fn());
     this.listeners.forEach((fn) => fn());
   }
 
@@ -1586,6 +1689,36 @@ class OnnxSensesManager {
       mode === 'unified'
         ? 'Senses Mode set to Unified Multimodal (EmbeddingGemma 2 · Shared 768d Vision + Language).'
         : 'Senses Mode set to Classic Separate Senses (BGE Ears + CLIP Eyes).',
+    );
+    this.emit();
+  }
+
+  public setUnifiedBackend(backend: UnifiedBackendPref): void {
+    if (this.unifiedBackend === backend) return;
+    this.unifiedBackend = backend;
+    if (this.unifiedState.status === 'ready' && this.worker) {
+      void this.rpc({ type: 'dispose_unified' }).catch(() => {});
+      this.unifiedState = {
+        ...this.unifiedState,
+        status: 'not_downloaded',
+        progress: 0,
+        loadedBytes: 0,
+        totalBytes: 0,
+        device: 'fallback',
+        compileStartedAt: null,
+        suggestedSwitchDtype: null,
+        error: null,
+        activeFile: '',
+      };
+    }
+    this.reconcileStatesFromCacheReport(true);
+    this.savePrefs({ unifiedBackend: backend });
+    this.pushLog(
+      'info',
+      'UNIFIED',
+      backend === 'wasm'
+        ? 'EmbeddingGemma 2 backend set to Bundled WASM (60 FPS smooth mode, Adreno GPU free for 3D).'
+        : 'EmbeddingGemma 2 backend set to WebGPU (Fastest Glance).',
     );
     this.emit();
   }
@@ -1936,6 +2069,7 @@ class OnnxSensesManager {
                 ? statusText || 'Loading from local cache...'
                 : file || statusText;
 
+          let phaseChanged = false;
           const applyProgress = (prev: OnnxSenseState): OnnxSenseState => {
             // Ignore stale progress messages once a load has been cancelled or completed
             if (
@@ -1944,6 +2078,9 @@ class OnnxSensesManager {
               prev.status !== 'compiling'
             ) {
               return prev;
+            }
+            if (prev.status !== phase) {
+              phaseChanged = true;
             }
             return {
               ...prev,
@@ -1968,7 +2105,13 @@ class OnnxSensesManager {
           } else if (sense === 'llm') {
             this.llmState = applyProgress(this.llmState);
           }
-          this.emit();
+          // Isolate percentage ticks inside Settings progress listeners so 3D HUD & App don't re-render;
+          // only emit globally when the lifecycle phase itself transitions (e.g. downloading -> compiling).
+          if (phaseChanged) {
+            this.emit();
+          } else {
+            this.emitProgressOnly();
+          }
           return;
         }
         const id = Number(msg.id);
@@ -2062,6 +2205,7 @@ class OnnxSensesManager {
             this.llmState.status === 'loading_cache' ||
             this.llmState.status === 'compiling'
           ) {
+            const phaseChanged = this.llmState.status !== phase;
             this.llmState = {
               ...this.llmState,
               status: phase,
@@ -2074,7 +2218,11 @@ class OnnxSensesManager {
                   : null,
               activeFile: activeLabel,
             };
-            this.emit();
+            if (phaseChanged) {
+              this.emit();
+            } else {
+              this.emitProgressOnly();
+            }
           }
           return;
         }
@@ -2418,6 +2566,7 @@ class OnnxSensesManager {
           dtype: requestedDtype,
           replaceOlderQuantization: this.replaceOlderQuantization,
           computeBackend: this.computeBackend,
+          unifiedBackend: this.unifiedBackend,
         });
         if (myGen !== this.loadGen.unified) return false;
 
@@ -3234,6 +3383,7 @@ class OnnxSensesManager {
           textTitle: opts?.title ?? null,
           dtype: this.unifiedState.selectedDtype,
           computeBackend: this.computeBackend,
+          unifiedBackend: this.unifiedBackend,
         });
         const vec = res.vector as Float32Array;
         const ms = Number(res.latencyMs) || Math.max(1, Math.round(performance.now() - t0));
@@ -3300,6 +3450,7 @@ class OnnxSensesManager {
             useUnified: true,
             dtype: this.unifiedState.selectedDtype,
             computeBackend: this.computeBackend,
+            unifiedBackend: this.unifiedBackend,
           },
           [copy.buffer],
         );
@@ -3378,6 +3529,7 @@ class OnnxSensesManager {
             useUnified: true,
             dtype: this.unifiedState.selectedDtype,
             computeBackend: this.computeBackend,
+            unifiedBackend: this.unifiedBackend,
           },
           [copy.buffer],
         );

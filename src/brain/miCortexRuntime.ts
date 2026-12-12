@@ -134,7 +134,7 @@ import {
 } from './miFirstPersonVision';
 import { miMindStream } from './miMindStream';
 import { miActiveInference, canonicalizeSurpriseTarget } from './miActiveInference';
-import { matchCrossModalMemories } from './unifiedSensesUtils';
+import { matchCrossModalMemories, sleepMs } from './unifiedSensesUtils';
 
 export type UnifiedLayerGroup =
   | NeuralLayerDescriptor['group']
@@ -567,7 +567,9 @@ class MiCortexRuntime {
   private worldCogTimer: number | null = null;
   private spatialSemanticTimer: number | null = null;
   private spatialPulseBusy = false;
+  private lastPeriodicSpatialPulseAt = 0;
   private reembedEyesBusy = false;
+  private reembedEyesSeq = 0;
   private lastEventSpatialPulseAt = 0;
   private lastClipSceneVec = new Float32Array(EYES_EMBED_DIM);
   private lastSceneGlanceAt: number | null = null;
@@ -859,7 +861,7 @@ class MiCortexRuntime {
    * CLIP encoder (`Xenova/clip-vit-base-patch16`, `patch32`, `large-patch14`) loads or switches
    * so one-shot visual cosine recall never degrades after switching Eyes tiers.
    */
-  public async reembedTaughtDrawingsForActiveEyes(): Promise<number> {
+  public async reembedTaughtDrawingsForActiveEyes(yieldMs = 400): Promise<number> {
     if (!onnxSenses.isEyesReady() || this.reembedEyesBusy) return 0;
     const activeModelId = onnxSenses.getActiveEyesEncoderId();
     if (!activeModelId || activeModelId === 'fallback') return 0;
@@ -870,12 +872,18 @@ class MiCortexRuntime {
     if (stale.length === 0) return 0;
 
     this.reembedEyesBusy = true;
+    const mySeq = ++this.reembedEyesSeq;
     let reencodedCount = 0;
     try {
       const emptyGrid = new Float32Array(400);
       const emptyGeom = new Float32Array(8);
-      for (const proto of stale) {
-        if (!onnxSenses.isEyesReady() || onnxSenses.getActiveEyesEncoderId() !== activeModelId) {
+      for (let i = 0; i < stale.length; i++) {
+        const proto = stale[i];
+        if (
+          mySeq !== this.reembedEyesSeq ||
+          !onnxSenses.isEyesReady() ||
+          onnxSenses.getActiveEyesEncoderId() !== activeModelId
+        ) {
           break;
         }
         if (!proto.thumbnailDataUrl) continue;
@@ -895,6 +903,9 @@ class MiCortexRuntime {
           proto.fusedFeature = [...nextClip, ...tail];
         }
         reencodedCount++;
+        if (yieldMs > 0 && i < stale.length - 1) {
+          await sleepMs(yieldMs);
+        }
       }
 
       if (reencodedCount > 0) {
@@ -1041,9 +1052,22 @@ class MiCortexRuntime {
    * -> Tier B3 (Episodic) -> Tier B2 (World-Cog) so Ears & Tier B1 stay continuously alive and differentiated!
    */
   public async triggerSpatialSemanticPulse(reason = 'periodic'): Promise<void> {
-    if (typeof document !== 'undefined' && document.hidden) return;
-    // Chat-priority scheduler: defer background periodic BGE ticks while user chat/LLM is active
-    if (reason === 'periodic' && worldStore.isChatBusy) return;
+    if (
+      (typeof document !== 'undefined' && document.hidden) ||
+      worldStore.getState().activeDrawer === 'settings' ||
+      onnxSenses.isAnyModelBusy()
+    ) {
+      return;
+    }
+    // Chat/interaction/unified cadence guard: skip periodic pulses while interacting or within 7s for EmbeddingGemma 2
+    if (reason === 'periodic') {
+      if (worldStore.isUserActivelyInteracting(1500)) return;
+      const now = Date.now();
+      if (onnxSenses.isUnifiedReady() && now - this.lastPeriodicSpatialPulseAt < 7000) {
+        return;
+      }
+      this.lastPeriodicSpatialPulseAt = now;
+    }
     if (this.spatialPulseBusy) return;
     this.spatialPulseBusy = true;
     try {
@@ -1227,7 +1251,13 @@ class MiCortexRuntime {
    * Tier B2 (~4.33M) Sparse Top-2 World-Cognitive MoE tick at ~2 Hz (strictly outside useFrame).
    */
   private tickWorldCognitiveAsync(): void {
-    if (typeof document !== 'undefined' && document.hidden) return;
+    if (
+      (typeof document !== 'undefined' && document.hidden) ||
+      worldStore.getState().activeDrawer === 'settings' ||
+      onnxSenses.isAnyModelBusy()
+    ) {
+      return;
+    }
     // Gentle 0.94 exponential decay of Tier B1 working memory between pulses
     for (let i = 0; i < this.semanticEars.lastState256.length; i++) {
       this.semanticEars.lastState256[i] *= 0.94;

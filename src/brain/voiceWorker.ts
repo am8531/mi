@@ -35,6 +35,10 @@ import {
   isMissingExternalDataError,
   MultiFileDownloadTracker,
 } from './multiFileDownloadTracker';
+import {
+  PROGRESS_THROTTLE_MS,
+  shouldEmitThrottledProgress,
+} from './unifiedSensesUtils';
 
 // Dedicated, isolated Offline Voice LLM Web Worker.
 // Keeps heavy LLM weights, KV caches, and WebAssembly heaps 100% isolated from Ears (BGE) & Eyes (CLIP)
@@ -229,6 +233,8 @@ function postLog(
   });
 }
 
+const lastVoiceProgressEmit = new Map<string, number>();
+
 function postProgress(payload: {
   phase: 'loading_cache' | 'downloading' | 'compiling';
   progress: number;
@@ -236,11 +242,28 @@ function postProgress(payload: {
   totalBytes?: number;
   file?: string;
   statusText?: string;
+  rawStatus?: string;
+  force?: boolean;
 }) {
+  const { rawStatus, force, ...rest } = payload;
+  if (
+    !shouldEmitThrottledProgress({
+      key: 'llm',
+      nowMs: Date.now(),
+      lastEmitByKey: lastVoiceProgressEmit,
+      force,
+      phase: payload.phase,
+      progress: payload.progress,
+      status: rawStatus,
+      minIntervalMs: PROGRESS_THROTTLE_MS,
+    })
+  ) {
+    return;
+  }
   self.postMessage({
     type: 'progress',
     sense: 'llm',
-    ...payload,
+    ...rest,
   });
 }
 
@@ -436,6 +459,8 @@ function createProgressCallback(
       phase: 'compiling',
       progress: 100,
       statusText: 'Compiling / Initializing...',
+      rawStatus: 'done',
+      force: true,
     });
   };
 
@@ -454,6 +479,7 @@ function createProgressCallback(
       totalBytes: 0,
       file: '',
       statusText: 'Retrying with external weights...',
+      force: true,
     });
   };
 
@@ -482,6 +508,7 @@ function createProgressCallback(
       loadedBytes: res.displayLoadedBytes,
       totalBytes: res.displayTotalBytes,
       file: res.activeFile,
+      rawStatus: info.status,
       statusText:
         phase === 'loading_cache'
           ? 'Loading from local cache...'
@@ -575,6 +602,7 @@ async function ensureLlmLoaded(
         statusText: fromCache
           ? 'Loading from local cache...'
           : 'Downloading from Hugging Face...',
+        force: true,
       });
       postLog(
         'info',

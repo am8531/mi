@@ -24,7 +24,11 @@ import {
   onnxSenses,
   UNIFIED_EMBED_DIM,
 } from './onnxSenses';
-import type { CrossModalMemoryCandidate } from './unifiedSensesUtils';
+import {
+  isUnifiedModelId,
+  sleepMs,
+  type CrossModalMemoryCandidate,
+} from './unifiedSensesUtils';
 import { WORLD_STATE_DIM } from './miDenseBrain';
 
 export type EgocentricDirection =
@@ -286,6 +290,7 @@ export class MiWorldModel {
   };
   private listeners = new Set<() => void>();
   private hydrated = false;
+  private refreshEmbeddingsSeq = 0;
 
   constructor() {
     this.rebuildFallbackEmbeddings();
@@ -341,13 +346,19 @@ export class MiWorldModel {
    * newly active Semantic Ears encoder (`Xenova/bge-large-en-v1.5`, `Xenova/bge-base-en-v1.5`,
    * `Xenova/all-MiniLM-L6-v2`) whenever Ears loads OR whenever the user switches Ears tiers.
    */
-  public async refreshEmbeddingsWithOnnx(): Promise<number> {
+  public async refreshEmbeddingsWithOnnx(options?: { yieldMs?: number }): Promise<number> {
     if (!onnxSenses.isEarsReady()) {
       this.rebuildFallbackEmbeddings();
       return 0;
     }
+    const yieldMs = options?.yieldMs ?? 400;
+    const mySeq = ++this.refreshEmbeddingsSeq;
     const encoderId = onnxSenses.getActiveEarsEncoderId();
-    for (const def of STATIC_WORLD_OBJECTS) {
+    const isUnified = isUnifiedModelId(encoderId);
+
+    for (let i = 0; i < STATIC_WORLD_OBJECTS.length; i++) {
+      if (mySeq !== this.refreshEmbeddingsSeq || !onnxSenses.isEarsReady()) return 0;
+      const def = STATIC_WORLD_OBJECTS[i];
       const nick = this.getNicknameForObject(def.id);
       const extra =
         def.id === 'floor_drawing' && this.drawingLabels.floor
@@ -360,7 +371,11 @@ export class MiWorldModel {
         { purpose: 'document', title: nick || def.canonicalName },
       );
       this.objectEmbeddings.set(def.id, adaptEmbeddingDimension(res.vector, EARS_EMBED_DIM));
+      if (yieldMs > 0 && isUnified) {
+        await sleepMs(yieldMs);
+      }
     }
+    if (mySeq !== this.refreshEmbeddingsSeq || !onnxSenses.isEarsReady()) return 0;
     const ballRes = await onnxSenses.embedText(
       `white gray round ball toy ${this.getNicknameForObject('ball') ?? ''}`,
       { purpose: 'document', title: this.getNicknameForObject('ball') || 'ball' },
@@ -368,10 +383,19 @@ export class MiWorldModel {
     this.objectEmbeddings.set('ball', adaptEmbeddingDimension(ballRes.vector, EARS_EMBED_DIM));
 
     let reencodedCount = 0;
+    let needsYieldBeforeNextStale = isUnified && yieldMs > 0;
     const now = Date.now();
     for (const mem of this.taughtMemories) {
-      if (mem.encoderId === encoderId && Array.isArray(mem.embedding1024) && mem.embedding1024.length === EARS_EMBED_DIM) {
+      if (
+        mem.encoderId === encoderId &&
+        Array.isArray(mem.embedding1024) &&
+        mem.embedding1024.length === EARS_EMBED_DIM
+      ) {
         continue;
+      }
+      if (yieldMs > 0 && needsYieldBeforeNextStale) {
+        await sleepMs(yieldMs);
+        if (mySeq !== this.refreshEmbeddingsSeq || !onnxSenses.isEarsReady()) break;
       }
       const res = await onnxSenses.embedText(`${mem.label} ${mem.text}`, {
         purpose: 'document',
@@ -383,6 +407,7 @@ export class MiWorldModel {
       mem.encoderId = encoderId;
       mem.updatedAt = now;
       reencodedCount++;
+      needsYieldBeforeNextStale = yieldMs > 0;
     }
     if (reencodedCount > 0) {
       this.persistMemories();

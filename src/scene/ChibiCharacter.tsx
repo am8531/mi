@@ -10,6 +10,7 @@ import { soundEngine } from '../audio/soundEngine';
 import { miBrainRuntime } from '../brain/miBrainRuntime';
 import { miCortexRuntime } from '../brain/miCortexRuntime';
 import { miWorldModel } from '../brain/miWorldModel';
+import { onnxSenses } from '../brain/onnxSenses';
 import {
   FIRST_PERSON_CAPTURE_SIZE,
   flipRgbaRowsVertically,
@@ -1191,20 +1192,33 @@ export function ChibiCharacter() {
       scheduledArrivalGlanceAtRef.current = nowMs + 300;
     }
 
-    const isHidden = typeof document !== 'undefined' && document.hidden;
-    const visionStreamOpen = !isHidden && miFirstPersonVision.isVisionStreamNeeded();
-    const dueManual = !isHidden && pendingGlanceReasonRef.current !== null;
+    const isSceneHidden =
+      (typeof document !== 'undefined' && document.hidden) ||
+      storeState.activeDrawer === 'settings';
+    const isOnnxBusy = onnxSenses.isAnyModelBusy();
+    const isUserBusy = worldStore.isUserActivelyInteracting(1500);
+    const visionStreamOpen = !isSceneHidden && miFirstPersonVision.isVisionStreamNeeded();
+    const dueManual = !isSceneHidden && pendingGlanceReasonRef.current !== null;
     const dueArrival =
-      !isHidden &&
+      !isSceneHidden &&
+      !isOnnxBusy &&
+      !isUserBusy &&
       scheduledArrivalGlanceAtRef.current > 0 &&
       nowMs >= scheduledArrivalGlanceAtRef.current;
-    const periodicCadenceMs = isMovingNow || headTurning ? 2200 : 4000;
+    const periodicCadenceMs = onnxSenses.isUnifiedReady()
+      ? 7000
+      : isMovingNow || headTurning
+        ? 2200
+        : 4000;
     const duePeriodicClip =
-      !isHidden && !worldStore.isChatBusy && nowMs - lastAutoClipMsRef.current >= periodicCadenceMs;
+      !isSceneHidden &&
+      !isOnnxBusy &&
+      !isUserBusy &&
+      nowMs - lastAutoClipMsRef.current >= periodicCadenceMs;
     const dueStreamFrame = visionStreamOpen && nowMs - lastVisionStreamMsRef.current >= 280;
 
     const shouldRunClip = dueManual || dueArrival || duePeriodicClip;
-    const shouldCaptureEye = !isHidden && (dueStreamFrame || shouldRunClip);
+    const shouldCaptureEye = !isSceneHidden && (dueStreamFrame || shouldRunClip);
 
     if (shouldCaptureEye && rootRef.current) {
       lastVisionStreamMsRef.current = nowMs;

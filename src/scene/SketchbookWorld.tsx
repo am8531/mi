@@ -31,6 +31,7 @@ import { createTripleTapDetector } from '../utils/tripleTapDetector';
 import { useWorldStore, worldStore } from '../store/worldStore';
 import { miBrainRuntime } from '../brain/miBrainRuntime';
 import { miWorldModel } from '../brain/miWorldModel';
+import { onnxSenses } from '../brain/onnxSenses';
 import { actionRunner } from '../ai/actionRunner';
 import { soundEngine } from '../audio/soundEngine';
 import type { GardenWeather, TimeOfDay } from '../types';
@@ -48,7 +49,13 @@ function setHoverCursor(active: boolean, label?: string) {
  * On CPU software WebGL (SwiftShader/llvmpipe), R3F uses `frameloop="demand"`
  * and waits for GL fence completion + 90ms before invalidating the next frame.
  */
-function SoftwareWebGLPacer({ enabled }: { enabled: boolean }) {
+function SoftwareWebGLPacer({
+  enabled,
+  intervalMs = 90,
+}: {
+  enabled: boolean;
+  intervalMs?: number;
+}) {
   const { gl, invalidate } = useThree();
 
   useEffect(() => {
@@ -78,7 +85,7 @@ function SoftwareWebGLPacer({ enabled }: { enabled: boolean }) {
               if (!alive) return;
               invalidate();
               scheduleNext();
-            }, 90);
+            }, intervalMs);
           }
         };
         timerId = window.setTimeout(poll, 8);
@@ -87,7 +94,7 @@ function SoftwareWebGLPacer({ enabled }: { enabled: boolean }) {
           if (!alive) return;
           invalidate();
           scheduleNext();
-        }, 120);
+        }, Math.max(120, intervalMs));
       }
     };
 
@@ -98,7 +105,7 @@ function SoftwareWebGLPacer({ enabled }: { enabled: boolean }) {
       alive = false;
       clearTimeout(timerId);
     };
-  }, [enabled, gl, invalidate]);
+  }, [enabled, intervalMs, gl, invalidate]);
 
   return null;
 }
@@ -2034,7 +2041,9 @@ function TripleTapInspectController() {
 }
 
 function WebGLContextGuard({ isPageHidden }: { isPageHidden: boolean }) {
-  const { gl, invalidate } = useThree();
+  const gl = useThree((s) => s.gl);
+  const invalidate = useThree((s) => s.invalidate);
+  const frameloop = useThree((s) => s.frameloop);
 
   useEffect(() => {
     const canvas = gl.domElement;
@@ -2050,19 +2059,37 @@ function WebGLContextGuard({ isPageHidden }: { isPageHidden: boolean }) {
       }
       invalidate();
     };
+    const onWake = () => {
+      if (!isPageHidden && frameloop !== 'never') {
+        invalidate();
+      }
+    };
     canvas.addEventListener('webglcontextlost', onContextLost, false);
     canvas.addEventListener('webglcontextrestored', onContextRestored, false);
+    window.addEventListener('focus', onWake);
+    window.addEventListener('pageshow', onWake);
+    window.addEventListener('resize', onWake);
     return () => {
       canvas.removeEventListener('webglcontextlost', onContextLost, false);
       canvas.removeEventListener('webglcontextrestored', onContextRestored, false);
+      window.removeEventListener('focus', onWake);
+      window.removeEventListener('pageshow', onWake);
+      window.removeEventListener('resize', onWake);
     };
-  }, [gl, invalidate]);
+  }, [gl, invalidate, isPageHidden, frameloop]);
 
+  // R3F's setFrameloop('always') does NOT call invalidate() on its own, so kick the loop
+  // both immediately and on the next animation frame once frameloop leaves 'never'.
   useEffect(() => {
-    if (!isPageHidden) {
-      invalidate();
-    }
-  }, [isPageHidden, invalidate]);
+    if (isPageHidden || frameloop === 'never') return;
+    invalidate();
+    const rafId = window.requestAnimationFrame(() => invalidate());
+    const timerId = window.setTimeout(() => invalidate(), 80);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
+    };
+  }, [isPageHidden, frameloop, invalidate]);
 
   return null;
 }
@@ -2072,11 +2099,20 @@ export function SketchbookWorld() {
   const [isPageHidden, setIsPageHidden] = useState(
     () => typeof document !== 'undefined' && document.hidden,
   );
+  const isSettingsOpen = useWorldStore((s) => s.activeDrawer === 'settings');
+  const [isModelBusy, setIsModelBusy] = useState(() => onnxSenses.isAnyModelBusy());
   const timeOfDay = useWorldStore((s) => s.settings.timeOfDay);
   const weather = useWorldStore((s) => s.settings.weather);
   const ambientLife = useWorldStore((s) => s.settings.ambientLife);
   const shadowsEnabled = useWorldStore((s) => s.settings.shadowsEnabled);
   const cameraFov = useWorldStore((s) => s.settings.cameraFov);
+
+  useEffect(() => {
+    setIsModelBusy(onnxSenses.isAnyModelBusy());
+    return onnxSenses.subscribeBusy(() => {
+      setIsModelBusy(onnxSenses.isAnyModelBusy());
+    });
+  }, []);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -2089,16 +2125,30 @@ export function SketchbookWorld() {
     };
   }, []);
 
+  // Fully pause rAF while backgrounded or full-screen Settings is open; when a model
+  // downloads/compiles in the background with Settings closed, step gently (~5.5 FPS)
+  // so WebView CPU/GPU stays free while the 3D scene NEVER blanks out.
+  const isWorldPaused = isPageHidden || isSettingsOpen;
+  const useDemandPacer = !isWorldPaused && (swWebGL || isModelBusy);
+  const activeFrameloop: 'never' | 'demand' | 'always' = isWorldPaused
+    ? 'never'
+    : useDemandPacer
+      ? 'demand'
+      : 'always';
+
   return (
     <div
       className="fixed inset-0 z-0 select-none bg-[#f8f7f3]"
       data-testid="world-canvas"
-      data-paused={isPageHidden ? 'true' : 'false'}
+      data-paused={isWorldPaused ? 'true' : 'false'}
+      data-throttled={!isWorldPaused && isModelBusy ? 'true' : 'false'}
+      onPointerDownCapture={() => worldStore.markUserInteraction()}
+      onWheelCapture={() => worldStore.markUserInteraction()}
     >
       <Canvas
         shadows={shadowsEnabled && !swWebGL}
         dpr={swWebGL ? 1 : [1, 2]}
-        frameloop={isPageHidden ? 'never' : swWebGL ? 'demand' : 'always'}
+        frameloop={activeFrameloop}
         camera={{ position: [0.3, 4.35, 9.6], fov: cameraFov, near: 0.1, far: 140 }}
         gl={{
           antialias: true,
@@ -2112,8 +2162,11 @@ export function SketchbookWorld() {
           }
         }}
       >
-        <WebGLContextGuard isPageHidden={isPageHidden} />
-        <SoftwareWebGLPacer enabled={swWebGL && !isPageHidden} />
+        <WebGLContextGuard isPageHidden={isWorldPaused} />
+        <SoftwareWebGLPacer
+          enabled={useDemandPacer}
+          intervalMs={isModelBusy ? 180 : 90}
+        />
         <LiveRendererControls />
         <CameraSensoryBridge />
         <TripleTapInspectController />
