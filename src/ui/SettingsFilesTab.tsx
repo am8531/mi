@@ -30,6 +30,10 @@ import {
   miNativeSenses,
   useNativeSensesSnapshot,
 } from '../brain/miNativeSenses';
+import {
+  miDistillationStore,
+  useDistillationSnapshot,
+} from '../brain/miDistillationStore';
 
 /**
  * Top-Level `Settings -> Files` ("Manage Files & Storage") Tab:
@@ -41,6 +45,9 @@ export function SettingsFilesTab() {
   const nativeLlm = useNativeLlmSnapshot();
   const nativeSenses = useNativeSensesSnapshot();
   const transfer = useNativeModelTransferSnapshot();
+  const distillation = useDistillationSnapshot();
+  const [exportingJsonl, setExportingJsonl] = useState(false);
+  const [confirmClearCaptures, setConfirmClearCaptures] = useState(false);
 
   const [refreshingScan, setRefreshingScan] = useState(false);
   const [confirmDeleteGguf, setConfirmDeleteGguf] = useState<string | null>(null);
@@ -283,7 +290,7 @@ export function SettingsFilesTab() {
               Native Brain LLM Files (Slot 1 · GGUF)
             </div>
             <div className="font-sketch-mono text-[9px] text-[#6c6a74]">
-              LiquidAI LFM3-1.7B, LFM2.5-1.2B &amp; LFM2.5-2.6B stored in app private models/
+              LFM3-1.7B, Gemma 3/4, Llama 3.2 &amp; LFM2.5 stored in app private models/
             </div>
           </div>
         </div>
@@ -599,6 +606,107 @@ export function SettingsFilesTab() {
                 </div>
               );
             })}
+          </div>
+        )}
+      </section>
+
+      {/* 4b. Training Dataset (Live Distillation Captures -> JSONL) */}
+      <section
+        data-testid="files-distillation-card"
+        className="p-3.5 rounded-xl bg-white border border-[#242329]/22 space-y-2.5"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="text-xs font-semibold text-[#242329]">
+              Training Dataset (Distillation)
+            </div>
+            <div className="font-sketch-mono text-[9px] text-[#6c6a74]">
+              Exports exact mi_yumi_dataset_v2.jsonl format (★ starred turns &amp; optional Cloud API auto-saves)
+            </div>
+          </div>
+          <span
+            data-testid="distillation-saved-count"
+            className="px-2 py-0.5 rounded-md bg-[#faf6ef] border border-[#242329]/20 font-sketch-mono text-[9.5px] font-semibold text-[#313466] tabular-nums shrink-0"
+          >
+            {distillation.savedCount} {distillation.savedCount === 1 ? 'turn' : 'turns'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2 font-sketch-mono text-[9.5px]">
+          <div className="p-2 rounded-lg bg-[#faf6ef] border border-[#242329]/12">
+            <div className="text-[#6c6a74] text-[8.5px]">Saved Captures</div>
+            <div className="text-xs font-semibold text-[#242329] tabular-nums">
+              {distillation.savedCount}
+            </div>
+          </div>
+          <div className="p-2 rounded-lg bg-[#faf6ef] border border-[#242329]/12">
+            <div className="text-[#6c6a74] text-[8.5px]">Starred (★)</div>
+            <div className="text-xs font-semibold text-[#b57c1a] tabular-nums">
+              {distillation.starredCount}
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <button
+            type="button"
+            data-testid="export-distillation-jsonl-btn"
+            disabled={exportingJsonl || distillation.savedCount === 0}
+            onClick={async () => {
+              setExportingJsonl(true);
+              try {
+                await miDistillationStore.exportCapturesJsonl();
+              } finally {
+                setExportingJsonl(false);
+              }
+            }}
+            className="py-1.5 px-2.5 rounded-lg bg-[#242329] text-[#f8f7f3] hover:bg-[#313466] disabled:opacity-45 font-sketch-mono text-[10px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span>{exportingJsonl ? 'Exporting...' : 'Export JSONL'}</span>
+          </button>
+
+          {!confirmClearCaptures ? (
+            <button
+              type="button"
+              data-testid="clear-distillation-btn"
+              disabled={distillation.savedCount === 0}
+              onClick={() => setConfirmClearCaptures(true)}
+              className="py-1.5 px-2.5 rounded-lg bg-white border border-[#8f3636]/35 text-[#8f3636] hover:bg-[#faecea] disabled:opacity-40 font-sketch-mono text-[10px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Clear Captures</span>
+            </button>
+          ) : (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                data-testid="confirm-clear-distillation-btn"
+                onClick={async () => {
+                  await miDistillationStore.clearCaptures();
+                  setConfirmClearCaptures(false);
+                }}
+                className="flex-1 py-1.5 px-2 rounded-lg bg-[#8f3636] text-white font-sketch-mono text-[10px] font-medium cursor-pointer"
+              >
+                Confirm Clear
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmClearCaptures(false)}
+                className="py-1.5 px-2 rounded-lg bg-white border border-[#242329]/25 text-[#242329] font-sketch-mono text-[10px] cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+        </div>
+
+        {distillation.lastExportMessage && (
+          <div
+            data-testid="distillation-export-feedback"
+            className="px-2.5 py-1.5 rounded-lg bg-[#f4f2ec] border border-[#242329]/16 font-sketch-mono text-[9.2px] text-[#313466]"
+          >
+            {distillation.lastExportMessage}
           </div>
         )}
       </section>

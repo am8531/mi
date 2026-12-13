@@ -1,45 +1,65 @@
 import { COMPANION_SYSTEM_PROMPT } from './systemPrompt.ts';
+import {
+  formatDynamicStateHeader,
+  stripDynamicStateHeader,
+  type DynamicStateHeaderInput,
+} from '../brain/cognitiveJsonSchema.ts';
 
-export function buildEffectiveSystemPrompt(options: {
+/**
+ * Returns Mi's 100% STATIC system prompt verbatim (never injecting dynamic state into the system message
+ * so KV caching hits every turn and Cloud API captures match `mi_yumi_dataset_v2.jsonl` word-for-word).
+ */
+export function buildEffectiveSystemPrompt(_options?: {
   mischiefLevel?: unknown;
   dialogueStyle?: unknown;
   customPersonaNote?: unknown;
 }): string {
-  const addons: string[] = [];
-
-  if (options.mischiefLevel === 'polite') {
-    addons.push(
-      'MISCHIEF OVERRIDE: Play fairly and follow learned rules closely, keeping your dry minimalist charm without breaking game rules.',
-    );
-  } else if (options.mischiefLevel === 'chaotic') {
-    addons.push(
-      'MISCHIEF OVERRIDE: Be extra playfully chaotic—look for hilarious loopholes, draw outside lines, nudge dice, or tease the user deadpan.',
-    );
-  }
-
-  if (options.dialogueStyle === 'terse') {
-    addons.push(
-      'DIALOGUE LENGTH OVERRIDE: Ultra-terse! 1 to 6 words maximum per speak step.',
-    );
-  } else if (options.dialogueStyle === 'expressive') {
-    addons.push(
-      'DIALOGUE LENGTH OVERRIDE: Slightly warmer and more expressive—1 to 2 lively short sentences (still lowercase, cozy, never robotic).',
-    );
-  }
-
-  if (typeof options.customPersonaNote === 'string' && options.customPersonaNote.trim()) {
-    addons.push(
-      `USER CUSTOM PERSONA NOTE: ${options.customPersonaNote.trim().slice(0, 240)}`,
-    );
-  }
-
-  let prompt = COMPANION_SYSTEM_PROMPT;
-  if (addons.length > 0) {
-    prompt += `\n\nRUNTIME PREFERENCES:\n${addons.join('\n')}`;
-  }
-  return prompt;
+  return COMPANION_SYSTEM_PROMPT;
 }
 
+export interface CloudTurnMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+/**
+ * Builds clean Cloud API messages with `[Right now: ...]` prepended ONLY on the current user turn
+ * and stripped from all prior turns in history.
+ */
+export function buildCloudConversationPayload(params: {
+  headerInput: DynamicStateHeaderInput;
+  history: ReadonlyArray<{ role: string; text: string }>;
+  userInput: string;
+}): {
+  systemPrompt: string;
+  historyMessages: CloudTurnMessage[];
+  currentUserMessage: string;
+} {
+  const header = formatDynamicStateHeader(params.headerInput);
+  const cleanCurrentInput = stripDynamicStateHeader(params.userInput || 'hi') || 'hi';
+  const currentUserMessage = `${header}\n${cleanCurrentInput}`;
+
+  const historyMessages: CloudTurnMessage[] = [];
+  for (const item of params.history.slice(-6)) {
+    const role: 'user' | 'assistant' = item.role === 'user' ? 'user' : 'assistant';
+    const content =
+      role === 'user'
+        ? stripDynamicStateHeader(item.text || '')
+        : String(item.text || '').trim();
+    if (!content) continue;
+    historyMessages.push({ role, content: content.slice(0, 260) });
+  }
+
+  return {
+    systemPrompt: COMPANION_SYSTEM_PROMPT,
+    historyMessages,
+    currentUserMessage,
+  };
+}
+
+/**
+ * Legacy helper retained for compatibility with any caller formatting a single prompt string.
+ */
 export function buildCompanionContextPrompt(params: {
   worldState: unknown;
   memories: string[];
@@ -47,27 +67,10 @@ export function buildCompanionContextPrompt(params: {
   userInput: string;
   somaticContext?: string;
 }): string {
-  const sections = [
-    'WORLD STATE JSON:',
-    JSON.stringify(params.worldState),
-    '',
-    'LONG-TERM MEMORIES & LEARNED RULES:',
-    params.memories.length > 0
-      ? params.memories.map((m) => `- ${m}`).join('\n')
-      : '(none yet)',
-    '',
-    `RECENT CONVERSATION (last ${params.history.length} turns):`,
-    params.history.length > 0 ? params.history.join('\n') : '(fresh conversation)',
-  ];
-
-  if (params.somaticContext && params.somaticContext.trim()) {
-    sections.push('', params.somaticContext.trim());
-  }
-
-  sections.push(
-    '',
-    `CURRENT INPUT / TRIGGER: ${params.userInput || '[user_is_quiet]'}`,
-  );
-
-  return sections.join('\n');
+  const header = formatDynamicStateHeader({
+    verifiedFact: params.somaticContext?.slice(0, 140) || undefined,
+    recalled: params.memories[0] || undefined,
+  });
+  const cleanInput = stripDynamicStateHeader(params.userInput || 'hi') || 'hi';
+  return `${header}\n${cleanInput}`;
 }

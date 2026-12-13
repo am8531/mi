@@ -35,14 +35,24 @@ import {
 import { onnxSenses } from '../brain/onnxSenses';
 import { formatNativeModelBadgeName, miNativeLlm } from '../brain/miNativeLlm';
 import { miActiveInference } from '../brain/miActiveInference';
+import { miDistillationStore } from '../brain/miDistillationStore';
+import { miPresence } from '../brain/miPresence';
 import {
   cognitivePacketToExecutionPlan,
+  computeMiSpeechBeatMs,
+  formatDynamicStateHeader,
+  formatPacketToCompactJson,
+  normalizeMiVoiceReply,
+  splitLeadingEllipsisBeat,
+  toCognitiveMood,
+  YUMI_STATIC_SYSTEM_PROMPT,
   type CognitiveExecutionPlan,
 } from '../brain/cognitiveJsonSchema';
 import {
   buildBoardVerifiedFact,
   estimateTokenCount,
   verifyGroundedVoiceReply,
+  type VoiceChatMessage,
   type VoiceExchangeTurn,
 } from '../brain/voicePromptAndParser';
 import { sanitizeSpokenText } from './actionSchema';
@@ -652,6 +662,12 @@ class ActionRunner {
     onnxSenses.logVoiceFact(enrichedVerifiedFact);
 
     let nativeSourceLabel: string | undefined;
+    let captureId: string | undefined;
+    const visionSnapNow = miFirstPersonVision.getSnapshot();
+    const topClipNow = visionSnapNow.clipInterpretations[0]?.label ?? null;
+    const activeInfSnap = miActiveInference.getSnapshot();
+    const returnNote = miPresence.peekReturnNote();
+
     if (miNativeLlm.isReady()) {
       worldStore.setThinking(true);
       const nativeGen = await miNativeLlm.generateCognitivePacket({
@@ -660,6 +676,9 @@ class ActionRunner {
         userMessage: params.cleanInput,
         recentExchanges: params.includeLastExchange ? this.getRecentVoiceExchanges(1) : null,
         mode: 'inspect',
+        sees: topClipNow,
+        surprisePct: activeInfSnap.currentSurprisePct,
+        returnNote,
       });
       if (nativeGen) {
         onnxSenses.logVoiceRaw(nativeGen.modelLabel, nativeGen.rawText);
@@ -675,19 +694,59 @@ class ActionRunner {
             allowWorldActions: false,
           });
           this.applyCognitivePlanSideEffects(plan, { allowWorldActions: false });
-          spokenLine = plan.reply;
+          spokenLine = normalizeMiVoiceReply(plan.reply);
           chosenMood = plan.mood;
           if (plan.gesture !== 'none') chosenGesture = plan.gesture;
           voiceLabel = nativeGen.modelLabel;
           nativeSourceLabel = nativeGen.badgeLabel;
           tokenCount = nativeGen.tokenCount;
           totalLatencyMs = nativeGen.latencyMs;
+          captureId = miDistillationStore.recordCompletedTurn({
+            sourceModel: nativeGen.modelLabel,
+            isCloudApi: false,
+            messages: [
+              ...nativeGen.messages,
+              { role: 'assistant', content: nativeGen.compactAssistantJson },
+            ],
+          });
         } else {
           onnxSenses.logVoiceGuardRejection(nativeGen.packet.reply || nativeGen.rawText);
         }
       }
     }
 
+    if (!captureId) {
+      spokenLine = normalizeMiVoiceReply(spokenLine);
+      const fallbackHeader = formatDynamicStateHeader({
+        near: params.verifiedFact.slice(0, 72),
+        mood: chosenMood,
+        sees: topClipNow,
+        surprisePct: activeInfSnap.currentSurprisePct,
+        returnNote,
+      });
+      const fallbackMessages: VoiceChatMessage[] = [
+        { role: 'system', content: YUMI_STATIC_SYSTEM_PROMPT },
+        { role: 'user', content: `${fallbackHeader}\n${params.cleanInput}` },
+        {
+          role: 'assistant',
+          content: formatPacketToCompactJson({
+            thought: '',
+            mood: toCognitiveMood(chosenMood),
+            action: 'none',
+            target: 'none',
+            memory: '',
+            reply: spokenLine,
+          }),
+        },
+      ];
+      captureId = miDistillationStore.recordCompletedTurn({
+        sourceModel: voiceLabel,
+        isCloudApi: false,
+        messages: fallbackMessages,
+      });
+    }
+
+    miPresence.consumeReturnNote();
     worldStore.setThinking(false);
     onnxSenses.logVoiceReply(voiceLabel, tokenCount, params.actionSummary);
 
@@ -712,6 +771,7 @@ class ActionRunner {
         actionSummary: nativeSourceLabel
           ? `native llm · ${params.actionSummary}`
           : `${voiceLabel} · ${params.actionSummary}`,
+        captureId,
       },
     );
   }
@@ -733,8 +793,12 @@ class ActionRunner {
     sourceLabel?: string;
     latencyMs?: number;
     tokenCount: number;
+    captureId?: string;
+    silentActionStageLine?: string | null;
   }> {
     const stNow = worldStore.getState();
+    const returnNote = miPresence.peekReturnNote();
+    const activeInfSnap = miActiveInference.getSnapshot();
 
     // Tier 3: Native C++ llama.cpp GGUF (Android APK Slot 1) with JSON Schema + Auto-Retry
     if (miNativeLlm.isReady()) {
@@ -759,6 +823,10 @@ class ActionRunner {
               )
               .join(' and ')
           : 'the quiet paper courtyard';
+      const compactNear =
+        nearby.length > 0
+          ? nearby.map((o) => o.taughtNickname ?? o.canonicalName).join(', ')
+          : 'paper clearing';
 
       const activeDrawingSurface: 'easel' | 'floor' | null =
         stNow.lastActiveCanvas === 'easel' && stNow.easelDataUrl
@@ -791,7 +859,7 @@ class ActionRunner {
         ? `${baseVerifiedFact} ${surpriseCtx}.`
         : baseVerifiedFact;
 
-      const recentExchanges = this.getRecentVoiceExchanges(2);
+      const recentExchanges = this.getRecentVoiceExchanges(3);
       onnxSenses.logVoiceFact(verifiedFact);
 
       const nativeGen = await miNativeLlm.generateCognitivePacket({
@@ -800,18 +868,29 @@ class ActionRunner {
         userMessage: cleanInput,
         recentExchanges,
         mode: 'chat',
+        near: compactNear,
+        sees: topClip ?? preferredPerc?.label ?? null,
+        recalled: recalledMem?.text ?? null,
+        surprisePct: activeInfSnap.currentSurprisePct,
+        returnNote,
       });
 
       if (nativeGen) {
         onnxSenses.logVoiceRaw(nativeGen.modelLabel, nativeGen.rawText);
-        const verdict = verifyGroundedVoiceReply({
-          rawReply: nativeGen.packet.reply,
-          cleanedReply: nativeGen.packet.reply,
-          requiredKeywords: [],
-          verifiedFact,
-        });
-        // Accept any clean, non-empty Native LLM reply (only reject blatant AI-identity leaks)
-        if (verdict.accepted && nativeGen.packet.reply.length >= 2) {
+        const isSilentActionTurn =
+          nativeGen.packet.reply.trim().length === 0 && nativeGen.packet.action !== 'none';
+
+        const verdict = isSilentActionTurn
+          ? { accepted: true, reason: 'silent_action' }
+          : verifyGroundedVoiceReply({
+              rawReply: nativeGen.packet.reply,
+              cleanedReply: nativeGen.packet.reply,
+              requiredKeywords: [],
+              verifiedFact,
+            });
+
+        // Accept any clean non-empty reply OR an intentional silent physical action (`r === ""` with `a !== 'none'`)
+        if (verdict.accepted && (isSilentActionTurn || nativeGen.packet.reply.length >= 2)) {
           const plan = cognitivePacketToExecutionPlan(nativeGen.packet, {
             allowWorldActions: true,
           });
@@ -823,23 +902,43 @@ class ActionRunner {
               ? `native llm · ${nativeGen.packet.action}`
               : 'native llm';
           onnxSenses.logVoiceReply(nativeGen.modelLabel, nativeGen.tokenCount, summaryTag);
+          const captureId = miDistillationStore.recordCompletedTurn({
+            sourceModel: nativeGen.modelLabel,
+            isCloudApi: false,
+            messages: [
+              ...nativeGen.messages,
+              { role: 'assistant', content: nativeGen.compactAssistantJson },
+            ],
+          });
+          miPresence.consumeReturnNote();
+
+          const steps: ActionStep[] = [
+            ...actionSteps,
+            {
+              type: 'emote' as const,
+              emotion: plan.mood,
+              gesture: plan.gesture !== 'none' ? plan.gesture : ('tilt' as const),
+            },
+          ];
+          if (!isSilentActionTurn && plan.reply) {
+            steps.push({
+              type: 'speak' as const,
+              text: normalizeMiVoiceReply(plan.reply),
+              emotion: plan.mood,
+            });
+          }
+
           return {
             summary: summaryTag,
             voiceLabel: nativeGen.modelLabel,
             sourceLabel: nativeGen.badgeLabel,
             latencyMs: nativeGen.latencyMs,
             tokenCount: nativeGen.tokenCount,
+            captureId,
+            silentActionStageLine: isSilentActionTurn ? plan.silentActionStageLine : null,
             response: {
               mood: plan.mood,
-              steps: [
-                ...actionSteps,
-                {
-                  type: 'emote' as const,
-                  emotion: plan.mood,
-                  gesture: plan.gesture !== 'none' ? plan.gesture : ('tilt' as const),
-                },
-                { type: 'speak' as const, text: plan.reply, emotion: plan.mood },
-              ],
+              steps,
             },
           };
         }
@@ -1896,19 +1995,54 @@ class ActionRunner {
           route?.sentiment.dominantSentiment ?? 'neutral',
           embedRes?.vector,
         );
+        let offlineCaptureId = offlineBuilt.captureId;
+        if (!offlineCaptureId) {
+          const speakStep = offlineBuilt.response.steps.find((s) => s.type === 'speak');
+          if (speakStep && speakStep.type === 'speak') {
+            const header = formatDynamicStateHeader({
+              near: miWorldModel.getPerceivedObjects()[0]?.canonicalName ?? 'paper clearing',
+              mood: offlineBuilt.response.mood,
+              returnNote: miPresence.peekReturnNote(),
+            });
+            offlineCaptureId = miDistillationStore.recordCompletedTurn({
+              sourceModel: offlineBuilt.sourceLabel || offlineBuilt.voiceLabel,
+              isCloudApi: false,
+              messages: [
+                { role: 'system', content: YUMI_STATIC_SYSTEM_PROMPT },
+                { role: 'user', content: `${header}\n${cleanInput}` },
+                {
+                  role: 'assistant',
+                  content: formatPacketToCompactJson({
+                    thought: '',
+                    mood: toCognitiveMood(offlineBuilt.response.mood),
+                    action: 'none',
+                    target: 'none',
+                    memory: '',
+                    reply: normalizeMiVoiceReply(speakStep.text),
+                  }),
+                },
+              ],
+            });
+            miPresence.consumeReturnNote();
+          }
+        }
         worldStore.setThinking(false);
         await this.executeResponse(offlineBuilt.response, controller.signal, {
           tier: 'mi_brain',
           sourceLabel: offlineBuilt.sourceLabel,
           latencyMs: offlineBuilt.latencyMs ?? embedRes?.latencyMs ?? 1,
           actionSummary: offlineBuilt.summary,
+          captureId: offlineCaptureId,
+          silentActionStageLine: offlineBuilt.silentActionStageLine,
         });
         return;
       }
 
       // Tier 2: Cloud LLM (Gemini API) for open-ended conversation (with live 3D World Model context injected!)
       const cloudStartedAt = Date.now();
-      const result = await requestCompanionTurn(userInput, controller.signal);
+      const result = await requestCompanionTurn(userInput, controller.signal, {
+        returnNote: miPresence.peekReturnNote(),
+      });
       const cloudLatencyMs = Math.max(1, Date.now() - cloudStartedAt);
       if (controller.signal.aborted) return;
 
@@ -1924,10 +2058,21 @@ class ActionRunner {
           sourceLabel: offlineBuilt.sourceLabel,
           latencyMs: offlineBuilt.latencyMs ?? embedRes?.latencyMs ?? 1,
           actionSummary: offlineBuilt.summary,
+          captureId: offlineBuilt.captureId,
+          silentActionStageLine: offlineBuilt.silentActionStageLine,
         });
         return;
       }
       worldStore.setThinking(false);
+      miPresence.consumeReturnNote();
+
+      const cloudCaptureId = result.distillationTurn
+        ? miDistillationStore.recordCompletedTurn({
+            sourceModel: result.distillationTurn.sourceModel,
+            isCloudApi: true,
+            messages: result.distillationTurn.messages,
+          })
+        : undefined;
 
       if (!silentUser && cleanInput) {
         miBrainRuntime.recordChatSentimentReward(cleanInput, result.response.mood);
@@ -1935,7 +2080,10 @@ class ActionRunner {
 
       await this.executeResponse(result.response, controller.signal, {
         tier: 'cloud_llm',
+        sourceLabel: result.sourceModel,
         latencyMs: cloudLatencyMs,
+        captureId: cloudCaptureId,
+        silentActionStageLine: result.silentActionStageLine,
       });
     } catch (err) {
       if ((err as Error)?.name !== 'AbortError') {
@@ -1964,6 +2112,8 @@ class ActionRunner {
       latencyMs?: number;
       actionSummary?: string;
       skipTranscript?: boolean;
+      captureId?: string;
+      silentActionStageLine?: string | null;
     },
   ): Promise<void> {
     worldStore.setMood(response.mood);
@@ -1986,6 +2136,17 @@ class ActionRunner {
             : undefined;
       await this.runStep(step, response.mood, signal, stepMeta);
     }
+
+    // True silence with physical action: log subtle italic stage line in Quiet Log without speech bubble
+    if (!loggedMeta && !meta?.skipTranscript && meta?.silentActionStageLine) {
+      worldStore.addTranscript('event', `*${meta.silentActionStageLine}*`, response.mood, {
+        tier: meta.tier,
+        sourceLabel: meta.sourceLabel,
+        latencyMs: meta.latencyMs,
+        actionSummary: meta.actionSummary,
+        captureId: meta.captureId,
+      });
+    }
   }
 
   private async runStep(
@@ -1998,6 +2159,7 @@ class ActionRunner {
       latencyMs?: number;
       actionSummary?: string;
       skipTranscript?: boolean;
+      captureId?: string;
     },
   ): Promise<void> {
     switch (step.type) {
@@ -2059,16 +2221,23 @@ class ActionRunner {
       }
 
       case 'speak': {
-        const cleanText = sanitizeSpokenText(step.text);
+        const cleanText = normalizeMiVoiceReply(sanitizeSpokenText(step.text));
         if (!cleanText) break;
         const emotion = step.emotion ?? defaultMood;
+        // Start expression/mood immediately, then take Yumi's subtle embodied beat before typing words
         worldStore.setMood(emotion);
         if (!meta?.skipTranscript) {
+          const beatMs = computeMiSpeechBeatMs(cleanText, emotion);
+          if (beatMs > 0) {
+            await sleep(beatMs, signal);
+            if (signal.aborted) break;
+          }
           worldStore.addTranscript('companion', cleanText, emotion, {
             tier: meta?.tier,
             sourceLabel: meta?.sourceLabel,
             latencyMs: meta?.latencyMs,
             actionSummary: meta?.actionSummary,
+            captureId: meta?.captureId,
           });
         }
         await this.typewriterSpeak(cleanText, emotion, signal);
@@ -2595,8 +2764,21 @@ class ActionRunner {
         : mood === 'smug' || mood === 'annoyed'
           ? 24
           : 28;
+
+    const ellipsisSplit = splitLeadingEllipsisBeat(text);
     let shown = '';
-    for (let i = 0; i < text.length; i++) {
+    let startIdx = 0;
+
+    // Leading "..." teaser beat: show "..." in the bubble for 550ms before revealing the rest
+    if (ellipsisSplit.hasLeadingEllipsis) {
+      shown = ellipsisSplit.ellipsisPrefix;
+      startIdx = ellipsisSplit.ellipsisPrefix.length;
+      worldStore.setSpeech(shown, text);
+      await sleep(550, signal);
+      if (signal.aborted) return;
+    }
+
+    for (let i = startIdx; i < text.length; i++) {
       if (signal.aborted) return;
       const ch = text[i];
       shown += ch;

@@ -30,6 +30,7 @@ export interface StartLlamaServerOptions {
   threads: number;
   embeddings?: boolean;
   batchSize?: number;
+  supportsThinking?: boolean;
 }
 
 export interface StartLlamaServerResult {
@@ -97,6 +98,13 @@ export interface ImportModelsResult {
   cancelled?: boolean;
 }
 
+export interface ExportTextFileResult {
+  ok: boolean;
+  fileName: string;
+  bytesWritten: number;
+  destination: string;
+}
+
 export interface MiLlamaServerPlugin {
   startServer(options: StartLlamaServerOptions): Promise<StartLlamaServerResult>;
   stopServer(options: StopLlamaServerOptions): Promise<{ ok: boolean }>;
@@ -104,6 +112,7 @@ export interface MiLlamaServerPlugin {
   httpRequest(options: LlamaHttpRequestOptions): Promise<LlamaHttpRequestResult>;
   exportModel(options: { fileName: string }): Promise<ExportModelResult>;
   exportAllModels(): Promise<ExportAllModelsResult>;
+  exportTextFile(options: { fileName: string; content: string }): Promise<ExportTextFileResult>;
   importModels(): Promise<ImportModelsResult>;
   addListener(
     eventName: 'modelTransferProgress',
@@ -116,37 +125,48 @@ export const MiLlamaServer = registerPlugin<MiLlamaServerPlugin>('MiLlamaServer'
 export interface ChatCompletionPayloadOptions {
   maxTokens?: number;
   temperature?: number;
+  topP?: number;
+  minP?: number;
   topK?: number;
   repeatPenalty?: number;
+  cachePrompt?: boolean;
   useCognitiveJsonSchema?: boolean;
   includeChatTemplateKwargs?: boolean;
 }
 
 /**
  * Pure request builder for upstream `llama-server` `/v1/chat/completions`
- * with strict JSON Schema constrained single-pass Cognitive Packet generation
- * and `chat_template_kwargs: { enable_thinking: false }` for LFM3-1.7B / LFM2.5.
+ * with KV cache reuse (`cache_prompt: true`), fast compact sampling, and strict JSON Schema.
+ * Never mixes `chat_template_kwargs` with `response_format` (prevents LFM3 double-retry latency).
  */
 export function buildChatCompletionsRequestBody(
   messages: ReadonlyArray<VoiceChatMessage>,
   options: ChatCompletionPayloadOptions = {},
 ): Record<string, unknown> {
+  const useSchema = options.useCognitiveJsonSchema !== false;
   const payload: Record<string, unknown> = {
     messages: messages.map((m) => ({ role: m.role, content: m.content })),
-    temperature: options.temperature ?? 0.2,
-    top_k: options.topK ?? 50,
-    repeat_penalty: options.repeatPenalty ?? 1.08,
-    max_tokens: options.maxTokens ?? 256,
+    cache_prompt: options.cachePrompt ?? true,
+    temperature: options.temperature ?? 0.72,
+    top_p: options.topP ?? 0.9,
+    min_p: options.minP ?? 0.06,
+    repeat_penalty: options.repeatPenalty ?? 1.12,
+    max_tokens: options.maxTokens ?? 130,
     stream: false,
   };
 
-  if (options.includeChatTemplateKwargs !== false) {
+  if (typeof options.topK === 'number') {
+    payload.top_k = options.topK;
+  }
+
+  // Never mix chat_template_kwargs with response_format on LFM3 / llama-server
+  if (!useSchema && options.includeChatTemplateKwargs === true) {
     payload.chat_template_kwargs = {
       enable_thinking: false,
     };
   }
 
-  if (options.useCognitiveJsonSchema !== false) {
+  if (useSchema) {
     payload.response_format = {
       type: 'json_schema',
       json_schema: {
@@ -165,11 +185,12 @@ export interface ParsedChatCompletion {
   rawContent: string;
   completionTokens: number | null;
   tokensPerSec: number | null;
+  promptMs: number | null;
 }
 
 /**
  * Pure parser for OpenAI-compatible `/v1/chat/completions` responses from `llama-server`.
- * Strips `<think>...</think>` reasoning wrappers so LFM3-1.7B replies never break JSON parsing.
+ * Strips `<think>...</think>` reasoning wrappers and extracts `timings.prompt_ms` + `tok/s`.
  */
 export function parseChatCompletionsResponse(rawBody: string): ParsedChatCompletion | null {
   if (!rawBody || !rawBody.trim()) return null;
@@ -184,6 +205,7 @@ export function parseChatCompletionsResponse(rawBody: string): ParsedChatComplet
       }>;
       usage?: { completion_tokens?: number };
       timings?: {
+        prompt_ms?: number;
         predicted_n?: number;
         predicted_per_second?: number;
       };
@@ -212,11 +234,19 @@ export function parseChatCompletionsResponse(rawBody: string): ParsedChatComplet
         ? Number(parsed.timings.predicted_per_second.toFixed(1))
         : null;
 
+    const promptMs =
+      typeof parsed.timings?.prompt_ms === 'number' &&
+      Number.isFinite(parsed.timings.prompt_ms) &&
+      parsed.timings.prompt_ms >= 0
+        ? Math.round(parsed.timings.prompt_ms)
+        : null;
+
     return {
       content: cleanedContent,
       rawContent,
       completionTokens,
       tokensPerSec,
+      promptMs,
     };
   } catch {
     return null;
@@ -304,6 +334,9 @@ const KNOWN_CATALOG_LLM_FILENAMES = new Set([
   'lfm3-1.7b-q4_k_m.gguf',
   'lfm2.5-1.2b-instruct-q4_k_m.gguf',
   'lfm2.5-2.6b-q4_k_m.gguf',
+  'gemma-3-1b-it-q4_k_m.gguf',
+  'llama-3.2-3b-instruct-q4_k_m.gguf',
+  'gemma-4-e2b-it-q4_k_m.gguf',
 ]);
 
 const KNOWN_SENSES_FILENAMES = new Set([

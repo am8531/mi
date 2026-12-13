@@ -1,13 +1,34 @@
 import type { CompanionResponse } from '../types';
 import { worldStore } from '../store/worldStore';
-import { miBrainRuntime } from '../brain/miBrainRuntime';
 import { miWorldModel } from '../brain/miWorldModel';
+import { miFirstPersonVision } from '../brain/miFirstPersonVision';
+import { miActiveInference } from '../brain/miActiveInference';
 import { onnxSenses } from '../brain/onnxSenses';
+import {
+  cognitivePacketToExecutionPlan,
+  formatPacketToCompactJson,
+  parseCognitiveJsonPacket,
+  stripDynamicStateHeader,
+  type CognitivePacket,
+  type DynamicStateHeaderInput,
+} from '../brain/cognitiveJsonSchema';
+import type { VoiceChatMessage } from '../brain/voicePromptAndParser';
 import { FALLBACK_ERROR_PHRASES, parseCompanionResponse } from './actionSchema';
+
+export interface CompanionDistillationTurn {
+  sourceModel: string;
+  messages: VoiceChatMessage[];
+  compactAssistantJson: string;
+  packet: CognitivePacket;
+}
 
 export interface CompanionTurnResult {
   ok: boolean;
   response: CompanionResponse;
+  packet?: CognitivePacket;
+  silentActionStageLine?: string | null;
+  sourceModel?: string;
+  distillationTurn?: CompanionDistillationTurn;
   errorMessage?: string;
 }
 
@@ -62,12 +83,14 @@ export async function hasValidGeminiApiKey(): Promise<boolean> {
 }
 
 /**
- * Requests Mi's next choreographed Cloud Gemini turn via `/api/companion`,
- * attaching Mi's live `[MI NEURAL BODY & LEARNED STATE]` somatic bridge block.
+ * Requests Mi's next Cloud Gemini turn via `/api/companion` using the EXACT static
+ * Yumi system prompt + 1-line `[Right now: ...]` current-turn header + compact JSON schema,
+ * returning both the executable `CompanionResponse` and distillation-ready JSONL messages.
  */
 export async function requestCompanionTurn(
   userInput: string,
   signal?: AbortSignal,
+  options?: { returnNote?: string | null },
 ): Promise<CompanionTurnResult> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return {
@@ -79,7 +102,7 @@ export async function requestCompanionTurn(
           { type: 'emote', emotion: 'curious', gesture: 'tilt' },
           {
             type: 'speak',
-            text: '...offline right now, but i can still feel you tapping and playing.',
+            text: '...offline right now. still here though.',
             emotion: 'curious',
           },
         ],
@@ -89,7 +112,7 @@ export async function requestCompanionTurn(
 
   const state = worldStore.getState();
   const s = state.settings;
-  const recentEvents = worldStore.consumeRecentEvents();
+  worldStore.consumeRecentEvents();
 
   const floorSnap = s.visionEnabled
     ? worldStore.canvases.floor?.getSnapshotWithGrid()
@@ -112,92 +135,62 @@ export async function requestCompanionTurn(
       state.activeCanvas === 'easel' ||
       /easel|paint|portrait|hangman|pictionary|guess|look/i.test(userInput));
 
-  const worldState = {
-    companionPosition: {
-      x: Number(worldStore.anim.position[0].toFixed(2)),
-      z: Number(worldStore.anim.position[2].toFixed(2)),
-      isSitting: worldStore.anim.isSitting,
-      isNapping: worldStore.anim.isNapping,
-    },
+  const queryVec = userInput.trim()
+    ? (await onnxSenses.embedText(userInput, { purpose: 'query' })).vector
+    : undefined;
+
+  const nearby = miWorldModel
+    .getPerceivedObjects()
+    .filter((o) => o.category !== 'sky')
+    .slice(0, 2);
+  const nearSummary =
+    nearby.length > 0
+      ? nearby
+          .map((o) => o.taughtNickname || o.canonicalName)
+          .join(', ')
+      : 'clearing';
+
+  const visionSnap = miFirstPersonVision.getSnapshot();
+  const topSee =
+    visionSnap.clipInterpretations[0]?.label ||
+    miWorldModel.getDrawingPerception(state.lastActiveCanvas === 'easel' ? 'easel' : 'floor')?.label ||
+    null;
+
+  const recalledMem = queryVec
+    ? miWorldModel.retrieveRelevantMemories(queryVec, 1, 0.55)[0]?.memory ?? null
+    : null;
+  const surpriseSnap = miActiveInference.getSnapshot();
+
+  const dynamicHeader: DynamicStateHeaderInput = {
+    near: nearSummary,
     mood: state.mood,
-    timeOfDay: s.timeOfDay,
-    circadianHour: Number(worldStore.anim.circadianHour.toFixed(2)),
-    weather: s.weather,
-    wearHat: s.wearHat,
-    hairColor: s.hairColor,
-    outfitTheme: s.outfitTheme,
-    gardenBloomLevel: state.gardenBloomLevel,
-    lanternBoosted: state.lanternBoosted,
-    mailboxOpen: state.mailboxOpen,
-    mailboxLetterCount: state.mailboxLetters.length,
-    latestMailboxNote:
-      state.mailboxLetters[state.mailboxLetters.length - 1] ?? null,
-    activeCanvas: state.activeCanvas,
-    floorHasInk: Boolean(floorSnap?.hasInk),
-    easelHasInk: Boolean(easelSnap?.hasInk),
-    worldInventory: {
-      propsCount: state.props.length,
-      mailboxLetters: state.mailboxLetters.length,
-      landmarks: [
-        'easel',
-        'floor canvas',
-        'bench',
-        'mailbox',
-        'ink tree with wind chime',
-        'gooseneck streetlamp',
-        'rain puddle with paper boat',
-        'potted sprout',
-        'stacked notebooks with pencil',
-        'crooked horizon fence',
-        'sketchy ink sun and crescent moon',
-      ],
-    },
-    props: state.props.map((p) => ({
-      id: p.id,
-      kind: p.kind,
-      name: p.name,
-      position: p.position.map((v) => Number(v.toFixed(2))),
-      active: p.active,
-      colored: p.colorBloom > 0.5,
-      ...(p.diceValue ? { diceValue: p.diceValue } : {}),
-      ...(p.noteText ? { noteText: p.noteText } : {}),
-    })),
-    recentUserActions: recentEvents,
+    sees: topSee,
+    recalled: recalledMem?.label || recalledMem?.text || null,
+    surprisePct: surpriseSnap.currentSurprisePct,
+    returnNote: options?.returnNote ?? null,
   };
 
-  const historySlice = Math.max(6, Math.min(24, s.historyWindow));
-  const memoriesList = state.memories.map((m) => `[${m.kind}] ${m.text}`);
+  // Up to 3 clean prior turns (strip any [Right now:] headers from older turns)
   const historyList = state.transcript
     .filter(
       (t) =>
-        t.role !== 'companion' ||
-        !FALLBACK_ERROR_PHRASES.some((phrase) => t.text.startsWith(phrase)),
+        (t.role === 'user' || t.role === 'companion') &&
+        (t.role !== 'companion' ||
+          !FALLBACK_ERROR_PHRASES.some((phrase) => t.text.startsWith(phrase))),
     )
-    .slice(-historySlice)
+    .slice(-6)
     .map((t) => ({
-      role: t.role,
-      text: t.actionSummary ? `${t.text} [action taken: ${t.actionSummary}]` : t.text,
+      role: t.role === 'user' ? 'user' : 'assistant',
+      text: t.role === 'user' ? stripDynamicStateHeader(t.text) : t.text,
     }));
 
   const effectiveAiStudioModel = s.customAiStudioModel.trim() || s.model;
-  const queryVec = userInput.trim()
-    ? (await onnxSenses.embedText(userInput)).vector
-    : undefined;
-  const somaticContext = [
-    miBrainRuntime.buildSomaticContextBlock(),
-    miWorldModel.buildGroundedContext(queryVec),
-  ].join('\n\n');
 
   const payload = {
     model: effectiveAiStudioModel,
     thinkingLevel: s.thinkingLevel,
-    mischiefLevel: s.mischiefLevel,
-    dialogueStyle: s.dialogueStyle,
-    customPersonaNote: s.customPersonaNote,
     userInput,
-    somaticContext,
-    worldState,
-    memories: memoriesList,
+    dynamicHeader,
     history: historyList,
     floorSnapshot: includeFloor ? floorSnap?.dataUrl : undefined,
     easelSnapshot: includeEasel ? easelSnap?.dataUrl : undefined,
@@ -213,6 +206,8 @@ export async function requestCompanionTurn(
 
     const data = (await res.json().catch(() => ({}))) as {
       raw?: string;
+      model?: string;
+      messages?: VoiceChatMessage[];
       error?: string;
       code?: string;
     };
@@ -233,7 +228,7 @@ export async function requestCompanionTurn(
               type: 'speak',
               text:
                 data.code === 'MISSING_API_KEY'
-                  ? '...my thoughts are offline. (check settings > secrets.)'
+                  ? '...my thoughts are offline. check settings.'
                   : '...lost my train of thought. try again?',
               emotion: 'confused',
             },
@@ -244,8 +239,69 @@ export async function requestCompanionTurn(
 
     cachedProviderStatus = { checkedAt: Date.now(), hasGeminiKey: true };
     worldStore.clearCanvasDirtyFlags();
+
+    const sourceModel = data.model || effectiveAiStudioModel;
+    const compactPacket = parseCognitiveJsonPacket(data.raw);
+    if (compactPacket) {
+      const plan = cognitivePacketToExecutionPlan(compactPacket, {
+        allowWorldActions: true,
+      });
+      const steps = [...plan.stepsBeforeSpeak];
+      if (plan.windCarousel) {
+        worldStore.windCarousel('companion');
+      }
+      if (plan.playBall) {
+        const existingBall = worldStore.getState().props.find((p) => p.kind === 'ball');
+        steps.push(
+          existingBall
+            ? { type: 'interact_prop', propId: existingBall.id, interaction: 'kick' }
+            : { type: 'spawn_prop', propKind: 'ball' },
+        );
+      }
+      if (plan.gesture !== 'none') {
+        steps.push({ type: 'emote', emotion: plan.mood, gesture: plan.gesture });
+      }
+      if (plan.reply) {
+        steps.push({ type: 'speak', text: plan.reply, emotion: plan.mood });
+      }
+
+      const compactJson = formatPacketToCompactJson(compactPacket);
+      const distillationMessages: VoiceChatMessage[] = Array.isArray(data.messages)
+        ? [...data.messages, { role: 'assistant', content: compactJson }]
+        : [];
+
+      return {
+        ok: true,
+        packet: compactPacket,
+        silentActionStageLine: plan.silentActionStageLine,
+        sourceModel,
+        distillationTurn:
+          distillationMessages.length >= 3
+            ? {
+                sourceModel,
+                messages: distillationMessages,
+                compactAssistantJson: compactJson,
+                packet: compactPacket,
+              }
+            : undefined,
+        response: {
+          mood: plan.mood,
+          steps,
+          ...(plan.memoryToAdd || plan.diaryNoteToAdd
+            ? {
+                memoryUpdate: {
+                  ...(plan.memoryToAdd ? { addFact: plan.memoryToAdd } : {}),
+                  ...(plan.diaryNoteToAdd ? { diaryEntry: plan.diaryNoteToAdd } : {}),
+                },
+              }
+            : {}),
+        },
+      };
+    }
+
     return {
       ok: true,
+      sourceModel,
       response: parseCompanionResponse(data.raw),
     };
   } catch (err) {

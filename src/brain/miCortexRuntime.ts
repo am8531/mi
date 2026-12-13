@@ -2346,6 +2346,102 @@ class MiCortexRuntime {
   }
 
   /**
+   * Teaches Mi what she currently sees through her first-person `miEyeCamera` POV frame:
+   * Captures the latest 224x224 RGBA frame, embeds it via Native Slot 2 (`EmbeddingGemma 2`, 768d)
+   * (or deterministic 768d fallback on Web Preview), stores it as a User-Taught Visual Prototype
+   * in IndexedDB (`taught_drawings`), logs to Episodic Diary + Concept Graph, and calls
+   * `miActiveInference.recordExpectationConfirmed` so Surprise settles immediately.
+   */
+  public async teachCurrentViewByLabel(
+    label: string,
+  ): Promise<TaughtDoodlePrototype | null> {
+    const cleanLabel = label.trim().toLowerCase();
+    if (!cleanLabel) return null;
+
+    let rgba = miFirstPersonVision.getLatestFrameRgba();
+    if (!rgba) {
+      await miFirstPersonVision.requestImmediateGlanceAsync('teach_current_view', 550);
+      rgba = miFirstPersonVision.getLatestFrameRgba();
+    }
+
+    // Fallback warm-paper frame if headless / software WebGL hasn't produced its first POV frame yet
+    const frame224 =
+      rgba && rgba.length === 224 * 224 * 4
+        ? new Uint8ClampedArray(rgba)
+        : (() => {
+            const buf = new Uint8ClampedArray(224 * 224 * 4);
+            for (let i = 0; i < buf.length; i += 4) {
+              buf[i] = 248;
+              buf[i + 1] = 246;
+              buf[i + 2] = 240;
+              buf[i + 3] = 255;
+            }
+            return buf;
+          })();
+
+    let thumbnailDataUrl: string | null = null;
+    if (typeof document !== 'undefined') {
+      try {
+        const srcCanvas = document.createElement('canvas');
+        srcCanvas.width = 224;
+        srcCanvas.height = 224;
+        const sctx = srcCanvas.getContext('2d');
+        if (sctx) {
+          const imgData = sctx.createImageData(224, 224);
+          imgData.data.set(frame224);
+          sctx.putImageData(imgData, 0, 0);
+
+          const thumb = document.createElement('canvas');
+          thumb.width = 96;
+          thumb.height = 96;
+          const tctx = thumb.getContext('2d');
+          if (tctx) {
+            tctx.drawImage(srcCanvas, 0, 0, 96, 96);
+            thumbnailDataUrl = thumb.toDataURL('image/jpeg', 0.72);
+          }
+        }
+      } catch {
+        thumbnailDataUrl = null;
+      }
+    }
+
+    const emptyGrid = new Float32Array(400);
+    const emptyGeom = new Float32Array(8);
+    const imgRes = await onnxSenses.embedImage(frame224, emptyGrid, emptyGeom);
+    const fused = buildFusedVisualFeature(imgRes.vector, emptyGrid, emptyGeom);
+
+    const proto = this.teachDoodleConcept(
+      cleanLabel,
+      Array.from(fused),
+      [],
+      thumbnailDataUrl,
+      Array.from(imgRes.vector),
+      'floor',
+      false,
+    );
+
+    const focusTarget =
+      miFirstPersonVision.getSnapshot().primaryFocus?.canonicalName ?? 'current view';
+    miActiveInference.recordExpectationConfirmed(
+      canonicalizeSurpriseTarget(focusTarget),
+      imgRes.vector,
+      onnxSenses.getActiveEyesEncoderId(),
+      proto.label,
+    );
+    worldStore.addDiaryEntry(
+      `learned what "${proto.label}" looks like from my eyes.`,
+      'happy',
+    );
+    miMindStream.pushThought(
+      'MEM',
+      `Taught current POV view as "${proto.label}" (${imgRes.vector.length}d · ${imgRes.backend})`,
+      'teach_view',
+    );
+    miFirstPersonVision.requestImmediateGlance('taught_current_view');
+    return proto;
+  }
+
+  /**
    * True Few-Shot Visual + Semantic + World-Cognitive Teaching:
    * Updates Neural Eyes, Sketch Hand, Semantic Ears MoE (~1.65M), World-Cognitive MoE (~1.85M),
    * World Model, and persists to IndexedDB (`mi_world_brain_db`).
@@ -2440,7 +2536,7 @@ class MiCortexRuntime {
     worldStore.addMemory(`user taught Mi what a "${proto.label}" doodle looks like`, 'fact');
     const reactionText = wasConfirmation
       ? `yay!! i got it right—a ${proto.label}! saving that in my memory!`
-      : `oh!! a ${proto.label}! okay, i’ll remember how to see and draw a ${proto.label} now!`;
+      : `...oh. a ${proto.label}. okay, i’ll remember that.`;
     worldStore.speakReaction({
       text: reactionText,
       mood: 'happy',

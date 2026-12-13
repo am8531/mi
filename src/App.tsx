@@ -13,6 +13,7 @@ import { idleController } from './ai/idleController';
 import { miBrainRuntime } from './brain/miBrainRuntime';
 import { miCortexRuntime } from './brain/miCortexRuntime';
 import { miFirstPersonVision, useFirstPersonVision } from './brain/miFirstPersonVision';
+import { miPresence } from './brain/miPresence';
 import { soundEngine } from './audio/soundEngine';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { useWorldStore, worldStore } from './store/worldStore';
@@ -96,6 +97,7 @@ export default function App() {
 
   useEffect(() => {
     idleController.start();
+    miPresence.start();
     if (import.meta.env.DEV) {
       (window as unknown as { __worldStore?: typeof worldStore }).__worldStore =
         worldStore;
@@ -183,6 +185,7 @@ export default function App() {
     window.addEventListener('popstate', onPopState);
     return () => {
       idleController.stop();
+      miPresence.stop();
       capBackCleanup?.();
       window.removeEventListener('pointerdown', unlockAudio);
       window.removeEventListener('keydown', unlockAudio);

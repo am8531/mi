@@ -19,6 +19,7 @@ import { FileTransfer, type ProgressStatus } from '@capacitor/file-transfer';
 import {
   buildCognitiveMessages,
   buildPlainTextCognitivePacket,
+  formatPacketToCompactJson,
   parseCognitiveJsonPacket,
   type CognitivePacket,
   type CognitivePromptInput,
@@ -30,9 +31,16 @@ import {
   MiLlamaServer,
   parseChatCompletionsResponse,
 } from './miLlamaServerBridge';
-import { estimateTokenCount } from './voicePromptAndParser';
+import { miNativeSenses, verifyDownloadedFileBytes } from './miNativeSenses';
+import { estimateTokenCount, type VoiceChatMessage } from './voicePromptAndParser';
 
-export type NativeGgufModelKey = 'lfm3_1_7b' | 'lfm25_1_2b' | 'lfm25_2_6b';
+export type NativeGgufModelKey =
+  | 'lfm3_1_7b'
+  | 'gemma3_1b'
+  | 'llama32_3b'
+  | 'gemma4_e2b'
+  | 'lfm25_1_2b'
+  | 'lfm25_2_6b';
 
 export interface NativeGgufModelSpec {
   id: NativeGgufModelKey;
@@ -41,6 +49,8 @@ export interface NativeGgufModelSpec {
   displayName: string;
   shortLabel: string;
   approxSizeMb: number;
+  minBytes: number;
+  supportsThinking: boolean;
   badge: string;
   badgeTone: 'recommended' | 'flagship' | 'experimental';
   description: string;
@@ -57,10 +67,54 @@ export const NATIVE_GGUF_MODELS: ReadonlyArray<NativeGgufModelSpec> = [
     displayName: 'LFM3-1.7B (Q4_K_M)',
     shortLabel: 'LFM3-1.7B Native',
     approxSizeMb: 1050,
+    minBytes: 950_000_000,
+    supportsThinking: true,
     badge: 'Recommended · Flagship 2026 Tri-Hybrid Brain',
     badgeTone: 'recommended',
     description:
-      'Flagship 2026 LiquidAI LFM3 1.7B running on latest upstream llama.cpp (Arm KleidiAI) with 4K context & strict JSON Schema cognition.',
+      'Flagship 2026 LiquidAI LFM3 1.7B running on latest upstream llama.cpp (Arm KleidiAI) with KV-cached static prompt & compact JSON cognition.',
+  },
+  {
+    id: 'gemma3_1b',
+    repo: 'unsloth/gemma-3-1b-it-GGUF',
+    filename: 'gemma-3-1b-it-Q4_K_M.gguf',
+    displayName: 'Gemma 3 1B (Blazing Fast · ~806 MB)',
+    shortLabel: 'Gemma 3 1B Native',
+    approxSizeMb: 806,
+    minBytes: 750_000_000,
+    supportsThinking: false,
+    badge: 'Blazing Fast · ~806 MB · Low Latency',
+    badgeTone: 'recommended',
+    description:
+      'Snappy 1B Gemma 3 instruction model with sub-second KV-cached replies and minimal RAM usage.',
+  },
+  {
+    id: 'llama32_3b',
+    repo: 'bartowski/Llama-3.2-3B-Instruct-GGUF',
+    filename: 'Llama-3.2-3B-Instruct-Q4_K_M.gguf',
+    displayName: 'Llama 3.2 3B Instruct (Smart 3B · ~2.0 GB)',
+    shortLabel: 'Llama 3.2 3B Native',
+    approxSizeMb: 2020,
+    minBytes: 1_900_000_000,
+    supportsThinking: false,
+    badge: 'Smart 3B · ~2.0 GB · Sharp Persona',
+    badgeTone: 'flagship',
+    description:
+      'Strong 3B instruction-following companion model for crisp, accurate answers in Mi’s quiet lowercase voice.',
+  },
+  {
+    id: 'gemma4_e2b',
+    repo: 'unsloth/gemma-4-E2B-it-GGUF',
+    filename: 'gemma-4-E2B-it-Q4_K_M.gguf',
+    displayName: 'Gemma 4 E2B (2.3B Active · ~3.11 GB)',
+    shortLabel: 'Gemma 4 E2B Native',
+    approxSizeMb: 3110,
+    minBytes: 2_900_000_000,
+    supportsThinking: true,
+    badge: '2.3B Active · ~3.11 GB · Flagship Quality',
+    badgeTone: 'flagship',
+    description:
+      'Next-gen Gemma 4 E2B with 2.3B active parameters per token — deepest conversational subtlety and memory recall.',
   },
   {
     id: 'lfm25_1_2b',
@@ -69,6 +123,8 @@ export const NATIVE_GGUF_MODELS: ReadonlyArray<NativeGgufModelSpec> = [
     displayName: 'LFM2.5-1.2B-Instruct (Q4_K_M)',
     shortLabel: 'LFM2.5-1.2B Native',
     approxSizeMb: 730,
+    minBytes: 650_000_000,
+    supportsThinking: false,
     badge: 'Fast & Lightweight',
     badgeTone: 'experimental',
     description:
@@ -81,6 +137,8 @@ export const NATIVE_GGUF_MODELS: ReadonlyArray<NativeGgufModelSpec> = [
     displayName: 'LFM2.5-2.6B (Q4_K_M)',
     shortLabel: 'LFM2.5-2.6B Native',
     approxSizeMb: 1600,
+    minBytes: 1_450_000_000,
+    supportsThinking: false,
     badge: 'Max Reasoning (12GB RAM)',
     badgeTone: 'flagship',
     description:
@@ -142,8 +200,11 @@ export interface NativeLlmSnapshot {
 export interface NativeCognitiveGenerationResult {
   packet: CognitivePacket;
   rawText: string;
+  compactAssistantJson: string;
+  messages: VoiceChatMessage[];
   tokenCount: number;
   latencyMs: number;
+  promptMs: number | null;
   tokensPerSec: number | null;
   modelKey: NativeGgufModelKey | 'custom';
   modelLabel: string;
@@ -229,15 +290,29 @@ export function formatGgufProgress(
   return { downloadedMb, totalMb, percent, label };
 }
 
-/** Picks mobile-safe native thread count for sidecar `llama-server` (4 fast big cores). */
+/** Picks mobile-safe native thread count for Slot 1 `llama-server` (up to 6 threads on modern Arm64). */
 export function getRecommendedNativeThreads(hardwareConcurrency?: number): number {
   const cores =
     typeof hardwareConcurrency === 'number' && Number.isFinite(hardwareConcurrency)
       ? hardwareConcurrency
       : typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
         ? navigator.hardwareConcurrency
-        : 4;
-  return cores >= 4 ? 4 : Math.max(2, cores);
+        : 6;
+  if (cores >= 6) return 6;
+  return Math.max(2, Math.min(6, Math.floor(cores)));
+}
+
+/** Detects whether a GGUF filename belongs to a thinking-capable family (LFM3 / Gemma 4 / Qwen3). */
+export function inferSupportsThinkingFromFilename(filename: string): boolean {
+  const lower = filename.trim().toLowerCase();
+  return (
+    lower.includes('lfm3') ||
+    lower.includes('gemma-4') ||
+    lower.includes('gemma_4') ||
+    lower.includes('gemma4') ||
+    lower.includes('qwen3') ||
+    lower.includes('deepseek-r1')
+  );
 }
 
 /** Formats a custom imported `.gguf` filename into a clean short label. */
@@ -263,7 +338,7 @@ class MiNativeLlmManager {
   private readonly isNative: boolean;
   private readonly platformName: string;
   private readonly port = LLAMA_LLM_PORT;
-  private readonly nCtx = 4096;
+  private readonly nCtx = 2048;
   private readonly nThreads: number;
 
   private models: Record<NativeGgufModelKey, NativeGgufModelState>;
@@ -296,11 +371,11 @@ class MiNativeLlmManager {
     this.platformName = platform;
     this.nThreads = getRecommendedNativeThreads();
 
-    this.models = {
-      lfm3_1_7b: createInitialModelState(NATIVE_GGUF_MODELS[0]),
-      lfm25_1_2b: createInitialModelState(NATIVE_GGUF_MODELS[1]),
-      lfm25_2_6b: createInitialModelState(NATIVE_GGUF_MODELS[2]),
-    };
+    const map = {} as Record<NativeGgufModelKey, NativeGgufModelState>;
+    for (const spec of NATIVE_GGUF_MODELS) {
+      map[spec.id] = createInitialModelState(spec);
+    }
+    this.models = map;
 
     if (this.isNative) {
       this.installLifecycleHooks();
@@ -327,11 +402,10 @@ class MiNativeLlmManager {
   }
 
   private emit(): void {
-    const modelsCopy: Record<NativeGgufModelKey, NativeGgufModelState> = {
-      lfm3_1_7b: { ...this.models.lfm3_1_7b },
-      lfm25_1_2b: { ...this.models.lfm25_1_2b },
-      lfm25_2_6b: { ...this.models.lfm25_2_6b },
-    };
+    const modelsCopy = {} as Record<NativeGgufModelKey, NativeGgufModelState>;
+    for (const spec of NATIVE_GGUF_MODELS) {
+      modelsCopy[spec.id] = { ...this.models[spec.id] };
+    }
     const diskCopy = this.diskFiles.map((f) => ({ ...f }));
     const customDiskFiles = diskCopy.filter((f) => f.isCustom);
     const totalDiskBytes = diskCopy.reduce((acc, f) => acc + f.sizeBytes, 0);
@@ -505,7 +579,7 @@ class MiNativeLlmManager {
       const disk = byLowerName.get(spec.filename.toLowerCase());
       if (st.status === 'downloading' || st.status === 'loading') continue;
 
-      if (disk && disk.sizeBytes >= MIN_VALID_GGUF_BYTES) {
+      if (disk && disk.sizeBytes >= spec.minBytes) {
         st.diskSizeBytes = disk.sizeBytes;
         st.diskUri = disk.uri;
         st.totalBytes = disk.sizeBytes;
@@ -544,7 +618,9 @@ class MiNativeLlmManager {
     const st = this.models[modelKey];
     const spec = st.spec;
     const url = buildHfGgufUrl(spec.repo, spec.filename);
-    const relativePath = `${NATIVE_MODELS_SUBDIR}/${spec.filename}`;
+    const finalRelPath = `${NATIVE_MODELS_SUBDIR}/${spec.filename}`;
+    const partFilename = `${spec.filename}.part`;
+    const partRelPath = `${NATIVE_MODELS_SUBDIR}/${partFilename}`;
 
     this.busyModelKey = modelKey;
     st.status = 'downloading';
@@ -558,22 +634,32 @@ class MiNativeLlmManager {
     this.log(
       'info',
       'LLM',
-      `[NATIVE LLM] Streaming ${spec.displayName} (~${spec.approxSizeMb} MB) directly to device storage...`,
+      `[NATIVE LLM] Streaming ${spec.displayName} (~${spec.approxSizeMb} MB) to atomic .part staging file...`,
     );
 
     let progressHandle: PluginListenerHandle | null = null;
     let lastEmitAt = 0;
+    let expectedContentLength = 0;
 
     try {
       await this.ensureModelsDirectory();
-      const targetUri = await this.getModelFileUri(spec.filename);
+      try {
+        await Filesystem.deleteFile({ path: partRelPath, directory: Directory.Data });
+      } catch {
+        // ignore if no stale .part exists
+      }
+      const partUri = await this.getModelFileUri(partFilename);
 
       progressHandle = await FileTransfer.addListener('progress', (ev: ProgressStatus) => {
         if (ev.type !== 'download') return;
         if (ev.url && ev.url !== url) return;
         const now = Date.now();
         const bytes = Math.max(0, Number(ev.bytes) || 0);
-        const total = Math.max(bytes, Number(ev.contentLength) || st.totalBytes);
+        const reportedLen = Number(ev.contentLength) || 0;
+        if (reportedLen > 0) {
+          expectedContentLength = Math.max(expectedContentLength, reportedLen);
+        }
+        const total = Math.max(bytes, reportedLen || st.totalBytes);
         const pct = total > 0 ? Math.min(100, Math.round((bytes / total) * 100)) : 0;
 
         st.downloadedBytes = bytes;
@@ -586,32 +672,48 @@ class MiNativeLlmManager {
         }
       });
 
-      const res = await FileTransfer.downloadFile({
+      await FileTransfer.downloadFile({
         url,
-        path: targetUri,
+        path: partUri,
         progress: true,
         connectTimeout: 30_000,
         readTimeout: 0,
       });
 
       const stat = await Filesystem.stat({
-        path: relativePath,
+        path: partRelPath,
         directory: Directory.Data,
       });
       const finalSize = Number(stat.size) || 0;
-      if (finalSize < MIN_VALID_GGUF_BYTES) {
+      const check = verifyDownloadedFileBytes(
+        finalSize,
+        spec.minBytes,
+        expectedContentLength,
+      );
+      if (!check.ok) {
         try {
-          await Filesystem.deleteFile({ path: relativePath, directory: Directory.Data });
+          await Filesystem.deleteFile({ path: partRelPath, directory: Directory.Data });
         } catch {
           // ignore cleanup failure
         }
-        throw new Error(
-          `Downloaded file too small (${formatGgufSize(finalSize)}) — download may have been interrupted.`,
-        );
+        throw new Error(check.reason ?? 'Downloaded model file failed byte-size verification.');
       }
 
+      try {
+        await Filesystem.deleteFile({ path: finalRelPath, directory: Directory.Data });
+      } catch {
+        // ignore if final target did not exist
+      }
+      await Filesystem.rename({
+        from: partRelPath,
+        to: finalRelPath,
+        directory: Directory.Data,
+        toDirectory: Directory.Data,
+      });
+
+      const finalUri = await this.getModelFileUri(spec.filename);
       st.diskSizeBytes = finalSize;
-      st.diskUri = res.path || stat.uri || targetUri;
+      st.diskUri = finalUri;
       st.downloadedBytes = finalSize;
       st.totalBytes = finalSize;
       st.progressPercent = 100;
@@ -621,7 +723,7 @@ class MiNativeLlmManager {
       this.log(
         'ok',
         'LLM',
-        `[NATIVE LLM] Saved ${spec.filename} (${formatGgufSize(finalSize)}) to device disk.`,
+        `[NATIVE LLM] Verified & saved ${spec.filename} (${formatGgufSize(finalSize)}) to device disk.`,
       );
       return true;
     } catch (err) {
@@ -631,7 +733,7 @@ class MiNativeLlmManager {
       this.lastError = msg;
       this.log('error', 'LLM', `[NATIVE LLM] Download failed for ${spec.displayName}: ${msg}`);
       try {
-        await Filesystem.deleteFile({ path: relativePath, directory: Directory.Data });
+        await Filesystem.deleteFile({ path: partRelPath, directory: Directory.Data });
       } catch {
         // ignore if file wasn't created
       }
@@ -707,6 +809,7 @@ class MiNativeLlmManager {
         ctxSize: this.nCtx,
         threads: this.nThreads,
         embeddings: false,
+        supportsThinking: spec.supportsThinking,
       });
 
       if (!started.ok) {
@@ -723,12 +826,12 @@ class MiNativeLlmManager {
       this.log(
         'ok',
         'LLM',
-        `[NATIVE LLM] ${spec.shortLabel} ready on 127.0.0.1:${started.port} in ${elapsedSec}s (ctx=${this.nCtx}, ${this.nThreads}t, JSON Schema locked).`,
+        `[NATIVE LLM] ${spec.shortLabel} ready on 127.0.0.1:${started.port} in ${elapsedSec}s (ctx=${this.nCtx}, ${this.nThreads}t, KV cache + JSON Schema locked).`,
       );
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      st.status = st.diskSizeBytes >= MIN_VALID_GGUF_BYTES ? 'on_disk' : 'error';
+      st.status = st.diskSizeBytes >= spec.minBytes ? 'on_disk' : 'error';
       st.loadProgressPercent = 0;
       st.error = msg;
       this.lastError = msg;
@@ -788,6 +891,7 @@ class MiNativeLlmManager {
         ctxSize: this.nCtx,
         threads: this.nThreads,
         embeddings: false,
+        supportsThinking: inferSupportsThinkingFromFilename(filename),
       });
 
       if (!started.ok) {
@@ -903,10 +1007,10 @@ class MiNativeLlmManager {
    * Executes single-pass JSON-Schema-constrained cognition over native loopback
    * `POST http://127.0.0.1:18081/v1/chat/completions` via `MiLlamaServer.httpRequest`.
    *
-   * Attempt 1: strict `response_format` JSON schema + `chat_template_kwargs: { enable_thinking: false }`.
-   * Attempt 2 (automatic fallback): if Attempt 1 returns HTTP >= 400, empty `content`, or unparseable JSON,
-   * retries WITHOUT `response_format` (and without `chat_template_kwargs` if HTTP >= 400),
-   * accepting either JSON or clean plain natural text wrapped in a valid `CognitivePacket`.
+   * - Pauses Slot 2 Live Eyes via `miNativeSenses.setLlmBusy(true/false)` so Slot 1 gets 100% CPU cores.
+   * - Uses static Yumi system prompt + `cache_prompt: true` + `max_tokens: 130` for fast KV hits.
+   * - Never mixes `chat_template_kwargs` with `response_format` on Attempt 1.
+   * - Logs `prompt_ms` and `tok/s` timings to Runtime Log.
    */
   public async generateCognitivePacket(
     input: CognitivePromptInput & { maxTokens?: number },
@@ -918,168 +1022,187 @@ class MiNativeLlmManager {
     const modelKey: NativeGgufModelKey | 'custom' = this.activeModelKey ?? 'custom';
     const modelLabel = this.getActiveModelLabel() ?? 'Native GGUF';
     const badgeLabel = formatNativeModelBadgeName(modelLabel);
-    const maxTokens = input.maxTokens ?? 256;
+    const maxTokens = input.maxTokens ?? 130;
 
-    const executeRequest = async (
-      attempt: 1 | 2,
-      payload: Record<string, unknown>,
-    ): Promise<{
-      status: number;
-      body: string;
-      latencyMs: number;
-      error?: string;
-    }> => {
-      const t0 = performance.now();
-      try {
-        const resp = await MiLlamaServer.httpRequest({
-          port: this.port,
-          path: '/v1/chat/completions',
-          method: 'POST',
-          body: JSON.stringify(payload),
-          timeoutMs: 45_000,
-        });
-        const latencyMs = Math.max(1, Math.round(performance.now() - t0));
-        const bodyPreview = (resp.body ?? '').replace(/[\r\n]+/g, ' ').slice(0, 200);
-        this.log(
-          resp.status >= 200 && resp.status < 300 ? 'ok' : 'warn',
-          'LLM',
-          `[NATIVE LLM]${attempt === 2 ? ' [Retry]' : ''} HTTP ${resp.status} · ${latencyMs}ms · body=${bodyPreview}`,
-        );
-        return {
-          status: resp.status,
-          body: resp.body ?? '',
-          latencyMs,
-        };
-      } catch (err) {
-        const latencyMs = Math.max(1, Math.round(performance.now() - t0));
-        const msg = err instanceof Error ? err.message : String(err);
-        this.log(
-          'warn',
-          'LLM',
-          `[NATIVE LLM]${attempt === 2 ? ' [Retry]' : ''} Request error · ${latencyMs}ms · ${msg}`,
-        );
-        return {
-          status: 0,
-          body: '',
-          latencyMs,
-          error: msg,
-        };
-      }
-    };
-
-    // --- Attempt 1: Strict JSON Schema + enable_thinking: false ---
-    const messages1 = buildCognitiveMessages(input, { retryMode: false });
-    const payload1 = buildChatCompletionsRequestBody(messages1, {
-      maxTokens,
-      temperature: 0.2,
-      topK: 50,
-      repeatPenalty: 1.08,
-      useCognitiveJsonSchema: true,
-      includeChatTemplateKwargs: true,
-    });
-
-    const resp1 = await executeRequest(1, payload1);
-    if (resp1.status >= 200 && resp1.status < 300) {
-      const parsedResp1 = parseChatCompletionsResponse(resp1.body);
-      if (parsedResp1) {
-        const packet1 = parseCognitiveJsonPacket(parsedResp1.content);
-        if (packet1) {
-          const tokenCount =
-            parsedResp1.completionTokens ?? Math.max(1, estimateTokenCount(parsedResp1.content));
-          const tokensPerSec =
-            parsedResp1.tokensPerSec ??
-            (resp1.latencyMs > 0
-              ? Number(((tokenCount / resp1.latencyMs) * 1000).toFixed(1))
-              : null);
-          this.lastLatencyMs = resp1.latencyMs;
-          this.lastTokensPerSec = tokensPerSec;
-          this.lastError = null;
-          this.emit();
+    miNativeSenses.setLlmBusy(true);
+    try {
+      const executeRequest = async (
+        attempt: 1 | 2,
+        payload: Record<string, unknown>,
+      ): Promise<{
+        status: number;
+        body: string;
+        latencyMs: number;
+        error?: string;
+      }> => {
+        const t0 = performance.now();
+        try {
+          const resp = await MiLlamaServer.httpRequest({
+            port: this.port,
+            path: '/v1/chat/completions',
+            method: 'POST',
+            body: JSON.stringify(payload),
+            timeoutMs: 45_000,
+          });
+          const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+          const parsedQuick = resp.status >= 200 && resp.status < 300
+            ? parseChatCompletionsResponse(resp.body ?? '')
+            : null;
+          const timingNote = parsedQuick
+            ? ` · prompt=${parsedQuick.promptMs ?? '?'}ms · ${parsedQuick.tokensPerSec ?? '?'} tok/s`
+            : '';
+          const bodyPreview = (resp.body ?? '').replace(/[\r\n]+/g, ' ').slice(0, 180);
+          this.log(
+            resp.status >= 200 && resp.status < 300 ? 'ok' : 'warn',
+            'LLM',
+            `[NATIVE LLM]${attempt === 2 ? ' [Retry]' : ''} HTTP ${resp.status} · ${latencyMs}ms${timingNote} · body=${bodyPreview}`,
+          );
           return {
-            packet: packet1,
-            rawText: parsedResp1.content,
-            tokenCount,
-            latencyMs: resp1.latencyMs,
-            tokensPerSec,
-            modelKey,
-            modelLabel,
-            badgeLabel,
-            attemptUsed: 1,
-            httpStatus: resp1.status,
+            status: resp.status,
+            body: resp.body ?? '',
+            latencyMs,
+          };
+        } catch (err) {
+          const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+          const msg = err instanceof Error ? err.message : String(err);
+          this.log(
+            'warn',
+            'LLM',
+            `[NATIVE LLM]${attempt === 2 ? ' [Retry]' : ''} Request error · ${latencyMs}ms · ${msg}`,
+          );
+          return {
+            status: 0,
+            body: '',
+            latencyMs,
+            error: msg,
           };
         }
-      }
-    }
+      };
 
-    // --- Attempt 2: Automatic Fallback WITHOUT response_format (and without chat_template_kwargs on HTTP >= 400) ---
-    const hadHttpError = resp1.status >= 400 || resp1.status === 0;
-    this.log(
-      'info',
-      'LLM',
-      `[NATIVE LLM] Attempt 1 (${resp1.status === 0 ? 'network/err' : `HTTP ${resp1.status}`}) did not yield a valid packet — retrying without response_format${hadHttpError ? ' or chat_template_kwargs' : ''}.`,
-    );
+      // --- Attempt 1: Strict Compact JSON Schema + KV Cache (NO chat_template_kwargs!) ---
+      const messages1 = buildCognitiveMessages(input, { retryMode: false });
+      const payload1 = buildChatCompletionsRequestBody(messages1, {
+        maxTokens,
+        cachePrompt: true,
+        temperature: 0.72,
+        topP: 0.9,
+        minP: 0.06,
+        repeatPenalty: 1.12,
+        useCognitiveJsonSchema: true,
+        includeChatTemplateKwargs: false,
+      });
 
-    const messages2 = buildCognitiveMessages(input, { retryMode: true });
-    const payload2 = buildChatCompletionsRequestBody(messages2, {
-      maxTokens,
-      temperature: 0.25,
-      topK: 50,
-      repeatPenalty: 1.08,
-      useCognitiveJsonSchema: false,
-      includeChatTemplateKwargs: !hadHttpError,
-    });
-
-    const resp2 = await executeRequest(2, payload2);
-    const totalLatencyMs = resp1.latencyMs + resp2.latencyMs;
-    if (resp2.status >= 200 && resp2.status < 300) {
-      const parsedResp2 = parseChatCompletionsResponse(resp2.body);
-      if (parsedResp2) {
-        const packet2 =
-          parseCognitiveJsonPacket(parsedResp2.content) ??
-          buildPlainTextCognitivePacket(parsedResp2.content, input.mood);
-        if (packet2) {
-          const tokenCount =
-            parsedResp2.completionTokens ?? Math.max(1, estimateTokenCount(parsedResp2.content));
-          const tokensPerSec =
-            parsedResp2.tokensPerSec ??
-            (resp2.latencyMs > 0
-              ? Number(((tokenCount / resp2.latencyMs) * 1000).toFixed(1))
-              : null);
-          this.lastLatencyMs = resp2.latencyMs;
-          this.lastTokensPerSec = tokensPerSec;
-          this.lastError = null;
-          this.emit();
-          return {
-            packet: packet2,
-            rawText: parsedResp2.content,
-            tokenCount,
-            latencyMs: resp2.latencyMs,
-            tokensPerSec,
-            modelKey,
-            modelLabel,
-            badgeLabel,
-            attemptUsed: 2,
-            httpStatus: resp2.status,
-          };
+      const resp1 = await executeRequest(1, payload1);
+      if (resp1.status >= 200 && resp1.status < 300) {
+        const parsedResp1 = parseChatCompletionsResponse(resp1.body);
+        if (parsedResp1) {
+          const packet1 = parseCognitiveJsonPacket(parsedResp1.content);
+          if (packet1) {
+            const tokenCount =
+              parsedResp1.completionTokens ?? Math.max(1, estimateTokenCount(parsedResp1.content));
+            const tokensPerSec =
+              parsedResp1.tokensPerSec ??
+              (resp1.latencyMs > 0
+                ? Number(((tokenCount / resp1.latencyMs) * 1000).toFixed(1))
+                : null);
+            this.lastLatencyMs = resp1.latencyMs;
+            this.lastTokensPerSec = tokensPerSec;
+            this.lastError = null;
+            this.emit();
+            return {
+              packet: packet1,
+              rawText: parsedResp1.content,
+              compactAssistantJson: formatPacketToCompactJson(packet1),
+              messages: messages1,
+              tokenCount,
+              latencyMs: resp1.latencyMs,
+              promptMs: parsedResp1.promptMs,
+              tokensPerSec,
+              modelKey,
+              modelLabel,
+              badgeLabel,
+              attemptUsed: 1,
+              httpStatus: resp1.status,
+            };
+          }
         }
       }
-    }
 
-    this.lastLatencyMs = totalLatencyMs;
-    this.lastError =
-      resp2.error ??
-      (resp2.status >= 400
-        ? `HTTP ${resp2.status} on retry`
-        : resp1.status >= 400
-          ? `HTTP ${resp1.status}`
-          : 'Empty or unparseable completion from Slot 1');
-    this.log(
-      'warn',
-      'LLM',
-      `[NATIVE LLM] Both Attempt 1 and Attempt 2 failed (${this.lastError}).`,
-    );
-    this.emit();
-    return null;
+      // --- Attempt 2: Automatic Fallback WITHOUT response_format (same static prompt for KV cache) ---
+      this.log(
+        'info',
+        'LLM',
+        `[NATIVE LLM] Attempt 1 (${resp1.status === 0 ? 'network/err' : `HTTP ${resp1.status}`}) did not yield a valid packet — retrying without response_format.`,
+      );
+
+      const payload2 = buildChatCompletionsRequestBody(messages1, {
+        maxTokens,
+        cachePrompt: true,
+        temperature: 0.72,
+        topP: 0.9,
+        minP: 0.06,
+        repeatPenalty: 1.12,
+        useCognitiveJsonSchema: false,
+        includeChatTemplateKwargs: false,
+      });
+
+      const resp2 = await executeRequest(2, payload2);
+      const totalLatencyMs = resp1.latencyMs + resp2.latencyMs;
+      if (resp2.status >= 200 && resp2.status < 300) {
+        const parsedResp2 = parseChatCompletionsResponse(resp2.body);
+        if (parsedResp2) {
+          const packet2 =
+            parseCognitiveJsonPacket(parsedResp2.content) ??
+            buildPlainTextCognitivePacket(parsedResp2.content, input.mood);
+          if (packet2) {
+            const tokenCount =
+              parsedResp2.completionTokens ?? Math.max(1, estimateTokenCount(parsedResp2.content));
+            const tokensPerSec =
+              parsedResp2.tokensPerSec ??
+              (resp2.latencyMs > 0
+                ? Number(((tokenCount / resp2.latencyMs) * 1000).toFixed(1))
+                : null);
+            this.lastLatencyMs = resp2.latencyMs;
+            this.lastTokensPerSec = tokensPerSec;
+            this.lastError = null;
+            this.emit();
+            return {
+              packet: packet2,
+              rawText: parsedResp2.content,
+              compactAssistantJson: formatPacketToCompactJson(packet2),
+              messages: messages1,
+              tokenCount,
+              latencyMs: resp2.latencyMs,
+              promptMs: parsedResp2.promptMs,
+              tokensPerSec,
+              modelKey,
+              modelLabel,
+              badgeLabel,
+              attemptUsed: 2,
+              httpStatus: resp2.status,
+            };
+          }
+        }
+      }
+
+      this.lastLatencyMs = totalLatencyMs;
+      this.lastError =
+        resp2.error ??
+        (resp2.status >= 400
+          ? `HTTP ${resp2.status} on retry`
+          : resp1.status >= 400
+            ? `HTTP ${resp1.status}`
+            : 'Empty or unparseable completion from Slot 1');
+      this.log(
+        'warn',
+        'LLM',
+        `[NATIVE LLM] Both Attempt 1 and Attempt 2 failed (${this.lastError}).`,
+      );
+      this.emit();
+      return null;
+    } finally {
+      miNativeSenses.setLlmBusy(false);
+    }
   }
 
   /**
@@ -1122,11 +1245,12 @@ class MiNativeLlmManager {
     this.log('info', 'LLM', `[TEST LLM] Sending diagnostic prompt to 127.0.0.1:${this.port} (${modelLabel})...`);
     const t0 = performance.now();
     const res = await this.generateCognitivePacket({
-      verifiedFact: 'Mood: curious. Near: the quiet paper courtyard under soft sky light.',
+      verifiedFact: 'quiet paper courtyard',
+      near: 'easel',
       mood: 'curious',
       userMessage: 'Hi Mi! Do you like night or day?',
       mode: 'chat',
-      maxTokens: 256,
+      maxTokens: 130,
     });
     const elapsedMs = Math.max(1, Math.round(performance.now() - t0));
 
@@ -1134,7 +1258,7 @@ class MiNativeLlmManager {
       this.log(
         'ok',
         'LLM',
-        `[TEST LLM] PASS · HTTP ${res.httpStatus} · ${res.latencyMs}ms (attempt ${res.attemptUsed}) · reply="${res.packet.reply}"`,
+        `[TEST LLM] PASS · HTTP ${res.httpStatus} · ${res.latencyMs}ms (prompt=${res.promptMs ?? '?'}ms, ${res.tokensPerSec ?? '?'} tok/s, attempt ${res.attemptUsed}) · reply="${res.packet.reply}"`,
       );
       return {
         ok: true,
@@ -1179,11 +1303,13 @@ class MiNativeLlmManager {
       ],
       {
         maxTokens,
-        temperature: 0.35,
+        cachePrompt: true,
+        temperature: 0.55,
         useCognitiveJsonSchema: false,
-        includeChatTemplateKwargs: true,
+        includeChatTemplateKwargs: false,
       },
     );
+    miNativeSenses.setLlmBusy(true);
     try {
       const resp = await MiLlamaServer.httpRequest({
         port: this.port,
@@ -1198,6 +1324,8 @@ class MiNativeLlmManager {
       return { text: parsed.content.replace(/^["']|["']$/g, '').trim(), model: modelLabel };
     } catch {
       return null;
+    } finally {
+      miNativeSenses.setLlmBusy(false);
     }
   }
 }

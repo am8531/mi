@@ -768,9 +768,10 @@ class WorldStore {
       sourceLabel?: string;
       latencyMs?: number;
       actionSummary?: string;
+      captureId?: string;
     },
   ): void {
-    const safeText = role === 'user' ? text.trim() : sanitizeSpokenText(text);
+    const safeText = role === 'user' || role === 'event' ? text.trim() : sanitizeSpokenText(text);
     if (!safeText) return;
     const item: TranscriptMessage = {
       id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -783,6 +784,7 @@ class WorldStore {
         ? { latencyMs: Math.max(0, Math.round(meta.latencyMs)) }
         : {}),
       ...(meta?.actionSummary ? { actionSummary: meta.actionSummary } : {}),
+      ...(meta?.captureId ? { captureId: meta.captureId } : {}),
       timestamp: Date.now(),
     };
     const next = [...this.state.transcript.slice(-29), item];

@@ -13,8 +13,10 @@ import {
   LIVE_EYES_INTERVAL_MS,
   LIVE_EYES_JPEG_QUALITY,
   miNativeSenses,
+  NATIVE_SENSES_APPROX_TOTAL_MB,
   NATIVE_SENSES_FILES,
   NATIVE_SENSES_REPO,
+  verifyDownloadedFileBytes,
 } from './miNativeSenses';
 import { buildHfGgufUrl } from './miNativeLlm';
 import { formatTransferProgressLabel } from './miNativeModelTransfer';
@@ -24,9 +26,12 @@ import {
   smoothWaveformLevel,
 } from './neuralWaveformMath';
 
-test('NATIVE_SENSES_FILES contains both EmbeddingGemma 2 GGUF & Vision mmproj files (zero audio)', () => {
+test('NATIVE_SENSES_FILES contains both EmbeddingGemma 2 GGUF & Vision mmproj files with exact byte floors (290 MB & 520 MB)', () => {
   assert.equal(NATIVE_SENSES_REPO, 'ggml-org/embeddinggemma-2-GGUF');
   assert.equal(NATIVE_SENSES_FILES.length, 2);
+  assert.equal(NATIVE_SENSES_FILES[0].minValidBytes, 290 * 1024 * 1024);
+  assert.equal(NATIVE_SENSES_FILES[1].minValidBytes, 520 * 1024 * 1024);
+  assert.equal(NATIVE_SENSES_APPROX_TOTAL_MB, 855);
 
   const modelUrl = buildHfGgufUrl(NATIVE_SENSES_FILES[0].repo, NATIVE_SENSES_FILES[0].filename);
   const mmprojUrl = buildHfGgufUrl(NATIVE_SENSES_FILES[1].repo, NATIVE_SENSES_FILES[1].filename);
@@ -45,6 +50,29 @@ test('NATIVE_SENSES_FILES contains both EmbeddingGemma 2 GGUF & Vision mmproj fi
   );
 });
 
+test('verifyDownloadedFileBytes catches truncated .part downloads against minBytes and expectedContentLength', () => {
+  const minBytes = 520 * 1024 * 1024;
+  const fullBytes = 545 * 1024 * 1024;
+
+  // Truncated below min floor (e.g. 58 MB corrupted partial file)
+  const tiny = verifyDownloadedFileBytes(58 * 1024 * 1024, minBytes, fullBytes);
+  assert.equal(tiny.ok, false);
+  assert.match(tiny.reason ?? '', /truncated/i);
+
+  // Above min floor, yet shorter than Content-Length
+  const shortVsHeader = verifyDownloadedFileBytes(530 * 1024 * 1024, minBytes, fullBytes);
+  assert.equal(shortVsHeader.ok, false);
+  assert.match(shortVsHeader.reason ?? '', /incomplete/i);
+
+  // Exact match passes
+  const okExact = verifyDownloadedFileBytes(fullBytes, minBytes, fullBytes);
+  assert.equal(okExact.ok, true);
+
+  // Unknown contentLength (0) still passes if >= minBytes
+  const okNoHeader = verifyDownloadedFileBytes(525 * 1024 * 1024, minBytes, 0);
+  assert.equal(okNoHeader.ok, true);
+});
+
 test('EmbeddingGemma 2 text payloads use OpenAI string-array input & exact task prefixes while image payloads use nested content[] with ZERO text prefix', () => {
   const q = buildEmbeddingTextRequestBody('purple heart sketch', 'query');
   assert.deepEqual(q, { input: ['task: search result | query: purple heart sketch'] });
@@ -58,7 +86,6 @@ test('EmbeddingGemma 2 text payloads use OpenAI string-array input & exact task 
   const clsExplicit = buildEmbeddingTextRequestBody('paper boat', 'classification');
   assert.deepEqual(clsExplicit, { input: ['task: classification | query: paper boat'] });
 
-  // Exact upstream llama-server /v1/embeddings multimodal image payload
   const img = buildEmbeddingImageRequestBody('data:image/jpeg;base64,ABC123');
   assert.deepEqual(img, {
     input: [
@@ -106,12 +133,16 @@ test('parseOpenAiEmbeddingResponse L2-normalizes 768d vectors and rejects NaN / 
   assert.equal(badParsed, null);
 });
 
-test('classifyGgufFilename distinguishes catalog LLMs, catalog Senses, and custom imported .gguf models', () => {
+test('classifyGgufFilename distinguishes all 6 catalog LLMs, catalog Senses, custom .gguf models, and ignores .part files', () => {
   assert.equal(classifyGgufFilename('LFM3-1.7B-Q4_K_M.gguf'), 'catalog_llm');
+  assert.equal(classifyGgufFilename('gemma-3-1b-it-Q4_K_M.gguf'), 'catalog_llm');
+  assert.equal(classifyGgufFilename('Llama-3.2-3B-Instruct-Q4_K_M.gguf'), 'catalog_llm');
+  assert.equal(classifyGgufFilename('gemma-4-E2B-it-Q4_K_M.gguf'), 'catalog_llm');
   assert.equal(classifyGgufFilename('lfm2.5-1.2b-instruct-q4_k_m.gguf'), 'catalog_llm');
   assert.equal(classifyGgufFilename('embeddinggemma-2-Q8_0.gguf'), 'catalog_senses');
   assert.equal(classifyGgufFilename('mmproj-embeddinggemma-2-Q8_0.gguf'), 'catalog_senses');
   assert.equal(classifyGgufFilename('Qwen3-1.7B-Q4_K_M.gguf'), 'custom_llm');
+  assert.equal(classifyGgufFilename('LFM3-1.7B-Q4_K_M.gguf.part'), 'unknown');
   assert.equal(classifyGgufFilename('notes.txt'), 'unknown');
 });
 
@@ -173,23 +204,29 @@ test('computeCombinedSensesProgress computes smooth combined percentage across b
     completedBytesBeforeCurrent: 0,
     currentFileDownloadedBytes: 155 * 1024 * 1024,
     currentFileTotalBytes: 310 * 1024 * 1024,
-    remainingApproxBytes: 109 * 1024 * 1024,
+    remainingApproxBytes: 545 * 1024 * 1024,
   });
-  assert.equal(midFirst.percent, 37);
+  assert.equal(midFirst.percent, 18);
 
   const midSecond = computeCombinedSensesProgress({
     completedBytesBeforeCurrent: 310 * 1024 * 1024,
-    currentFileDownloadedBytes: 54.5 * 1024 * 1024,
-    currentFileTotalBytes: 109 * 1024 * 1024,
+    currentFileDownloadedBytes: 272.5 * 1024 * 1024,
+    currentFileTotalBytes: 545 * 1024 * 1024,
     remainingApproxBytes: 0,
   });
-  assert.equal(midSecond.percent, 87);
+  assert.equal(midSecond.percent, 68);
 });
 
-test('miNativeSenses defaults Live Eyes to On (2.5s @ 192px q0.65) and stays safely inert on Web/Node', async () => {
+test('miNativeSenses supports setLlmBusy pause gate, defaults Live Eyes On, and stays inert on Web/Node', async () => {
   assert.equal(LIVE_EYES_CAPTURE_SIZE, 192);
   assert.equal(LIVE_EYES_JPEG_QUALITY, 0.65);
   assert.equal(LIVE_EYES_INTERVAL_MS, 2500);
+
+  assert.equal(miNativeSenses.isLlmBusy(), false);
+  miNativeSenses.setLlmBusy(true);
+  assert.equal(miNativeSenses.isLlmBusy(), true);
+  miNativeSenses.setLlmBusy(false);
+  assert.equal(miNativeSenses.isLlmBusy(), false);
 
   const snap = miNativeSenses.getSnapshot();
   assert.equal(snap.isNativePlatform, false);

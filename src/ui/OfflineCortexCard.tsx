@@ -37,6 +37,10 @@ import {
   NATIVE_SENSES_FILES,
   useNativeSensesSnapshot,
 } from '../brain/miNativeSenses';
+import {
+  miDistillationStore,
+  useDistillationSnapshot,
+} from '../brain/miDistillationStore';
 
 function formatSlot1Badge(
   model: NativeGgufModelState,
@@ -150,6 +154,7 @@ export function OfflineCortexCard({
   const brain = useBrainSnapshot();
   const nativeLlm = useNativeLlmSnapshot();
   const nativeSenses = useNativeSensesSnapshot();
+  const distillation = useDistillationSnapshot();
   const offlineFirstRouting = useWorldStore((s) => s.settings.offlineFirstRouting);
   const earsEscalationThreshold = useWorldStore(
     (s) => s.settings.earsEscalationThreshold,
@@ -796,6 +801,64 @@ export function OfflineCortexCard({
             }
             className="w-full h-1.5 accent-[#313466]"
           />
+        </div>
+      </div>
+
+      {/* =================================================================== */}
+      {/* LIVE DISTILLATION DATASET CAPTURE MODE                              */}
+      {/* =================================================================== */}
+      <div
+        data-testid="distillation-mode-card"
+        className="p-2.5 rounded-lg bg-white border border-[#242329]/16 space-y-2"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="font-sketch-mono text-[10px] font-semibold text-[#242329]">
+              Record Gold Turns (Distillation)
+            </div>
+            <div className="font-sketch-mono text-[8.8px] text-[#6c6a74]">
+              Save exact Yumi prompt + JSON turns for fine-tuning · export JSONL in Settings → Files
+            </div>
+          </div>
+          <span
+            data-testid="mind-distillation-count"
+            className="px-1.5 py-0.5 rounded bg-[#faf6ef] border border-[#242329]/20 font-sketch-mono text-[8.5px] font-semibold text-[#313466] tabular-nums shrink-0"
+          >
+            {distillation.savedCount} saved
+          </span>
+        </div>
+
+        <div
+          role="group"
+          aria-label="Record Gold Turns capture mode"
+          className="grid grid-cols-2 gap-1.5"
+        >
+          <button
+            type="button"
+            data-testid="distillation-mode-starred"
+            aria-pressed={distillation.mode === 'starred_only'}
+            onClick={() => miDistillationStore.setMode('starred_only')}
+            className={`px-2 py-1.5 rounded-md border font-sketch-mono text-[9.5px] font-medium cursor-pointer transition-colors ${
+              distillation.mode === 'starred_only'
+                ? 'bg-[#242329] text-[#f8f7f3] border-[#242329]'
+                : 'bg-[#f8f7f3] text-[#242329] border-[#242329]/20 hover:bg-[#ebe7dc]'
+            }`}
+          >
+            Starred Only (Default)
+          </button>
+          <button
+            type="button"
+            data-testid="distillation-mode-auto"
+            aria-pressed={distillation.mode === 'auto_cloud'}
+            onClick={() => miDistillationStore.setMode('auto_cloud')}
+            className={`px-2 py-1.5 rounded-md border font-sketch-mono text-[9.5px] font-medium cursor-pointer transition-colors ${
+              distillation.mode === 'auto_cloud'
+                ? 'bg-[#313466] text-[#f8f7f3] border-[#313466]'
+                : 'bg-[#f8f7f3] text-[#242329] border-[#242329]/20 hover:bg-[#ebe7dc]'
+            }`}
+          >
+            Auto-Save Cloud API Turns
+          </button>
         </div>
       </div>
 

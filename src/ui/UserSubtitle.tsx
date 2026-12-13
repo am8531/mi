@@ -28,6 +28,15 @@ import {
   useFirstPersonVision,
 } from '../brain/miFirstPersonVision';
 import { miWorldModel } from '../brain/miWorldModel';
+import {
+  miDistillationStore,
+  useDistillationSnapshot,
+} from '../brain/miDistillationStore';
+import {
+  formatDynamicStateHeader,
+  formatPacketToCompactJson,
+  YUMI_STATIC_SYSTEM_PROMPT,
+} from '../brain/cognitiveJsonSchema';
 import { soundEngine } from '../audio/soundEngine';
 
 const TIME_OPTIONS: {
@@ -57,6 +66,7 @@ const WEATHER_META: Record<GardenWeather, { label: string; icon: typeof Wind }> 
  */
 export function UserSubtitle() {
   const [letterDraft, setLetterDraft] = useState('');
+  const [localCaptureIds, setLocalCaptureIds] = useState<Record<string, string>>({});
   const userSubtitle = useWorldStore((s) => s.userSubtitle);
   const activeDrawer = useWorldStore((s) => s.activeDrawer);
   const transcript = useWorldStore((s) => s.transcript);
@@ -72,6 +82,7 @@ export function UserSubtitle() {
   const hoveredLabel = useWorldStore((s) => s.hoveredLabel);
   const showAiStateCard = useWorldStore((s) => s.settings.showAiStateCard);
   const visionSnap = useFirstPersonVision();
+  const distillation = useDistillationSnapshot();
 
   const [aiBadge, setAiBadge] = useState<GroundedPillBadge>({
     category: 'Observing',
@@ -396,7 +407,7 @@ export function UserSubtitle() {
                 still quiet. poke mi, wind the music box, or say hello.
               </p>
             ) : (
-              transcript.slice(-20).map((item) => {
+              transcript.slice(-20).map((item, idx, arr) => {
                 const tierLabel =
                   item.sourceLabel ||
                   (item.tier === 'mi_brain'
@@ -404,35 +415,119 @@ export function UserSubtitle() {
                     : item.tier === 'cloud_llm'
                       ? 'cloud llm'
                       : null);
+                const isStageEvent = item.role === 'event';
+                const canStar =
+                  item.role === 'companion' || (isStageEvent && Boolean(item.captureId));
+                const effectiveCaptureId = item.captureId || localCaptureIds[item.id];
+                const isStarred = Boolean(
+                  effectiveCaptureId && distillation.starredIds.includes(effectiveCaptureId),
+                );
+                const displayStageText = isStageEvent
+                  ? item.text.replace(/^\*+|\*+$/g, '').trim()
+                  : item.text;
+
+                const handleToggleStar = () => {
+                  if (effectiveCaptureId) {
+                    void miDistillationStore.toggleStarCapture(effectiveCaptureId);
+                    return;
+                  }
+                  // Legacy transcript entry without a staged captureId: build a compact turn on demand
+                  let prevUser = 'hi';
+                  for (let k = idx - 1; k >= 0; k--) {
+                    if (arr[k].role === 'user') {
+                      prevUser = arr[k].text;
+                      break;
+                    }
+                  }
+                  const header = formatDynamicStateHeader({
+                    near: 'paper clearing',
+                    mood: item.mood ?? 'curious',
+                  });
+                  const newId = miDistillationStore.recordCompletedTurn({
+                    sourceModel: tierLabel || 'mi',
+                    isCloudApi: item.tier === 'cloud_llm',
+                    messages: [
+                      { role: 'system', content: YUMI_STATIC_SYSTEM_PROMPT },
+                      { role: 'user', content: `${header}\n${prevUser}` },
+                      {
+                        role: 'assistant',
+                        content: formatPacketToCompactJson({
+                          thought: '',
+                          mood: 'curious',
+                          action: 'none',
+                          target: 'none',
+                          memory: '',
+                          reply: item.text,
+                        }),
+                      },
+                    ],
+                  });
+                  setLocalCaptureIds((prev) => ({ ...prev, [item.id]: newId }));
+                  void miDistillationStore.toggleStarCapture(newId);
+                };
 
                 return (
                   <div key={item.id} className="leading-relaxed">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <span className="text-[#6c6a74] mr-1.5">
-                          {item.role === 'user' ? 'you:' : 'mi:'}
-                        </span>
-                        <span
-                          className={
-                            item.role === 'user'
-                              ? 'text-[#4e4c56]'
-                              : 'text-[#242329] font-medium'
-                          }
-                        >
-                          {item.text}
-                        </span>
+                        {isStageEvent ? (
+                          <span
+                            data-testid="quiet-log-stage-line"
+                            className="text-[#6c6a74] italic"
+                          >
+                            {displayStageText}
+                          </span>
+                        ) : (
+                          <>
+                            <span className="text-[#6c6a74] mr-1.5">
+                              {item.role === 'user' ? 'you:' : 'mi:'}
+                            </span>
+                            <span
+                              className={
+                                item.role === 'user'
+                                  ? 'text-[#4e4c56]'
+                                  : 'text-[#242329] font-medium'
+                              }
+                            >
+                              {item.text}
+                            </span>
+                          </>
+                        )}
                       </div>
-                      {item.role === 'companion' && tierLabel && (
-                        <span
-                          data-testid={`tier-tag-${item.tier}`}
-                          className="shrink-0 text-[10px] text-[#7c7985] whitespace-nowrap tabular-nums pt-0.5"
-                        >
-                          {tierLabel}
-                          {typeof item.latencyMs === 'number'
-                            ? ` · ${item.latencyMs}ms`
-                            : ''}
-                        </span>
-                      )}
+                      <div className="shrink-0 flex items-center gap-1 pt-0.5">
+                        {(item.role === 'companion' || isStageEvent) && tierLabel && (
+                          <span
+                            data-testid={`tier-tag-${item.tier}`}
+                            className="text-[10px] text-[#7c7985] whitespace-nowrap tabular-nums"
+                          >
+                            {tierLabel}
+                            {typeof item.latencyMs === 'number'
+                              ? ` · ${item.latencyMs}ms`
+                              : ''}
+                          </span>
+                        )}
+                        {canStar && (
+                          <button
+                            type="button"
+                            data-testid="quiet-log-star-btn"
+                            aria-label={
+                              isStarred
+                                ? 'Unstar Mi reply from training captures'
+                                : 'Star Mi reply for training dataset'
+                            }
+                            aria-pressed={isStarred}
+                            onClick={handleToggleStar}
+                            title={isStarred ? 'Saved to distillation dataset' : 'Star as gold turn'}
+                            className={`px-1 rounded text-[13px] leading-none transition-colors cursor-pointer ${
+                              isStarred
+                                ? 'text-[#b57c1a]'
+                                : 'text-[#9c98a3] hover:text-[#313466]'
+                            }`}
+                          >
+                            {isStarred ? '★' : '☆'}
+                          </button>
+                        )}
+                      </div>
                     </div>
                     {item.actionSummary && (
                       <div className="text-[10px] text-[#7c7985] pl-7 mt-0.5 truncate">

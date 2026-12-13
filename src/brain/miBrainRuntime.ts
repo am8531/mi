@@ -55,6 +55,7 @@ import {
   pickSulkyFloorTapRefusal,
   pickTouchReactionLine,
 } from '../ai/miLocalSpeech';
+import { miActiveInference } from './miActiveInference';
 
 export interface BrainUiSnapshot {
   bootstrapping: boolean;
@@ -1496,7 +1497,16 @@ class MiBrainRuntime {
       mood: CompanionMood,
       chance = 0.3,
     ): CompanionResponse['steps'] => {
-      const line = pickAttitudeActionMurmur(action, emo, att, chance);
+      // Embodied restraint: during quiet open-app periods (45s+ without interaction),
+      // Mi performs subtle physical habits silently — only surfacing a rare whispered
+      // bubble when Active Inference Surprise >= 42%.
+      const idleMs = Date.now() - Math.max(this.lastUserInteractionMs, st.lastActivityAt);
+      const surprisePct = miActiveInference.getSnapshot().currentSurprisePct;
+      if (idleMs >= 45_000 && surprisePct < 42) {
+        return [];
+      }
+      const effectiveChance = idleMs >= 45_000 ? Math.min(chance, 0.18) : chance;
+      const line = pickAttitudeActionMurmur(action, emo, att, effectiveChance);
       return line ? [{ type: 'speak', text: line, emotion: mood }] : [];
     };
 

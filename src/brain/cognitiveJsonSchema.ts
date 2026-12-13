@@ -1,10 +1,10 @@
-import type { ActionStep, CompanionGesture, CompanionMood } from '../types';
+import type { ActionStep, CompanionGesture, CompanionMood } from '../types.ts';
 import {
   cleanOfflineLlmSpeech,
   stripLocalLlmSpecialTokens,
   type VoiceChatMessage,
   type VoiceExchangeTurn,
-} from './voicePromptAndParser';
+} from './voicePromptAndParser.ts';
 
 export const COGNITIVE_MOODS = [
   'happy',
@@ -58,74 +58,76 @@ export interface CognitivePacket {
 }
 
 /**
- * Strict JSON Schema used by `@huggingface/transformers-structured-output` in Web Preview
- * and documented for single-pass structured cognition.
+ * 100% STATIC system prompt shared verbatim by Native Slot 1 AND Cloud API Tab
+ * (matches `mi_yumi_dataset_v2.jsonl` word-for-word for KV cache reuse & live distillation).
+ * NEVER inject dynamic world state into this prompt — dynamic state goes strictly in
+ * the 1-line `[Right now: ...]` header on the current user message.
+ */
+export const YUMI_STATIC_SYSTEM_PROMPT =
+  'You are Mi, a small quiet person living inside a white sketchbook clearing with a bench, easel, wooden carousel, mailbox, ball, puddle, gazebo, garden, and tree. Speak in short, lowercase, direct sentences. You are literal, observant, quietly stubborn, and genuinely curious—never sound like a polite AI assistant or use exclamation-heavy chatter. Answer general and out-of-context questions accurately and smartly while keeping your exact voice. You may leave "r" empty ("") when a silent physical action says enough. Always reply with a single compact JSON object: {"th":"short inner thought","m":"mood","a":"action","t":"target","mem":"fact or empty","r":"reply"}.';
+
+export const COGNITIVE_SYSTEM_PROMPT = YUMI_STATIC_SYSTEM_PROMPT;
+export const COGNITIVE_RETRY_SYSTEM_PROMPT = YUMI_STATIC_SYSTEM_PROMPT;
+
+/**
+ * Compact JSON Schema shared by Native Slot 1 (`llama-server` `response_format`)
+ * and Cloud API (`/api/companion`) matching `mi_yumi_dataset_v2.jsonl` keys.
  */
 export const COGNITIVE_JSON_SCHEMA = {
   type: 'object',
   properties: {
-    thought: { type: 'string' },
-    mood: {
+    th: { type: 'string' },
+    m: {
       type: 'string',
       enum: [...COGNITIVE_MOODS],
     },
-    action: {
+    a: {
       type: 'string',
       enum: [...COGNITIVE_ACTIONS],
     },
-    target: {
+    t: {
       type: 'string',
       enum: [...COGNITIVE_TARGETS],
     },
-    memory: { type: 'string' },
-    reply: { type: 'string' },
+    mem: { type: 'string' },
+    r: { type: 'string' },
   },
-  required: ['thought', 'mood', 'action', 'target', 'memory', 'reply'],
+  required: ['th', 'm', 'a', 't', 'mem', 'r'],
   additionalProperties: false,
 };
 
 /**
- * Strict, universally compatible GBNF grammar for native `llama.cpp` inference.
- * Guarantees 100% valid single-pass JSON with exact keys and enum values (zero prose or code fences).
+ * Compact GBNF grammar matching the `{ th, m, a, t, mem, r }` schema (allowing empty `r: ""`).
  */
 export const COGNITIVE_GBNF_GRAMMAR = [
-  'root ::= "{" ws "\\"thought\\"" ws ":" ws shortstring "," ws "\\"mood\\"" ws ":" ws mood "," ws "\\"action\\"" ws ":" ws action "," ws "\\"target\\"" ws ":" ws target "," ws "\\"memory\\"" ws ":" ws shortstring "," ws "\\"reply\\"" ws ":" ws replystring ws "}"',
+  'root ::= "{" ws "\\"th\\"" ws ":" ws shortstring "," ws "\\"m\\"" ws ":" ws mood "," ws "\\"a\\"" ws ":" ws action "," ws "\\"t\\"" ws ":" ws target "," ws "\\"mem\\"" ws ":" ws shortstring "," ws "\\"r\\"" ws ":" ws shortstring ws "}"',
   'mood ::= "\\"happy\\"" | "\\"shy\\"" | "\\"curious\\"" | "\\"cozy\\"" | "\\"sleepy\\"" | "\\"pouty\\"" | "\\"excited\\""',
   'action ::= "\\"none\\"" | "\\"walk_to\\"" | "\\"look_at\\"" | "\\"sit_on\\"" | "\\"wind_carousel\\"" | "\\"inspect_canvas\\"" | "\\"play_ball\\"" | "\\"remember_fact\\"" | "\\"write_note\\""',
   'target ::= "\\"none\\"" | "\\"easel\\"" | "\\"ground\\"" | "\\"carousel\\"" | "\\"bench\\"" | "\\"gazebo\\"" | "\\"puddle\\"" | "\\"garden\\"" | "\\"tree\\"" | "\\"ball\\"" | "\\"mailbox\\""',
   'shortstring ::= "\\"" char* "\\""',
-  'replystring ::= "\\"" char+ "\\""',
   'char ::= [^"\\\\\\x7F\\x00-\\x1F] | "\\\\" (["\\\\/bfnrt])',
   'ws ::= [ \\t\\n]*',
 ].join('\n');
 
-export const COGNITIVE_SYSTEM_PROMPT = [
-  'You are Mi, a cute, shy girl living on a cozy paper sketchbook island.',
-  'Reply with ONE strict JSON object with keys: thought, mood, action, target, memory, reply.',
-  'Rules:',
-  '- thought: short private inner thought (under 15 words).',
-  '- mood: happy | shy | curious | cozy | sleepy | pouty | excited.',
-  '- action: none | walk_to | look_at | sit_on | wind_carousel | inspect_canvas | play_ball | remember_fact | write_note.',
-  '- target: none | easel | ground | carousel | bench | gazebo | puddle | garden | tree | ball | mailbox.',
-  '- memory: 1 short fact to remember, or "" if nothing new.',
-  '- reply: 1 short warm in-character sentence (under 18 words) grounded ONLY in Fact. Never invent objects or introduce yourself.',
-].join('\n');
-
-export const COGNITIVE_RETRY_SYSTEM_PROMPT = [
-  'You are Mi, a cute, shy girl living on a cozy paper sketchbook island.',
-  'Return a single compact JSON object with NO markdown fences and NO thinking tags:',
-  '{"thought":"...","mood":"happy","action":"none","target":"none","memory":"","reply":"..."}',
-  'Rules:',
-  '- mood must be one of: happy, shy, curious, cozy, sleepy, pouty, excited.',
-  '- action must be one of: none, walk_to, look_at, sit_on, wind_carousel, inspect_canvas, play_ball, remember_fact, write_note.',
-  '- target must be one of: none, easel, ground, carousel, bench, gazebo, puddle, garden, tree, ball, mailbox.',
-  '- reply: 1 short warm in-character sentence (under 20 words) directly answering the user.',
-].join('\n');
+export interface DynamicStateHeaderInput {
+  near?: string | null;
+  mood?: string | null;
+  sees?: string | null;
+  recalled?: string | null;
+  surprisePct?: number | null;
+  returnNote?: string | null;
+  verifiedFact?: string | null;
+}
 
 export interface CognitivePromptInput {
   verifiedFact: string;
   userMessage: string;
   mood?: string;
+  near?: string | null;
+  sees?: string | null;
+  recalled?: string | null;
+  surprisePct?: number | null;
+  returnNote?: string | null;
   recentExchanges?: ReadonlyArray<VoiceExchangeTurn> | null;
   mode?: 'inspect' | 'chat';
 }
@@ -143,8 +145,67 @@ function sanitizeLine(value: string, maxChars: number): string {
 }
 
 /**
+ * Formats the compact 1-line bracketed state header prepended ONLY to the current user message:
+ * `[Right now: near easel, mood cozy, sees: heart sketch, recalled: Barnaby, surprise: 14%]`
+ */
+export function formatDynamicStateHeader(input: DynamicStateHeaderInput): string {
+  const parts: string[] = [];
+  const near = input.near ? sanitizeLine(input.near, 72) : '';
+  const mood = input.mood ? sanitizeLine(input.mood, 24).toLowerCase() : '';
+  const sees = input.sees ? sanitizeLine(input.sees, 72) : '';
+  const recalled = input.recalled ? sanitizeLine(input.recalled, 72) : '';
+  const returnNote = input.returnNote ? sanitizeLine(input.returnNote, 84) : '';
+
+  if (near) {
+    parts.push(near.toLowerCase().startsWith('near ') ? near : `near ${near}`);
+  }
+  if (mood) {
+    parts.push(`mood ${mood}`);
+  }
+  if (sees) {
+    parts.push(`sees: ${sees}`);
+  }
+  if (recalled) {
+    parts.push(`recalled: ${recalled}`);
+  }
+  if (typeof input.surprisePct === 'number' && Number.isFinite(input.surprisePct)) {
+    const pct = Math.max(0, Math.min(100, Math.round(input.surprisePct)));
+    parts.push(`surprise: ${pct}%`);
+  }
+  if (returnNote) {
+    parts.push(returnNote);
+  }
+
+  if (parts.length === 0 && input.verifiedFact) {
+    parts.push(sanitizeLine(input.verifiedFact, 180));
+  } else if (
+    input.verifiedFact &&
+    !near &&
+    !sees &&
+    !recalled &&
+    parts.length <= 2
+  ) {
+    parts.push(sanitizeLine(input.verifiedFact, 140));
+  }
+
+  if (parts.length === 0) {
+    return '[Right now: clearing quiet]';
+  }
+  return `[Right now: ${parts.join(', ')}]`;
+}
+
+/**
+ * Strips any leading `[Right now: ...]` dynamic header from past user turns so older history
+ * remains clean and maximizes KV cache hits.
+ */
+export function stripDynamicStateHeader(text: string): string {
+  if (!text || typeof text !== 'string') return '';
+  return text.replace(/^\s*\[Right now:[^\]]*\]\s*/i, '').trim();
+}
+
+/**
  * Strips `<think>...</think>` reasoning blocks (including unclosed trailing `<think>...`)
- * emitted by reasoning-capable models like LFM3-1.7B.
+ * emitted by reasoning-capable models like LFM3-1.7B or Gemma 4.
  */
 export function stripThinkTags(rawText: string): string {
   if (!rawText || typeof rawText !== 'string') return '';
@@ -155,27 +216,113 @@ export function stripThinkTags(rawText: string): string {
     .trim();
 }
 
+const PRESERVED_ACRONYMS = new Set([
+  'AI',
+  'API',
+  'CPU',
+  'CSS',
+  'DNA',
+  'FPS',
+  'GGUF',
+  'GPS',
+  'GPU',
+  'HTML',
+  'HTTP',
+  'HTTPS',
+  'ID',
+  'JSON',
+  'JSONL',
+  'LLM',
+  'NASA',
+  'OK',
+  'OS',
+  'PDF',
+  'RAM',
+  'RNA',
+  'SQL',
+  'UI',
+  'URL',
+  'USB',
+  'UX',
+  '2D',
+  '3D',
+]);
+
+/**
+ * Lightweight Yumi voice guard:
+ * - Strips accidental leading stage-direction brackets like `*walks to easel* ` or `[looks down] `
+ * - Normalizes prose to lowercase while preserving backticked code & known technical acronyms.
+ */
+export function normalizeMiVoiceReply(reply: string): string {
+  if (!reply || typeof reply !== 'string') return '';
+  let text = reply
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Strip repeated leading narration blocks like `*walks to easel*` or `[looks down]`
+  let prev = '';
+  while (text !== prev) {
+    prev = text;
+    text = text
+      .replace(/^\*[^*]{1,64}\*\s*/u, '')
+      .replace(/^\[[^\]]{1,64}\]\s*/u, '')
+      .trim();
+  }
+
+  if (!text) return '';
+
+  // Preserve inline `code` segments untouched while lowercasing non-acronym prose words
+  const segments = text.split(/(`[^`]+`)/g);
+  const normalized = segments
+    .map((seg) => {
+      if (seg.startsWith('`') && seg.endsWith('`')) return seg;
+      return seg.replace(/\b[A-Za-z0-9_]+\b/g, (word) => {
+        if (PRESERVED_ACRONYMS.has(word)) return word;
+        // Preserve camelCase/PascalCase code identifiers with internal uppercase + digits or underscores
+        if (word.includes('_')) return word;
+        return word.toLowerCase();
+      });
+    })
+    .join('')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return normalized;
+}
+
+export function formatPacketToCompactJson(packet: CognitivePacket): string {
+  return JSON.stringify({
+    th: packet.thought,
+    m: packet.mood,
+    a: packet.action,
+    t: packet.target,
+    mem: packet.memory,
+    r: packet.reply,
+  });
+}
+
 export function buildCognitiveMessages(
   input: CognitivePromptInput,
-  options: BuildCognitiveMessagesOptions = {},
+  _options: BuildCognitiveMessagesOptions = {},
 ): VoiceChatMessage[] {
-  const fact = sanitizeLine(
-    input.verifiedFact || 'The quiet paper courtyard is around me right now.',
-    260,
-  );
-  const userMsg = sanitizeLine(input.userMessage || 'hi', 140);
+  const userMsg = sanitizeLine(stripDynamicStateHeader(input.userMessage || 'hi'), 180);
   const messages: VoiceChatMessage[] = [
     {
       role: 'system',
-      content: options.retryMode ? COGNITIVE_RETRY_SYSTEM_PROMPT : COGNITIVE_SYSTEM_PROMPT,
+      content: YUMI_STATIC_SYSTEM_PROMPT,
     },
   ];
 
-  if (input.mode !== 'inspect' && Array.isArray(input.recentExchanges) && input.recentExchanges.length > 0) {
-    const recent = input.recentExchanges.slice(-2);
+  if (
+    input.mode !== 'inspect' &&
+    Array.isArray(input.recentExchanges) &&
+    input.recentExchanges.length > 0
+  ) {
+    const recent = input.recentExchanges.slice(-3);
     for (const ex of recent) {
-      const u = sanitizeLine(ex.user, 80);
-      const a = sanitizeLine(ex.assistant, 90);
+      const u = sanitizeLine(stripDynamicStateHeader(ex.user), 120);
+      const a = sanitizeLine(ex.assistant, 220);
       if (u && a) {
         messages.push({ role: 'user', content: u });
         messages.push({ role: 'assistant', content: a });
@@ -183,13 +330,19 @@ export function buildCognitiveMessages(
     }
   }
 
-  const moodHint = input.mood ? `\nCurrent mood: ${sanitizeLine(input.mood, 24)}` : '';
-  const tailInstruction = options.retryMode
-    ? 'Reply with ONE compact JSON object {"thought":"...","mood":"...","action":"none","target":"none","memory":"","reply":"..."}:'
-    : 'Return JSON only:';
+  const header = formatDynamicStateHeader({
+    near: input.near,
+    mood: input.mood,
+    sees: input.sees,
+    recalled: input.recalled,
+    surprisePct: input.surprisePct,
+    returnNote: input.returnNote,
+    verifiedFact: input.verifiedFact,
+  });
+
   messages.push({
     role: 'user',
-    content: `Fact: ${fact}${moodHint}\nUser: ${userMsg}\n${tailInstruction}`,
+    content: `${header}\n${userMsg}`,
   });
   return messages;
 }
@@ -204,7 +357,7 @@ function clampString(val: unknown, maxChars: number): string {
   return cleaned.length <= maxChars ? cleaned : cleaned.slice(0, maxChars).trim();
 }
 
-function normalizeMood(val: unknown): CognitiveMood {
+export function toCognitiveMood(val: unknown): CognitiveMood {
   const s = typeof val === 'string' ? val.trim().toLowerCase() : '';
   if ((COGNITIVE_MOODS as readonly string[]).includes(s)) {
     return s as CognitiveMood;
@@ -213,6 +366,10 @@ function normalizeMood(val: unknown): CognitiveMood {
   if (s === 'focused' || s === 'neutral' || s === 'surprised') return 'curious';
   if (s === 'calm' || s === 'warm' || s === 'content') return 'cozy';
   return 'curious';
+}
+
+function normalizeMood(val: unknown): CognitiveMood {
+  return toCognitiveMood(val);
 }
 
 function normalizeAction(val: unknown): CognitiveAction {
@@ -275,9 +432,10 @@ function extractFirstBalancedJsonObject(text: string): string | null {
 }
 
 /**
- * Safely parses a single-pass JSON cognitive packet from native llama.cpp.
- * Strips `<think>...</think>` blocks, markdown code fences, and surrounding text,
- * returning `null` if no valid packet with a non-empty reply can be recovered.
+ * Safely parses a single-pass JSON cognitive packet from Native Slot 1 or Cloud API.
+ * Accepts BOTH compact keys (`th`, `m`, `a`, `t`, `mem`, `r`) and legacy full keys
+ * (`thought`, `mood`, `action`, `target`, `memory`, `reply`).
+ * Allows true silence (`r === ""`) whenever `action !== 'none'`.
  */
 export function parseCognitiveJsonPacket(rawText: string): CognitivePacket | null {
   if (!rawText || typeof rawText !== 'string') return null;
@@ -285,7 +443,6 @@ export function parseCognitiveJsonPacket(rawText: string): CognitivePacket | nul
   let stripped = stripLocalLlmSpecialTokens(stripThinkTags(rawText)).trim();
   if (!stripped) return null;
 
-  // Strip optional markdown code fences
   const fenced = stripped.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenced?.[1]) {
     stripped = fenced[1].trim();
@@ -304,19 +461,30 @@ export function parseCognitiveJsonPacket(rawText: string): CognitivePacket | nul
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const obj = parsed as Record<string, unknown>;
 
-  const rawReply = clampString(obj.reply, 200);
-  const cleanedReply = cleanOfflineLlmSpeech(rawReply);
-  if (!cleanedReply) return null;
+  const hasCompactKeys =
+    'r' in obj || 'th' in obj || 'm' in obj || 'a' in obj || 't' in obj || 'mem' in obj;
+  const hasLegacyKeys =
+    'reply' in obj || 'thought' in obj || 'mood' in obj || 'action' in obj;
+  if (!hasCompactKeys && !hasLegacyKeys) return null;
 
-  const thought = clampString(obj.thought, 110);
-  const mood = normalizeMood(obj.mood);
-  const action = normalizeAction(obj.action);
-  const target = normalizeTarget(obj.target);
-  const rawMemory = clampString(obj.memory, 120);
+  const thought = clampString(obj.th ?? obj.thought, 110);
+  const mood = normalizeMood(obj.m ?? obj.mood);
+  const action = normalizeAction(obj.a ?? obj.action);
+  const target = normalizeTarget(obj.t ?? obj.target);
+  const rawMemory = clampString(obj.mem ?? obj.memory, 120);
   const memory =
     rawMemory.toLowerCase() === 'none' || rawMemory.toLowerCase() === 'null'
       ? ''
       : rawMemory;
+
+  const rawReplyValue = obj.r !== undefined ? obj.r : obj.reply;
+  const rawReply = clampString(rawReplyValue, 220);
+  const cleanedReply = rawReply ? normalizeMiVoiceReply(cleanOfflineLlmSpeech(rawReply)) : '';
+
+  // Allow true silence (`r === ""`) whenever Mi performs a physical action!
+  if (!cleanedReply && action === 'none') {
+    return null;
+  }
 
   return {
     thought,
@@ -347,15 +515,14 @@ export function buildPlainTextCognitivePacket(
 
   if (!stripped) return null;
 
-  // If the text looks like broken/partial JSON containing a "reply": "..." field, salvage it.
-  const partialReplyMatch = stripped.match(/"reply"\s*:\s*"([^"]+)"/i);
+  const partialReplyMatch = stripped.match(/"(?:r|reply)"\s*:\s*"([^"]+)"/i);
   if (partialReplyMatch?.[1]) {
     stripped = partialReplyMatch[1].trim();
-  } else if (stripped.startsWith('{') && stripped.includes('"thought"')) {
+  } else if (stripped.startsWith('{') && (stripped.includes('"thought"') || stripped.includes('"th"'))) {
     return null;
   }
 
-  const cleanedReply = cleanOfflineLlmSpeech(stripped.slice(0, 220));
+  const cleanedReply = normalizeMiVoiceReply(cleanOfflineLlmSpeech(stripped.slice(0, 220)));
   if (!cleanedReply || cleanedReply.length < 2) return null;
 
   return {
@@ -365,6 +532,98 @@ export function buildPlainTextCognitivePacket(
     target: 'none',
     memory: '',
     reply: cleanedReply,
+  };
+}
+
+/**
+ * Subtle italic Quiet Log stage description when Mi chooses true silence (`r === ""`)
+ * paired with a physical action.
+ */
+export function formatSilentActionStageLine(
+  action: CognitiveAction,
+  target: CognitiveTarget,
+): string {
+  const targetLabel =
+    target === 'none'
+      ? ''
+      : target === 'ground'
+        ? 'the paper floor'
+        : `the ${target}`;
+
+  switch (action) {
+    case 'walk_to':
+      return targetLabel ? `mi walked over to ${targetLabel}` : 'mi walked a few steps';
+    case 'look_at':
+      return targetLabel ? `mi glanced at ${targetLabel}` : 'mi looked around quietly';
+    case 'sit_on':
+      return 'mi sat down on the bench';
+    case 'wind_carousel':
+      return 'mi wound the wooden carousel';
+    case 'inspect_canvas':
+      return target === 'ground'
+        ? 'mi leaned down to look at the floor sketch'
+        : 'mi leaned in to inspect the easel';
+    case 'play_ball':
+      return 'mi nudged the ball across the clearing';
+    case 'remember_fact':
+      return 'mi tucked a quiet note into memory';
+    case 'write_note':
+      return target === 'mailbox'
+        ? 'mi slipped a small note into the mailbox'
+        : 'mi jotted a quiet note down';
+    case 'none':
+    default:
+      return 'mi stayed quiet for a moment';
+  }
+}
+
+/**
+ * Yumi's embodied speech pacing beat (ms) between triggering physical action/expression
+ * and starting the floating speech bubble.
+ */
+export function computeMiSpeechBeatMs(
+  reply: string,
+  mood: CompanionMood | CognitiveMood,
+): number {
+  const trimmed = (reply ?? '').trim();
+  if (
+    trimmed.startsWith('...') ||
+    trimmed.startsWith('…') ||
+    mood === 'shy' ||
+    mood === 'sleepy' ||
+    mood === 'pouty' ||
+    mood === 'annoyed'
+  ) {
+    return 760;
+  }
+  return 380;
+}
+
+/**
+ * Detects whether a reply starts with a hesitant ellipsis followed by words
+ * (e.g., `"...oh. you're here."`) so the floating bubble can hold `"..."` for 550ms first.
+ */
+export function splitLeadingEllipsisBeat(reply: string): {
+  hasLeadingEllipsis: boolean;
+  ellipsisPrefix: string;
+  restText: string;
+  fullText: string;
+} {
+  const trimmed = (reply ?? '').trim();
+  const match = trimmed.match(/^(\.{3}|…)\s*(.+)$/);
+  if (match && match[2].trim().length > 0) {
+    return {
+      hasLeadingEllipsis: true,
+      ellipsisPrefix: '...',
+      restText: match[2],
+      fullText: trimmed,
+    };
+  }
+  return {
+    hasLeadingEllipsis: false,
+    ellipsisPrefix: '',
+    restText: trimmed,
+    fullText: trimmed,
   };
 }
 
@@ -399,6 +658,7 @@ export interface CognitiveExecutionPlan {
   diaryNoteToAdd: string | null;
   stepsBeforeSpeak: ActionStep[];
   reply: string;
+  silentActionStageLine: string | null;
   windCarousel: boolean;
   playBall: boolean;
   inspectCanvasTarget: 'easel' | 'floor' | null;
@@ -432,7 +692,7 @@ function cognitiveTargetToLookTarget(target: CognitiveTarget): string {
 
 /**
  * Converts a parsed `CognitivePacket` into concrete 3D `ActionStep[]`, mood, private thought,
- * memory/note mutations, and world-trigger flags for `actionRunner`.
+ * memory/note mutations, silent-action stage line, and world-trigger flags for `actionRunner`.
  */
 export function cognitivePacketToExecutionPlan(
   packet: CognitivePacket,
@@ -515,6 +775,11 @@ export function cognitivePacketToExecutionPlan(
     }
   }
 
+  const silentActionStageLine =
+    !packet.reply && packet.action !== 'none'
+      ? formatSilentActionStageLine(packet.action, packet.target)
+      : null;
+
   return {
     mood: mapped.mood,
     cognitiveMood: packet.mood,
@@ -524,6 +789,7 @@ export function cognitivePacketToExecutionPlan(
     diaryNoteToAdd,
     stepsBeforeSpeak,
     reply: packet.reply,
+    silentActionStageLine,
     windCarousel,
     playBall,
     inspectCanvasTarget,

@@ -175,6 +175,32 @@ public class MiLlamaServerPlugin extends Plugin {
         return base;
     }
 
+    private static String sanitizeTextFileName(String rawName) {
+        if (rawName == null) return null;
+        String base = new File(rawName.trim()).getName().trim();
+        if (base.isEmpty() || base.contains("..") || base.contains("/") || base.contains("\\")) {
+            return null;
+        }
+        String lower = base.toLowerCase(Locale.ROOT);
+        if (!lower.endsWith(".jsonl") && !lower.endsWith(".json") && !lower.endsWith(".txt")) {
+            return null;
+        }
+        return base;
+    }
+
+    private static boolean isThinkingCapableModel(String modelPath, Boolean explicitFlag) {
+        if (explicitFlag != null) {
+            return explicitFlag;
+        }
+        String name = new File(modelPath).getName().toLowerCase(Locale.ROOT);
+        return name.contains("lfm3")
+                || name.contains("gemma-4")
+                || name.contains("gemma_4")
+                || name.contains("gemma4")
+                || name.contains("qwen3")
+                || name.contains("deepseek-r1");
+    }
+
     private static long extractPid(Process process) {
         try {
             Matcher m = PID_PATTERN.matcher(process.toString());
@@ -368,9 +394,10 @@ public class MiLlamaServerPlugin extends Plugin {
         final String rawMmprojPath = call.getString("mmprojPath", null);
         final int defaultPort = "embed".equals(slot) ? 18082 : 18081;
         final int port = call.getInt("port", defaultPort);
-        final int ctxSize = call.getInt("ctxSize", "embed".equals(slot) ? 8192 : 4096);
-        final int threads = Math.max(1, Math.min(8, call.getInt("threads", 4)));
+        final int ctxSize = call.getInt("ctxSize", "embed".equals(slot) ? 8192 : 2048);
+        final int threads = Math.max(1, Math.min(8, call.getInt("threads", "embed".equals(slot) ? 4 : 6)));
         final boolean embeddings = Boolean.TRUE.equals(call.getBoolean("embeddings", "embed".equals(slot)));
+        final Boolean supportsThinking = call.getBoolean("supportsThinking");
         final Integer batchSizeObj = call.getInt("batchSize");
         final int batchSize = batchSizeObj != null ? batchSizeObj : (embeddings ? 2048 : 0);
 
@@ -439,11 +466,17 @@ public class MiLlamaServerPlugin extends Plugin {
                     cmd.add("--parallel");
                     cmd.add("2");
                 } else {
-                    // Required so llama-server applies LFM3-1.7B / LFM2.5 GGUF chat templates
-                    // and disables default <think>...</think> token burn on cognitive packets.
+                    // Fast mobile KV-cache reuse + flash attention + GGUF Jinja chat templates.
+                    cmd.add("--flash-attn");
+                    cmd.add("auto");
+                    cmd.add("--cache-reuse");
+                    cmd.add("256");
                     cmd.add("--jinja");
-                    cmd.add("--reasoning-budget");
-                    cmd.add("0");
+                    // Only disable thinking budget on reasoning-capable models (LFM3 / Gemma 4 / Qwen3).
+                    if (isThinkingCapableModel(modelPath, supportsThinking)) {
+                        cmd.add("--reasoning-budget");
+                        cmd.add("0");
+                    }
                 }
 
                 if (!mmprojPath.isEmpty()) {
@@ -677,6 +710,108 @@ public class MiLlamaServerPlugin extends Plugin {
                 call.resolve(result);
             } catch (Exception e) {
                 call.reject("Failed to export models: " + e.getMessage(), e);
+            }
+        });
+    }
+
+    /**
+     * Writes a UTF-8 text/JSONL file (e.g. `mi_live_captures.jsonl`) into `Download/MiModels/`
+     * via MediaStore.Downloads on Android 10+ (or public Downloads on API < 29).
+     */
+    @PluginMethod
+    public void exportTextFile(PluginCall call) {
+        final String safeFileName = sanitizeTextFileName(call.getString("fileName", ""));
+        final String content = call.getString("content", "");
+        if (safeFileName == null) {
+            call.reject("Valid .jsonl, .json, or .txt fileName is required");
+            return;
+        }
+
+        executor.execute(() -> {
+            try {
+                byte[] bytes = (content != null ? content : "").getBytes(StandardCharsets.UTF_8);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentResolver resolver = getContext().getContentResolver();
+                    String relativePath = Environment.DIRECTORY_DOWNLOADS + "/" + EXPORT_SUBDIR;
+                    String relativePathWithSlash = relativePath + "/";
+
+                    String selection = MediaStore.Downloads.DISPLAY_NAME + "=? AND ("
+                            + MediaStore.Downloads.RELATIVE_PATH + "=? OR "
+                            + MediaStore.Downloads.RELATIVE_PATH + "=?)";
+                    String[] selectionArgs = new String[]{safeFileName, relativePathWithSlash, relativePath};
+                    try (Cursor cursor = resolver.query(
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                            new String[]{MediaStore.Downloads._ID},
+                            selection,
+                            selectionArgs,
+                            null
+                    )) {
+                        if (cursor != null) {
+                            int idCol = cursor.getColumnIndex(MediaStore.Downloads._ID);
+                            while (cursor.moveToNext()) {
+                                if (idCol >= 0) {
+                                    long existingId = cursor.getLong(idCol);
+                                    Uri existingUri = ContentUris.withAppendedId(
+                                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                                            existingId
+                                    );
+                                    resolver.delete(existingUri, null, null);
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        // Proceed to insert
+                    }
+
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, safeFileName);
+                    values.put(MediaStore.Downloads.MIME_TYPE, "application/x-ndjson");
+                    values.put(MediaStore.Downloads.RELATIVE_PATH, relativePath);
+                    values.put(MediaStore.Downloads.IS_PENDING, 1);
+
+                    Uri targetUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (targetUri == null) {
+                        throw new IOException("MediaStore.Downloads.insert returned null for " + safeFileName);
+                    }
+
+                    try (OutputStream out = resolver.openOutputStream(targetUri, "w")) {
+                        if (out == null) {
+                            throw new IOException("Could not open MediaStore output stream for " + safeFileName);
+                        }
+                        out.write(bytes);
+                        out.flush();
+                        ContentValues publishValues = new ContentValues();
+                        publishValues.put(MediaStore.Downloads.IS_PENDING, 0);
+                        resolver.update(targetUri, publishValues, null, null);
+                    } catch (IOException | RuntimeException e) {
+                        try {
+                            resolver.delete(targetUri, null, null);
+                        } catch (Exception ignored) {
+                            // ignore
+                        }
+                        throw e;
+                    }
+                } else {
+                    File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                    File miModelsDir = new File(downloadsDir, EXPORT_SUBDIR);
+                    if (!miModelsDir.exists()) {
+                        miModelsDir.mkdirs();
+                    }
+                    File dstFile = new File(miModelsDir, safeFileName);
+                    try (OutputStream out = new FileOutputStream(dstFile, false)) {
+                        out.write(bytes);
+                        out.flush();
+                    }
+                }
+
+                JSObject result = new JSObject();
+                result.put("ok", true);
+                result.put("fileName", safeFileName);
+                result.put("bytesWritten", bytes.length);
+                result.put("destination", "Download/" + EXPORT_SUBDIR + "/" + safeFileName);
+                call.resolve(result);
+            } catch (Exception e) {
+                call.reject("Failed to export text file " + safeFileName + ": " + e.getMessage(), e);
             }
         });
     }

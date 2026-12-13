@@ -263,6 +263,7 @@ export interface TranscriptMessage {
   sourceLabel?: string;
   latencyMs?: number;
   actionSummary?: string;
+  captureId?: string;
   timestamp: number;
 }
 

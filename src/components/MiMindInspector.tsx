@@ -5,12 +5,14 @@ import {
   Crosshair,
   Eye,
   MessageSquareHeart,
+  PenTool,
   RefreshCw,
   Sparkles,
+  Tag,
   X,
 } from 'lucide-react';
 import { useBrainSnapshot } from '../brain/miBrainRuntime';
-import { useCortexSnapshot } from '../brain/miCortexRuntime';
+import { miCortexRuntime, useCortexSnapshot } from '../brain/miCortexRuntime';
 import {
   FIRST_PERSON_CAPTURE_SIZE,
   miFirstPersonVision,
@@ -171,6 +173,45 @@ function MiMindInspectorOpen({
   const activeInf = useActiveInferenceSnapshot();
 
   const [visionMode, setVisionMode] = useState<VisionMode>('understood');
+  const [teachLabel, setTeachLabel] = useState('');
+  const [teachingTarget, setTeachingTarget] = useState<null | 'view' | 'easel'>(null);
+  const [teachFeedback, setTeachFeedback] = useState<string | null>(null);
+
+  const handleTeachCurrentView = async () => {
+    const clean = teachLabel.trim();
+    if (!clean || teachingTarget) return;
+    setTeachingTarget('view');
+    setTeachFeedback(null);
+    try {
+      const proto = await miCortexRuntime.teachCurrentViewByLabel(clean);
+      if (proto) {
+        setTeachLabel('');
+        setTeachFeedback(`taught "${proto.label}" from live view (768d)`);
+      } else {
+        setTeachFeedback('could not capture current view yet — tap Glance Now first.');
+      }
+    } finally {
+      setTeachingTarget(null);
+    }
+  };
+
+  const handleTeachEaselSketch = async () => {
+    const clean = teachLabel.trim();
+    if (!clean || teachingTarget) return;
+    setTeachingTarget('easel');
+    setTeachFeedback(null);
+    try {
+      const proto = await miCortexRuntime.teachCurrentCanvasByLabel(clean, 'easel');
+      if (proto) {
+        setTeachLabel('');
+        setTeachFeedback(`taught "${proto.label}" from easel sketch (768d)`);
+      } else {
+        setTeachFeedback('easel is blank — sketch something on the easel first.');
+      }
+    } finally {
+      setTeachingTarget(null);
+    }
+  };
 
   const povCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const scratchCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1171,6 +1212,111 @@ function MiMindInspectorOpen({
                 height={280}
                 className="w-full max-w-[280px] aspect-square rounded-lg border border-[#2b2633]/35 bg-[#faf6ef]"
               />
+            </div>
+
+            {/* Teach Mi What She Sees (Wired to Native Slot 2 EmbeddingGemma 2 · 768d) */}
+            <div
+              data-testid="teach-mi-vision-card"
+              className="p-2.5 rounded-lg bg-[#fffdf9] border border-[#2b2633]/22 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2 font-sketch-mono text-[9.5px]">
+                <span className="inline-flex items-center gap-1 font-semibold text-[#2b2633] uppercase tracking-wide">
+                  <Tag className="w-3 h-3 text-[#313466] shrink-0" />
+                  <span>Teach Mi What She Sees</span>
+                </span>
+                <span className="text-[#5a2f52] tabular-nums truncate">
+                  {vision.clipInterpretations[0]
+                    ? `${vision.clipInterpretations[0].label} · ${Math.round(vision.clipInterpretations[0].score * 100)}%`
+                    : 'EmbeddingGemma 2 · 768d'}
+                </span>
+              </div>
+
+              <input
+                type="text"
+                data-testid="teach-mi-vision-input"
+                aria-label="Teach Mi what she sees"
+                value={teachLabel}
+                onChange={(e) => setTeachLabel(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && teachLabel.trim()) {
+                    e.preventDefault();
+                    void handleTeachCurrentView();
+                  }
+                }}
+                placeholder="what is this? e.g. my cat, butterfly, lantern"
+                maxLength={32}
+                className="w-full px-2.5 py-1.5 rounded-md bg-white border border-[#2b2633]/30 font-sketch-mono text-[10.5px] text-[#2b2633] placeholder:text-[#86828e] focus:outline-none focus:border-[#313466]"
+              />
+
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  data-testid="teach-current-view-btn"
+                  disabled={!teachLabel.trim() || teachingTarget !== null}
+                  onClick={() => void handleTeachCurrentView()}
+                  className="px-2 py-1.5 rounded-md bg-[#2b2633] text-[#faf6ef] hover:bg-[#313466] disabled:opacity-40 font-sketch-mono text-[9.5px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <Eye className="w-3 h-3 shrink-0" />
+                  <span>{teachingTarget === 'view' ? 'Saving...' : 'Teach Current View'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="teach-easel-sketch-btn"
+                  disabled={!teachLabel.trim() || teachingTarget !== null}
+                  onClick={() => void handleTeachEaselSketch()}
+                  className="px-2 py-1.5 rounded-md bg-[#faf6ef] text-[#2b2633] hover:bg-[#ebe4d6] disabled:opacity-40 border border-[#2b2633]/30 font-sketch-mono text-[9.5px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <PenTool className="w-3 h-3 shrink-0 text-[#313466]" />
+                  <span>{teachingTarget === 'easel' ? 'Saving...' : 'Teach Easel Sketch'}</span>
+                </button>
+              </div>
+
+              {teachFeedback && (
+                <div
+                  data-testid="teach-mi-vision-feedback"
+                  className="font-sketch-mono text-[9px] text-[#2d5e43]"
+                >
+                  {teachFeedback}
+                </div>
+              )}
+
+              {/* Taught Concepts Chips with inline delete */}
+              <div className="pt-1.5 border-t border-[#2b2633]/12 space-y-1">
+                <div className="flex items-center justify-between font-sketch-mono text-[9px] text-[#6c6876]">
+                  <span>Taught Concepts</span>
+                  <span className="tabular-nums">{cortex.visionTaughtDoodles.length}</span>
+                </div>
+                {cortex.visionTaughtDoodles.length === 0 ? (
+                  <p className="font-sketch-mono text-[9px] text-[#7c7886] italic">
+                    none taught yet — name what Mi sees or sketches above.
+                  </p>
+                ) : (
+                  <div
+                    data-testid="taught-concepts-list"
+                    className="flex flex-wrap gap-1.5"
+                  >
+                    {cortex.visionTaughtDoodles.map((item) => (
+                      <span
+                        key={item.id}
+                        data-testid={`taught-chip-${item.label}`}
+                        className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-md bg-[#faf6ef] border border-[#2b2633]/25 font-sketch-mono text-[9.5px] text-[#2b2633]"
+                      >
+                        <span className="truncate max-w-[120px]">{item.label}</span>
+                        <button
+                          type="button"
+                          data-testid={`delete-taught-chip-${item.label}`}
+                          aria-label={`Delete taught concept ${item.label}`}
+                          onClick={() => miCortexRuntime.deleteTaughtDoodle(item.id)}
+                          className="w-4 h-4 rounded hover:bg-[#faedf1] hover:text-[#b34b68] text-[#7c7886] inline-flex items-center justify-center cursor-pointer"
+                          title={`Remove "${item.label}"`}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* CLIP Top-3 Visual Interpretations */}

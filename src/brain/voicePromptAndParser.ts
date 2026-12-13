@@ -468,8 +468,13 @@ export function cleanOfflineLlmSpeech(raw: string): string {
 
   if (!cleaned) return '';
 
+  // Preserve leading Yumi ellipsis pause ("..." or "…") so sentence splitting never strips it
+  const leadingEllipsisMatch = cleaned.match(/^(\.{3}|…)\s*/);
+  const leadingEllipsis = leadingEllipsisMatch ? leadingEllipsisMatch[1] : '';
+  const bodyForSplit = leadingEllipsis ? cleaned.slice(leadingEllipsisMatch![0].length) : cleaned;
+
   // Split into sentences while preserving punctuation, and drop any "3D sketch world" sentence
-  const sentenceMatches = cleaned.match(/[^.!?]+[.!?]*/g) ?? [cleaned];
+  const sentenceMatches = bodyForSplit.match(/[^.!?]+[.!?]*/g) ?? [bodyForSplit];
   const keptSentences = sentenceMatches
     .map((s) => s.trim())
     .filter((s) => s.length > 0 && !/3d\s*sketch\s*world/i.test(s));
@@ -480,6 +485,9 @@ export function cleanOfflineLlmSpeech(raw: string): string {
   let result = keptSentences[0];
   if (keptSentences.length > 1 && countWords(keptSentences[0]) < 4) {
     result = `${keptSentences[0]} ${keptSentences[1]}`.trim();
+  }
+  if (leadingEllipsis) {
+    result = `${leadingEllipsis}${result}`;
   }
 
   // Cap cleanly at 110 chars at word boundary

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import {
   Bookmark,
   Check,
@@ -38,6 +38,7 @@ export function DrawToolbar() {
   const brushSize = useWorldStore((s) => s.brushSize);
   const eraserMode = useWorldStore((s) => s.eraserMode);
   const [drawLabel, setDrawLabel] = useState('');
+  const teachInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!drawMode) return null;
 
@@ -50,6 +51,17 @@ export function DrawToolbar() {
     soundEngine.unlock();
     void miCortexRuntime.teachCurrentCanvasByLabel(label, activeCanvas);
     setDrawLabel('');
+  };
+
+  const handleQuickTeachClick = () => {
+    soundEngine.unlock();
+    const label = drawLabel.trim();
+    if (label) {
+      void miCortexRuntime.teachCurrentCanvasByLabel(label, activeCanvas);
+      setDrawLabel('');
+      return;
+    }
+    teachInputRef.current?.focus();
   };
 
   return (
@@ -246,6 +258,18 @@ export function DrawToolbar() {
 
           <button
             type="button"
+            data-testid="draw-toolbar-quick-teach-btn"
+            aria-label="Teach Mi this drawing"
+            onClick={handleQuickTeachClick}
+            className="px-2 py-1.5 rounded-lg ink-btn text-[11px] font-medium flex items-center gap-1 whitespace-nowrap cursor-pointer text-[#313466]"
+            title="Teach Mi what you drew (Slot 2 EmbeddingGemma 2)"
+          >
+            <Tag className="w-3.5 h-3.5" />
+            <span>Teach Mi</span>
+          </button>
+
+          <button
+            type="button"
             data-testid="show-mi-drawing-btn"
             onClick={() => {
               soundEngine.unlock();
@@ -277,6 +301,7 @@ export function DrawToolbar() {
       >
         <Tag className="w-3.5 h-3.5 text-[#313466] shrink-0" />
         <input
+          ref={teachInputRef}
           type="text"
           data-testid="draw-toolbar-label-input"
           value={drawLabel}
@@ -284,7 +309,7 @@ export function DrawToolbar() {
           placeholder="Label this drawing (optional)..."
           aria-label="Label this drawing"
           maxLength={28}
-          className="flex-1 min-w-0 px-2 py-1 rounded-md bg-white border border-[#242329]/25 font-sketch-mono text-[11px] text-[#242329] placeholder:text-[#86838f] focus:outline-none"
+          className="flex-1 min-w-0 px-2 py-1 rounded-md bg-white border border-[#242329]/25 font-sketch-mono text-[11px] text-[#242329] placeholder:text-[#86838f] focus:outline-none focus:border-[#313466]"
         />
         <button
           type="submit"

@@ -16,40 +16,48 @@ import {
   stripFileUriScheme,
 } from './miNativeLlm';
 
-test('NATIVE_GGUF_MODELS contains the exact 3 verified LiquidAI Android APK GGUF entries', () => {
-  assert.equal(NATIVE_GGUF_MODELS.length, 3);
+test('NATIVE_GGUF_MODELS contains all 6 verified Slot 1 Android APK GGUF entries with byte floors and thinking flags', () => {
+  assert.equal(NATIVE_GGUF_MODELS.length, 6);
 
-  assert.equal(NATIVE_GGUF_MODELS[0].id, 'lfm3_1_7b');
-  assert.equal(NATIVE_GGUF_MODELS[0].repo, 'LiquidAI/LFM3-1.7B-GGUF');
-  assert.equal(NATIVE_GGUF_MODELS[0].filename, 'LFM3-1.7B-Q4_K_M.gguf');
-  assert.equal(NATIVE_GGUF_MODELS[0].approxSizeMb, 1050);
-  assert.match(NATIVE_GGUF_MODELS[0].badge, /Recommended/i);
+  const byId = Object.fromEntries(NATIVE_GGUF_MODELS.map((m) => [m.id, m]));
 
-  assert.equal(NATIVE_GGUF_MODELS[1].id, 'lfm25_1_2b');
-  assert.equal(NATIVE_GGUF_MODELS[1].repo, 'LiquidAI/LFM2.5-1.2B-Instruct-GGUF');
-  assert.equal(NATIVE_GGUF_MODELS[1].filename, 'LFM2.5-1.2B-Instruct-Q4_K_M.gguf');
-  assert.equal(NATIVE_GGUF_MODELS[1].approxSizeMb, 730);
-  assert.match(NATIVE_GGUF_MODELS[1].badge, /Fast & Lightweight/i);
+  assert.equal(byId.lfm3_1_7b.filename, 'LFM3-1.7B-Q4_K_M.gguf');
+  assert.equal(byId.lfm3_1_7b.supportsThinking, true);
+  assert.ok(byId.lfm3_1_7b.minBytes >= 900 * 1024 * 1024);
 
-  assert.equal(NATIVE_GGUF_MODELS[2].id, 'lfm25_2_6b');
-  assert.equal(NATIVE_GGUF_MODELS[2].repo, 'LiquidAI/LFM2.5-2.6B-GGUF');
-  assert.equal(NATIVE_GGUF_MODELS[2].filename, 'LFM2.5-2.6B-Q4_K_M.gguf');
-  assert.equal(NATIVE_GGUF_MODELS[2].approxSizeMb, 1600);
-  assert.match(NATIVE_GGUF_MODELS[2].badge, /Max Reasoning/i);
+  assert.equal(byId.gemma3_1b.filename, 'gemma-3-1b-it-Q4_K_M.gguf');
+  assert.equal(byId.gemma3_1b.supportsThinking, false);
+  assert.ok(byId.gemma3_1b.minBytes >= 650 * 1024 * 1024);
+
+  assert.equal(byId.llama32_3b.filename, 'Llama-3.2-3B-Instruct-Q4_K_M.gguf');
+  assert.equal(byId.llama32_3b.supportsThinking, false);
+  assert.ok(byId.llama32_3b.minBytes >= 1800 * 1024 * 1024);
+
+  assert.equal(byId.gemma4_e2b.filename, 'gemma-4-E2B-it-Q4_K_M.gguf');
+  assert.equal(byId.gemma4_e2b.supportsThinking, true);
+  assert.ok(byId.gemma4_e2b.minBytes >= 2500 * 1024 * 1024);
+
+  assert.equal(byId.lfm25_1_2b.filename, 'LFM2.5-1.2B-Instruct-Q4_K_M.gguf');
+  assert.equal(byId.lfm25_1_2b.supportsThinking, false);
+
+  assert.equal(byId.lfm25_2_6b.filename, 'LFM2.5-2.6B-Q4_K_M.gguf');
+  assert.equal(byId.lfm25_2_6b.supportsThinking, false);
 });
 
-test('buildChatCompletionsRequestBody includes LFM3 defaults (256 tokens, temp 0.2, enable_thinking: false) and supports Attempt 2 fallback', () => {
+test('buildChatCompletionsRequestBody enables KV cache_prompt, natural Yumi sampling, compact schema, and NEVER mixes chat_template_kwargs with response_format', () => {
   const body1 = buildChatCompletionsRequestBody([
     { role: 'system', content: 'You are Mi.' },
     { role: 'user', content: 'Hello!' },
   ]);
 
-  assert.equal(body1.temperature, 0.2);
-  assert.equal(body1.top_k, 50);
-  assert.equal(body1.repeat_penalty, 1.08);
-  assert.equal(body1.max_tokens, 256);
+  assert.equal(body1.cache_prompt, true);
+  assert.equal(body1.temperature, 0.72);
+  assert.equal(body1.top_p, 0.9);
+  assert.equal(body1.min_p, 0.06);
+  assert.equal(body1.repeat_penalty, 1.12);
+  assert.equal(body1.max_tokens, 130);
   assert.equal(body1.stream, false);
-  assert.deepEqual(body1.chat_template_kwargs, { enable_thinking: false });
+  assert.equal('chat_template_kwargs' in body1, false);
 
   const rf = body1.response_format as {
     type: string;
@@ -58,44 +66,39 @@ test('buildChatCompletionsRequestBody includes LFM3 defaults (256 tokens, temp 0
   assert.equal(rf.type, 'json_schema');
   assert.equal(rf.json_schema.name, 'mi_cognitive_packet');
   assert.equal(rf.json_schema.strict, true);
-  assert.deepEqual(rf.json_schema.schema.required, [
-    'thought',
-    'mood',
-    'action',
-    'target',
-    'memory',
-    'reply',
-  ]);
+  assert.deepEqual(rf.json_schema.schema.required, ['th', 'm', 'a', 't', 'mem', 'r']);
 
-  // Attempt 2 omits response_format and chat_template_kwargs when disabled
+  // Attempt 2 omits response_format cleanly while preserving cache_prompt
   const body2 = buildChatCompletionsRequestBody(
     [{ role: 'user', content: 'Hi Mi!' }],
-    { useCognitiveJsonSchema: false, includeChatTemplateKwargs: false },
+    { useCognitiveJsonSchema: false },
   );
+  assert.equal(body2.cache_prompt, true);
   assert.equal('response_format' in body2, false);
   assert.equal('chat_template_kwargs' in body2, false);
 });
 
-test('parseChatCompletionsResponse extracts OpenAI content, strips <think> blocks, and returns null on think-only empty output', () => {
+test('parseChatCompletionsResponse extracts content, promptMs, completionTokens, and tokensPerSec', () => {
   const raw = JSON.stringify({
     choices: [
       {
         message: {
           content:
-            '<think>deciding between night and day...</think>{"thought":"I like lanterns.","mood":"happy","action":"none","target":"none","memory":"","reply":"I love cozy twilight nights!"}',
+            '<think>deciding</think>{"th":"cozy twilight","m":"cozy","a":"none","t":null,"mem":null,"r":"i like twilight."}',
         },
       },
     ],
-    usage: { completion_tokens: 26 },
-    timings: { predicted_per_second: 34.82 },
+    usage: { completion_tokens: 24 },
+    timings: { prompt_ms: 142.4, predicted_per_second: 38.62 },
   });
 
   const parsed = parseChatCompletionsResponse(raw);
   assert.ok(parsed);
-  assert.equal(parsed.completionTokens, 26);
-  assert.equal(parsed.tokensPerSec, 34.8);
+  assert.equal(parsed.completionTokens, 24);
+  assert.equal(parsed.tokensPerSec, 38.6);
+  assert.equal(parsed.promptMs, 142);
   assert.doesNotMatch(parsed.content, /<think>/i);
-  assert.match(parsed.content, /"reply":"I love cozy twilight nights!"/);
+  assert.match(parsed.content, /"r":"i like twilight\."/);
 
   const thinkOnly = JSON.stringify({
     choices: [{ message: { content: '<think>burning all tokens without closing' } }],
@@ -103,7 +106,7 @@ test('parseChatCompletionsResponse extracts OpenAI content, strips <think> block
   assert.equal(parseChatCompletionsResponse(thinkOnly), null);
 });
 
-test('URL builder, file URI stripper, badge name formatter, size & progress formatters, and thread picker work cleanly', () => {
+test('URL builder, file URI stripper, badge name formatter, size & progress formatters, and 6-thread picker work cleanly', () => {
   assert.equal(
     buildHfGgufUrl('LiquidAI/LFM3-1.7B-GGUF', 'LFM3-1.7B-Q4_K_M.gguf'),
     'https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q4_K_M.gguf',
@@ -115,8 +118,7 @@ test('URL builder, file URI stripper, badge name formatter, size & progress form
   assert.equal(stripFileUriScheme('/data/local/test.gguf'), '/data/local/test.gguf');
 
   assert.equal(formatNativeModelBadgeName('LFM3-1.7B Native'), 'LFM3-1.7B');
-  assert.equal(formatNativeModelBadgeName('LFM2.5-1.2B Native'), 'LFM2.5-1.2B');
-  assert.equal(formatNativeModelBadgeName('LFM2.5-2.6B (Q4_K_M)'), 'LFM2.5-2.6B');
+  assert.equal(formatNativeModelBadgeName('Gemma 3 1B Native'), 'Gemma 3 1B');
 
   assert.equal(formatGgufSize(730 * 1024 * 1024), '730.0 MB');
   assert.equal(formatGgufSize(1.6 * 1024 * 1024 * 1024), '1.60 GB');
@@ -126,14 +128,15 @@ test('URL builder, file URI stripper, badge name formatter, size & progress form
   assert.equal(prog.label, '365.0 MB / 730.0 MB (50%)');
 
   assert.equal(getRecommendedNativeThreads(4), 4);
-  assert.equal(getRecommendedNativeThreads(8), 4);
+  assert.equal(getRecommendedNativeThreads(6), 6);
+  assert.equal(getRecommendedNativeThreads(8), 6);
 });
 
-test('miNativeLlm stays safely inert in non-native Web/Node environment with 4096 ctx, port 18081, and clean diagnostic test', async () => {
+test('miNativeLlm stays safely inert in non-native Web/Node environment with 2048 ctx, port 18081, and clean diagnostic test', async () => {
   const snap = miNativeLlm.getSnapshot();
   assert.equal(snap.isNativePlatform, false);
   assert.equal(miNativeLlm.isReady(), false);
-  assert.equal(snap.nCtx, 4096);
+  assert.equal(snap.nCtx, 2048);
   assert.equal(snap.port, LLAMA_LLM_PORT);
 
   const files = await miNativeLlm.scanDiskModels();

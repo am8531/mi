@@ -1196,6 +1196,7 @@ export function ChibiCharacter() {
     const isSceneHidden = typeof document !== 'undefined' && document.hidden;
     const isSettingsOpen = storeState.activeDrawer === 'settings';
     const isOnnxBusy = onnxSenses.isAnyModelBusy();
+    const isLlmBusy = miNativeSenses.isLlmBusy();
     const visionInFlight = miNativeSenses.isVisionInFlight();
     const isNativeEyesReady = miNativeSenses.isReady();
     const isLiveEyesOn = isNativeEyesReady && miNativeSenses.isLiveEyesEnabled();
@@ -1205,17 +1206,19 @@ export function ChibiCharacter() {
       !isSceneHidden &&
       !isSettingsOpen &&
       !isOnnxBusy &&
+      !isLlmBusy &&
       !visionInFlight &&
       (isLiveEyesOn || visionStreamOpen) &&
       scheduledArrivalGlanceAtRef.current > 0 &&
       nowMs >= scheduledArrivalGlanceAtRef.current;
     // Continuous Live Eyes runs every 2.5s whenever Native Slot 2 is ready and Live Eyes is On
-    // (paused only when Settings covers the screen or the document is hidden).
+    // (paused while Settings is open, document is hidden, or Slot 1 LLM is generating).
     const periodicCadenceMs = 2500;
     const duePeriodicClip =
       !isSceneHidden &&
       !isSettingsOpen &&
       !isOnnxBusy &&
+      !isLlmBusy &&
       !visionInFlight &&
       isLiveEyesOn &&
       nowMs - lastAutoClipMsRef.current >= periodicCadenceMs;

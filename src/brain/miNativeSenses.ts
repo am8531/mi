@@ -60,20 +60,60 @@ export const NATIVE_SENSES_FILES: ReadonlyArray<NativeSensesFileSpec> = [
     filename: 'embeddinggemma-2-Q8_0.gguf',
     displayName: 'EmbeddingGemma 2 Text/Core (Q8_0)',
     approxSizeMb: 310,
-    minValidBytes: 40 * 1024 * 1024,
+    minValidBytes: 290 * 1024 * 1024, // >= 290 MB exact byte-size floor
   },
   {
     id: 'mmproj',
     repo: NATIVE_SENSES_REPO,
     filename: 'mmproj-embeddinggemma-2-Q8_0.gguf',
     displayName: 'EmbeddingGemma 2 Vision mmproj (Q8_0)',
-    approxSizeMb: 109,
-    minValidBytes: 15 * 1024 * 1024,
+    approxSizeMb: 545,
+    minValidBytes: 520 * 1024 * 1024, // >= 520 MB exact byte-size floor
   },
 ];
 
-export const NATIVE_SENSES_APPROX_TOTAL_MB = 419;
+export const NATIVE_SENSES_APPROX_TOTAL_MB = 855;
 const PROGRESS_EMIT_INTERVAL_MS = 250;
+
+export interface DownloadByteVerificationResult {
+  ok: boolean;
+  reason: string | null;
+}
+
+/**
+ * Pure atomic-download verification helper shared by Slot 1 (Brain LLM) and Slot 2 (Senses).
+ * Rejects empty, truncated, or contentLength-mismatched `.part` files before renaming to `.gguf`.
+ */
+export function verifyDownloadedFileBytes(
+  actualBytes: number,
+  minValidBytes: number,
+  expectedContentLength = 0,
+): DownloadByteVerificationResult {
+  const safeActual = Number.isFinite(actualBytes) ? Math.max(0, actualBytes) : 0;
+  const safeMin = Number.isFinite(minValidBytes) ? Math.max(0, minValidBytes) : 0;
+  const safeExpected = Number.isFinite(expectedContentLength) ? Math.max(0, expectedContentLength) : 0;
+
+  if (safeActual <= 0) {
+    return { ok: false, reason: 'Downloaded file is empty (0 bytes) — partial file removed, please retry.' };
+  }
+  if (safeActual < safeMin) {
+    const gotMb = (safeActual / (1024 * 1024)).toFixed(1);
+    const minMb = (safeMin / (1024 * 1024)).toFixed(0);
+    return {
+      ok: false,
+      reason: `Downloaded file truncated (${gotMb} MB < minimum ${minMb} MB) — partial file removed, please retry.`,
+    };
+  }
+  if (safeExpected > 0 && safeActual < safeExpected) {
+    const gotMb = (safeActual / (1024 * 1024)).toFixed(1);
+    const expMb = (safeExpected / (1024 * 1024)).toFixed(1);
+    return {
+      ok: false,
+      reason: `Download incomplete (${gotMb} MB of ${expMb} MB) — partial file removed, please retry.`,
+    };
+  }
+  return { ok: true, reason: null };
+}
 
 export type NativeSensesStatus =
   | 'not_downloaded'
@@ -240,6 +280,7 @@ class MiNativeSensesManager {
   private status: NativeSensesStatus = 'not_downloaded';
   private liveEyesEnabled: boolean = loadLiveEyesPref();
   private visionInFlight = false;
+  private llmBusy = false;
   private activeFile = '';
   private downloadedBytes = 0;
   private totalBytes = NATIVE_SENSES_APPROX_TOTAL_MB * 1024 * 1024;
@@ -392,6 +433,14 @@ class MiNativeSensesManager {
 
   public setVisionInFlight(active: boolean): void {
     this.visionInFlight = active;
+  }
+
+  public isLlmBusy(): boolean {
+    return this.llmBusy;
+  }
+
+  public setLlmBusy(busy: boolean): void {
+    this.llmBusy = busy;
   }
 
   /**
@@ -550,7 +599,7 @@ class MiNativeSensesManager {
     this.log(
       'info',
       'UNIFIED',
-      '[NATIVE SENSES] Downloading EmbeddingGemma 2 (Text + Vision mmproj · ~419 MB, zero audio)...',
+      `[NATIVE SENSES] Downloading EmbeddingGemma 2 (Text + Vision mmproj · ~${NATIVE_SENSES_APPROX_TOTAL_MB} MB, atomic .part)...`,
     );
 
     let completedBytesBeforeCurrent = 0;
@@ -572,10 +621,21 @@ class MiNativeSensesManager {
           0,
         );
         const url = buildHfGgufUrl(spec.repo, spec.filename);
-        const targetUri = await this.getFileUri(spec.filename);
+        const finalRelPath = `${NATIVE_MODELS_SUBDIR}/${spec.filename}`;
+        const partFilename = `${spec.filename}.part`;
+        const partRelPath = `${NATIVE_MODELS_SUBDIR}/${partFilename}`;
+
+        try {
+          await Filesystem.deleteFile({ path: partRelPath, directory: Directory.Data });
+        } catch {
+          // ignore if no stale .part file exists
+        }
+
+        const partUri = await this.getFileUri(partFilename);
         this.activeFile = spec.filename;
         this.emit();
 
+        let expectedContentLength = 0;
         let lastEmitAt = 0;
         let progressHandle: PluginListenerHandle | null = null;
         try {
@@ -584,9 +644,13 @@ class MiNativeSensesManager {
             if (ev.url && ev.url !== url) return;
             const now = Date.now();
             const fileDown = Math.max(0, Number(ev.bytes) || 0);
+            const reportedLen = Number(ev.contentLength) || 0;
+            if (reportedLen > 0) {
+              expectedContentLength = Math.max(expectedContentLength, reportedLen);
+            }
             const fileTotal = Math.max(
               fileDown,
-              Number(ev.contentLength) || spec.approxSizeMb * 1024 * 1024,
+              reportedLen || spec.approxSizeMb * 1024 * 1024,
             );
             const combined = computeCombinedSensesProgress({
               completedBytesBeforeCurrent,
@@ -606,11 +670,18 @@ class MiNativeSensesManager {
 
           await FileTransfer.downloadFile({
             url,
-            path: targetUri,
+            path: partUri,
             progress: true,
             connectTimeout: 30_000,
             readTimeout: 0,
           });
+        } catch (dlErr) {
+          try {
+            await Filesystem.deleteFile({ path: partRelPath, directory: Directory.Data });
+          } catch {
+            // ignore cleanup failure
+          }
+          throw dlErr;
         } finally {
           if (progressHandle) {
             try {
@@ -622,28 +693,44 @@ class MiNativeSensesManager {
         }
 
         const stat = await Filesystem.stat({
-          path: `${NATIVE_MODELS_SUBDIR}/${spec.filename}`,
+          path: partRelPath,
           directory: Directory.Data,
         });
         const finalSize = Number(stat.size) || 0;
-        if (finalSize < spec.minValidBytes) {
+        const check = verifyDownloadedFileBytes(
+          finalSize,
+          spec.minValidBytes,
+          expectedContentLength,
+        );
+        if (!check.ok) {
           try {
             await Filesystem.deleteFile({
-              path: `${NATIVE_MODELS_SUBDIR}/${spec.filename}`,
+              path: partRelPath,
               directory: Directory.Data,
             });
           } catch {
             // ignore
           }
-          throw new Error(
-            `${spec.filename} looks truncated (${formatGgufSize(finalSize)}) — please retry.`,
-          );
+          throw new Error(`${spec.filename}: ${check.reason}`);
         }
+
+        try {
+          await Filesystem.deleteFile({ path: finalRelPath, directory: Directory.Data });
+        } catch {
+          // ignore if final target did not exist
+        }
+        await Filesystem.rename({
+          from: partRelPath,
+          to: finalRelPath,
+          directory: Directory.Data,
+          toDirectory: Directory.Data,
+        });
+
         completedBytesBeforeCurrent += finalSize;
         this.log(
           'ok',
           'UNIFIED',
-          `[NATIVE SENSES] Saved ${spec.filename} (${formatGgufSize(finalSize)}).`,
+          `[NATIVE SENSES] Verified & saved ${spec.filename} (${formatGgufSize(finalSize)}).`,
         );
       }
 
