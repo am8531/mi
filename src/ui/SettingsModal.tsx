@@ -33,7 +33,7 @@ import {
   type ServerProviderStatus,
 } from '../ai/geminiClient';
 import { useBrainSnapshot } from '../brain/miBrainRuntime';
-import { miFirstPersonVision } from '../brain/miFirstPersonVision';
+import { miFirstPersonVision, useFirstPersonVision } from '../brain/miFirstPersonVision';
 import {
   miDistillationStore,
   useDistillationSnapshot,
@@ -108,6 +108,7 @@ function SettingsModalContent() {
   const physicsBlockCount = useWorldStore((s) => s.physicsBlockCount);
   const portableLanternCarried = useWorldStore((s) => s.portableLanternCarried);
   const butterflyCount = useWorldStore((s) => s.butterflyCount);
+  const visionSnap = useFirstPersonVision();
 
   const [tab, setTab] = useState<SettingsTab>('api');
   const [serverStatus, setServerStatus] = useState<ServerProviderStatus | null>(
@@ -617,62 +618,6 @@ function SettingsModalContent() {
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-medium text-[#242329]">
-                      Small Neck Bow
-                    </div>
-                    <div className="font-sketch-mono text-[10px] text-[#6c6a74]">
-                      tiny plum ribbon tied beneath her collar
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={settings.wearHairpin}
-                    onClick={() =>
-                      worldStore.updateSettings({
-                        wearHairpin: !settings.wearHairpin,
-                      })
-                    }
-                    className={`px-3 py-1.5 rounded-lg text-xs font-sketch-mono border border-[#242329] cursor-pointer ${
-                      settings.wearHairpin
-                        ? 'bg-[#5a2f52] text-[#f8f7f3]'
-                        : 'bg-[#e5e2da] text-[#242329]'
-                    }`}
-                  >
-                    {settings.wearHairpin ? 'On' : 'Off'}
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-medium text-[#242329]">
-                      Fluffy Fur Collar
-                    </div>
-                    <div className="font-sketch-mono text-[10px] text-[#6c6a74]">
-                      soft cream collar tucked around her cloak
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={settings.wearScarf}
-                    onClick={() =>
-                      worldStore.updateSettings({
-                        wearScarf: !settings.wearScarf,
-                      })
-                    }
-                    className={`px-3 py-1.5 rounded-lg text-xs font-sketch-mono border border-[#242329] cursor-pointer ${
-                      settings.wearScarf
-                        ? 'bg-[#5a2f52] text-[#f8f7f3]'
-                        : 'bg-[#e5e2da] text-[#242329]'
-                    }`}
-                  >
-                    {settings.wearScarf ? 'On' : 'Off'}
-                  </button>
-                </div>
-
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#242329]/12">
                   <div>
                     <div className="text-xs font-medium text-[#242329]">
@@ -1116,6 +1061,36 @@ function SettingsModalContent() {
                     }`}
                   >
                     {settings.paperGrainEnabled ? 'On' : 'Off'}
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-medium text-[#2a231d]">
+                      3D Focus Indicator
+                    </div>
+                    <div className="font-sketch-mono text-[10px] text-[#6b5e51]">
+                      ground ink reticle &amp; gaze sightline arc in the clearing
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label="3D Focus Indicator"
+                    data-testid="toggle-3d-focus"
+                    aria-checked={visionSnap.focusLineEnabled}
+                    onClick={() =>
+                      miFirstPersonVision.setFocusLineEnabled(
+                        !visionSnap.focusLineEnabled,
+                      )
+                    }
+                    className={`px-3 py-1.5 rounded-lg text-xs font-sketch-mono border border-[#2a231d] cursor-pointer ${
+                      visionSnap.focusLineEnabled
+                        ? 'bg-[#5a2f52] text-[#f8f7f3]'
+                        : 'bg-[#e5e2da] text-[#242329]'
+                    }`}
+                  >
+                    {visionSnap.focusLineEnabled ? 'On' : 'Off'}
                   </button>
                 </div>
 

@@ -14,6 +14,7 @@ import { useWorldStore, worldStore } from '../store/worldStore';
 import { soundEngine } from '../audio/soundEngine';
 import { stepPhysicsBlocks, type BlockStepEvents } from './yumiSpringRig';
 import { registerPropObjectBounds, unregisterPropObjectBounds } from './propBoundsRegistry';
+import { resolveEffectiveCircadianHour, resolveLanternGlowFactor } from './gazeAndFocusMath';
 
 function setPropHover(active: boolean, label?: string) {
   if (typeof document === 'undefined') return;
@@ -324,13 +325,29 @@ export function OctagonalLanternGazebo() {
   useFrame(({ clock }) => {
     if (!gazeboEnabled) return;
     const t = clock.getElapsedTime();
-    const v = sampleCircadianVisuals(worldStore.anim.circadianHour);
-    const glow = Math.max(lanternBoosted ? 0.95 : 0.22, v.lanternAutoGlow * 1.15);
+    const stSettings = worldStore.getState().settings;
+    const effectiveHour = resolveEffectiveCircadianHour(
+      worldStore.anim.circadianHour,
+      stSettings.sunHeight,
+    );
+    const v = sampleCircadianVisuals(effectiveHour);
+    const baseGlow = resolveLanternGlowFactor(
+      stSettings.stringLights,
+      lanternBoosted,
+      v.lanternAutoGlow,
+    );
+    const glow =
+      stSettings.stringLights === 'off'
+        ? 0
+        : stSettings.stringLights === 'on'
+          ? 1.0
+          : Math.max(lanternBoosted ? 0.95 : 0.22, baseGlow * 1.15);
 
     for (let i = 0; i < lanternMatsRef.current.length; i++) {
       const m = lanternMatsRef.current[i];
       if (m) {
-        m.emissiveIntensity = glow * (0.95 + Math.sin(t * 2.1 + i) * 0.08);
+        m.emissiveIntensity = glow > 0.01 ? glow * (0.95 + Math.sin(t * 2.1 + i) * 0.08) : 0;
+        m.color.set(glow > 0.2 ? '#fff4d8' : '#e6e4de');
       }
     }
     if (lightRef.current) {
@@ -1046,7 +1063,17 @@ export function StackablePhysicsBlocks() {
             b.grounded = false;
             b.hasTriggeredStartle = false;
             soundEngine.playBlockThud();
-            worldStore.anim.lookTarget = [b.x, b.y + 0.5, b.z];
+            worldStore.setFocusTarget(
+              {
+                id: 'point_block',
+                label: 'stone block',
+                position: [b.x, 0, b.z],
+                lookHeight: Math.max(0.25, b.y + 0.25),
+                footprintRadius: 0.28,
+                inspected: true,
+              },
+              { gaze: true },
+            );
           }}
           onPointerOver={(e) => {
             e.stopPropagation();

@@ -173,3 +173,130 @@ export function mapEaselCanvasNormalizedToWorld(
 
   return [worldX, worldY, worldZ];
 }
+
+export const POINT_FOCUS_RETICLE_RADIUS = 0.28;
+
+export interface FocusIndicatorInput {
+  show3DFocus: boolean;
+  drawMode: boolean;
+  focusTargetPos: readonly [number, number, number] | null;
+  focusTargetLookHeight: number;
+  focusTargetFootprintRadius: number;
+  isPointTarget: boolean;
+  activeGazeWorldTarget: readonly [number, number, number] | null;
+}
+
+export interface FocusIndicatorResolved {
+  visible: boolean;
+  groundX: number;
+  groundZ: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  radius: number;
+}
+
+/**
+ * Resolves the exact 3D ground reticle + sightline endpoint in place (zero allocations).
+ * Strictly hides both when `show3DFocus` is false or during Draw Mode.
+ */
+export function resolveFocusIndicatorState(
+  input: FocusIndicatorInput,
+  out: FocusIndicatorResolved,
+): FocusIndicatorResolved {
+  if (!input.show3DFocus || input.drawMode) {
+    out.visible = false;
+    return out;
+  }
+
+  if (input.focusTargetPos) {
+    const gx = input.focusTargetPos[0];
+    const gz = input.focusTargetPos[2];
+    const ty = Math.max(0.05, input.focusTargetLookHeight);
+    out.visible = true;
+    out.groundX = gx;
+    out.groundZ = gz;
+    out.targetX = gx;
+    out.targetY = ty;
+    out.targetZ = gz;
+    out.radius = input.isPointTarget
+      ? POINT_FOCUS_RETICLE_RADIUS
+      : clamp(input.focusTargetFootprintRadius, POINT_FOCUS_RETICLE_RADIUS, 2.2);
+    return out;
+  }
+
+  if (input.activeGazeWorldTarget) {
+    out.visible = true;
+    out.groundX = input.activeGazeWorldTarget[0];
+    out.groundZ = input.activeGazeWorldTarget[2];
+    out.targetX = input.activeGazeWorldTarget[0];
+    out.targetY = Math.max(0.05, input.activeGazeWorldTarget[1]);
+    out.targetZ = input.activeGazeWorldTarget[2];
+    out.radius = POINT_FOCUS_RETICLE_RADIUS;
+    return out;
+  }
+
+  out.visible = false;
+  return out;
+}
+
+/**
+ * Fills a pre-allocated Float32Array with `(segmentCount + 1)` 3D points forming
+ * a subtle sketchbook parabolic ink sightline arc from Mi's head gaze origin to
+ * the exact 3D world focus coordinate (zero per-frame heap allocations).
+ */
+export function fillParabolicSightlinePoints(
+  originX: number,
+  originY: number,
+  originZ: number,
+  targetX: number,
+  targetY: number,
+  targetZ: number,
+  outPositions: Float32Array,
+  segmentCount: number,
+): number {
+  const segs = Math.max(1, segmentCount);
+  const dx = targetX - originX;
+  const dy = targetY - originY;
+  const dz = targetZ - originZ;
+  const dist = Math.hypot(dx, dy, dz);
+  const archLift = clamp(dist * 0.08, 0.04, 0.36);
+
+  for (let i = 0; i <= segs; i++) {
+    const u = i / segs;
+    const lift = 4 * u * (1 - u) * archLift;
+    const idx = i * 3;
+    outPositions[idx] = originX + dx * u;
+    outPositions[idx + 1] = Math.max(0.02, originY + dy * u + lift);
+    outPositions[idx + 2] = originZ + dz * u;
+  }
+  return segs + 1;
+}
+
+/**
+ * Resolves lantern / fairy-light glow intensity factor [0..1] from the
+ * `Draped String Fairy Lights` setting ('auto' | 'on' | 'off'), manual streetlamp boost,
+ * and continuous circadian dusk/night glow.
+ */
+export function resolveLanternGlowFactor(
+  stringLightsMode: 'auto' | 'on' | 'off',
+  lanternBoosted: boolean,
+  circadianAutoGlow: number,
+): number {
+  if (stringLightsMode === 'on') return 1.0;
+  if (stringLightsMode === 'off') return 0.0;
+  return lanternBoosted ? 1.0 : clamp(circadianAutoGlow, 0, 1);
+}
+
+/**
+ * Resolves the active circadian sky hour, honoring manual sun-height altitude override
+ * when set (0..1 -> 6:30..13:00), otherwise returning the continuous circadian hour.
+ */
+export function resolveEffectiveCircadianHour(
+  circadianHour: number,
+  sunHeight: number | null,
+): number {
+  if (sunHeight === null) return circadianHour;
+  return 6.5 + clamp(sunHeight, 0, 1) * 6.5;
+}
+

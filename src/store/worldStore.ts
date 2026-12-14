@@ -316,6 +316,9 @@ class WorldStore {
     focusTarget: null,
     focusUpdatedAt: 0,
     cameraMovingAt: 0,
+    headGazeOrigin: [0, 1.0, -0.6],
+    activeGazeWorldTarget: [0, 0.72, 1.8],
+    hasActiveGazeWorldTarget: false,
   };
 
   private speechQueue: SpeechQueueState = createSpeechQueueState(Date.now());
@@ -1254,11 +1257,21 @@ class WorldStore {
   }
 
   public scatterButterflies(source: 'user' | 'companion' = 'user'): void {
-    const nextSeq = this.state.butterflyScatterSeq + 1;
-    this.setState({ butterflyScatterSeq: nextSeq, lastActivityAt: Date.now() });
+    const nextScatterSeq = this.state.butterflyScatterSeq + 1;
+    const nextBurstSeq = this.state.butterflyBurstSeq + 1;
+    const nextSettings =
+      source === 'user' && !this.state.settings.ambientLife
+        ? { ...this.state.settings, ambientLife: true }
+        : this.state.settings;
+    this.setState({
+      butterflyScatterSeq: nextScatterSeq,
+      butterflyBurstSeq: nextBurstSeq,
+      settings: nextSettings,
+      lastActivityAt: Date.now(),
+    });
     if (source === 'user') {
       this.speakReaction(getLandmarkReaction('butterflies'));
-      this.recordPhysicalEvent('[user playfully scattered the floating paper specks]');
+      this.recordPhysicalEvent('[user playfully scattered the floating origami butterflies]');
     }
   }
 
@@ -1325,7 +1338,17 @@ class WorldStore {
 
   public boopToadstool(x: number, z: number): void {
     soundEngine.playPaperPop();
-    this.anim.lookTarget = [x, 0.3, z];
+    this.setFocusTarget(
+      {
+        id: 'point_stone',
+        label: 'stone',
+        position: [x, 0, z],
+        lookHeight: 0.3,
+        footprintRadius: 0.28,
+        inspected: true,
+      },
+      { gaze: true },
+    );
     this.speakReaction(getLandmarkReaction('toadstool'));
     this.recordPhysicalEvent('[user tapped the stacked gray blocks / stones]');
   }
@@ -2269,18 +2292,26 @@ class WorldStore {
   public updateSettings(patch: Partial<CompanionSettings>, silent = false): void {
     const prev = this.state.settings;
     const adjustedPatch: Partial<CompanionSettings> = { ...patch };
-    // Quick preset click (timeOfDay without explicit clockMode/manualHour) jumps circadian hour smoothly
+    // Quick preset click (timeOfDay without explicit clockMode/manualHour) always jumps
+    // circadian hour cleanly and clears any manual sunHeight override.
     if (
       patch.timeOfDay &&
-      patch.timeOfDay !== prev.timeOfDay &&
       patch.manualHour === undefined &&
       patch.clockMode === undefined
     ) {
       adjustedPatch.manualHour = timeOfDayPresetToHour(patch.timeOfDay);
       adjustedPatch.clockMode = 'manual';
+      if (patch.sunHeight === undefined) {
+        adjustedPatch.sunHeight = null;
+      }
       this.anim.circadianHour = adjustedPatch.manualHour;
     } else if (typeof patch.manualHour === 'number') {
       this.anim.circadianHour = patch.manualHour;
+    }
+
+    if (patch.ambientLife === false) {
+      this.anim.butterflyFocusPos = null;
+      this.anim.butterflyPerchOnMi = 'none';
     }
 
     const nextSettings = { ...prev, ...adjustedPatch };
@@ -2471,6 +2502,17 @@ class WorldStore {
       this.anim.isCarrying = true;
       this.anim.isSitting = false;
       this.anim.isSittingOnGround = false;
+      this.setFocusTarget(
+        {
+          id: 'portable_lantern',
+          label: 'warm lantern',
+          position: [2.98, 0, -2.95],
+          lookHeight: 0.24,
+          footprintRadius: 0.42,
+          inspected: true,
+        },
+        { gaze: true },
+      );
       this.setState({
         portableLanternLit: true,
         portableLanternCarried: true,
@@ -2489,6 +2531,17 @@ class WorldStore {
         this.anim.heldProp = 'none';
         this.anim.isCarrying = false;
       }
+      this.setFocusTarget(
+        {
+          id: 'portable_lantern',
+          label: 'warm lantern',
+          position: [2.98, 0, -2.95],
+          lookHeight: 0.24,
+          footprintRadius: 0.42,
+          inspected: true,
+        },
+        { gaze: true },
+      );
       this.setState({
         portableLanternCarried: false,
         heldProp: this.anim.heldProp,

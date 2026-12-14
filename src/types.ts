@@ -487,4 +487,8 @@ export interface CompanionAnimationState {
   focusTarget: FocusTargetInfo | null;
   focusUpdatedAt: number;
   cameraMovingAt: number;
+  // Pre-allocated live gaze origin (headPivot world pos) & gaze target for zero-GC 3D Focus sightline
+  headGazeOrigin: [number, number, number];
+  activeGazeWorldTarget: [number, number, number];
+  hasActiveGazeWorldTarget: boolean;
 }

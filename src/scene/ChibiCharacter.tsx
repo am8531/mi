@@ -1255,7 +1255,7 @@ export function ChibiCharacter() {
       miRig.rightHand.position.set(clamped.x, clamped.y, clamped.z);
     }
 
-    // Export live world-space perch anchors for origami butterflies (zero React setState)
+    // Export live world-space perch anchors & exact head gaze origin/target (zero allocations, zero setState)
     if (rootRef.current) {
       rootRef.current.updateMatrixWorld(true);
       miRig.hatPerchAnchor.getWorldPosition(_vecA);
@@ -1266,6 +1266,30 @@ export function ChibiCharacter() {
       anim.handPerchWorldPos[0] = _vecA.x;
       anim.handPerchWorldPos[1] = _vecA.y;
       anim.handPerchWorldPos[2] = _vecA.z;
+
+      // Exact live eye/head gaze origin matching Mi's 3D headPivot orientation
+      miRig.headPivot.getWorldPosition(_headWorldPos);
+      miRig.headPivot.getWorldQuaternion(_headWorldQuat);
+      _headWorldForward.set(0, 0, 1).applyQuaternion(_headWorldQuat).normalize();
+      anim.headGazeOrigin[0] = _headWorldPos.x + _headWorldForward.x * 0.16;
+      anim.headGazeOrigin[1] = _headWorldPos.y + 0.18 + _headWorldForward.y * 0.16;
+      anim.headGazeOrigin[2] = _headWorldPos.z + _headWorldForward.z * 0.16;
+
+      if (activeLookPoint) {
+        anim.activeGazeWorldTarget[0] = activeLookPoint[0];
+        anim.activeGazeWorldTarget[1] = activeLookPoint[1];
+        anim.activeGazeWorldTarget[2] = activeLookPoint[2];
+        anim.hasActiveGazeWorldTarget = true;
+      } else {
+        // Project a clean forward gaze point 2.4m along Mi's true head forward axis
+        anim.activeGazeWorldTarget[0] = anim.headGazeOrigin[0] + _headWorldForward.x * 2.4;
+        anim.activeGazeWorldTarget[1] = Math.max(
+          0.12,
+          anim.headGazeOrigin[1] + _headWorldForward.y * 2.4,
+        );
+        anim.activeGazeWorldTarget[2] = anim.headGazeOrigin[2] + _headWorldForward.z * 2.4;
+        anim.hasActiveGazeWorldTarget = true;
+      }
     }
 
     // 6. 6 FPS Hand-Drawn "Line Boil" FX (floating crayon-pink hearts + gloomy storm cloud + ink rain)
@@ -1464,8 +1488,13 @@ export function ChibiCharacter() {
     const duePeriodicClip = canDispatchEmbed && isLiveEyesOn;
 
     const streamIntervalMs = isLiveEyesActive ? 350 : 1000;
+    const liveEyesPrefOn = miNativeSenses.isLiveEyesEnabled();
+    const needsInitialPreviewFrame = visionStreamOpen && !miFirstPersonVision.getLatestFrameRgba();
     const dueStreamFrame =
-      visionStreamOpen && !isLlmBusy && nowMs - lastVisionStreamMsRef.current >= streamIntervalMs;
+      visionStreamOpen &&
+      (liveEyesPrefOn || needsInitialPreviewFrame) &&
+      !isLlmBusy &&
+      nowMs - lastVisionStreamMsRef.current >= streamIntervalMs;
 
     const shouldRunClip = dueManual || dueArrival || duePeriodicClip;
     const shouldCaptureEye = !isSceneHidden && !isSettingsOpen && !isLlmBusy && (dueStreamFrame || shouldRunClip);

@@ -5,12 +5,17 @@ import {
   HEAD_PITCH_MAX_RAD,
   HEAD_PITCH_MIN_RAD,
   HEAD_YAW_CLAMP_RAD,
+  POINT_FOCUS_RETICLE_RADIUS,
   computeInkStrokeCentroidNormalized,
   computeLocalHeadLookAngles,
   computeRasterInkCentroidNormalized,
+  fillParabolicSightlinePoints,
   hasActiveCanvasInk,
   mapEaselCanvasNormalizedToWorld,
   mapFloorCanvasNormalizedToWorld,
+  resolveEffectiveCircadianHour,
+  resolveFocusIndicatorState,
+  resolveLanternGlowFactor,
 } from './gazeAndFocusMath.ts';
 
 test('computeLocalHeadLookAngles aligns +Z forward dead-center with zero offset and triggers body follow-through past 0.42 rad', () => {
@@ -100,4 +105,113 @@ test('floor and easel normalized-to-world mappers place center ink accurately in
   const easelCenter = mapEaselCanvasNormalizedToWorld(0.5, 0.5);
   assert.ok(Math.abs(easelCenter[0] - (-3.85 + 0.177 * Math.sin(0.62))) < 0.05);
   assert.ok(Math.abs(easelCenter[1] - 1.65) < 0.05);
+});
+
+test('resolveFocusIndicatorState strictly hides when show3DFocus is false and matches prop/point radius when true', () => {
+  const out = {
+    visible: false,
+    groundX: 0,
+    groundZ: 0,
+    targetX: 0,
+    targetY: 0,
+    targetZ: 0,
+    radius: 0,
+  };
+
+  // Toggle OFF -> always hidden even with a focus target
+  resolveFocusIndicatorState(
+    {
+      show3DFocus: false,
+      drawMode: false,
+      focusTargetPos: [2.35, 0, -3.25],
+      focusTargetLookHeight: 0.72,
+      focusTargetFootprintRadius: 0.88,
+      isPointTarget: false,
+      activeGazeWorldTarget: [2.35, 0.72, -3.25],
+    },
+    out,
+  );
+  assert.equal(out.visible, false);
+
+  // Toggle ON on a discrete prop -> uses cached footprint radius
+  resolveFocusIndicatorState(
+    {
+      show3DFocus: true,
+      drawMode: false,
+      focusTargetPos: [2.35, 0, -3.25],
+      focusTargetLookHeight: 0.72,
+      focusTargetFootprintRadius: 0.88,
+      isPointTarget: false,
+      activeGazeWorldTarget: null,
+    },
+    out,
+  );
+  assert.equal(out.visible, true);
+  assert.equal(out.groundX, 2.35);
+  assert.equal(out.groundZ, -3.25);
+  assert.equal(out.targetY, 0.72);
+  assert.equal(out.radius, 0.88);
+
+  // Toggle ON on a point target -> uses 0.28 point radius
+  resolveFocusIndicatorState(
+    {
+      show3DFocus: true,
+      drawMode: false,
+      focusTargetPos: [1.0, 0, 1.0],
+      focusTargetLookHeight: 0.3,
+      focusTargetFootprintRadius: 0.9,
+      isPointTarget: true,
+      activeGazeWorldTarget: null,
+    },
+    out,
+  );
+  assert.equal(out.visible, true);
+  assert.equal(out.radius, POINT_FOCUS_RETICLE_RADIUS);
+
+  // Toggle ON with no discrete prop -> falls back to live gaze world target at 0.28 radius
+  resolveFocusIndicatorState(
+    {
+      show3DFocus: true,
+      drawMode: false,
+      focusTargetPos: null,
+      focusTargetLookHeight: 0.5,
+      focusTargetFootprintRadius: 0.5,
+      isPointTarget: false,
+      activeGazeWorldTarget: [-1.5, 0.8, 0.4],
+    },
+    out,
+  );
+  assert.equal(out.visible, true);
+  assert.equal(out.targetX, -1.5);
+  assert.equal(out.radius, POINT_FOCUS_RETICLE_RADIUS);
+});
+
+test('fillParabolicSightlinePoints builds a clean arched curve from head origin to focus target in place', () => {
+  const segs = 16;
+  const buf = new Float32Array((segs + 1) * 3);
+  const count = fillParabolicSightlinePoints(0, 1.05, 0, 3.0, 0.65, -2.0, buf, segs);
+  assert.equal(count, segs + 1);
+  // Start point matches origin
+  assert.ok(Math.abs(buf[0] - 0) < 1e-5);
+  assert.ok(Math.abs(buf[1] - 1.05) < 1e-5);
+  assert.ok(Math.abs(buf[2] - 0) < 1e-5);
+  // End point matches target
+  const last = segs * 3;
+  assert.ok(Math.abs(buf[last] - 3.0) < 1e-5);
+  assert.ok(Math.abs(buf[last + 1] - 0.65) < 1e-5);
+  assert.ok(Math.abs(buf[last + 2] - -2.0) < 1e-5);
+  // Midpoint arches cleanly above linear midpoint (0.85)
+  const mid = (segs / 2) * 3;
+  assert.ok(buf[mid + 1] > 0.85 + 0.05);
+});
+
+test('resolveLanternGlowFactor and resolveEffectiveCircadianHour honor all toggle modes', () => {
+  assert.equal(resolveLanternGlowFactor('on', false, 0.0), 1.0);
+  assert.equal(resolveLanternGlowFactor('off', true, 1.0), 0.0);
+  assert.equal(resolveLanternGlowFactor('auto', true, 0.1), 1.0);
+  assert.equal(resolveLanternGlowFactor('auto', false, 0.42), 0.42);
+
+  assert.equal(resolveEffectiveCircadianHour(21.5, null), 21.5);
+  assert.equal(resolveEffectiveCircadianHour(21.5, 0), 6.5);
+  assert.equal(resolveEffectiveCircadianHour(21.5, 1), 13.0);
 });

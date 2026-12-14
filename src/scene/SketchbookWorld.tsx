@@ -46,6 +46,14 @@ import {
   registerPropObjectBounds,
   unregisterPropObjectBounds,
 } from './propBoundsRegistry';
+import { miFirstPersonVision, useFirstPersonVision } from '../brain/miFirstPersonVision';
+import {
+  fillParabolicSightlinePoints,
+  resolveEffectiveCircadianHour,
+  resolveFocusIndicatorState,
+  resolveLanternGlowFactor,
+  type FocusIndicatorResolved,
+} from './gazeAndFocusMath';
 import type { GardenWeather, TimeOfDay } from '../types';
 
 function setHoverCursor(active: boolean, label?: string) {
@@ -227,12 +235,20 @@ function AtmosphereLighting({ shadowsEnabled }: { shadowsEnabled: boolean }) {
   useFrame((_, rawDelta) => {
     const dt = Math.min(rawDelta, 0.08);
     const alpha = isSoftwareWebGL() ? 0.65 : 1 - Math.exp(-6.5 * dt);
-    const manualSunHeight = worldStore.getState().settings.sunHeight;
-    const effectiveHour =
-      manualSunHeight !== null ? 6.5 + manualSunHeight * 6.5 : worldStore.anim.circadianHour;
+    const stSettings = worldStore.getState().settings;
+    const manualSunHeight = stSettings.sunHeight;
+    const exposure = THREE.MathUtils.clamp(stSettings.exposure || 1.0, 0.85, 1.35);
+    const skyBrightness = 0.88 + (exposure - 0.85) * 0.24;
+    const effectiveHour = resolveEffectiveCircadianHour(
+      worldStore.anim.circadianHour,
+      manualSunHeight,
+    );
     const v = sampleCircadianVisuals(effectiveHour);
 
-    tmpBgCol.set(v.skyColor);
+    tmpBgCol.set(v.skyColor).multiplyScalar(skyBrightness);
+    tmpBgCol.r = Math.min(1, tmpBgCol.r);
+    tmpBgCol.g = Math.min(1, tmpBgCol.g);
+    tmpBgCol.b = Math.min(1, tmpBgCol.b);
     if (scene.background instanceof THREE.Color) {
       scene.background.lerp(tmpBgCol, alpha);
     }
@@ -242,7 +258,7 @@ function AtmosphereLighting({ shadowsEnabled }: { shadowsEnabled: boolean }) {
       sunRef.current.color.lerp(tmpSunCol, alpha);
       sunRef.current.intensity = THREE.MathUtils.lerp(
         sunRef.current.intensity,
-        v.sunIntensity,
+        v.sunIntensity * exposure,
         alpha,
       );
       const sunLightY =
@@ -260,7 +276,7 @@ function AtmosphereLighting({ shadowsEnabled }: { shadowsEnabled: boolean }) {
       hemiRef.current.groundColor.lerp(tmpHemiGnd, alpha);
       hemiRef.current.intensity = THREE.MathUtils.lerp(
         hemiRef.current.intensity,
-        v.hemiIntensity,
+        v.hemiIntensity * exposure,
         alpha,
       );
     }
@@ -269,16 +285,19 @@ function AtmosphereLighting({ shadowsEnabled }: { shadowsEnabled: boolean }) {
       rimRef.current.color.lerp(tmpRimCol, alpha);
       rimRef.current.intensity = THREE.MathUtils.lerp(
         rimRef.current.intensity,
-        v.rimIntensity,
+        v.rimIntensity * exposure,
         alpha,
       );
     }
     if (scene.fog && scene.fog instanceof THREE.FogExp2) {
-      tmpFogCol.set(v.fogColor);
+      tmpFogCol.set(v.fogColor).multiplyScalar(skyBrightness);
+      tmpFogCol.r = Math.min(1, tmpFogCol.r);
+      tmpFogCol.g = Math.min(1, tmpFogCol.g);
+      tmpFogCol.b = Math.min(1, tmpFogCol.b);
       scene.fog.color.lerp(tmpFogCol, alpha);
       const targetDensity = resolveFogExp2Density({
         isNight: v.isNight,
-        weatherMode: worldStore.getState().settings.weather,
+        weatherMode: stSettings.weather,
       });
       scene.fog.density = THREE.MathUtils.lerp(scene.fog.density, targetDensity, alpha);
     }
@@ -468,9 +487,19 @@ function FloatingPaperIsland() {
   useFrame((_, rawDelta) => {
     const dt = Math.min(rawDelta, 0.08);
     const alpha = isSoftwareWebGL() ? 0.65 : 1 - Math.exp(-6.5 * dt);
-    const v = sampleCircadianVisuals(worldStore.anim.circadianHour);
+    const stSettings = worldStore.getState().settings;
+    const effectiveHour = resolveEffectiveCircadianHour(
+      worldStore.anim.circadianHour,
+      stSettings.sunHeight,
+    );
+    const exposure = THREE.MathUtils.clamp(stSettings.exposure || 1.0, 0.85, 1.35);
+    const paperBrightness = 0.9 + (exposure - 0.85) * 0.2;
+    const v = sampleCircadianVisuals(effectiveHour);
     if (floorMatRef.current) {
-      tmpCol.set(v.paperTint);
+      tmpCol.set(v.paperTint).multiplyScalar(paperBrightness);
+      tmpCol.r = Math.min(1, tmpCol.r);
+      tmpCol.g = Math.min(1, tmpCol.g);
+      tmpCol.b = Math.min(1, tmpCol.b);
       floorMatRef.current.color.lerp(tmpCol, alpha);
     }
     if (underMatRef.current) {
@@ -972,9 +1001,11 @@ function MinimalistStonesAndGrass() {
 function QuietAtmosphericParticles({
   timeOfDay,
   weather,
+  ambientLife,
 }: {
   timeOfDay: TimeOfDay;
   weather: GardenWeather;
+  ambientLife: boolean;
 }) {
   const dustRef = useRef<THREE.InstancedMesh>(null);
   const rainRef = useRef<THREE.InstancedMesh>(null);
@@ -1007,7 +1038,8 @@ function QuietAtmosphericParticles({
     const t = clock.getElapsedTime();
 
     if (dustRef.current) {
-      const visible = weather !== 'drizzle';
+      // Flecks ('petals') always render when selected; quiet ambient dust respects ambientLife
+      const visible = weather === 'petals' || (weather === 'breeze' && ambientLife);
       dustRef.current.visible = visible;
       if (visible) {
         const scaleBase = weather === 'petals' ? 1.55 : 0.72;
@@ -1299,8 +1331,17 @@ function InkStreetLamp() {
     if (lanternSwingRef.current) {
       lanternSwingRef.current.rotation.z = sampleAperiodicWave(t * 0.8, 7.2) * 0.045;
     }
-    const v = sampleCircadianVisuals(worldStore.anim.circadianHour);
-    const glow = lanternBoosted ? 1.0 : v.lanternAutoGlow;
+    const stSettings = worldStore.getState().settings;
+    const effectiveHour = resolveEffectiveCircadianHour(
+      worldStore.anim.circadianHour,
+      stSettings.sunHeight,
+    );
+    const v = sampleCircadianVisuals(effectiveHour);
+    const glow = resolveLanternGlowFactor(
+      stSettings.stringLights,
+      lanternBoosted,
+      v.lanternAutoGlow,
+    );
     if (glassMatRef.current) {
       glassMatRef.current.emissiveIntensity = glow * 1.25;
       glassMatRef.current.color.set(glow > 0.25 ? '#fff2be' : '#f3f1ea');
@@ -1841,7 +1882,11 @@ function SketchyPaperClouds() {
 
   useFrame((state) => {
     const t = state.clock.elapsedTime;
-    const v = sampleCircadianVisuals(worldStore.anim.circadianHour);
+    const effectiveHour = resolveEffectiveCircadianHour(
+      worldStore.anim.circadianHour,
+      worldStore.getState().settings.sunHeight,
+    );
+    const v = sampleCircadianVisuals(effectiveHour);
     tmpCol.set(v.cloudTint);
     if (rightRef.current) {
       rightRef.current.position.x = 4.65 + Math.sin(t * 0.14) * 0.35;
@@ -1970,32 +2015,48 @@ function TripleRingInspectRipple() {
   );
 }
 
-// Pre-allocated scratch buffers for SketchbookFocusReticle (zero per-frame GC)
-const _reticlePos = new THREE.Vector3(0, 0.005, 0);
+// Pre-allocated scratch buffers for Sketchbook3DFocusIndicator (zero per-frame GC)
+const SIGHTLINE_SEGMENTS = 24;
+const _reticlePos = new THREE.Vector3(0, 0.012, 0);
 const _reticleVel = new THREE.Vector3(0, 0, 0);
-const _reticleTargetPos = new THREE.Vector3(0, 0.005, 0);
+const _reticleTargetPos = new THREE.Vector3(0, 0.012, 0);
+const _focusPosScratch: [number, number, number] = [0, 0, 0];
+const _focusResolved: FocusIndicatorResolved = {
+  visible: false,
+  groundX: 0,
+  groundZ: 0,
+  targetX: 0,
+  targetY: 0.5,
+  targetZ: 0,
+  radius: 0.28,
+};
 
 /**
- * Delicate, ground-hugging hand-drawn charcoal-indigo ink ring (`#27315A`, thin line weight,
- * `opacity: 0.38`) at `y = 0.005` around the actual focused 3D prop's base.
- * Smoothly scales in when a discrete 3D prop/landmark is focused and fades to 0 when Mi is
- * wandering, drawing, or looking at the user.
+ * Visible Sketchbook 3D Focus Indicator wired directly to the `3D Focus` toggle
+ * (`miFirstPersonVision.isFocusLineEnabled()`):
+ * - When `3D Focus` is OFF: strictly hides both the ground reticle and dashed ink sightline.
+ * - When `3D Focus` is ON:
+ *   1. Ground Focus Reticle (`y = 0.012`): crisp charcoal-indigo double-ring (`#27315A`,
+ *      `opacity: 0.75`) with 4 rotating corner tick marks matching the focused prop's cached
+ *      Box3 footprint radius (or `0.28` on a point/gaze target).
+ *   2. Subtle Ink Sightline Arc: pre-allocated dashed indigo ink line (`#27315A`, `opacity: 0.42`)
+ *      connecting Mi's live head gaze origin directly to `focusTargetWorld` with zero allocations.
  */
-function SketchbookFocusReticle() {
-  const rootRef = useRef<THREE.Group>(null);
+function Sketchbook3DFocusIndicator() {
+  const reticleRootRef = useRef<THREE.Group>(null);
   const outerRingGroupRef = useRef<THREE.Group>(null);
   const innerMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const outerMatRef = useRef<THREE.MeshBasicMaterial>(null);
 
-  const scaleSpringRef = useRef({ value: 0.6, velocity: 0 });
+  const scaleSpringRef = useRef({ value: 0.28, velocity: 0 });
   const opacitySpringRef = useRef({ value: 0, velocity: 0 });
-  const lastTargetIdRef = useRef<string | null>(null);
-  const hasSnappedPosRef = useRef(false);
+  const lastTargetKeyRef = useRef<string | null>(null);
+  const wasEnabledRef = useRef(false);
 
-  const geos = useMemo(() => {
-    const innerRing = new THREE.RingGeometry(0.91, 0.936, 56);
-    const outerRing = new THREE.RingGeometry(1.0, 1.016, 56);
-    const tick = new THREE.PlaneGeometry(0.11, 0.018);
+  const resources = useMemo(() => {
+    const innerRing = new THREE.RingGeometry(0.84, 0.93, 56);
+    const outerRing = new THREE.RingGeometry(1.0, 1.055, 56);
+    const tick = new THREE.PlaneGeometry(0.18, 0.042);
     const tickMat = new THREE.MeshBasicMaterial({
       color: '#27315A',
       transparent: true,
@@ -2004,117 +2065,229 @@ function SketchbookFocusReticle() {
       toneMapped: false,
       side: THREE.DoubleSide,
     });
-    return { innerRing, outerRing, tick, tickMat };
+
+    // Pre-allocated dashed indigo ink sightline arc (25 vertices, updated in-place every frame)
+    const sightlinePositions = new Float32Array((SIGHTLINE_SEGMENTS + 1) * 3);
+    const sightlineGeo = new THREE.BufferGeometry();
+    const sightlineAttr = new THREE.BufferAttribute(sightlinePositions, 3);
+    sightlineAttr.setUsage(THREE.DynamicDrawUsage);
+    sightlineGeo.setAttribute('position', sightlineAttr);
+    const sightlineMat = new THREE.LineDashedMaterial({
+      color: '#27315A',
+      transparent: true,
+      opacity: 0,
+      dashSize: 0.16,
+      gapSize: 0.1,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const sightlineObj = new THREE.Line(sightlineGeo, sightlineMat);
+    sightlineObj.frustumCulled = false;
+    sightlineObj.renderOrder = 5;
+    sightlineObj.visible = false;
+
+    const dayColor = new THREE.Color('#27315A');
+    const nightColor = new THREE.Color('#c8d4ff');
+    const liveColor = new THREE.Color('#27315A');
+
+    return {
+      innerRing,
+      outerRing,
+      tick,
+      tickMat,
+      sightlinePositions,
+      sightlineGeo,
+      sightlineAttr,
+      sightlineMat,
+      sightlineObj,
+      dayColor,
+      nightColor,
+      liveColor,
+    };
   }, []);
 
   useEffect(() => {
     return () => {
-      geos.innerRing.dispose();
-      geos.outerRing.dispose();
-      geos.tick.dispose();
-      geos.tickMat.dispose();
+      resources.innerRing.dispose();
+      resources.outerRing.dispose();
+      resources.tick.dispose();
+      resources.tickMat.dispose();
+      resources.sightlineGeo.dispose();
+      resources.sightlineMat.dispose();
     };
-  }, [geos]);
+  }, [resources]);
 
-  const tickAngles = useMemo(() => [Math.PI * 0.25, Math.PI * 0.75, Math.PI * 1.25, Math.PI * 1.75], []);
+  const tickAngles = useMemo(
+    () => [Math.PI * 0.25, Math.PI * 0.75, Math.PI * 1.25, Math.PI * 1.75],
+    [],
+  );
 
   useFrame((_, rawDelta) => {
-    const root = rootRef.current;
-    if (!root) return;
+    const reticleRoot = reticleRootRef.current;
+    if (!reticleRoot) return;
+
+    const show3DFocus = miFirstPersonVision.isFocusLineEnabled();
+    const st = worldStore.getState();
+
+    // Strictly hide both ground reticle and ink sightline when 3D Focus toggle is OFF
+    if (!show3DFocus || st.drawMode) {
+      reticleRoot.visible = false;
+      resources.sightlineObj.visible = false;
+      opacitySpringRef.current.value = 0;
+      opacitySpringRef.current.velocity = 0;
+      wasEnabledRef.current = false;
+      return;
+    }
 
     const dt = Math.min(Math.max(rawDelta, 0.001), 0.05);
     const anim = worldStore.anim;
-    const st = worldStore.getState();
     const target = anim.focusTarget;
-    const nowPerf = performance.now();
-    const ageMs = nowPerf - anim.focusUpdatedAt;
 
-    // Never show reticle on blank floor/easel canvases, while wandering, or while looking at user
     const isBlankCanvasTarget =
       (target?.id === 'floor_drawing' && !(worldStore.canvases.floor?.hasInk() ?? false)) ||
       (target?.id === 'easel_drawing' && !(worldStore.canvases.easel?.hasInk() ?? false));
-    const isLookingAtUser = (anim.isTypingSpeech || st.isThinking) && !anim.isDrawing;
 
-    const shouldShow =
-      !st.drawMode &&
-      !isLookingAtUser &&
-      target !== null &&
-      !isBlankCanvasTarget &&
-      (st.cameraFocus === 'focus' ||
-        st.cameraFocus === 'easel' ||
-        (st.cameraFocus === 'auto' && ageMs < 14_000));
+    let focusPos: readonly [number, number, number] | null = null;
+    let lookHeight = 0.45;
+    let footprintRadius = 0.28;
+    let isPointTarget = false;
+    let targetKey = 'live_gaze';
 
-    let desiredRadius = 0.62;
     if (target && !isBlankCanvasTarget) {
       const cached = getCachedPropBounds(target.id);
-      const gx = cached ? cached.groundCenter[0] : target.position[0];
-      const gz = cached ? cached.groundCenter[2] : target.position[2];
-      desiredRadius = Math.max(0.42, cached ? cached.footprintRadius : target.footprintRadius);
-
-      _reticleTargetPos.set(gx, 0.005, gz);
-      if (target.id !== lastTargetIdRef.current) {
-        lastTargetIdRef.current = target.id;
-        scaleSpringRef.current.value = Math.max(0.38, desiredRadius * 0.76);
-        scaleSpringRef.current.velocity = 2.4;
-        if (!hasSnappedPosRef.current || opacitySpringRef.current.value < 0.05) {
-          _reticlePos.copy(_reticleTargetPos);
-          _reticleVel.set(0, 0, 0);
-          hasSnappedPosRef.current = true;
-        }
+      if (cached) {
+        _focusPosScratch[0] = cached.groundCenter[0];
+        _focusPosScratch[1] = cached.groundCenter[1];
+        _focusPosScratch[2] = cached.groundCenter[2];
+        lookHeight = cached.lookHeight;
+        footprintRadius = cached.footprintRadius;
+      } else {
+        _focusPosScratch[0] = target.position[0];
+        _focusPosScratch[1] = target.position[1];
+        _focusPosScratch[2] = target.position[2];
+        lookHeight = target.lookHeight;
+        footprintRadius = target.footprintRadius;
       }
-      stepDampedSpring3D(_reticlePos, _reticleVel, _reticleTargetPos, 34, 0.96, dt);
-      root.position.set(_reticlePos.x, 0.005, _reticlePos.z);
+      isPointTarget = target.id.startsWith('point_');
+      focusPos = _focusPosScratch;
+      targetKey = target.id;
     }
+
+    resolveFocusIndicatorState(
+      {
+        show3DFocus,
+        drawMode: st.drawMode,
+        focusTargetPos: focusPos,
+        focusTargetLookHeight: lookHeight,
+        focusTargetFootprintRadius: footprintRadius,
+        isPointTarget,
+        activeGazeWorldTarget: anim.hasActiveGazeWorldTarget ? anim.activeGazeWorldTarget : null,
+      },
+      _focusResolved,
+    );
+
+    if (!_focusResolved.visible) {
+      reticleRoot.visible = false;
+      resources.sightlineObj.visible = false;
+      return;
+    }
+
+    _reticleTargetPos.set(_focusResolved.groundX, 0.012, _focusResolved.groundZ);
+
+    // Snap immediately on fresh toggle-ON so the indicator appears cleanly on target
+    if (!wasEnabledRef.current) {
+      wasEnabledRef.current = true;
+      lastTargetKeyRef.current = targetKey;
+      _reticlePos.copy(_reticleTargetPos);
+      _reticleVel.set(0, 0, 0);
+      scaleSpringRef.current.value = _focusResolved.radius * 0.85;
+      scaleSpringRef.current.velocity = 2.6;
+      opacitySpringRef.current.value = 0.65;
+      opacitySpringRef.current.velocity = 2.0;
+    } else if (targetKey !== lastTargetKeyRef.current) {
+      lastTargetKeyRef.current = targetKey;
+      scaleSpringRef.current.velocity = 2.2;
+    }
+
+    stepDampedSpring3D(_reticlePos, _reticleVel, _reticleTargetPos, 38, 0.96, dt);
+    reticleRoot.position.set(_reticlePos.x, 0.012, _reticlePos.z);
 
     const scaleVal = stepDampedSpring1D(
       scaleSpringRef.current,
-      shouldShow ? desiredRadius : desiredRadius * 0.85,
+      _focusResolved.radius,
       40,
-      0.82,
+      0.85,
       dt,
     );
     const opacityVal = Math.max(
       0,
-      Math.min(1, stepDampedSpring1D(opacitySpringRef.current, shouldShow ? 1 : 0, 26, 1.0, dt)),
+      Math.min(1, stepDampedSpring1D(opacitySpringRef.current, 1, 32, 1.0, dt)),
     );
 
-    root.visible = opacityVal > 0.015;
-    if (!root.visible) return;
+    // Crisp charcoal-indigo (#27315A) on daylight paper, gently lifted at dusk/night for contrast
+    const nightBlend = THREE.MathUtils.clamp((0.52 - anim.ambientLightLevel) * 2.2, 0, 1);
+    resources.liveColor.copy(resources.dayColor).lerp(resources.nightColor, nightBlend);
 
-    root.scale.set(scaleVal, scaleVal, 1);
-
-    if (outerRingGroupRef.current) {
-      outerRingGroupRef.current.rotation.z += dt * 0.18;
+    reticleRoot.visible = opacityVal > 0.015;
+    if (reticleRoot.visible) {
+      reticleRoot.scale.set(scaleVal, scaleVal, 1);
+      if (outerRingGroupRef.current) {
+        outerRingGroupRef.current.rotation.z += dt * 0.42;
+      }
+      if (innerMatRef.current) {
+        innerMatRef.current.color.copy(resources.liveColor);
+        innerMatRef.current.opacity = opacityVal * 0.75;
+      }
+      if (outerMatRef.current) {
+        outerMatRef.current.color.copy(resources.liveColor);
+        outerMatRef.current.opacity = opacityVal * 0.54;
+      }
+      resources.tickMat.color.copy(resources.liveColor);
+      resources.tickMat.opacity = opacityVal * 0.75;
     }
 
-    if (innerMatRef.current) {
-      innerMatRef.current.opacity = opacityVal * 0.38;
+    // Update pre-allocated dashed indigo ink sightline arc from Mi's live head origin to focusTargetWorld
+    const ox = anim.headGazeOrigin[0];
+    const oy = anim.headGazeOrigin[1];
+    const oz = anim.headGazeOrigin[2];
+    const tx = _focusResolved.targetX;
+    const ty = _focusResolved.targetY;
+    const tz = _focusResolved.targetZ;
+    const dist = Math.hypot(tx - ox, ty - oy, tz - oz);
+
+    if (dist > 0.22 && opacityVal > 0.015) {
+      fillParabolicSightlinePoints(
+        ox,
+        oy,
+        oz,
+        tx,
+        ty,
+        tz,
+        resources.sightlinePositions,
+        SIGHTLINE_SEGMENTS,
+      );
+      resources.sightlineAttr.needsUpdate = true;
+      resources.sightlineObj.computeLineDistances();
+      resources.sightlineMat.color.copy(resources.liveColor);
+      resources.sightlineMat.opacity = opacityVal * 0.46;
+      resources.sightlineObj.visible = true;
+    } else {
+      resources.sightlineObj.visible = false;
     }
-    if (outerMatRef.current) {
-      outerMatRef.current.opacity = opacityVal * 0.2;
-    }
-    geos.tickMat.opacity = opacityVal * 0.34;
   });
 
   return (
-    <group ref={rootRef} visible={false} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.005, 0]}>
-      {/* Delicate hand-drawn charcoal-indigo ink ring */}
-      <mesh geometry={geos.innerRing} renderOrder={4}>
-        <meshBasicMaterial
-          ref={innerMatRef}
-          color="#27315A"
-          transparent
-          opacity={0}
-          depthWrite={false}
-          toneMapped={false}
-          side={THREE.DoubleSide}
-        />
-      </mesh>
-      {/* Subtle hairline outer ring + 4 gentle corner marks */}
-      <group ref={outerRingGroupRef}>
-        <mesh geometry={geos.outerRing} renderOrder={4}>
+    <>
+      <group
+        ref={reticleRootRef}
+        visible={false}
+        rotation={[-Math.PI / 2, 0, 0]}
+        position={[0, 0.012, 0]}
+      >
+        {/* Crisp hand-drawn charcoal-indigo ink inner ring */}
+        <mesh geometry={resources.innerRing} renderOrder={5}>
           <meshBasicMaterial
-            ref={outerMatRef}
+            ref={innerMatRef}
             color="#27315A"
             transparent
             opacity={0}
@@ -2123,18 +2296,33 @@ function SketchbookFocusReticle() {
             side={THREE.DoubleSide}
           />
         </mesh>
-        {tickAngles.map((ang, i) => (
-          <mesh
-            key={`ftick_${i}`}
-            geometry={geos.tick}
-            material={geos.tickMat}
-            position={[Math.cos(ang) * 1.08, Math.sin(ang) * 1.08, 0.001]}
-            rotation={[0, 0, ang]}
-            renderOrder={4}
-          />
-        ))}
+        {/* Outer indigo ring + 4 rotating corner tick marks */}
+        <group ref={outerRingGroupRef}>
+          <mesh geometry={resources.outerRing} renderOrder={5}>
+            <meshBasicMaterial
+              ref={outerMatRef}
+              color="#27315A"
+              transparent
+              opacity={0}
+              depthWrite={false}
+              toneMapped={false}
+              side={THREE.DoubleSide}
+            />
+          </mesh>
+          {tickAngles.map((ang, i) => (
+            <mesh
+              key={`ftick_${i}`}
+              geometry={resources.tick}
+              material={resources.tickMat}
+              position={[Math.cos(ang) * 1.12, Math.sin(ang) * 1.12, 0.001]}
+              rotation={[0, 0, ang]}
+              renderOrder={5}
+            />
+          ))}
+        </group>
       </group>
-    </group>
+      <primitive object={resources.sightlineObj} />
+    </>
   );
 }
 
@@ -2364,6 +2552,7 @@ export function SketchbookWorld() {
   const shadowsEnabled = useWorldStore((s) => s.settings.shadowsEnabled);
   const cameraFov = useWorldStore((s) => s.settings.cameraFov);
   const cameraFocus = useWorldStore((s) => s.cameraFocus);
+  const { focusLineEnabled } = useFirstPersonVision();
   const vignetteOpacity = resolveFocusVignetteOpacity(cameraFocus);
 
   useEffect(() => {
@@ -2394,6 +2583,7 @@ export function SketchbookWorld() {
       data-paused={isWorldPaused ? 'true' : 'false'}
       data-throttled="false"
       data-camera-focus={cameraFocus}
+      data-focus-3d={focusLineEnabled ? 'on' : 'off'}
       onPointerDownCapture={() => worldStore.markUserInteraction()}
       onWheelCapture={() => worldStore.markUserInteraction()}
     >
@@ -2428,7 +2618,7 @@ export function SketchbookWorld() {
 
         <FloatingPaperIsland />
         <WalkRippleIndicator />
-        <SketchbookFocusReticle />
+        <Sketchbook3DFocusIndicator />
         <TripleRingInspectRipple />
 
         <MinimalistInkBench />
@@ -2444,11 +2634,15 @@ export function SketchbookWorld() {
         <WindUpCarouselMusicBox />
         <OctagonalLanternGazebo />
         <FlowerGardenPatch />
-        <PerchingOrigamiButterflies />
+        {ambientLife && <PerchingOrigamiButterflies />}
         <StackablePhysicsBlocks />
         <PortableWarmLantern />
 
-        {ambientLife && <QuietAtmosphericParticles timeOfDay={timeOfDay} weather={weather} />}
+        <QuietAtmosphericParticles
+          timeOfDay={timeOfDay}
+          weather={weather}
+          ambientLife={ambientLife}
+        />
 
         <FloorCanvas />
         <EaselProp />

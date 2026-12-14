@@ -52,6 +52,7 @@ export function CameraRig() {
   const isDraggingProp = useWorldStore((s) => s.isDraggingProp);
   const autoCameraTarget = useWorldStore((s) => s.autoCameraTarget);
   const settingsCameraFov = useWorldStore((s) => s.settings.cameraFov);
+  const autoCameraFollow = useWorldStore((s) => s.settings.autoCameraFollow);
 
   const userOverrideUntil = useRef<number>(0);
   const isUserInteracting = useRef<boolean>(false);
@@ -62,10 +63,10 @@ export function CameraRig() {
     velocity: 0,
   });
 
-  // Immediately clear orbit pause whenever user switches focus mode or draw target
+  // Immediately clear orbit pause whenever user switches focus mode, draw target, or enables auto-follow
   useEffect(() => {
     userOverrideUntil.current = 0;
-  }, [cameraFocus, drawMode, activeCanvas]);
+  }, [cameraFocus, drawMode, activeCanvas, autoCameraFollow]);
 
   useFrame((state, rawDelta) => {
     const controls = controlsRef.current;
@@ -74,6 +75,7 @@ export function CameraRig() {
     const dt = Math.min(Math.max(rawDelta, 0.001), 0.05);
     const nowSec = state.clock.elapsedTime;
     const nowPerf = performance.now();
+    const nowPerfSec = nowPerf / 1000;
     const anim = worldStore.anim;
     const isPortrait = size.width / Math.max(size.height, 1) < 0.85;
     const baseFov = Math.max(38, Math.min(58, settingsCameraFov || 46));
@@ -149,12 +151,12 @@ export function CameraRig() {
         targetFov = 42;
       }
     } else if (cameraFocus === 'floor') {
-      shouldDriveCamera = !isUserInteracting.current && nowSec >= userOverrideUntil.current;
+      shouldDriveCamera = !isUserInteracting.current && nowPerfSec >= userOverrideUntil.current;
       _desiredTarget.set(0, 0.12 + CAMERA_UI_SAFE_Y_OFFSET, 2.2);
       _desiredPos.set(0, isPortrait ? 6.6 : 5.5, 4.1);
       targetFov = baseFov;
     } else if (cameraFocus === 'easel') {
-      shouldDriveCamera = !isUserInteracting.current && nowSec >= userOverrideUntil.current;
+      shouldDriveCamera = !isUserInteracting.current && nowPerfSec >= userOverrideUntil.current;
       _desiredTarget.set(-3.76, 1.52 + CAMERA_UI_SAFE_Y_OFFSET * 0.6, -1.96);
       const dist = isPortrait ? 3.65 : 3.05;
       _desiredPos.set(
@@ -163,7 +165,7 @@ export function CameraRig() {
         -1.96 + Math.cos(0.52) * dist,
       );
       targetFov = 40;
-    } else if (!isUserInteracting.current && nowSec >= userOverrideUntil.current) {
+    } else if (!isUserInteracting.current && nowPerfSec >= userOverrideUntil.current) {
       shouldDriveCamera = true;
 
       if (cameraFocus === 'mi') {
@@ -317,8 +319,14 @@ export function CameraRig() {
         isUserInteracting.current = false;
         worldStore.setUserOrbitingCamera(false);
         worldStore.anim.cameraMovingAt = performance.now();
-        // Give user 5s of uninterrupted manual viewing before Smart Director glides back
-        userOverrideUntil.current = performance.now() / 1000 + 5.0;
+        // When Auto-Camera Follow is Off in Auto mode, hold manual orbit until user switches
+        // camera mode or taps a prop; otherwise glide back cleanly after 5s.
+        const st = worldStore.getState();
+        if (!st.settings.autoCameraFollow && st.cameraFocus === 'auto') {
+          userOverrideUntil.current = Number.POSITIVE_INFINITY;
+        } else {
+          userOverrideUntil.current = performance.now() / 1000 + 5.0;
+        }
       }}
     />
   );
