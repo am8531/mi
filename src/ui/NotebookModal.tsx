@@ -166,9 +166,16 @@ export function NotebookModal() {
                       className="p-3 rounded-lg bg-white border border-[#242329]/22 flex items-start justify-between gap-2"
                     >
                       <div className="min-w-0">
-                        <span className="font-sketch-mono text-[10px] text-[#6c6a74] block mb-0.5">
-                          {mem.kind === 'rule' ? 'learned rule' : 'memory'} ·{' '}
-                          {new Date(mem.createdAt).toLocaleDateString()}
+                        <span className="font-sketch-mono text-[10px] text-[#6c6a74] flex items-center gap-1.5 mb-0.5">
+                          <span>
+                            {mem.kind === 'rule' ? 'learned rule' : 'memory'} ·{' '}
+                            {new Date(mem.createdAt).toLocaleDateString()}
+                          </span>
+                          {(mem.strength ?? 1) > 1 && (
+                            <span className="px-1.5 py-0.2 rounded bg-[#eef1fa] text-[#313466] border border-[#313466]/25 text-[9px] font-semibold tabular-nums">
+                              ×{mem.strength}
+                            </span>
+                          )}
                         </span>
                         <p className="font-sketch-mono text-xs text-[#242329] leading-relaxed break-words">
                           {mem.text}
@@ -247,11 +254,13 @@ export function NotebookModal() {
                       key={sk.id}
                       className="rounded-lg bg-white border border-[#242329]/35 overflow-hidden flex flex-col"
                     >
-                      <div className="aspect-square bg-[#f8f7f3] p-2 flex items-center justify-center border-b border-[#242329]/16">
+                      <div className="aspect-square bg-[#FAF8F3] p-2 flex items-center justify-center border-b border-[#242329]/16">
                         <img
-                          src={sk.dataUrl}
+                          src={sk.thumbnailDataUrl || sk.dataUrl}
                           alt={sk.title}
-                          className="w-full h-full object-contain"
+                          className={`w-full h-full object-contain ${
+                            sk.thumbnailDataUrl ? '' : 'contrast-125'
+                          }`}
                         />
                       </div>
                       <div className="p-2 flex flex-col gap-1.5">

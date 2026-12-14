@@ -31,7 +31,6 @@ import {
 import { useWorldStore, worldStore } from '../store/worldStore';
 import { formatBackendLabel } from '../brain/onnxSenses';
 import { NeuralWeightHeatmap } from './NeuralWeightHeatmap';
-import { OfflineCortexCard } from './OfflineCortexCard';
 
 type MindSubTab = 'overview' | 'synapses' | 'weights';
 
@@ -125,9 +124,7 @@ function clamp(v: number, lo: number, hi: number): number {
  * - Weights Lab: Raw layer selector, interactive 2D color-coded heatmap canvas, cell inspector,
  *   Gaussian noise injection, scaling, pruning, per-layer Freeze lock, and 5-step Undo.
  */
-export function MiMindInspector({
-  onOpenFilesTab,
-}: { onOpenFilesTab?: () => void } = {}) {
+export function MiMindInspector() {
   const snap = useBrainSnapshot();
   const cortex = useCortexSnapshot();
   const neuralAutonomyEnabled = useWorldStore(
@@ -510,9 +507,6 @@ export function MiMindInspector({
       {/* ==================================================================== */}
       {subTab === 'overview' && (
         <div className="space-y-3.5">
-          {/* Hybrid Offline ONNX Senses & 5-Brain Cortex Hub */}
-          <OfflineCortexCard onOpenFilesTab={onOpenFilesTab} />
-
           {/* MoE Gating Mode Toggle */}
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -834,23 +828,23 @@ export function MiMindInspector({
               </span>
               <span className="truncate max-w-[160px]">{snap.lastRewardNote}</span>
             </div>
-            <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+            <div className="grid grid-cols-2 gap-x-4 gap-y-2.5">
               {TESTABLE_DRIVES.map(({ key, label, color }) => {
                 const pct = Math.round(snap.drives[key] * 100);
                 return (
-                  <div key={key} className="space-y-0.5">
+                  <div key={key} className="space-y-1">
                     <label
                       htmlFor={`drive-slider-${key}`}
-                      className="flex items-center justify-between font-sketch-mono text-[10px]"
+                      className="flex items-center justify-between gap-2 font-sketch-mono text-[10.5px]"
                     >
-                      <span className="text-[#242329] flex items-center gap-1">
+                      <span className="text-[#242329] flex items-center gap-1.5 min-w-0 truncate">
                         <span
-                          className="w-1.5 h-1.5 rounded-full"
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
                           style={{ backgroundColor: color }}
                         />
-                        {label}
+                        <span>{label}</span>
                       </span>
-                      <span className="tabular-nums text-[#6c6a74]">{pct}%</span>
+                      <span className="tabular-nums text-[#6c6a74] shrink-0">{pct}%</span>
                     </label>
                     <input
                       id={`drive-slider-${key}`}

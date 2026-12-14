@@ -2,10 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   MiActiveInferenceEngine,
+  SURPRISE_DELTA_THRESHOLD,
   SURPRISE_HISTORY_LIMIT,
   UNSEEN_SURPRISE_PCT,
   canonicalizeSurpriseTarget,
   computeSurpriseMetrics,
+  formatExpectationTargetName,
+  formatSurpriseChangeDelta,
   formatSurpriseContextForLlm,
   normalizeVectorSafe,
   predictExpectedEmbedding,
@@ -25,13 +28,17 @@ function makeMixedVec(dim: number, aIdx: number, aWeight: number, bIdx: number, 
   return normalizeVectorSafe(v)!;
 }
 
-test('canonicalizeSurpriseTarget maps known world props and quantized sectors', () => {
+test('canonicalizeSurpriseTarget maps known world props and coordinates to human landmarks (never world sectors)', () => {
   assert.equal(canonicalizeSurpriseTarget('easel'), 'easel');
   assert.equal(canonicalizeSurpriseTarget('sketch_floor'), 'ground');
   assert.equal(canonicalizeSurpriseTarget('carousel'), 'carousel');
   assert.equal(canonicalizeSurpriseTarget('flower_garden'), 'garden');
   assert.equal(canonicalizeSurpriseTarget('chime_tree'), 'tree');
-  assert.equal(canonicalizeSurpriseTarget('unknown', { x: 3.9, z: -2.1 }), 'sector_2_-1');
+  assert.equal(canonicalizeSurpriseTarget('unknown', { x: 3.9, z: -2.1 }), 'bench');
+  assert.equal(canonicalizeSurpriseTarget('unknown', { x: 0, z: -4.2 }), 'clearing');
+  assert.equal(canonicalizeSurpriseTarget('sector_1_-2'), 'streetlamp');
+  assert.equal(formatExpectationTargetName('ground'), 'sketch floor');
+  assert.equal(formatExpectationTargetName('sector_2_-1'), 'bench');
 });
 
 test('unseen target starts at 65% epistemic surprise', () => {
@@ -96,7 +103,29 @@ test('repeated observations of a dramatically changed drawing decay surprise smo
   assert.ok(glance2.surprisePct < glance1.surprisePct, `glance2 (${glance2.surprisePct}) < glance1 (${glance1.surprisePct})`);
   assert.ok(glance3.surprisePct < glance2.surprisePct, `glance3 (${glance3.surprisePct}) < glance2 (${glance2.surprisePct})`);
   assert.ok(glance4.surprisePct < glance3.surprisePct, `glance4 (${glance4.surprisePct}) < glance3 (${glance3.surprisePct})`);
-  assert.ok(glance4.surprisePct <= 25, `by glance4 surprise should decay low, got ${glance4.surprisePct}`);
+  assert.ok(glance4.surprisePct < 20, `by 3 calm follow-up glances surprise should settle < 20% (Familiar), got ${glance4.surprisePct}`);
+  assert.ok(glance1.changeDelta && glance1.changeDelta.startsWith('change:'), `>=${SURPRISE_DELTA_THRESHOLD}% surprise should emit crisp change delta, got ${glance1.changeDelta}`);
+});
+
+test('switching landmarks does not pollute priors and emits crisp change delta at >=45%', () => {
+  const engine = new MiActiveInferenceEngine();
+  const easelVec = makeBasisVec(16, 0);
+  const benchVec = makeBasisVec(16, 1);
+
+  engine.observe({ target: 'easel', embedding: easelVec, encoderId: 'unified', label: 'easel', nowMs: 1_000 });
+  engine.observe({ target: 'bench', embedding: benchVec, encoderId: 'unified', label: 'bench', nowMs: 2_000 });
+  // Looking back at easel with identical embedding should stay Familiar (< 20%) despite viewing bench in between
+  const backAtEasel = engine.observe({ target: 'easel', embedding: easelVec, encoderId: 'unified', label: 'easel', nowMs: 3_000 });
+  assert.ok(backAtEasel.surprisePct < 20, `returning to familiar easel should stay < 20%, got ${backAtEasel.surprisePct}`);
+
+  assert.equal(
+    formatSurpriseChangeDelta({ target: 'easel', label: 'cat', prevLabel: 'blank easel', isUnseen: false }),
+    'change: new cat sketch on easel',
+  );
+  assert.equal(
+    formatSurpriseChangeDelta({ target: 'ground', label: 'star', prevLabel: 'blank', isUnseen: false }),
+    'change: new star on sketch floor',
+  );
 });
 
 test('25s per-target cooldown prevents spammy investigation triggers', () => {

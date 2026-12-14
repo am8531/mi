@@ -17,94 +17,94 @@ function pickRotating(key: string, lines: readonly string[]): string {
  */
 export const EMOTION_MURMURS: Record<MiEmotionId, readonly string[]> = {
   happy: [
-    '...hehe. nice and bright today.',
-    'oh, that feels good.',
-    'i like it here with you.',
+    '...nice and bright.',
+    '...that feels good.',
+    '...still here.',
   ],
   joyful_giddy: [
-    '!! whee—my shoes barely touched the paper!',
-    'oh! oh! everything feels bouncy right now!',
-    'hehehe, look! i’m practically floating!',
+    '...light on my feet.',
+    '...everything feels bright.',
+    '...feels good.',
   ],
   tender: [
-    '...stay right there. it’s warm.',
-    '...mm. i’m really glad you came back.',
-    'i don’t mind when you’re close anymore.',
+    '...stay right there. warm.',
+    '...glad you came back.',
+    '...quiet when you are close.',
   ],
   cozy: [
-    '...soft quiet paper. nice and slow.',
-    'warm like a folded blanket...',
-    '...just breathing. feels peaceful.',
+    '...soft quiet paper.',
+    '...warm and slow.',
+    '...just breathing.',
   ],
   curious: [
-    '...hm? what’s that over there?',
-    'wait... i didn’t notice that before.',
-    'ooh... let me peek closer.',
+    '...hm.',
+    '...did not notice that before.',
+    '...looking closely.',
   ],
   awe_struck: [
-    '...whoa. look how neat that is.',
-    'oh... you made that appear out of thin air.',
-    '...i could watch that forever.',
+    '...oh.',
+    '...you put that there.',
+    '...still watching.',
   ],
   mischievous: [
-    'heh... don’t look. i’m plotting something tiny.',
-    'bet you didn’t think i’d do that.',
-    'teehee... oops? maybe on purpose.',
+    '...don’t look.',
+    '...maybe on purpose.',
+    '...heh.',
   ],
   smug: [
-    'heh. told you i knew how.',
-    '...i’m pretty good at this, right?',
-    'mm-hm. totally meant to do that.',
+    '...told you.',
+    '...meant to do that.',
+    '...heh.',
   ],
   shy: [
-    'u-um... are you watching me?',
-    '...ah. i’ll just stand over here a second.',
-    'o-oh... h-hi.',
+    '...are you watching.',
+    '...standing over here a second.',
+    '...oh. hi.',
   ],
   bashful_flustered: [
-    'w-wait—you’re super close!!',
-    'u-uhm... d-don’t stare right at my face...',
-    'eek... m-my cheeks feel hot.',
+    '...a little close.',
+    '...don’t stare right at me.',
+    '...cheeks feel warm.',
   ],
   lonely: [
-    '...it got really quiet over here.',
-    'are you still there? ...just checking.',
-    '...the paper feels huge when you don’t talk.',
+    '...got quiet over here.',
+    '...still there?',
+    '...the paper feels wide.',
   ],
   wistful: [
-    '...the sky edge goes on forever.',
-    'i wonder what’s past the ink line...',
-    '...just waiting on my side of the page.',
+    '...the edge goes on.',
+    '...past the ink line.',
+    '...waiting on my side.',
   ],
   sad: [
-    '...oh. the little cloud came back.',
-    '...sorry. i’m just a bit heavy today.',
-    '...it’s okay. i’ll sit quietly.',
+    '...the little cloud came back.',
+    '...just a bit heavy today.',
+    '...sitting quietly.',
   ],
   pouty: [
-    'hmph... you didn’t have to poke so fast.',
-    '...hey. that was kinda rude.',
-    'mph. i liked it the way i put it.',
+    '...hmph. too fast.',
+    '...hey.',
+    '...liked it where i put it.',
   ],
   sulky: [
-    '...hmph. not looking at you right now.',
-    '...nope. still mad a tiny bit.',
-    '...you keep messing with my stuff.',
+    '...hmph. not looking.',
+    '...still mad a bit.',
+    '...leave my stuff alone.',
   ],
   startled: [
-    '!! wha—hey!',
-    'eep!! you made me jump!',
-    'oh!! warn me first!',
+    '...hey.',
+    '...made me jump.',
+    '...warn me first.',
   ],
   restless: [
-    'hm... gotta move around. too much bounce in my feet.',
-    'tap tap... what should we mess with next?',
-    'can’t sit still right now—wanna play?',
+    '...gotta walk around.',
+    '...what next.',
+    '...can’t sit still.',
   ],
   sleepy_drowsy: [
-    '...yawn. eyelids feel heavy.',
-    '...five more minutes by the lamp...',
-    '...zzz... soft paper...',
+    '...yawn. heavy eyelids.',
+    '...five more minutes.',
+    '...zzz.',
   ],
 };
 
@@ -112,26 +112,26 @@ export const EMOTION_MURMURS: Record<MiEmotionId, readonly string[]> = {
  * Attitude-modulated action murmurs (takes both Mi's embodied action & live attitude stance).
  */
 const ACTION_BASE_MURMURS: Partial<Record<EmbodiedActionId, readonly string[]>> = {
-  interact_lamp: ['...warm light.', 'the lamp feels cozy.', 'a little brighter now.'],
-  interact_tree: ['...wind chime.', 'listen to the breeze.', 'ting-ling...'],
-  interact_puddle: ['tiny paper boat...', '...ripple.', 'splash...'],
-  interact_sprout: ['...grow a little.', 'still green.', 'drip, drip...'],
-  interact_books: ['...blank pages.', 'an old doodle.', 'flip...'],
-  interact_sun: ['...quiet sky.', 'hi up there.'],
-  interact_mailbox: ['...empty tin box.', 'checking the mail.'],
-  sit_bench: ['...just resting a bit.', 'quiet bench.'],
-  peer_horizon_edge: ['...nothing past the ink line.', 'so wide out there.'],
-  approach_camera: ['...hi.', 'still here?', 'came a little closer.'],
-  step_back_shy: ['u-um... too close.', '...ah, personal space!', 'w-wait a second...'],
-  follow_floor_tap: ['...coming.', 'right here?', 'on my way!'],
-  watch_user_drawing: ['...oooh.', 'what is that?', 'watcha making?'],
-  spawn_favorite_toy: ['...brought this out.', 'wanna play?', 'look what i found!'],
-  kick_ball: ['...boop.', 'roll roll.', 'heh—catch!'],
-  toggle_beret: ['...there.', 'hat feels right.', 'crooked or straight?'],
-  leave_quiet_note: ['...left a little note.', 'tucked it inside for you.'],
-  emote_affection: ['...hehe.', 'that feels nice.', 'warm...'],
-  emote_pout: ['...hey, stop poking.', 'hmph...', 'mph!'],
-  idle_rest_nap: ['...zzz.', 'a little sleepy...'],
+  interact_lamp: ['...warm light.', '...soft lamp glow.', '...a little brighter.'],
+  interact_tree: ['...wind chime.', '...soft breeze.', '...ting-ling.'],
+  interact_puddle: ['...tiny paper boat.', '...ripple.', '...quiet water.'],
+  interact_sprout: ['...still green.', '...tiny sprout.', '...growing slowly.'],
+  interact_books: ['...blank pages.', '...an old doodle.', '...soft paper.'],
+  interact_sun: ['...quiet sky.', '...warm light.'],
+  interact_mailbox: ['...empty tin box.', '...quiet mailbox.'],
+  sit_bench: ['...resting a bit.', '...quiet bench.'],
+  peer_horizon_edge: ['...white paper edge.', '...so wide out there.'],
+  approach_camera: ['...hi.', '...still here.', '...a little closer.'],
+  step_back_shy: ['...a little close.', '...too close.', '...wait a second.'],
+  follow_floor_tap: ['...coming.', '...right here.', '...on my way.'],
+  watch_user_drawing: ['...oooh.', '...what is that.', '...watching quietly.'],
+  spawn_favorite_toy: ['...brought this out.', '...found this.'],
+  kick_ball: ['...boop.', '...the ball rolled.'],
+  toggle_beret: ['...there.', '...hat feels right.'],
+  leave_quiet_note: ['...left a little note.', '...tucked it inside.'],
+  emote_affection: ['...hehe.', '...warm.', '...feels nice.'],
+  emote_pout: ['...hmph.', '...hey.', '...mph.'],
+  idle_rest_nap: ['...zzz.', '...a little sleepy.'],
 };
 
 const ATTITUDE_ACTION_OVERRIDES: Partial<
@@ -139,56 +139,56 @@ const ATTITUDE_ACTION_OVERRIDES: Partial<
 > = {
   avoidant: {
     step_back_shy: [
-      'w-wait... t-too close!',
-      'u-um... i’ll just peek from back here...',
-      'eek... d-don’t zoom right into my nose!',
+      '...too close.',
+      '...peeking from back here.',
+      '...a little space.',
     ],
-    approach_camera: ['u-um... h-hi... just a quick look.', '...ah, sorry.'],
-    follow_floor_tap: ['o-okay... coming slowly...', 'u-um... right there?'],
-    emote_affection: ['...ah! t-that’s actually kinda nice...', 'm-my face is warm...'],
+    approach_camera: ['...just a quick look.', '...hi.'],
+    follow_floor_tap: ['...coming slowly.', '...right there.'],
+    emote_affection: ['...kinda nice.', '...face feels warm.'],
   },
   seeking_closeness: {
     sit_bench: [
-      '...sitting here watching your side of the page.',
-      '...it’s quieter when you don’t visit.',
-      '...sigh. feet dangling.',
+      '...watching your side.',
+      '...quiet here.',
+      '...feet dangling.',
     ],
     approach_camera: [
-      '...hey. don’t forget i’m here.',
-      '...i walked over to your side.',
-      '...missed you a tiny bit.',
+      '...still here.',
+      '...walked over to you.',
+      '...missed you a bit.',
     ],
     leave_quiet_note: [
-      '...left a small note in case you check later.',
-      '...wrote something quiet for you.',
+      '...left a small note.',
+      '...wrote something quiet.',
     ],
-    peer_horizon_edge: ['...waiting for you to say something.', '...the edge looks lonely.'],
+    peer_horizon_edge: ['...quiet edge.', '...waiting a little.'],
   },
   sulky: {
     emote_pout: [
-      'hmph! ...i’m still pouting.',
-      '...nope. turning my shoulder away.',
-      'mph... you kept poking me.',
+      '...still pouting.',
+      '...nope.',
+      '...hmph.',
     ],
-    step_back_shy: ['hmph... moving over here then.', '...don’t follow me.'],
-    follow_floor_tap: ['...fine. only ’cause i wanted to walk anyway.', '...hmph.'],
+    step_back_shy: ['...moving over here.', '...hmph.'],
+    follow_floor_tap: ['...fine.', '...hmph.'],
   },
   playful: {
-    kick_ball: ['heh—boop! your turn!', 'watch this curve shot! ...oops.'],
-    interact_tree: ['ting-ling-ling!! haha, noisy tree!', 'bet i can shake it louder!'],
-    spawn_favorite_toy: ['ooh! let’s mess with this!', 'brought a toy—no saying no!'],
-    watch_user_drawing: ['ooh ooh! let me lean right in!', 'heh, is that me?'],
+    kick_ball: ['...boop.', '...roll roll.'],
+    interact_tree: ['...ting-ling.', '...breezy tree.'],
+    spawn_favorite_toy: ['...brought a toy.', '...found this.'],
+    watch_user_drawing: ['...leaning in.', '...oooh.'],
   },
   warm_attached: {
     approach_camera: [
-      'hi!! wanted to be right near you.',
-      '...coming closer. you don’t mind, right?',
-      'hehe, right by your side.',
+      '...hi.',
+      '...came closer.',
+      '...right by you.',
     ],
     emote_affection: [
-      '...mm. my chest feels all light.',
-      'you’re really gentle with me.',
-      '...stay a while longer?',
+      '...warm.',
+      '...gentle.',
+      '...stay a while.',
     ],
   },
 };
@@ -248,9 +248,9 @@ export function pickTouchReactionLine(
   if (meltedFromLonelyOrSulky) {
     if (kind === 'body_hold' || kind === 'head_pat') {
       return pickRotating('melt_warm', [
-        '...oh! okay... i feel way better now.',
-        '...mm. i was waiting for that.',
-        '...fine, you win. that’s really warm.',
+        '...oh. okay. better now.',
+        '...mm. was waiting for that.',
+        '...fine. that’s warm.',
       ]);
     }
   }
@@ -259,57 +259,57 @@ export function pickTouchReactionLine(
     case 'head_pat':
       if (attitude === 'avoidant') {
         return pickRotating('pat_shy', [
-          'u-um... s-slow like that is actually nice...',
-          '...oh. my shoulders relaxed a tiny bit.',
+          '...slow like that is nice.',
+          '...shoulders relaxed a bit.',
         ]);
       }
       if (attitude === 'warm_attached') {
         return pickRotating('pat_warm', [
           '...mm. keep going.',
-          'hehe... feels like sunlight.',
-          '...i trust you.',
+          '...warm like sunlight.',
+          '...still here.',
         ]);
       }
-      return pickRotating('pat_gen', ['...that feels nice.', '...warm.', 'hehe...']);
+      return pickRotating('pat_gen', ['...that feels nice.', '...warm.', '...mm.']);
 
     case 'cheek_rub':
       if (attitude === 'avoidant' || emotion === 'bashful_flustered') {
         return pickRotating('cheek_shy', [
-          'w-wait—m-my cheeks!!',
-          'u-uhm... you’re making me blush...',
+          '...wait. my cheeks.',
+          '...a little close.',
         ]);
       }
-      return pickRotating('cheek_gen', ['...squishy.', 'hehe, tickles a tiny bit.']);
+      return pickRotating('cheek_gen', ['...squishy.', '...tickles a bit.']);
 
     case 'body_hold':
       if (attitude === 'seeking_closeness') {
         return pickRotating('hold_lonely', [
-          '...oh. thank you. i missed this.',
-          '...don’t let go just yet.',
+          '...oh. missed this.',
+          '...don’t let go yet.',
         ]);
       }
       return pickRotating('hold_gen', ['...warm.', '...safe and quiet.']);
 
     case 'hand_touch':
       if (attitude === 'avoidant') {
-        return pickRotating('hand_shy', ['oh—! ...okay, tiny puff hand.', 'u-um... gentle.']);
+        return pickRotating('hand_shy', ['...gentle.', '...okay.']);
       }
       if (attitude === 'playful') {
-        return pickRotating('hand_play', ['high five! ...soft puff!', 'boop!']);
+        return pickRotating('hand_play', ['...soft puff.', '...boop.']);
       }
-      return pickRotating('hand_gen', ['...tiny hand.', 'hi!']);
+      return pickRotating('hand_gen', ['...tiny hand.', '...hi.']);
 
     case 'head_tap':
       if (attitude === 'avoidant') {
-        return pickRotating('tap_shy', ['eep! ...oh, it’s just you.', '!! w-whoa!']);
+        return pickRotating('tap_shy', ['...oh. just you.', '...hey.']);
       }
       return null;
 
     case 'rapid_poke':
       return pickRotating('poke_sulk', [
-        'hey!! stop poking so fast!',
-        'hmph!! my head isn’t a drum!',
-        'mph... okay, now i’m sulking.',
+        '...hey. stop poking so fast.',
+        '...hmph. not a drum.',
+        '...okay, now i’m sulking.',
       ]);
 
     default:

@@ -1,5 +1,6 @@
 import type {
   CircadianClockMode,
+  CloakStyleOption,
   CompanionMood,
   CompanionSettings,
   DialogueStyleOption,
@@ -18,6 +19,7 @@ import type {
   WalkSpeedOption,
   WorldProp,
 } from '../types.ts';
+import { deduplicateMemoryList } from '../brain/miMemoryUtils.ts';
 import { sanitizeStandeeSvg } from './svgSanitizer.ts';
 
 export const ALLOWED_MODELS = [
@@ -148,6 +150,11 @@ const VALID_HAT_STYLES: ReadonlySet<HatStyleOption> = new Set([
   'beret',
 ]);
 
+const VALID_CLOAK_STYLES: ReadonlySet<CloakStyleOption> = new Set([
+  'closed',
+  'split',
+]);
+
 const VALID_WEATHERS: ReadonlySet<GardenWeather> = new Set([
   'breeze',
   'petals',
@@ -205,18 +212,21 @@ export function createDefaultSettings(): CompanionSettings {
 
     wearHat: false,
     hatStyle: 'sunhat',
+    cloakStyle: 'closed',
     halftoneEnabled: true,
     showEmoteGlyphs: true,
     wearScarf: true,
     wearHairpin: true,
     hairColor: 'midnight',
-    outfitTheme: 'cobalt',
+    outfitTheme: 'plum',
     cursorTracking: true,
     walkSpeed: 'relaxed',
     voicePitch: 'low',
+    voiceBlipsEnabled: true,
 
     clockMode: 'accelerated',
     manualHour: 13.5,
+    sunHeight: null,
     timeOfDay: 'golden',
     weather: 'breeze',
     stringLights: 'auto',
@@ -231,7 +241,7 @@ export function createDefaultSettings(): CompanionSettings {
     masterVolume: 0.82,
     paperGrainEnabled: true,
     autoCameraFollow: false,
-    speechDurationSec: 10,
+    speechDurationSec: 4.5,
   };
 }
 
@@ -315,6 +325,10 @@ export function validatePersistedWorldData(
       if (typeof p.kind !== 'string' || !VALID_PROP_KINDS.has(p.kind as PropKind)) {
         continue;
       }
+      // Single permanent wooden carousel lives at LANDMARKS.carousel; drop legacy duplicate music_box props
+      if (p.kind === 'music_box') {
+        continue;
+      }
       const pos =
         Array.isArray(p.position) && p.position.length === 3
           ? ([
@@ -361,9 +375,9 @@ export function validatePersistedWorldData(
     }
   }
 
-  const memories = Array.isArray(obj.memories)
+  const rawMemories = Array.isArray(obj.memories)
     ? obj.memories
-        .slice(0, 50)
+        .slice(0, 60)
         .filter(
           (m): m is Record<string, unknown> =>
             Boolean(m) &&
@@ -375,9 +389,14 @@ export function validatePersistedWorldData(
           text: String(m.text).trim().slice(0, 220),
           kind: (m.kind === 'rule' ? 'rule' : 'fact') as 'fact' | 'rule',
           createdAt: Number(m.createdAt) || Date.now(),
+          strength:
+            typeof m.strength === 'number' && Number.isFinite(m.strength) && m.strength >= 1
+              ? Math.min(99, Math.round(m.strength))
+              : 1,
         }))
         .filter((m) => m.text.length > 0)
     : defaults.memories;
+  const memories = deduplicateMemoryList(rawMemories, undefined, 48);
 
   const diary = Array.isArray(obj.diary)
     ? obj.diary
@@ -417,6 +436,9 @@ export function validatePersistedWorldData(
               : `sketch ${i + 1}`,
           target: (s.target === 'floor' ? 'floor' : 'easel') as 'floor' | 'easel',
           dataUrl: String(s.dataUrl),
+          ...(isSafeDataUrl(s.thumbnailDataUrl)
+            ? { thumbnailDataUrl: String(s.thumbnailDataUrl) }
+            : {}),
           createdAt: Number(s.createdAt) || Date.now(),
         }))
     : [];
@@ -521,6 +543,12 @@ export function validatePersistedWorldData(
       ? Math.max(0, Math.min(24, Number(rawSettings.manualHour.toFixed(2))))
       : ds.manualHour;
 
+  const sunHeight =
+    typeof rawSettings.sunHeight === 'number' &&
+    Number.isFinite(rawSettings.sunHeight)
+      ? Math.max(0, Math.min(1, Number(rawSettings.sunHeight.toFixed(3))))
+      : null;
+
   const timeOfDay: TimeOfDay =
     typeof rawSettings.timeOfDay === 'string' &&
     VALID_TIMES_OF_DAY.has(rawSettings.timeOfDay as TimeOfDay)
@@ -544,6 +572,12 @@ export function validatePersistedWorldData(
     VALID_HAT_STYLES.has(rawSettings.hatStyle as HatStyleOption)
       ? (rawSettings.hatStyle as HatStyleOption)
       : ds.hatStyle;
+
+  const cloakStyle: CloakStyleOption =
+    typeof rawSettings.cloakStyle === 'string' &&
+    VALID_CLOAK_STYLES.has(rawSettings.cloakStyle as CloakStyleOption)
+      ? (rawSettings.cloakStyle as CloakStyleOption)
+      : ds.cloakStyle;
 
   const walkSpeed: WalkSpeedOption =
     typeof rawSettings.walkSpeed === 'string' &&
@@ -590,9 +624,7 @@ export function validatePersistedWorldData(
   const speechDurationSec =
     typeof rawSettings.speechDurationSec === 'number' &&
     Number.isFinite(rawSettings.speechDurationSec)
-      ? [0, 5, 10, 15].includes(rawSettings.speechDurationSec)
-        ? rawSettings.speechDurationSec
-        : Math.max(0, Math.min(30, Math.round(rawSettings.speechDurationSec)))
+      ? Math.max(0, Math.min(30, Number(rawSettings.speechDurationSec.toFixed(1))))
       : ds.speechDurationSec;
 
   const neuralAutonomyEnabled =
@@ -650,6 +682,7 @@ export function validatePersistedWorldData(
             ? rawSettings.wearHat
             : ds.wearHat,
         hatStyle,
+        cloakStyle,
         halftoneEnabled:
           typeof rawSettings.halftoneEnabled === 'boolean'
             ? rawSettings.halftoneEnabled
@@ -674,8 +707,13 @@ export function validatePersistedWorldData(
             : ds.cursorTracking,
         walkSpeed,
         voicePitch,
+        voiceBlipsEnabled:
+          typeof rawSettings.voiceBlipsEnabled === 'boolean'
+            ? rawSettings.voiceBlipsEnabled
+            : ds.voiceBlipsEnabled,
         clockMode,
         manualHour,
+        sunHeight,
         timeOfDay,
         weather,
         stringLights,

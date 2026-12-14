@@ -1,0 +1,755 @@
+/**
+ * Pure, zero-allocation second-order damped spring solver, head-first look
+ * controller, pout turn-away state machine, impulse hop / squash-stretch,
+ * and lightweight stackable block physics for Mi (Project Carousel Yumi rig).
+ */
+
+export interface Spring1D {
+  pos: number;
+  vel: number;
+}
+
+export interface Spring3D {
+  x: Spring1D;
+  y: Spring1D;
+  z: Spring1D;
+}
+
+export interface PoutTurnAwayState {
+  active: boolean;
+  elapsedSec: number;
+  awayBodyYaw: number;
+  peekSign: number;
+}
+
+export interface HopSquashState {
+  y: number;
+  vy: number;
+  scaleY: Spring1D;
+  scaleXZ: Spring1D;
+}
+
+export interface PhysicsBlock {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rotY: number;
+  size: number;
+  grounded: boolean;
+  hasTriggeredBonk: boolean;
+  hasTriggeredStartle: boolean;
+  carriedByMi: boolean;
+}
+
+export interface BlockStepEvents {
+  bonkedMi: boolean;
+  startledMi: boolean;
+  landedCount: number;
+}
+
+// Project Carousel Yumi spring tuning constants
+export const HEAD_SPRING_STIFFNESS = 160;
+export const HEAD_SPRING_DAMPING = 18;
+export const BODY_YAW_SPRING_STIFFNESS = 42;
+export const BODY_YAW_SPRING_DAMPING = 11;
+export const LEAN_SPRING_STIFFNESS = 78;
+export const LEAN_SPRING_DAMPING = 12;
+export const HAND_SPRING_STIFFNESS = 115;
+export const HAND_SPRING_DAMPING = 15;
+export const SQUASH_SPRING_STIFFNESS = 185;
+export const SQUASH_SPRING_DAMPING = 16;
+
+export const HEAD_YAW_MAX_RAD = (65 * Math.PI) / 180; // ±65°
+export const HEAD_PITCH_MAX_RAD = (28 * Math.PI) / 180; // ±28°
+export const BODY_FOLLOW_DEADZONE_RAD = (35 * Math.PI) / 180; // 35°
+export const POUT_HOLD_SEC = 1.2;
+export const POUT_PEEK_END_SEC = 3.5;
+export const POUT_PEEK_ANGLE_RAD = (45 * Math.PI) / 180; // ~45° peek over shoulder
+
+// Strict Yumi bell-cloak posture & hop bounds (never tip >11°, never levitate)
+export const CLOAK_PITCH_MIN_RAD = -0.12; // -6.9°
+export const CLOAK_PITCH_MAX_RAD = 0.19; // +10.9°
+export const CLOAK_ROLL_MAX_RAD = 0.11; // ±6.3°
+export const CLOAK_INSPECT_PITCH_MAX_RAD = 0.14; // +8.0° max torso lean on inspect
+export const WALK_BOUNCE_MAX_Y = 0.04;
+export const IMPULSE_HOP_MAX_Y = 0.14;
+export const ORB_HAND_MIN_Y = 0.16;
+
+// Single-slot 2D comic emote auto-expire timings (strict 2.0s auto-fade)
+export const EMOTE_DEFAULT_TTL_SEC = 2.0;
+export const EMOTE_FADE_OUT_SEC = 0.32;
+
+// Calm gaze lock, speech auto-fade / ambient cooldown, and '?' emote gating constants
+export const GAZE_LOCK_COOLDOWN_SEC = 2.2;
+export const SPEECH_AUTO_FADE_MS = 4500;
+export const AMBIENT_SPEECH_COOLDOWN_MS = 45_000;
+export const QUESTION_EMOTE_COOLDOWN_MS = 15_000;
+export const QUESTION_EMOTE_TTL_MS = 2000;
+
+const TWO_PI = Math.PI * 2;
+
+export function createSpring1D(initial = 0): Spring1D {
+  return { pos: initial, vel: 0 };
+}
+
+export function createSpring3D(x = 0, y = 0, z = 0): Spring3D {
+  return {
+    x: createSpring1D(x),
+    y: createSpring1D(y),
+    z: createSpring1D(z),
+  };
+}
+
+export function createPoutTurnAwayState(): PoutTurnAwayState {
+  return {
+    active: false,
+    elapsedSec: 0,
+    awayBodyYaw: 0,
+    peekSign: 1,
+  };
+}
+
+export function createHopSquashState(): HopSquashState {
+  return {
+    y: 0,
+    vy: 0,
+    scaleY: createSpring1D(1),
+    scaleXZ: createSpring1D(1),
+  };
+}
+
+export function normalizeAngle(rad: number): number {
+  let a = rad % TWO_PI;
+  if (a > Math.PI) a -= TWO_PI;
+  if (a < -Math.PI) a += TWO_PI;
+  return a;
+}
+
+export function clampNumber(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+/**
+ * Second-order damped spring integrator with safe substepping so high stiffness
+ * (e.g. 160-190) never overshoots or explodes on low-FPS software WebGL frames.
+ */
+export function stepSpring1D(
+  state: Spring1D,
+  target: number,
+  stiffness: number,
+  damping: number,
+  dt: number,
+): number {
+  const safeDt = clampNumber(dt, 0, 0.08);
+  if (safeDt <= 0) return state.pos;
+  const substeps = safeDt > 0.025 ? 2 : 1;
+  const h = safeDt / substeps;
+  for (let i = 0; i < substeps; i++) {
+    const accel = (target - state.pos) * stiffness - state.vel * damping;
+    state.vel += accel * h;
+    state.pos += state.vel * h;
+  }
+  return state.pos;
+}
+
+export function stepAngleSpring(
+  state: Spring1D,
+  targetAngle: number,
+  stiffness: number,
+  damping: number,
+  dt: number,
+): number {
+  const safeDt = clampNumber(dt, 0, 0.08);
+  if (safeDt <= 0) return state.pos;
+  const substeps = safeDt > 0.025 ? 2 : 1;
+  const h = safeDt / substeps;
+  for (let i = 0; i < substeps; i++) {
+    const diff = normalizeAngle(targetAngle - state.pos);
+    const accel = diff * stiffness - state.vel * damping;
+    state.vel += accel * h;
+    state.pos = normalizeAngle(state.pos + state.vel * h);
+  }
+  return state.pos;
+}
+
+export function stepSpring3D(
+  state: Spring3D,
+  tx: number,
+  ty: number,
+  tz: number,
+  stiffness: number,
+  damping: number,
+  dt: number,
+): void {
+  stepSpring1D(state.x, tx, stiffness, damping, dt);
+  stepSpring1D(state.y, ty, stiffness, damping, dt);
+  stepSpring1D(state.z, tz, stiffness, damping, dt);
+}
+
+/**
+ * Decoupled Head-First Look solver:
+ * - Head tracks up to ±65° relative yaw independently.
+ * - Body only rotates to follow once relative yaw exceeds 35° (or when walking/speaking).
+ */
+export function solveHeadFirstYaw(
+  desiredWorldYaw: number,
+  currentBodyYaw: number,
+  forceBodyFollow: boolean,
+  out: { targetBodyYaw: number; targetHeadLocalYaw: number } = {
+    targetBodyYaw: 0,
+    targetHeadLocalYaw: 0,
+  },
+): { targetBodyYaw: number; targetHeadLocalYaw: number } {
+  const relYaw = normalizeAngle(desiredWorldYaw - currentBodyYaw);
+  if (forceBodyFollow) {
+    out.targetBodyYaw = normalizeAngle(desiredWorldYaw);
+    out.targetHeadLocalYaw = clampNumber(relYaw * 0.55, -HEAD_YAW_MAX_RAD, HEAD_YAW_MAX_RAD);
+    return out;
+  }
+  if (Math.abs(relYaw) > BODY_FOLLOW_DEADZONE_RAD) {
+    const excess = relYaw - Math.sign(relYaw) * BODY_FOLLOW_DEADZONE_RAD;
+    out.targetBodyYaw = normalizeAngle(currentBodyYaw + excess);
+    out.targetHeadLocalYaw = clampNumber(
+      normalizeAngle(desiredWorldYaw - out.targetBodyYaw),
+      -HEAD_YAW_MAX_RAD,
+      HEAD_YAW_MAX_RAD,
+    );
+    return out;
+  }
+  out.targetBodyYaw = normalizeAngle(currentBodyYaw);
+  out.targetHeadLocalYaw = clampNumber(relYaw, -HEAD_YAW_MAX_RAD, HEAD_YAW_MAX_RAD);
+  return out;
+}
+
+const SHORT_REFUSAL_RE =
+  /^(?:\.{0,3}\s*)?(?:no+|nope|nah|shut up|hmph+|hmpf+|whatever|fine|leave me alone|go away|stop|don'?t wanna|not talking|ugh+)(?:[!.,?\s]*)$/i;
+
+/**
+ * Detects short pouty refusals ("no", "shut up", "hmph", "whatever", "fine", "leave me alone").
+ */
+export function isShortRefusalText(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 36) return false;
+  return SHORT_REFUSAL_RE.test(trimmed);
+}
+
+/**
+ * Snaps bodyRoot 150°–180° away from camera, holds 1.2s, then peeks just headPivot ~45° back.
+ */
+export function triggerPoutTurnAway(
+  state: PoutTurnAwayState,
+  cameraWorldYaw: number,
+  peekSign = 1,
+): void {
+  const sign = peekSign >= 0 ? 1 : -1;
+  // 162° away from camera (within 150°–180° stubborn turn-away band)
+  const turnOffset = ((162 * Math.PI) / 180) * sign;
+  state.active = true;
+  state.elapsedSec = 0;
+  state.awayBodyYaw = normalizeAngle(cameraWorldYaw + turnOffset);
+  state.peekSign = -sign; // peek back toward the camera side over her shoulder
+}
+
+export function samplePoutTurnAway(
+  state: PoutTurnAwayState,
+  dt: number,
+  out: { active: boolean; targetBodyYaw: number; targetHeadLocalYaw: number } = {
+    active: false,
+    targetBodyYaw: 0,
+    targetHeadLocalYaw: 0,
+  },
+): { active: boolean; targetBodyYaw: number; targetHeadLocalYaw: number } {
+  if (!state.active) {
+    out.active = false;
+    return out;
+  }
+  state.elapsedSec += Math.max(0, dt);
+  if (state.elapsedSec >= POUT_PEEK_END_SEC) {
+    state.active = false;
+    out.active = false;
+    return out;
+  }
+  out.active = true;
+  out.targetBodyYaw = state.awayBodyYaw;
+  if (state.elapsedSec < POUT_HOLD_SEC) {
+    out.targetHeadLocalYaw = 0;
+  } else {
+    out.targetHeadLocalYaw = POUT_PEEK_ANGLE_RAD * state.peekSign;
+  }
+  return out;
+}
+
+/**
+ * Triggers a crisp, compact upward impulse hop (capped at 0.10–0.14 units max)
+ * + initial squash-and-stretch kick (1.14 -> 0.88 -> 1.0).
+ */
+export function triggerImpulseHop(state: HopSquashState, strength = 1.0): void {
+  const s = clampNumber(strength, 0.72, 1.12);
+  // With gravity = 16.5, v = 2.02 gives apex = v^2/(2g) ≈ 0.123 units (0.10–0.14 band)
+  const launchVy = clampNumber(2.02 * s, 1.82, 2.15);
+  state.vy = Math.max(state.vy, launchVy);
+  state.scaleY.pos = 1.0 + 0.14 * Math.min(1.1, s);
+  state.scaleY.vel = 0.65 * s;
+  state.scaleXZ.pos = 1.0 - 0.07 * Math.min(1.1, s);
+  state.scaleXZ.vel = -0.32 * s;
+}
+
+export function stepHopSquash(
+  state: HopSquashState,
+  dt: number,
+  baseScaleY = 1.0,
+  baseScaleXZ = 1.0,
+  out: { y: number; scaleY: number; scaleXZ: number } = { y: 0, scaleY: 1, scaleXZ: 1 },
+): { y: number; scaleY: number; scaleXZ: number } {
+  const safeDt = clampNumber(dt, 0, 0.08);
+  if (state.y > 0 || state.vy > 0) {
+    const prevVy = state.vy;
+    state.vy -= 16.5 * safeDt;
+    state.y += state.vy * safeDt;
+    if (state.y > IMPULSE_HOP_MAX_Y) {
+      state.y = IMPULSE_HOP_MAX_Y;
+      if (state.vy > 0) state.vy = 0;
+    }
+    if (state.y <= 0) {
+      state.y = 0;
+      if (prevVy < -0.35) {
+        // Crisp landing squash (0.88 Y / 1.08 XZ)
+        state.scaleY.pos = Math.min(state.scaleY.pos, baseScaleY * 0.88);
+        state.scaleY.vel = -0.55;
+        state.scaleXZ.pos = Math.max(state.scaleXZ.pos, baseScaleXZ * 1.08);
+        state.scaleXZ.vel = 0.32;
+      }
+      state.vy = 0;
+    }
+  }
+  stepSpring1D(
+    state.scaleY,
+    baseScaleY,
+    SQUASH_SPRING_STIFFNESS,
+    SQUASH_SPRING_DAMPING,
+    safeDt,
+  );
+  stepSpring1D(
+    state.scaleXZ,
+    baseScaleXZ,
+    SQUASH_SPRING_STIFFNESS,
+    SQUASH_SPRING_DAMPING,
+    safeDt,
+  );
+  out.y = state.y;
+  out.scaleY = state.scaleY.pos;
+  out.scaleXZ = state.scaleXZ.pos;
+  return out;
+}
+
+/**
+ * Keeps floating orb hands strictly above ground (y >= 0.16) and outside Mi's
+ * bell-cloak silhouette (cloakRadiusAtY + 0.08 + orb radius clearance) so white
+ * orb hands NEVER sink into or clip through the blue cloak while turning or holding props.
+ */
+export function clampOrbHandPosition(
+  x: number,
+  y: number,
+  z: number,
+  out: { x: number; y: number; z: number } = { x: 0, y: 0, z: 0 },
+): { x: number; y: number; z: number } {
+  const safeY = clampNumber(y, ORB_HAND_MIN_Y, 0.92);
+  // Outer cloak + ink outline radius tapers from ~0.512 near hem to ~0.242 at collar
+  const u = clampNumber(safeY / 0.75, 0, 1);
+  const cloakR = 0.512 + (0.242 - 0.512) * Math.pow(u, 0.92);
+  const minRadial = cloakR + 0.105;
+  const r = Math.hypot(x, z);
+  let safeX = x;
+  let safeZ = z;
+  if (r < minRadial) {
+    if (r > 0.001) {
+      const s = minRadial / r;
+      safeX = x * s;
+      safeZ = z * s;
+    } else {
+      safeZ = minRadial;
+    }
+  }
+  out.x = safeX;
+  out.y = safeY;
+  out.z = safeZ;
+  return out;
+}
+
+export interface GazeHysteresisState {
+  activeTarget: [number, number, number] | null;
+  activeTilt: number;
+  lockedForSec: number;
+}
+
+export function createGazeHysteresisState(): GazeHysteresisState {
+  return {
+    activeTarget: null,
+    activeTilt: 0,
+    lockedForSec: GAZE_LOCK_COOLDOWN_SEC,
+  };
+}
+
+/**
+ * Enforces a minimum 2.2s gaze-lock cooldown on autonomous target switching
+ * (butterflies, props, carousels) so Mi holds her look calmly instead of whipping
+ * back and forth between nearby objects. Explicit user/action targets pass immediate=true.
+ */
+export function stepGazeHysteresis(
+  state: GazeHysteresisState,
+  desiredTarget: [number, number, number] | null,
+  desiredTilt: number,
+  dt: number,
+  immediate = false,
+): { target: [number, number, number] | null; tilt: number } {
+  const safeDt = clampNumber(dt, 0, 0.1);
+  state.lockedForSec += safeDt;
+
+  if (immediate) {
+    state.activeTarget = desiredTarget
+      ? [desiredTarget[0], desiredTarget[1], desiredTarget[2]]
+      : null;
+    state.activeTilt = desiredTilt;
+    state.lockedForSec = 0;
+    return { target: state.activeTarget, tilt: state.activeTilt };
+  }
+
+  // If currently holding an autonomous target inside the 2.2s lock window:
+  if (state.activeTarget !== null && state.lockedForSec < GAZE_LOCK_COOLDOWN_SEC) {
+    if (desiredTarget !== null) {
+      const dist = Math.hypot(
+        desiredTarget[0] - state.activeTarget[0],
+        desiredTarget[1] - state.activeTarget[1],
+        desiredTarget[2] - state.activeTarget[2],
+      );
+      // Smoothly track the same moving butterfly without breaking the lock
+      if (dist <= 0.75) {
+        state.activeTarget[0] = desiredTarget[0];
+        state.activeTarget[1] = desiredTarget[1];
+        state.activeTarget[2] = desiredTarget[2];
+        state.activeTilt = desiredTilt;
+      }
+    }
+    return { target: state.activeTarget, tilt: state.activeTilt };
+  }
+
+  // Cooldown elapsed or currently unlocked -> adopt desired target
+  if (desiredTarget === null) {
+    state.activeTarget = null;
+    state.activeTilt = 0;
+  } else {
+    const movedTarget =
+      state.activeTarget === null ||
+      Math.hypot(
+        desiredTarget[0] - state.activeTarget[0],
+        desiredTarget[1] - state.activeTarget[1],
+        desiredTarget[2] - state.activeTarget[2],
+      ) > 0.35;
+    state.activeTarget = [desiredTarget[0], desiredTarget[1], desiredTarget[2]];
+    state.activeTilt = desiredTilt;
+    if (movedTarget) {
+      state.lockedForSec = 0;
+    }
+  }
+  return { target: state.activeTarget, tilt: state.activeTilt };
+}
+
+export type SpeechPriority = 'user' | 'ambient';
+
+export interface SpeechQueueState {
+  isTyping: boolean;
+  lastFinishedAt: number;
+  lastAmbientAt: number;
+}
+
+export function createSpeechQueueState(nowMs = 0): SpeechQueueState {
+  return {
+    isTyping: false,
+    lastFinishedAt: nowMs,
+    lastAmbientAt: nowMs,
+  };
+}
+
+/**
+ * Speech bubble queue & global 45s ambient cooldown gate:
+ * - 'user' replies / direct user taps may always interrupt cleanly.
+ * - 'ambient' (unprompted whispers, butterfly perches, brain beats) are silently
+ *   dropped while a bubble is typing, within 4.5s of the previous bubble finishing,
+ *   or within 45s of the previous ambient speech trigger.
+ */
+export function canAcceptSpeechTrigger(
+  state: SpeechQueueState,
+  priority: SpeechPriority,
+  nowMs: number,
+): boolean {
+  if (priority === 'user') return true;
+  if (state.isTyping) return false;
+  if (state.lastFinishedAt > 0 && nowMs - state.lastFinishedAt < SPEECH_AUTO_FADE_MS) {
+    return false;
+  }
+  if (state.lastAmbientAt > 0 && nowMs - state.lastAmbientAt < AMBIENT_SPEECH_COOLDOWN_MS) {
+    return false;
+  }
+  return true;
+}
+
+export function markSpeechStarted(
+  state: SpeechQueueState,
+  priority: SpeechPriority,
+  nowMs: number,
+): void {
+  state.isTyping = true;
+  if (priority === 'ambient') {
+    state.lastAmbientAt = nowMs;
+  }
+}
+
+export function markSpeechFinished(state: SpeechQueueState, nowMs: number): void {
+  state.isTyping = false;
+  state.lastFinishedAt = nowMs;
+}
+
+/**
+ * Strictly gates '?' emote triggers to at most once every 15 seconds.
+ */
+export function canTriggerQuestionEmote(lastTriggeredAt: number, nowMs: number): boolean {
+  if (lastTriggeredAt <= 0) return true;
+  return nowMs - lastTriggeredAt >= QUESTION_EMOTE_COOLDOWN_MS;
+}
+
+export interface EmoteSlotState {
+  activeKind: string;
+  lastRequestedKind: string;
+  lastTriggerSeq: number;
+  ageSec: number;
+  ttlSec: number;
+  expiredForRequested: boolean;
+}
+
+export interface EmoteSlotOutput {
+  visibleKind: string;
+  opacity: number;
+  freshPop: boolean;
+}
+
+export function createEmoteSlotState(): EmoteSlotState {
+  return {
+    activeKind: 'none',
+    lastRequestedKind: 'none',
+    lastTriggerSeq: -1,
+    ageSec: 0,
+    ttlSec: EMOTE_DEFAULT_TTL_SEC,
+    expiredForRequested: false,
+  };
+}
+
+/**
+ * Single-slot 2D comic emote TTL manager:
+ * - 'thought' shows ONLY while isThinking === true and clears immediately when false.
+ * - Every other emote (?, !, !?, bonked, anger, heart, pink_hearts, sweat, music, sleep)
+ *   auto-expires after 1.8s–2.4s (default 2.1s) with a smooth 0.32s fade-out and NEVER stays
+ *   permanently stuck while an idle emotion persists.
+ * - Triggering a new emote immediately replaces the previous slot.
+ */
+export function stepEmoteSlot(
+  state: EmoteSlotState,
+  requestedKind: string,
+  isThinking: boolean,
+  dt: number,
+  triggerSeq = 0,
+  ttlSec = EMOTE_DEFAULT_TTL_SEC,
+  out: EmoteSlotOutput = { visibleKind: 'none', opacity: 0, freshPop: false },
+): EmoteSlotOutput {
+  const safeDt = clampNumber(dt, 0, 0.1);
+  out.freshPop = false;
+
+  // Thought cloud strictly tracks isThinking
+  if (isThinking) {
+    if (state.activeKind !== 'thought') {
+      state.activeKind = 'thought';
+      state.ageSec = 0;
+      out.freshPop = true;
+    } else {
+      state.ageSec += safeDt;
+    }
+    state.lastRequestedKind = 'thought';
+    state.expiredForRequested = false;
+    out.visibleKind = 'thought';
+    out.opacity = 1;
+    return out;
+  }
+
+  // Clear thought immediately the instant isThinking turns false
+  if (state.activeKind === 'thought' && requestedKind === 'thought') {
+    state.activeKind = 'none';
+    state.lastRequestedKind = 'none';
+    state.ageSec = 0;
+    state.expiredForRequested = false;
+    out.visibleKind = 'none';
+    out.opacity = 0;
+    return out;
+  }
+
+  if (requestedKind === 'none' || requestedKind === 'thought') {
+    state.activeKind = 'none';
+    state.lastRequestedKind = 'none';
+    state.ageSec = 0;
+    state.expiredForRequested = false;
+    out.visibleKind = 'none';
+    out.opacity = 0;
+    return out;
+  }
+
+  const seqChanged = triggerSeq !== state.lastTriggerSeq && triggerSeq > 0;
+  const kindChanged = requestedKind !== state.lastRequestedKind;
+
+  if (kindChanged || seqChanged) {
+    state.activeKind = requestedKind;
+    state.lastRequestedKind = requestedKind;
+    state.lastTriggerSeq = triggerSeq;
+    state.ageSec = 0;
+    state.ttlSec = clampNumber(ttlSec, 1.8, 2.4);
+    state.expiredForRequested = false;
+    out.freshPop = true;
+  } else if (state.expiredForRequested || state.activeKind === 'none') {
+    out.visibleKind = 'none';
+    out.opacity = 0;
+    return out;
+  } else {
+    state.ageSec += safeDt;
+  }
+
+  if (state.ageSec >= state.ttlSec) {
+    state.activeKind = 'none';
+    state.expiredForRequested = true;
+    out.visibleKind = 'none';
+    out.opacity = 0;
+    return out;
+  }
+
+  const remaining = state.ttlSec - state.ageSec;
+  const opacity = remaining < EMOTE_FADE_OUT_SEC ? clampNumber(remaining / EMOTE_FADE_OUT_SEC, 0, 1) : 1;
+  out.visibleKind = state.activeKind;
+  out.opacity = opacity;
+  return out;
+}
+
+/**
+ * Lightweight vertical gravity, stacking, and Mi head-bonk / proximity startle
+ * physics for up to 4 interactive sketchbook stone blocks.
+ */
+export function stepPhysicsBlocks(
+  blocks: PhysicsBlock[],
+  miX: number,
+  miZ: number,
+  miHeadY: number,
+  dt: number,
+  outEvents: BlockStepEvents = { bonkedMi: false, startledMi: false, landedCount: 0 },
+): BlockStepEvents {
+  outEvents.bonkedMi = false;
+  outEvents.startledMi = false;
+  outEvents.landedCount = 0;
+
+  const safeDt = clampNumber(dt, 0, 0.05);
+  if (safeDt <= 0 || blocks.length === 0) return outEvents;
+
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (b.carriedByMi) continue;
+
+    const half = b.size * 0.5;
+    const prevY = b.y;
+    const wasGrounded = b.grounded;
+
+    // Horizontal drag
+    b.x += b.vx * safeDt;
+    b.z += b.vz * safeDt;
+    const drag = Math.exp(-5.5 * safeDt);
+    b.vx *= drag;
+    b.vz *= drag;
+    if (Math.abs(b.vx) < 0.01) b.vx = 0;
+    if (Math.abs(b.vz) < 0.01) b.vz = 0;
+
+    // Clamp to clearing radius
+    const r = Math.hypot(b.x, b.z);
+    if (r > 7.4) {
+      const s = 7.4 / r;
+      b.x *= s;
+      b.z *= s;
+      b.vx *= -0.35;
+      b.vz *= -0.35;
+    }
+
+    // Gravity
+    b.vy -= 11.8 * safeDt;
+    b.y += b.vy * safeDt;
+
+    // Head-bonk detection when falling onto Mi's head!
+    const distToMi = Math.hypot(b.x - miX, b.z - miZ);
+    if (
+      !b.hasTriggeredBonk &&
+      b.vy < -0.5 &&
+      distToMi < 0.58 &&
+      prevY >= miHeadY - 0.15 &&
+      b.y <= miHeadY + 0.36
+    ) {
+      b.hasTriggeredBonk = true;
+      b.hasTriggeredStartle = true;
+      outEvents.bonkedMi = true;
+      // Bounce block playfully off Mi's head onto the paper floor
+      const pushAngle = distToMi > 0.04 ? Math.atan2(b.z - miZ, b.x - miX) : (i * 1.7 + 0.5);
+      b.vx = Math.cos(pushAngle) * 1.75;
+      b.vz = Math.sin(pushAngle) * 1.75;
+      b.vy = 2.15;
+      b.y = miHeadY + 0.38;
+      b.grounded = false;
+      continue;
+    }
+
+    // Compute supporting surface height (floor or stacked lower block)
+    let supportY = half;
+    for (let j = 0; j < blocks.length; j++) {
+      if (i === j) continue;
+      const other = blocks[j];
+      if (other.carriedByMi) continue;
+      const overlap = (b.size + other.size) * 0.42;
+      if (
+        Math.abs(b.x - other.x) < overlap &&
+        Math.abs(b.z - other.z) < overlap &&
+        other.y < prevY
+      ) {
+        const topOfOther = other.y + other.size * 0.5 + half;
+        if (topOfOther > supportY) {
+          supportY = topOfOther;
+        }
+      }
+    }
+
+    if (b.y <= supportY) {
+      b.y = supportY;
+      if (!wasGrounded && b.vy < -0.85) {
+        outEvents.landedCount += 1;
+        // Near-Mi startle check (only if not bonked)
+        if (!b.hasTriggeredStartle && !b.hasTriggeredBonk && distToMi < 1.85) {
+          b.hasTriggeredStartle = true;
+          outEvents.startledMi = true;
+        }
+      }
+      if (b.vy < -1.1) {
+        b.vy = -b.vy * 0.22;
+        b.grounded = false;
+      } else {
+        b.vy = 0;
+        b.grounded = true;
+      }
+    } else {
+      b.grounded = false;
+    }
+  }
+
+  return outEvents;
+}

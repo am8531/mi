@@ -5,7 +5,7 @@ import type { TouchZone, WalkSpeedOption } from '../types';
 import type { MiEmotionId } from '../brain/miEmotions';
 import { MiCharacterRig } from '../components/MiCharacterModel';
 import { worldStore, useWorldStore } from '../store/worldStore';
-import { clampToIsland, computeAvoidanceStep } from '../utils/navigation';
+import { LANDMARKS, clampToIsland, computeAvoidanceStep } from '../utils/navigation';
 import { soundEngine } from '../audio/soundEngine';
 import { miBrainRuntime } from '../brain/miBrainRuntime';
 import { miCortexRuntime } from '../brain/miCortexRuntime';
@@ -46,6 +46,21 @@ import {
   stepEmotionTransition,
   type MiRigHitboxZone,
 } from './miRigBridge';
+import {
+  BODY_YAW_SPRING_DAMPING,
+  BODY_YAW_SPRING_STIFFNESS,
+  HEAD_PITCH_MAX_RAD,
+  HEAD_YAW_MAX_RAD,
+  clampOrbHandPosition,
+  createGazeHysteresisState,
+  createPoutTurnAwayState,
+  createSpring1D,
+  samplePoutTurnAway,
+  solveHeadFirstYaw,
+  stepAngleSpring,
+  stepGazeHysteresis,
+  triggerPoutTurnAway,
+} from './yumiSpringRig';
 
 const _vecA = new THREE.Vector3();
 const _proj = new THREE.Vector3();
@@ -258,6 +273,14 @@ export function ChibiCharacter() {
   const sparkTex = useMemo(() => getMoodSparkTexture(), []);
 
   const headingRef = useRef(0);
+  const bodyYawSpringRef = useRef(createSpring1D(0));
+  const poutStateRef = useRef(createPoutTurnAwayState());
+  const prevPoutSeqRef = useRef(0);
+  const prevHopSeqRef = useRef(0);
+  const headFirstOutRef = useRef({ targetBodyYaw: 0, targetHeadLocalYaw: 0 });
+  const poutOutRef = useRef({ active: false, targetBodyYaw: 0, targetHeadLocalYaw: 0 });
+  const gazeHysteresisRef = useRef(createGazeHysteresisState());
+  const handClampOutRef = useRef({ x: 0, y: 0, z: 0 });
   const prevHeadYawRef = useRef(0);
   const walkCycleRef = useRef(0);
   const lastStepBeatRef = useRef(0);
@@ -600,8 +623,14 @@ export function ChibiCharacter() {
       let dAngle = step.heading - headingRef.current;
       while (dAngle > Math.PI) dAngle -= Math.PI * 2;
       while (dAngle < -Math.PI) dAngle += Math.PI * 2;
-      headLeadAngle = THREE.MathUtils.clamp(dAngle * 0.55, -0.35, 0.35);
-      headingRef.current += dAngle * (1 - Math.exp(-5.0 * dt));
+      headLeadAngle = THREE.MathUtils.clamp(dAngle * 0.58, -0.45, 0.45);
+      headingRef.current = stepAngleSpring(
+        bodyYawSpringRef.current,
+        step.heading,
+        BODY_YAW_SPRING_STIFFNESS * 1.6,
+        BODY_YAW_SPRING_DAMPING * 1.15,
+        dt,
+      );
 
       walkCycleRef.current += dt * (walkSpeed * 3.8);
       const beat = Math.floor(walkCycleRef.current / Math.PI);
@@ -613,48 +642,54 @@ export function ChibiCharacter() {
       if (step.arrived) {
         anim.isMoving = false;
       }
-    } else if (anim.lookTarget) {
-      const targetAngle = Math.atan2(
-        anim.lookTarget[0] - anim.position[0],
-        anim.lookTarget[2] - anim.position[2],
-      );
-      let dAngle = targetAngle - headingRef.current;
-      while (dAngle > Math.PI) dAngle -= Math.PI * 2;
-      while (dAngle < -Math.PI) dAngle += Math.PI * 2;
-      const turnLambda = anim.isSitting ? 1.2 : 3.2;
-      const maxTurn = anim.isSitting ? THREE.MathUtils.clamp(dAngle, -0.32, 0.32) : dAngle;
-      headingRef.current += maxTurn * (1 - Math.exp(-turnLambda * dt));
     }
 
     const safeDt = Math.max(dt, 0.001);
     anim.velocity[0] = (anim.position[0] - prevX) / safeDt;
     anim.velocity[1] = (anim.position[2] - prevZ) / safeDt;
-    anim.facingAngle = headingRef.current;
+    const horizSpeed = Math.hypot(anim.velocity[0], anim.velocity[1]);
 
-    const walkingNow = anim.isMoving || isKeyWalking;
+    const walkingNow = (anim.isMoving || isKeyWalking) && horizSpeed >= 0.05;
     const seatedNow = anim.isSitting && !walkingNow;
+    const sittingOnGroundNow = seatedNow && anim.isSittingOnGround;
     const musicPlayingNow =
       storeState.carouselSpinning ||
       storeState.props.some((p) => p.kind === 'music_box' && p.active);
 
-    // Trigger miRig.triggerPop() on head pats, hops, and surprise reactions
+    // Pout Turn-Away trigger (150°–180° away from camera -> 1.2s hold -> ~45° shoulder peek)
+    if (anim.poutTurnAwaySeq !== prevPoutSeqRef.current) {
+      prevPoutSeqRef.current = anim.poutTurnAwaySeq;
+      const camYaw = Math.atan2(
+        camera.position.x - anim.position[0],
+        camera.position.z - anim.position[2],
+      );
+      triggerPoutTurnAway(poutStateRef.current, camYaw, anim.poutTurnAwaySeq % 2 === 0 ? 1 : -1);
+    }
+
+    // Impulse hop triggers ONLY on real startle (!), block bonk (!!), or sudden excited reactions
+    if (anim.hopTriggerSeq !== prevHopSeqRef.current) {
+      prevHopSeqRef.current = anim.hopTriggerSeq;
+      miRig.triggerHop(anim.hopTriggerStrength || 1.0);
+    }
+
+    // Gentle squash-and-stretch micro-pop on head pats (no levitation)
     if (petPipSeq !== prevTapPopSeqRef.current) {
       prevTapPopSeqRef.current = petPipSeq;
-      miRig.triggerPop(-0.11);
+      miRig.triggerPop(0.08);
     }
 
     if (anim.gestureStartedAt !== prevGestureStartRef.current) {
       prevGestureStartRef.current = anim.gestureStartedAt;
       if (anim.activeGesture === 'hop') {
-        miRig.triggerPop(0.15);
+        miRig.triggerHop(0.95);
       } else if (anim.activeGesture !== 'none') {
-        miRig.triggerPop(0.08);
+        miRig.triggerPop(0.06);
       }
     }
 
-    const isSurprisedNow = mood === 'surprised' || domEmotion === 'startled';
+    const isSurprisedNow = domEmotion === 'startled';
     if (isSurprisedNow && !prevSurprisedRef.current) {
-      miRig.triggerPop(0.14);
+      miRig.triggerHop(0.92);
     }
     prevSurprisedRef.current = isSurprisedNow;
 
@@ -673,17 +708,14 @@ export function ChibiCharacter() {
     }
     prevThinkingRef.current = isThinking;
 
-    // 2. Reaction gestures
+    // 2. Reaction gestures (hops handled strictly inside miRig so contactShadow stays glued to floor)
     const gestureAge = (performance.now() - anim.gestureStartedAt) / 1000;
-    let gestureHop = 0;
     let gestureSpin = 0;
     let gestureTilt = 0;
     let waveAmount = 0;
     let shrugAmount = 0;
 
-    if (anim.activeGesture === 'hop' && gestureAge < 0.65) {
-      gestureHop = Math.abs(Math.sin((gestureAge / 0.65) * Math.PI)) * 0.15;
-    } else if (anim.activeGesture === 'spin' && gestureAge < 0.95) {
+    if (anim.activeGesture === 'spin' && gestureAge < 0.95) {
       gestureSpin = (gestureAge / 0.95) * Math.PI * 2;
     } else if (anim.activeGesture === 'tilt' && gestureAge < 2.2) {
       gestureTilt = Math.sin(Math.min(1, gestureAge * 2.0) * Math.PI * 0.5) * 0.22;
@@ -693,49 +725,59 @@ export function ChibiCharacter() {
       shrugAmount = Math.sin((gestureAge / 1.1) * Math.PI);
     }
 
-    // 3. Bench seating lift + root world placement
-    sitLiftRef.current = THREE.MathUtils.damp(
-      sitLiftRef.current,
-      seatedNow ? 0.5 : 0,
-      7.5,
-      dt,
+    // 3. Bench seating lift (strictly grounded y=0 whenever walking or away from bench!)
+    const distToBenchSeat = Math.hypot(
+      anim.position[0] - LANDMARKS.benchSeat.x,
+      anim.position[2] - LANDMARKS.benchSeat.z,
     );
-    const sitLift = sitLiftRef.current;
-
-    if (rootRef.current) {
-      rootRef.current.position.set(
-        anim.position[0],
-        Math.max(0, sitLift + gestureHop),
-        anim.position[2],
-      );
-      rootRef.current.rotation.y = headingRef.current + gestureSpin;
+    const benchSeatedNow =
+      seatedNow &&
+      !sittingOnGroundNow &&
+      !anim.isMoving &&
+      !isKeyWalking &&
+      distToBenchSeat < 1.15;
+    if (walkingNow || anim.isMoving || isKeyWalking || !benchSeatedNow) {
+      if (walkingNow || anim.isMoving || isKeyWalking) {
+        sitLiftRef.current = 0;
+      } else {
+        sitLiftRef.current = THREE.MathUtils.damp(sitLiftRef.current, 0, 22, dt);
+        if (sitLiftRef.current < 0.004) sitLiftRef.current = 0;
+      }
+    } else {
+      sitLiftRef.current = THREE.MathUtils.damp(sitLiftRef.current, 0.5, 10, dt);
     }
+    const sitLift = benchSeatedNow ? sitLiftRef.current : 0;
 
-    // 4. World/cursor gaze target & continuous MoE head/eye channel blending
-    let activeLookPoint: [number, number, number] | null = null;
-    let waypointTilt = 0;
+    // 4. World/butterfly/cursor gaze target & decoupled Head-First Look (with 2.2s autonomous gaze lock)
+    let rawLookPoint: [number, number, number] | null = null;
+    let rawWaypointTilt = 0;
+    let immediateGaze = false;
 
     if (anim.gazeQueue.length > 0) {
       const res = advanceGazeQueue(anim.gazeQueue, animGazeElapsedRef.current, dt);
       animGazeElapsedRef.current = res.nextElapsed;
       if (res.active) {
-        activeLookPoint = res.active.target;
-        waypointTilt = res.active.tilt ?? 0;
+        rawLookPoint = res.active.target;
+        rawWaypointTilt = res.active.tilt ?? 0;
+        immediateGaze = true;
       }
     } else if (anim.lookTarget) {
-      activeLookPoint = anim.lookTarget;
+      rawLookPoint = anim.lookTarget;
+      immediateGaze = true;
+    } else if (!walkingNow && anim.butterflyFocusPos) {
+      rawLookPoint = anim.butterflyFocusPos;
     } else if (!walkingNow) {
       if (idleGazeQueueRef.current.length > 0) {
         const res = advanceGazeQueue(idleGazeQueueRef.current, idleGazeElapsedRef.current, dt);
         idleGazeElapsedRef.current = res.nextElapsed;
         if (res.active) {
-          activeLookPoint = res.active.target;
-          waypointTilt = res.active.tilt ?? 0;
+          rawLookPoint = res.active.target;
+          rawWaypointTilt = res.active.tilt ?? 0;
         }
       } else {
         idleGlanceTimerRef.current -= dt;
         if (idleGlanceTimerRef.current <= 0) {
-          idleGlanceTimerRef.current = 2.2 + Math.random() * 3.4;
+          idleGlanceTimerRef.current = 2.6 + Math.random() * 3.8;
           if (storeState.floorDataUrl && Math.random() < 0.38) {
             idleGazeQueueRef.current = buildFloorScanSequence(2.35, false);
           } else {
@@ -748,6 +790,16 @@ export function ChibiCharacter() {
         }
       }
     }
+
+    const stabilizedGaze = stepGazeHysteresis(
+      gazeHysteresisRef.current,
+      rawLookPoint,
+      rawWaypointTilt,
+      dt,
+      immediateGaze || walkingNow,
+    );
+    const activeLookPoint = stabilizedGaze.target;
+    const waypointTilt = stabilizedGaze.tilt;
 
     const cursorTrackOn =
       storeState.settings.cursorTracking &&
@@ -762,33 +814,82 @@ export function ChibiCharacter() {
     let computedGazeX = 0;
     let computedGazeY = 0;
 
-    if (activeLookPoint) {
+    // Sample Pout Turn-Away override first (if active & not walking)
+    const poutSample = walkingNow
+      ? (poutOutRef.current.active = false, poutOutRef.current)
+      : samplePoutTurnAway(poutStateRef.current, dt, poutOutRef.current);
+
+    if (poutSample.active) {
+      headingRef.current = stepAngleSpring(
+        bodyYawSpringRef.current,
+        poutSample.targetBodyYaw,
+        BODY_YAW_SPRING_STIFFNESS * 1.4,
+        BODY_YAW_SPRING_DAMPING,
+        dt,
+      );
+      targetHeadYaw = poutSample.targetHeadLocalYaw;
+      computedGazeX = THREE.MathUtils.clamp(targetHeadYaw * 0.9, -0.85, 0.85);
+    } else if (activeLookPoint) {
       const dx = activeLookPoint[0] - anim.position[0];
       const dy = activeLookPoint[1] - (1.22 + sitLift);
       const dz = activeLookPoint[2] - anim.position[2];
       const horizDist = Math.max(0.35, Math.hypot(dx, dz));
       const worldAng = Math.atan2(dx, dz);
-      let relYaw = worldAng - headingRef.current;
-      while (relYaw > Math.PI) relYaw -= Math.PI * 2;
-      while (relYaw < -Math.PI) relYaw += Math.PI * 2;
 
-      targetHeadYaw = THREE.MathUtils.clamp(relYaw * 0.84, -0.72, 0.72);
+      if (!walkingNow) {
+        const forceBodyFollow = anim.isTypingSpeech || anim.isDrawing || anim.isWindingCarousel;
+        const solved = solveHeadFirstYaw(
+          worldAng,
+          headingRef.current,
+          forceBodyFollow && !benchSeatedNow,
+          headFirstOutRef.current,
+        );
+        if (!benchSeatedNow) {
+          headingRef.current = stepAngleSpring(
+            bodyYawSpringRef.current,
+            solved.targetBodyYaw,
+            BODY_YAW_SPRING_STIFFNESS,
+            BODY_YAW_SPRING_DAMPING,
+            dt,
+          );
+        }
+        targetHeadYaw = solved.targetHeadLocalYaw;
+      } else {
+        let relYaw = worldAng - headingRef.current;
+        while (relYaw > Math.PI) relYaw -= Math.PI * 2;
+        while (relYaw < -Math.PI) relYaw += Math.PI * 2;
+        targetHeadYaw = THREE.MathUtils.clamp(relYaw * 0.85, -HEAD_YAW_MAX_RAD, HEAD_YAW_MAX_RAD);
+      }
+
       const rawPitch = Math.atan2(-dy, horizDist);
-      targetHeadPitch = THREE.MathUtils.clamp(rawPitch * 0.65, -0.25, 0.45);
-      computedGazeX = THREE.MathUtils.clamp(relYaw * 1.08, -0.98, 0.98);
+      targetHeadPitch = THREE.MathUtils.clamp(rawPitch * 0.72, -HEAD_PITCH_MAX_RAD, HEAD_PITCH_MAX_RAD);
+      computedGazeX = THREE.MathUtils.clamp(targetHeadYaw * 0.95, -0.96, 0.96);
       computedGazeY = THREE.MathUtils.clamp(rawPitch * 0.92, -0.7, 0.88);
     } else if (cursorTrackOn || anim.neuralGazeFinger > 0.42) {
       const fingerBlend = cursorTrackOn
         ? Math.max(0.55, anim.neuralGazeFinger)
         : anim.neuralGazeFinger * 0.8;
       targetHeadYaw = THREE.MathUtils.clamp(
-        targetHeadYaw + pNdcX * 0.32 * fingerBlend,
-        -0.38,
-        0.38,
+        targetHeadYaw + pNdcX * 0.46 * fingerBlend,
+        -HEAD_YAW_MAX_RAD,
+        HEAD_YAW_MAX_RAD,
       );
-      targetHeadPitch = THREE.MathUtils.clamp(-pNdcY * 0.18 * fingerBlend, -0.16, 0.24);
+      targetHeadPitch = THREE.MathUtils.clamp(-pNdcY * 0.22 * fingerBlend, -HEAD_PITCH_MAX_RAD, HEAD_PITCH_MAX_RAD);
       computedGazeX = THREE.MathUtils.clamp(pNdcX * 0.88 * fingerBlend, -0.88, 0.88);
       computedGazeY = THREE.MathUtils.clamp(-pNdcY * 0.65 * fingerBlend, -0.62, 0.62);
+    } else if (!walkingNow) {
+      // Keep bodyYawSpring synchronized when idle
+      bodyYawSpringRef.current.pos = headingRef.current;
+    }
+
+    anim.facingAngle = headingRef.current;
+    if (rootRef.current) {
+      rootRef.current.position.set(
+        anim.position[0],
+        Math.max(0, sitLift),
+        anim.position[2],
+      );
+      rootRef.current.rotation.y = headingRef.current + gestureSpin;
     }
 
     const rigHeadYaw = safeNum(rig.headYawOffset, 0, -0.45, 0.45);
@@ -936,23 +1037,66 @@ export function ChibiCharacter() {
       dt,
     );
 
-    // 5. Update MiCharacterRig with live emotion, state, lip-sync, wardrobe, nightFactor, and all MoE channels
-    const activeHeldProp = anim.isDrawing ? 'brush' : anim.heldProp;
+    // 5. Update MiCharacterRig with live emotion, Yumi spring rig states, and all MoE channels
+    const activeHeldProp = anim.isDrawing
+      ? 'brush'
+      : storeState.mailboxOpen && anim.heldProp === 'none'
+        ? 'letter'
+        : anim.heldProp;
+    const isBonkedNow = nowPerfMs < anim.bonkedUntil;
+    const isStartledNow = nowPerfMs < anim.startledUntil;
+    const isSpeechOpenNow = storeState.speechVisible || anim.isTypingSpeech;
+    const isQuestionEmoteNow = !isSpeechOpenNow && nowPerfMs < anim.questionEmoteUntil;
+    const isInspectingNow =
+      anim.isWatchingDrawing ||
+      anim.isCrouching ||
+      Boolean(anim.lookTarget && !walkingNow && (mood === 'curious' || storeState.mailboxOpen));
+    const isHurryingNow = walkingNow && walkSpeed > 2.35;
+
+    const wantStormCloud =
+      storeState.settings.showEmoteGlyphs &&
+      (liveEmotion === 'sad' || (!manualOverride && mood === 'sad'));
+
+    const emoteOverride = isBonkedNow
+      ? 'bonked'
+      : isStartledNow
+        ? 'exclaim'
+        : isQuestionEmoteNow
+          ? 'question'
+          : wantStormCloud
+            ? 'none'
+            : storeState.carouselSpinning
+              ? 'pink_hearts'
+              : undefined;
+
+    const emoteTriggerSeq =
+      anim.hopTriggerSeq +
+      anim.questionEmoteSeq +
+      petPipSeq +
+      heartBurstSeq +
+      Math.floor(anim.gestureStartedAt / 100);
+
     miRig.update(dt, {
-      emotion: liveEmotion,
+      emotion: isBonkedNow ? 'annoyed' : isStartledNow ? 'startled' : liveEmotion,
       isWalking: walkingNow,
-      walkSpeed: walkSpeed / 2.15,
+      walkSpeed: horizSpeed,
+      isHurrying: isHurryingNow,
       isSitting: seatedNow,
+      isSittingOnGround: sittingOnGroundNow,
+      isCarouselSwaying: musicPlayingNow && !walkingNow,
+      isInspecting: isInspectingNow,
       isDrawing: anim.isDrawing,
       isCarrying: anim.isCarrying,
       isWindingCarousel: anim.isWindingCarousel,
       isSwingingNet: anim.isSwingingNet,
       heldProp: activeHeldProp,
-      emoteGlyphOverride: storeState.carouselSpinning ? 'pink_hearts' : undefined,
+      emoteGlyphOverride: emoteOverride,
+      emoteTriggerSeq,
       isThinking: storeState.isThinking,
       isSpeaking: anim.isTypingSpeech,
       speakOpen,
 
+      cloakStyle: storeState.settings.cloakStyle,
       wearHat: storeState.settings.wearHat,
       hatStyle: storeState.settings.hatStyle,
       halftoneEnabled: storeState.settings.halftoneEnabled,
@@ -988,10 +1132,10 @@ export function ChibiCharacter() {
       breathSpeed: safeNum(rig.breathSpeed, 1, 0.55, 1.65),
     });
 
-    // Keep contact shadow flush on the floor during bench sit or hop
-    miRig.contactShadow.position.y = 0.004 - Math.max(0, sitLift + gestureHop);
-    if (sitLift > 0.05 || gestureHop > 0.01) {
-      const sh = Math.max(0.55, 1 - gestureHop * 0.7 - sitLift * 0.35);
+    // Keep contact shadow flush on the floor at y=0.005 even during bench sit
+    miRig.contactShadow.position.y = 0.005 - Math.max(0, sitLift);
+    if (sitLift > 0.05) {
+      const sh = Math.max(0.62, 1 - sitLift * 0.35);
       miRig.contactShadow.scale.set(sh, sh, 1);
     }
 
@@ -1001,7 +1145,13 @@ export function ChibiCharacter() {
       !anim.isSwingingNet &&
       (activeHeldProp === 'none' || activeHeldProp === 'brush');
     if (canOverrideRightHand && waveAmount > 0) {
-      miRig.rightHand.position.set(0.36, 0.94 + Math.sin(t * 10) * 0.06, 0.28);
+      const clamped = clampOrbHandPosition(
+        0.38,
+        0.88 + Math.sin(t * 10) * 0.05,
+        0.32,
+        handClampOutRef.current,
+      );
+      miRig.rightHand.position.set(clamped.x, clamped.y, clamped.z);
     } else if (canOverrideRightHand && anim.handDrawWorldPos && rootRef.current) {
       _vecA.set(
         anim.handDrawWorldPos[0],
@@ -1009,11 +1159,13 @@ export function ChibiCharacter() {
         anim.handDrawWorldPos[2],
       );
       rootRef.current.worldToLocal(_vecA);
-      miRig.rightHand.position.set(
-        THREE.MathUtils.clamp(_vecA.x * 0.42, -0.2, 0.34) + Math.sin(t * 15) * 0.025,
+      const clamped = clampOrbHandPosition(
+        THREE.MathUtils.clamp(_vecA.x * 0.42, -0.2, 0.36) + Math.sin(t * 15) * 0.025,
         anim.drawingCanvas === 'floor' ? 0.52 : 0.7 + Math.cos(t * 13) * 0.025,
-        0.38,
+        0.44,
+        handClampOutRef.current,
       );
+      miRig.rightHand.position.set(clamped.x, clamped.y, clamped.z);
     }
 
     // Export live world-space perch anchors for origami butterflies (zero React setState)
@@ -1048,6 +1200,7 @@ export function ChibiCharacter() {
     }
 
     const showGlyphs = storeState.settings.showEmoteGlyphs;
+    const singleEmoteSlotBusy = miRig.isEmoteActive() || storeState.isThinking;
 
     const activeHeartSeq = Math.max(petPipSeq, heartBurstSeq);
     if (activeHeartSeq !== prevHeartSeqRef.current) {
@@ -1056,9 +1209,10 @@ export function ChibiCharacter() {
     }
     if (petHeartsRef.current) {
       const elapsed = t - petBurstStartRef.current;
-      // v6 rig renders its own pink_hearts while carouselSpinning is active
-      const showMusicHearts = showGlyphs && musicPlayingNow && !storeState.carouselSpinning;
-      const showBurstHearts = showGlyphs && elapsed >= 0 && elapsed < 2.3;
+      // Single active emote slot: never collide secondary heart sprites on top of Mi's emote glyph
+      const showMusicHearts =
+        !singleEmoteSlotBusy && showGlyphs && musicPlayingNow && !storeState.carouselSpinning;
+      const showBurstHearts = !singleEmoteSlotBusy && showGlyphs && elapsed >= 0 && elapsed < 2.0;
       if (showMusicHearts) {
         petHeartsRef.current.visible = true;
         petHeartsRef.current.children.forEach((child, idx) => {
@@ -1070,7 +1224,7 @@ export function ChibiCharacter() {
         });
       } else if (showBurstHearts) {
         petHeartsRef.current.visible = true;
-        const p = elapsed / 2.3;
+        const p = elapsed / 2.0;
         petHeartsRef.current.children.forEach((child, idx) => {
           const ang = (idx / 4) * Math.PI * 2 + 0.55;
           const spread = 0.26 + p * 0.44;
@@ -1087,9 +1241,10 @@ export function ChibiCharacter() {
       }
     }
 
-    // 6b. Subtle ink musical notes when spinning
+    // 6b. Subtle ink musical notes when spinning (yields to single emote slot)
     if (musicNotesRef.current) {
-      const showNotes = showGlyphs && anim.activeGesture === 'spin' && gestureAge < 2.2;
+      const showNotes =
+        !singleEmoteSlotBusy && showGlyphs && anim.activeGesture === 'spin' && gestureAge < 2.0;
       musicNotesRef.current.visible = showNotes;
       if (showNotes) {
         musicNotesRef.current.children.forEach((child, idx) => {
@@ -1106,20 +1261,20 @@ export function ChibiCharacter() {
     }
 
     // 6c. Iconic 6 FPS boiling hand-drawn gloomy raincloud + stepped falling ink raindrops
-    const wantStormCloud =
-      showGlyphs &&
-      (liveEmotion === 'sad' ||
-        liveEmotion === 'lonely' ||
-        (!manualOverride && mood === 'sad'));
-    moodCloudScaleRef.current = THREE.MathUtils.damp(
-      moodCloudScaleRef.current,
-      wantStormCloud ? 1 : 0,
-      5.5,
-      dt,
-    );
+    // Yields immediately whenever the single active emote slot is occupied so two icons never stack.
+    if (singleEmoteSlotBusy) {
+      moodCloudScaleRef.current = 0;
+    } else {
+      moodCloudScaleRef.current = THREE.MathUtils.damp(
+        moodCloudScaleRef.current,
+        wantStormCloud ? 1 : 0,
+        5.5,
+        dt,
+      );
+    }
     if (moodCloudRef.current) {
       const cs = moodCloudScaleRef.current;
-      moodCloudRef.current.visible = cs > 0.025;
+      moodCloudRef.current.visible = !singleEmoteSlotBusy && cs > 0.025;
       if (cs > 0.025) {
         const cloudBaseY = storeState.settings.wearHat ? 2.02 : 1.84;
         moodCloudRef.current.position.set(
@@ -1141,14 +1296,9 @@ export function ChibiCharacter() {
       });
     }
 
-    // 6d. Minimal ink sparkles (sleep 'Zzz', '!', '?', hearts, and thought clouds are rendered by MiCharacterRig v4)
+    // 6d. Minimal ink sparkles (only while actively drawing so they never collide with comic emotes)
     if (sparkRef.current) {
-      const showSpark =
-        showGlyphs &&
-        (anim.isDrawing ||
-          liveEmotion === 'awe_struck' ||
-          liveEmotion === 'joyful_giddy' ||
-          liveEmotion === 'surprised');
+      const showSpark = !singleEmoteSlotBusy && showGlyphs && anim.isDrawing;
       sparkRef.current.visible = showSpark;
       if (showSpark) {
         sparkRef.current.children.forEach((child, idx) => {
@@ -1163,11 +1313,11 @@ export function ChibiCharacter() {
       }
     }
 
-    // 7. Project head top -> 2D screen anchor for crisp comic speech bubble
-    const cloudLift = moodCloudScaleRef.current > 0.15 ? 0.52 * moodCloudScaleRef.current : 0;
+    // 7. Project head top -> 2D screen anchor cleanly >= +0.42u higher above headGroup than comic emotes
+    const cloudLift = moodCloudScaleRef.current > 0.15 ? 0.44 * moodCloudScaleRef.current : 0;
     _proj.set(
       anim.position[0],
-      sitLift + (storeState.settings.wearHat ? 1.98 : 1.76) + cloudLift,
+      sitLift + (storeState.settings.wearHat ? 2.52 : 2.32) + cloudLift,
       anim.position[2],
     );
     _proj.project(camera);

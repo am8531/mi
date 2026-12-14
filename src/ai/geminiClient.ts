@@ -3,6 +3,8 @@ import { worldStore } from '../store/worldStore';
 import { miWorldModel } from '../brain/miWorldModel';
 import { miFirstPersonVision } from '../brain/miFirstPersonVision';
 import { miActiveInference } from '../brain/miActiveInference';
+import { formatTopMemoriesForHeader } from '../brain/miMemoryUtils';
+import { miWorkingMemory } from '../brain/miWorkingMemory';
 import { onnxSenses } from '../brain/onnxSenses';
 import {
   cognitivePacketToExecutionPlan,
@@ -159,14 +161,22 @@ export async function requestCompanionTurn(
   const recalledMem = queryVec
     ? miWorldModel.retrieveRelevantMemories(queryVec, 1, 0.55)[0]?.memory ?? null
     : null;
+  const topMemories = formatTopMemoriesForHeader(
+    state.memories,
+    userInput,
+    recalledMem?.label || recalledMem?.text || null,
+    3,
+  );
   const surpriseSnap = miActiveInference.getSnapshot();
 
   const dynamicHeader: DynamicStateHeaderInput = {
     near: nearSummary,
     mood: state.mood,
     sees: topSee,
-    recalled: recalledMem?.label || recalledMem?.text || null,
+    recalled: topMemories,
     surprisePct: surpriseSnap.currentSurprisePct,
+    changeDelta: miActiveInference.getActiveChangeDelta(),
+    workingMemory: miWorkingMemory.formatForHeader(),
     returnNote: options?.returnNote ?? null,
   };
 

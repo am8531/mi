@@ -1397,7 +1397,8 @@ export function InteractiveProps() {
         const selected = prop.id === selectedPropId;
         switch (prop.kind) {
           case 'music_box':
-            return <CarouselMusicBox key={prop.id} prop={prop} selected={selected} onTap={handleTap} />;
+            // Single permanent wooden carousel lives in SketchbookWorld; never render a duplicate prop
+            return null;
           case 'dice':
             return <InkDiceProp key={prop.id} prop={prop} selected={selected} onTap={handleTap} />;
           case 'ball':

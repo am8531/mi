@@ -699,7 +699,7 @@ export function tryResolveLocalIntent(
           { type: 'look_at', target: 'user', ms: 400 },
           {
             type: 'speak',
-            text: 'here i am! what should we do?',
+            text: '...here.',
             emotion: 'happy',
           },
         ],
@@ -713,7 +713,7 @@ export function tryResolveLocalIntent(
           { type: 'look_at', target: 'floor', ms: 400 },
           {
             type: 'speak',
-            text: 'i’m by the floor paper. want to doodle?',
+            text: '...by the paper.',
             emotion: 'curious',
           },
         ],
@@ -731,8 +731,8 @@ export function tryResolveLocalIntent(
         {
           type: 'speak',
           text: pickLine('greet', [
-            'oh! hi! i’m glad you’re here.',
-            'hi!! want to play or look at something?',
+            '...hi.',
+            '...oh. hey.',
             'hello! i was just watching the paper clouds.',
           ]),
           emotion: 'happy',

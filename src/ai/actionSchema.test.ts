@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCompanionResponse, repairMalformedJson } from './actionSchema';
+import { parseCompanionResponse, repairMalformedJson, sanitizeSpokenText } from './actionSchema';
 
 test('parses valid multi-step choreographed action response', () => {
   const payload = JSON.stringify({
@@ -305,3 +305,14 @@ test('normalizes friendly step aliases and landmark/prop synonyms', () => {
   });
 });
 
+test('sanitizeSpokenText scrubs internal debug markers (gen=1, original #1, replacement #2, prop_ids)', () => {
+  const cleaned = sanitizeSpokenText('here i am by the ball! original #1 ball (gen=1) prop_ball_1');
+  assert.equal(cleaned.includes('gen='), false);
+  assert.equal(cleaned.includes('original #1'), false);
+  assert.equal(cleaned.includes('prop_ball_1'), false);
+
+  const cleanedReplacement = sanitizeSpokenText('replacement #2 ball (gen=2) near prop_easel');
+  assert.equal(cleanedReplacement.includes('replacement #2'), false);
+  assert.equal(cleanedReplacement.includes('gen=2'), false);
+  assert.equal(cleanedReplacement.includes('prop_easel'), false);
+});

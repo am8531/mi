@@ -46,13 +46,25 @@ export type MiOutfitTheme =
 
 export type MiHatStyle = 'sunhat' | 'beret';
 
-export type MiHeldProp = 'none' | 'brush' | 'net' | 'tea' | 'watering_can';
+export type MiCloakStyle = 'closed' | 'split';
+
+export type MiHeldProp =
+  | 'none'
+  | 'brush'
+  | 'net'
+  | 'tea'
+  | 'watering_can'
+  | 'letter'
+  | 'block'
+  | 'lantern';
 
 export type MiEmoteGlyphKind =
   | 'none'
   | 'exclaim'
   | 'question'
   | 'exclaim_question'
+  | 'bonked'
+  | 'sweat'
   | 'heart'
   | 'pink_hearts'
   | 'music'
@@ -91,7 +103,11 @@ export interface MiRigInput {
   emotion?: MiEmotionName | string;
   isWalking?: boolean;
   walkSpeed?: number;
+  isHurrying?: boolean;
   isSitting?: boolean;
+  isSittingOnGround?: boolean;
+  isCarouselSwaying?: boolean;
+  isInspecting?: boolean;
   isDrawing?: boolean;
   isCarrying?: boolean;
   isWindingCarousel?: boolean;
@@ -102,6 +118,7 @@ export interface MiRigInput {
   heldProp?: MiHeldProp;
 
   // Appearance overrides
+  cloakStyle?: MiCloakStyle;
   wearHat?: boolean;
   hatStyle?: MiHatStyle;
   beretTiltDeg?: number;
@@ -115,6 +132,7 @@ export interface MiRigInput {
   halftoneEnabled?: boolean;
   showEmoteGlyphs?: boolean;
   emoteGlyphOverride?: MiEmoteGlyphKind;
+  emoteTriggerSeq?: number;
 
   // Continuous MoE Neural Rig Channels
   headYawOffset?: number;
@@ -1477,8 +1495,19 @@ class MiEmoteGlyphSprite {
       drawOutlineText('!', 0, 0, '900 128px ui-rounded, system-ui, sans-serif');
     } else if (kind === 'question') {
       drawOutlineText('?', 0, 0, '900 124px ui-rounded, system-ui, sans-serif');
-    } else if (kind === 'exclaim_question') {
+    } else if (kind === 'exclaim_question' || kind === 'bonked') {
       drawOutlineText('!?', 0, 0, '900 112px ui-rounded, system-ui, sans-serif');
+    } else if (kind === 'sweat') {
+      ctx.beginPath();
+      ctx.moveTo(0, -34);
+      ctx.bezierCurveTo(22, -4, 24, 26, 0, 30);
+      ctx.bezierCurveTo(-24, 26, -22, -4, 0, -34);
+      ctx.closePath();
+      ctx.lineWidth = 8;
+      ctx.strokeStyle = inkHex;
+      ctx.stroke();
+      ctx.fillStyle = '#7bb8f0';
+      ctx.fill();
     } else if (kind === 'music') {
       drawOutlineText('♪', -22, 10, '900 92px ui-rounded, system-ui, sans-serif');
       drawOutlineText('♫', 36, -24, '900 66px ui-rounded, system-ui, sans-serif');
@@ -1703,7 +1732,6 @@ export class MiCharacterRig {
   public readonly headPivot: THREE.Group;
   public readonly leftHand: THREE.Group;
   public readonly rightHand: THREE.Group;
-  public readonly backPomPom: THREE.Group;
   public readonly hatContainer: THREE.Group;
   public readonly sunHatGroup: THREE.Group;
   public readonly beretGroup: THREE.Group;
@@ -1823,14 +1851,7 @@ export class MiCharacterRig {
     bowGroup.position.set(0, 0.68, 0.255);
     this.bodyGroup.add(bowGroup);
 
-    // 2d. Prominent round white back cloak pom-pom
-    const pomGeo = new THREE.IcosahedronGeometry(0.080, 1);
-    this.backPomPom = createFacetedAndOutlinePair(pomGeo, this.handMat, this.fineOutlineMat);
-    this.backPomPom.name = 'mi_back_pom';
-    this.backPomPom.position.set(0, 0.21, -0.42);
-    this.bodyGroup.add(this.backPomPom);
-
-    // 2e. Cute dangling legs & dark shoes when sitting on the park bench!
+    // 2d. Cute dangling legs & dark shoes when sitting on the park bench!
     const legs = buildSittingLegsGroup(this.fineOutlineMat);
     this.sittingLegsGroup = legs.group;
     this.leftSitLeg = legs.leftLeg;
@@ -1952,6 +1973,14 @@ export class MiCharacterRig {
     this.springPopVel += clamp(strength, -0.14, 0.18) * 12.0;
   }
 
+  public triggerHop(strength = 1.0): void {
+    this.triggerPop(0.11 * clamp(strength, 0.4, 1.5));
+  }
+
+  public isEmoteActive(): boolean {
+    return this.emoteGlyph.sprite.visible;
+  }
+
   private resolveEmoteGlyph(input: MiRigInput): MiEmoteGlyphKind {
     if (input.showEmoteGlyphs === false) return 'none';
     if (input.emoteGlyphOverride) return input.emoteGlyphOverride;
@@ -2043,9 +2072,6 @@ export class MiCharacterRig {
       this.leftSitLeg.rotation.x = -0.15 + Math.sin(this.elapsed * 2.3) * 0.14;
       this.rightSitLeg.rotation.x = -0.15 + Math.sin(this.elapsed * 2.3 + Math.PI) * 0.14;
     }
-
-    this.backPomPom.position.y =
-      0.21 + this.smoothWalkBlend * stepWave * 0.016 + Math.sin(this.breathPhase) * 0.004;
 
     // Smooth head-first turns
     const targetHeadYaw = clamp(input.headYawOffset ?? 0, -0.62, 0.62);

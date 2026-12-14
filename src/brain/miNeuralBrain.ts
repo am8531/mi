@@ -189,7 +189,7 @@ export const ACTION_LABELS: Record<EmbodiedActionId, string> = {
   watch_user_drawing: 'watch you draw',
   spawn_favorite_toy: 'bring out a toy',
   kick_ball: 'nudge the ball',
-  toggle_beret: 'adjust beret',
+  toggle_beret: 'adjust hat',
   shift_atmosphere: 'shift sky mood',
   leave_quiet_note: 'slip note in mailbox',
   emote_affection: 'warm happy emote',
@@ -1941,16 +1941,18 @@ export class MiNeuralBrain {
     return items.slice(0, count);
   }
 
-  public getLearnedHabitsSummary(): string[] {
+  public getLearnedHabitsSummary(wearHat = false): string[] {
     const habits: string[] = [];
     const entries = Object.entries(this.actionPreferences) as [EmbodiedActionId, number][];
     entries.sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
-    for (const [act, score] of entries.slice(0, 4)) {
+    for (const [act, score] of entries) {
+      if (!wearHat && act === 'toggle_beret') continue;
       if (score >= 0.3) {
         habits.push(`loves to ${ACTION_LABELS[act]}`);
       } else if (score <= -0.3) {
         habits.push(`hesitates to ${ACTION_LABELS[act]}`);
       }
+      if (habits.length >= 4) break;
     }
     if (this.drives.trust >= 0.72) habits.push('leans close warmly when you zoom in');
     else if (this.drives.shyness >= 0.7) habits.push('peeks shyly and tucks hands when close');

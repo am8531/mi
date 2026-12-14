@@ -1,13 +1,19 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
+  ArrowRight,
+  Brain,
   Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
   CloudRain,
   Download,
+  FlaskConical,
   Flower2,
   Moon,
   RotateCcw,
   SlidersHorizontal,
+  Star,
   Sun,
   Sunset,
   Upload,
@@ -27,12 +33,19 @@ import {
   type ServerProviderStatus,
 } from '../ai/geminiClient';
 import { useBrainSnapshot } from '../brain/miBrainRuntime';
+import { miFirstPersonVision } from '../brain/miFirstPersonVision';
+import {
+  miDistillationStore,
+  useDistillationSnapshot,
+} from '../brain/miDistillationStore';
 import { formatClockHour, getCircadianPhase } from '../utils/circadian';
 import { MiMindInspector } from './MiMindInspector';
+import { OfflineCortexCard } from './OfflineCortexCard';
 import { PWAInstallSection } from './PWAInstallSection';
 import { SettingsFilesTab } from './SettingsFilesTab';
 import type {
   CircadianClockMode,
+  CloakStyleOption,
   DialogueStyleOption,
   GardenWeather,
   HairColorId,
@@ -49,7 +62,7 @@ import type {
 type SettingsTab = 'api' | 'companion' | 'files' | 'style' | 'world';
 
 const HAIR_SWATCHES: { id: HairColorId; label: string; hex: string }[] = [
-  { id: 'midnight', label: 'Indigo', hex: '#282b52' },
+  { id: 'midnight', label: 'Indigo', hex: '#1C1B28' },
   { id: 'espresso', label: 'Ink', hex: '#242329' },
   { id: 'walnut', label: 'Walnut', hex: '#563829' },
   { id: 'auburn', label: 'Auburn', hex: '#7a3d33' },
@@ -62,8 +75,8 @@ const OUTFIT_SWATCHES: {
   primary: string;
   accent: string;
 }[] = [
-  { id: 'cobalt', label: 'Twilight', primary: '#313466', accent: '#5a2f52' },
-  { id: 'plum', label: 'Plum', primary: '#5a2f52', accent: '#313466' },
+  { id: 'cobalt', label: 'Twilight', primary: '#27315A', accent: '#5a2f52' },
+  { id: 'plum', label: 'Plum', primary: '#5a2f52', accent: '#27315A' },
   { id: 'sage', label: 'Slate', primary: '#44555b', accent: '#6c6a74' },
   { id: 'terracotta', label: 'Rosewood', primary: '#7c454a', accent: '#3d3948' },
 ];
@@ -92,6 +105,9 @@ export function SettingsModal() {
 
 function SettingsModalContent() {
   const settings = useWorldStore((s) => s.settings);
+  const physicsBlockCount = useWorldStore((s) => s.physicsBlockCount);
+  const portableLanternCarried = useWorldStore((s) => s.portableLanternCarried);
+  const butterflyCount = useWorldStore((s) => s.butterflyCount);
 
   const [tab, setTab] = useState<SettingsTab>('api');
   const [serverStatus, setServerStatus] = useState<ServerProviderStatus | null>(
@@ -480,252 +496,7 @@ function SettingsModalContent() {
           )}
 
           {tab === 'companion' && (
-            <>
-              {/* Live Embodied Neural Brain Inspector */}
-              <MiMindInspector onOpenFilesTab={() => setTab('files')} />
-
-              {/* Living Presence & Movement */}
-              <section className="p-3.5 rounded-xl bg-white border border-[#242329]/22 space-y-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-medium text-[#2a231d]">
-                      Cursor Eye &amp; Head Tracking
-                    </div>
-                    <div className="font-sketch-mono text-[11px] text-[#6b5e51]">
-                      Mi watches your pointer gently when idle
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={settings.cursorTracking}
-                    onClick={() =>
-                      worldStore.updateSettings({
-                        cursorTracking: !settings.cursorTracking,
-                      })
-                    }
-                    className={`px-3 py-1.5 rounded-lg text-xs font-sketch-mono border border-[#2a231d] cursor-pointer ${
-                      settings.cursorTracking
-                        ? 'bg-[#5a2f52] text-[#f8f7f3]'
-                        : 'bg-[#e5e2da] text-[#242329]'
-                    }`}
-                  >
-                    {settings.cursorTracking ? 'On' : 'Off'}
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-medium text-[#2a231d]">
-                      Thought/Mood Bubbles
-                    </div>
-                    <div className="font-sketch-mono text-[11px] text-[#6b5e51]">
-                      floating comic glyphs (?, !, hearts, and thinking clouds)
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-label="Thought/Mood Bubbles"
-                    data-testid="toggle-emote-glyphs"
-                    aria-checked={settings.showEmoteGlyphs}
-                    onClick={() =>
-                      worldStore.updateSettings({
-                        showEmoteGlyphs: !settings.showEmoteGlyphs,
-                      })
-                    }
-                    className={`px-3 py-1.5 rounded-lg text-xs font-sketch-mono border border-[#2a231d] cursor-pointer ${
-                      settings.showEmoteGlyphs
-                        ? 'bg-[#5a2f52] text-[#f8f7f3]'
-                        : 'bg-[#e5e2da] text-[#242329]'
-                    }`}
-                  >
-                    {settings.showEmoteGlyphs ? 'On' : 'Off'}
-                  </button>
-                </div>
-
-                <div>
-                  <div className="text-xs font-medium text-[#2a231d]">
-                    Walking Pace (neural wandering &amp; WASD / arrows)
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5 mt-1.5">
-                    {(
-                      [
-                        ['relaxed', 'Relaxed'],
-                        ['normal', 'Normal'],
-                        ['lively', 'Lively'],
-                      ] as [WalkSpeedOption, string][]
-                    ).map(([val, label]) => (
-                      <button
-                        key={val}
-                        type="button"
-                        onClick={() =>
-                          worldStore.updateSettings({ walkSpeed: val })
-                        }
-                        className={`py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
-                          settings.walkSpeed === val
-                            ? 'bg-[#313466] text-[#f8f7f3] border-[#2a231d]'
-                            : 'bg-[#f8f7f3] text-[#242329] border-[#242329]/25 hover:bg-[#e5e2da]'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <div className="text-xs font-medium text-[#2a231d]">
-                    Voice Chime Pitch
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5 mt-1.5">
-                    {(
-                      [
-                        ['low', 'Mellow'],
-                        ['warm', 'Warm'],
-                        ['bright', 'Bright'],
-                      ] as [VoicePitchOption, string][]
-                    ).map(([val, label]) => (
-                      <button
-                        key={val}
-                        type="button"
-                        onClick={() =>
-                          worldStore.updateSettings({ voicePitch: val })
-                        }
-                        className={`py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
-                          settings.voicePitch === val
-                            ? 'bg-[#313466] text-[#f8f7f3] border-[#2a231d]'
-                            : 'bg-[#f8f7f3] text-[#242329] border-[#242329]/25 hover:bg-[#e5e2da]'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </section>
-
-              <section className="p-3.5 rounded-xl bg-white border border-[#242329]/22 space-y-3.5">
-                <div>
-                  <div className="text-sm font-medium text-[#2a231d]">
-                    Rule-Bending Mischief
-                  </div>
-                  <div className="font-sketch-mono text-[11px] text-[#6b5e51] mb-2">
-                    how often Mi bends unspoken rules in drawn games
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(
-                      [
-                        ['polite', 'Polite'],
-                        ['playful', 'Playful'],
-                        ['chaotic', 'Chaotic'],
-                      ] as [MischiefLevel, string][]
-                    ).map(([val, label]) => (
-                      <button
-                        key={val}
-                        type="button"
-                        onClick={() =>
-                          worldStore.updateSettings({ mischiefLevel: val })
-                        }
-                        className={`py-2 rounded-lg text-xs font-medium border cursor-pointer ${
-                          settings.mischiefLevel === val
-                            ? 'bg-[#313466] text-[#f8f7f3] border-[#2a231d]'
-                            : 'bg-[#f8f7f3] text-[#242329] border-[#242329]/25 hover:bg-[#e5e2da]'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <div className="text-sm font-medium text-[#2a231d]">
-                    Dialogue Rhythm
-                  </div>
-                  <div className="font-sketch-mono text-[11px] text-[#6b5e51] mb-2">
-                    control Mi&apos;s speech bubble length
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(
-                      [
-                        ['terse', 'Terse'],
-                        ['normal', 'Normal'],
-                        ['expressive', 'Expressive'],
-                      ] as [DialogueStyleOption, string][]
-                    ).map(([val, label]) => (
-                      <button
-                        key={val}
-                        type="button"
-                        onClick={() =>
-                          worldStore.updateSettings({ dialogueStyle: val })
-                        }
-                        className={`py-2 rounded-lg text-xs font-medium border cursor-pointer ${
-                          settings.dialogueStyle === val
-                            ? 'bg-[#313466] text-[#f8f7f3] border-[#2a231d]'
-                            : 'bg-[#f8f7f3] text-[#242329] border-[#242329]/25 hover:bg-[#e5e2da]'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="custom-persona-note"
-                    className="block text-sm font-medium text-[#2a231d] mb-1"
-                  >
-                    Custom Persona Note
-                  </label>
-                  <textarea
-                    id="custom-persona-note"
-                    rows={3}
-                    maxLength={240}
-                    value={settings.customPersonaNote}
-                    onChange={(e) =>
-                      worldStore.updateSettings({
-                        customPersonaNote: e.target.value,
-                      })
-                    }
-                    placeholder="e.g. loves apricot tea, teases gently about wobbly circles, collects brass pins..."
-                    className="w-full px-3 py-2 text-xs font-sketch-mono rounded-lg bg-[#f7f1e6] border border-[#2a231d] focus:outline-none resize-none"
-                  />
-                </div>
-              </section>
-
-              <section className="p-3.5 rounded-xl bg-white border border-[#242329]/22 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-medium text-[#2a231d]">
-                      Instant Offline Command Reflex
-                    </div>
-                    <div className="font-sketch-mono text-[11px] text-[#6b5e51]">
-                      handle direct lamp, toy, sky &amp; hat commands offline without cloud calls
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    data-testid="toggle-local-fast-actions"
-                    aria-checked={settings.localFastActions}
-                    onClick={() =>
-                      worldStore.updateSettings({
-                        localFastActions: !settings.localFastActions,
-                      })
-                    }
-                    className={`px-3 py-1.5 rounded-lg text-xs font-sketch-mono border border-[#2a231d] cursor-pointer ${
-                      settings.localFastActions
-                        ? 'bg-[#5a2f52] text-[#f8f7f3]'
-                        : 'bg-[#e5e2da] text-[#242329]'
-                    }`}
-                  >
-                    {settings.localFastActions ? 'On' : 'Off'}
-                  </button>
-                </div>
-              </section>
-            </>
+            <SettingsMindTabContent onOpenFilesTab={() => setTab('files')} />
           )}
 
           {tab === 'files' && <SettingsFilesTab />}
@@ -744,6 +515,49 @@ function SettingsModalContent() {
                 </div>
 
                 <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-medium text-[#242329]">
+                      Cloak Silhouette
+                    </div>
+                    <div className="font-sketch-mono text-[10px] text-[#6c6a74]">
+                      smooth closed bell cloak or split-front cloak
+                    </div>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Cloak Style"
+                    className="inline-flex rounded-lg border border-[#242329] overflow-hidden shrink-0"
+                  >
+                    {(
+                      [
+                        ['closed', 'Closed Bell'],
+                        ['split', 'Split Cloak'],
+                      ] as [CloakStyleOption, string][]
+                    ).map(([cloakVal, cloakLabel]) => {
+                      const active = settings.cloakStyle === cloakVal;
+                      return (
+                        <button
+                          key={cloakVal}
+                          type="button"
+                          data-testid={`cloak-style-${cloakVal}`}
+                          aria-pressed={active}
+                          onClick={() =>
+                            worldStore.updateSettings({ cloakStyle: cloakVal })
+                          }
+                          className={`px-2.5 py-1.5 text-[11px] font-sketch-mono cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[#27315A] text-[#FAF8F3]'
+                              : 'bg-[#f8f7f3] text-[#242329] hover:bg-[#e5e2da]'
+                          }`}
+                        >
+                          {cloakLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#242329]/12">
                   <div>
                     <div className="text-xs font-medium text-[#242329]">
                       Wear Hat
@@ -886,6 +700,36 @@ function SettingsModalContent() {
                     }`}
                   >
                     {settings.halftoneEnabled ? 'On' : 'Off'}
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#242329]/12">
+                  <div>
+                    <div className="text-xs font-medium text-[#242329]">
+                      Vocal Synth Blips
+                    </div>
+                    <div className="font-sketch-mono text-[10px] text-[#6c6a74]">
+                      soft mood-pitched speech blips while Mi talks
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label="Vocal Synth Blips"
+                    data-testid="toggle-voice-blips"
+                    aria-checked={settings.voiceBlipsEnabled}
+                    onClick={() =>
+                      worldStore.updateSettings({
+                        voiceBlipsEnabled: !settings.voiceBlipsEnabled,
+                      })
+                    }
+                    className={`px-3 py-1.5 rounded-lg text-xs font-sketch-mono border border-[#242329] cursor-pointer ${
+                      settings.voiceBlipsEnabled
+                        ? 'bg-[#5a2f52] text-[#f8f7f3]'
+                        : 'bg-[#e5e2da] text-[#242329]'
+                    }`}
+                  >
+                    {settings.voiceBlipsEnabled ? 'On' : 'Off'}
                   </button>
                 </div>
               </section>
@@ -1328,6 +1172,145 @@ function SettingsModalContent() {
                   </button>
                 </div>
 
+                <div className="pt-2 border-t border-[#242329]/12 space-y-2.5">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <label
+                          htmlFor="sun-height-slider"
+                          className="text-xs font-medium text-[#2a231d] block"
+                        >
+                          Sun Height
+                        </label>
+                        <div className="font-sketch-mono text-[10px] text-[#6b5e51]">
+                          {settings.sunHeight === null
+                            ? 'auto circadian sky arc'
+                            : `manual altitude ${Math.round(settings.sunHeight * 100)}%`}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="sun-height-auto-btn"
+                        onClick={() =>
+                          worldStore.updateSettings({ sunHeight: null })
+                        }
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-sketch-mono border border-[#2a231d] cursor-pointer ${
+                          settings.sunHeight === null
+                            ? 'bg-[#313466] text-[#f8f7f3]'
+                            : 'bg-[#f8f7f3] text-[#242329] hover:bg-[#e5e2da]'
+                        }`}
+                      >
+                        Auto
+                      </button>
+                    </div>
+                    <input
+                      id="sun-height-slider"
+                      type="range"
+                      data-testid="sun-height-slider"
+                      aria-label="Sun Height"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={settings.sunHeight ?? 0.65}
+                      onChange={(e) =>
+                        worldStore.updateSettings({
+                          sunHeight: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-[#5a2f52] cursor-pointer"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-medium text-[#2a231d]">
+                        Stackable Stone Blocks
+                      </div>
+                      <div
+                        data-testid="physics-block-count"
+                        className="font-sketch-mono text-[10px] text-[#6b5e51]"
+                      >
+                        {physicsBlockCount}/4 in clearing · can bonk or startle Mi
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        data-testid="drop-block-btn"
+                        onClick={() => worldStore.dropPhysicsBlock(false)}
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-sketch-mono border border-[#2a231d] bg-[#313466] text-[#f8f7f3] hover:bg-[#414585] cursor-pointer"
+                      >
+                        Drop Block
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="drop-block-mi-btn"
+                        onClick={() => worldStore.dropPhysicsBlock(true)}
+                        className="px-2 py-1.5 rounded-lg text-[11px] font-sketch-mono border border-[#2a231d] bg-[#f8f7f3] text-[#242329] hover:bg-[#e5e2da] cursor-pointer"
+                      >
+                        Near Mi
+                      </button>
+                      {physicsBlockCount > 0 && (
+                        <button
+                          type="button"
+                          data-testid="clear-blocks-btn"
+                          onClick={() => worldStore.clearPhysicsBlocks()}
+                          className="px-2 py-1.5 rounded-lg text-[11px] font-sketch-mono border border-[#2a231d]/40 bg-[#f8f7f3] text-[#6b5e51] hover:bg-[#e5e2da] cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-medium text-[#2a231d]">
+                        Warm Glowing Lantern
+                      </div>
+                      <div className="font-sketch-mono text-[10px] text-[#6b5e51]">
+                        hand-held amber glow in Mi&apos;s orb hand
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label="Warm Glowing Lantern"
+                      data-testid="toggle-portable-lantern"
+                      aria-checked={portableLanternCarried}
+                      onClick={() =>
+                        worldStore.togglePortableLantern('toggle_carry')
+                      }
+                      className={`px-3 py-1.5 rounded-lg text-xs font-sketch-mono border border-[#2a231d] cursor-pointer ${
+                        portableLanternCarried
+                          ? 'bg-[#5a2f52] text-[#f8f7f3]'
+                          : 'bg-[#e5e2da] text-[#242329]'
+                      }`}
+                    >
+                      {portableLanternCarried ? 'Mi Carrying' : 'By Bench'}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-medium text-[#2a231d]">
+                        Colored Butterflies
+                      </div>
+                      <div className="font-sketch-mono text-[10px] text-[#6b5e51]">
+                        {butterflyCount} active · red, blue &amp; yellow sketchbook wings
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="flutter-butterflies-btn"
+                      onClick={() => worldStore.scatterButterflies('user')}
+                      className="px-3 py-1.5 rounded-lg text-xs font-sketch-mono border border-[#2a231d] bg-[#f8f7f3] text-[#242329] hover:bg-[#e5e2da] cursor-pointer"
+                    >
+                      Flutter
+                    </button>
+                  </div>
+                </div>
+
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <div className="text-xs font-medium text-[#2a231d]">
@@ -1550,3 +1533,380 @@ function SettingsModalContent() {
     </div>
   );
 }
+
+function SettingsMindTabContent({
+  onOpenFilesTab,
+}: {
+  onOpenFilesTab: () => void;
+}) {
+  const settings = useWorldStore((s) => s.settings);
+  const distillation = useDistillationSnapshot();
+  const [devLabOpen, setDevLabOpen] = useState(false);
+
+  return (
+    <div className="space-y-3.5">
+      {/* 1. Top CTA: Open Live Brain Observatory */}
+      <button
+        type="button"
+        data-testid="open-observatory-from-settings-btn"
+        onClick={() => {
+          worldStore.setActiveDrawer('none');
+          miFirstPersonVision.setActiveTab('live');
+          miFirstPersonVision.setInspectorOpen(true);
+        }}
+        className="w-full px-4 py-3 rounded-xl bg-[#27315A] text-[#FAF8F3] hover:bg-[#1f274a] transition-colors flex items-center justify-between gap-3 shadow-sm cursor-pointer"
+      >
+        <div className="flex items-center gap-2.5 min-w-0 text-left">
+          <div className="w-8 h-8 rounded-full bg-white/12 flex items-center justify-center shrink-0">
+            <Brain className="w-4 h-4 text-[#FAF8F3]" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-semibold tracking-wide">
+              Open Live Brain Observatory
+            </div>
+            <div className="text-[10.5px] text-[#FAF8F3]/75 truncate">
+              Live neural constellation, Mi’s POV eyes, memories &amp; engine telemetry
+            </div>
+          </div>
+        </div>
+        <ArrowRight className="w-4 h-4 shrink-0" />
+      </button>
+
+      {/* 2. Native Slot 1 (Brain LLM) & Slot 2 (Unified Senses) Cards */}
+      <OfflineCortexCard onOpenFilesTab={onOpenFilesTab} mode="slots_only" />
+
+      {/* 3. Companion Personality & Pacing */}
+      <section className="p-3.5 rounded-xl bg-white border border-[#242329]/20 space-y-3.5">
+        <div>
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-[#27315A]/75">
+            Companion Personality &amp; Pacing
+          </h3>
+        </div>
+
+        <div>
+          <div className="text-xs font-medium text-[#2a231d]">
+            Walking Pace (neural wandering &amp; WASD / arrows)
+          </div>
+          <div className="grid grid-cols-3 gap-1.5 mt-1.5">
+            {(
+              [
+                ['relaxed', 'Relaxed'],
+                ['normal', 'Normal'],
+                ['lively', 'Lively'],
+              ] as [WalkSpeedOption, string][]
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => worldStore.updateSettings({ walkSpeed: val })}
+                className={`py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
+                  settings.walkSpeed === val
+                    ? 'bg-[#27315A] text-[#FAF8F3] border-[#27315A]'
+                    : 'bg-[#FAF8F3] text-[#242329] border-[#242329]/20 hover:bg-[#e5e2da]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <div className="text-xs font-medium text-[#2a231d]">
+            Voice Chime Pitch
+          </div>
+          <div className="grid grid-cols-3 gap-1.5 mt-1.5">
+            {(
+              [
+                ['low', 'Mellow'],
+                ['warm', 'Warm'],
+                ['bright', 'Bright'],
+              ] as [VoicePitchOption, string][]
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => worldStore.updateSettings({ voicePitch: val })}
+                className={`py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
+                  settings.voicePitch === val
+                    ? 'bg-[#27315A] text-[#FAF8F3] border-[#27315A]'
+                    : 'bg-[#FAF8F3] text-[#242329] border-[#242329]/20 hover:bg-[#e5e2da]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <div className="text-xs font-medium text-[#2a231d]">
+            Rule-Bending Mischief
+          </div>
+          <div className="font-sketch-mono text-[10.5px] text-[#6b5e51] mb-1.5">
+            how often Mi bends unspoken rules in drawn games
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                ['polite', 'Polite'],
+                ['playful', 'Playful'],
+                ['chaotic', 'Chaotic'],
+              ] as [MischiefLevel, string][]
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => worldStore.updateSettings({ mischiefLevel: val })}
+                className={`py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
+                  settings.mischiefLevel === val
+                    ? 'bg-[#27315A] text-[#FAF8F3] border-[#27315A]'
+                    : 'bg-[#FAF8F3] text-[#242329] border-[#242329]/20 hover:bg-[#e5e2da]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <div className="text-xs font-medium text-[#2a231d]">
+            Dialogue Rhythm
+          </div>
+          <div className="font-sketch-mono text-[10.5px] text-[#6b5e51] mb-1.5">
+            control Mi&apos;s speech bubble length
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                ['terse', 'Terse'],
+                ['normal', 'Normal'],
+                ['expressive', 'Expressive'],
+              ] as [DialogueStyleOption, string][]
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => worldStore.updateSettings({ dialogueStyle: val })}
+                className={`py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
+                  settings.dialogueStyle === val
+                    ? 'bg-[#27315A] text-[#FAF8F3] border-[#27315A]'
+                    : 'bg-[#FAF8F3] text-[#242329] border-[#242329]/20 hover:bg-[#e5e2da]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <label
+            htmlFor="custom-persona-note"
+            className="block text-xs font-medium text-[#2a231d] mb-1"
+          >
+            Custom Persona Note
+          </label>
+          <textarea
+            id="custom-persona-note"
+            rows={2}
+            maxLength={240}
+            value={settings.customPersonaNote}
+            onChange={(e) =>
+              worldStore.updateSettings({
+                customPersonaNote: e.target.value,
+              })
+            }
+            placeholder="e.g. loves apricot tea, teases gently about wobbly circles..."
+            className="w-full px-3 py-2 text-xs font-sketch-mono rounded-lg bg-[#FAF8F3] border border-[#242329]/25 focus:outline-none focus:border-[#27315A] resize-none"
+          />
+        </div>
+
+        {/* Record Gold Turns (Distillation) */}
+        <div
+          data-testid="distillation-mode-card"
+          className="pt-2.5 border-t border-[#242329]/10 space-y-2"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[#2a231d] flex items-center gap-1.5">
+                <Star className="w-3.5 h-3.5 text-[#B8863B] fill-[#B8863B]" />
+                <span>Record Gold Turns (★)</span>
+              </div>
+              <div className="font-sketch-mono text-[10.5px] text-[#6b5e51]">
+                Save Yumi prompt + JSON turns · export JSONL in Settings → Files
+              </div>
+            </div>
+            <span
+              data-testid="mind-distillation-count"
+              className="px-2 py-0.5 rounded-full bg-[#FAF8F3] border border-[#27315A]/18 font-sketch-mono text-[10px] font-semibold text-[#27315A] tabular-nums shrink-0"
+            >
+              {distillation.savedCount} saved
+            </span>
+          </div>
+          <div
+            role="group"
+            aria-label="Record Gold Turns capture mode"
+            className="grid grid-cols-2 gap-1.5"
+          >
+            <button
+              type="button"
+              data-testid="distillation-mode-starred"
+              aria-pressed={distillation.mode === 'starred_only'}
+              onClick={() => miDistillationStore.setMode('starred_only')}
+              className={`px-2 py-1.5 rounded-lg border font-sketch-mono text-[10px] font-medium cursor-pointer transition-colors ${
+                distillation.mode === 'starred_only'
+                  ? 'bg-[#27315A] text-[#FAF8F3] border-[#27315A]'
+                  : 'bg-[#FAF8F3] text-[#242329] border-[#242329]/20 hover:bg-[#ebe7dc]'
+              }`}
+            >
+              Starred Only (Default)
+            </button>
+            <button
+              type="button"
+              data-testid="distillation-mode-auto"
+              aria-pressed={distillation.mode === 'auto_cloud'}
+              onClick={() => miDistillationStore.setMode('auto_cloud')}
+              className={`px-2 py-1.5 rounded-lg border font-sketch-mono text-[10px] font-medium cursor-pointer transition-colors ${
+                distillation.mode === 'auto_cloud'
+                  ? 'bg-[#27315A] text-[#FAF8F3] border-[#27315A]'
+                  : 'bg-[#FAF8F3] text-[#242329] border-[#242329]/20 hover:bg-[#ebe7dc]'
+              }`}
+            >
+              Auto-Save Cloud Turns
+            </button>
+          </div>
+        </div>
+
+        {/* Presence & Reflex Toggles */}
+        <div className="pt-2.5 border-t border-[#242329]/10 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-medium text-[#2a231d]">
+                Cursor Eye &amp; Head Tracking
+              </div>
+              <div className="font-sketch-mono text-[10.5px] text-[#6b5e51]">
+                Mi watches your pointer gently when idle
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.cursorTracking}
+              onClick={() =>
+                worldStore.updateSettings({
+                  cursorTracking: !settings.cursorTracking,
+                })
+              }
+              className={`px-3 py-1 rounded-lg text-xs font-sketch-mono border cursor-pointer shrink-0 ${
+                settings.cursorTracking
+                  ? 'bg-[#27315A] text-[#FAF8F3] border-[#27315A]'
+                  : 'bg-[#e5e2da] text-[#242329] border-[#242329]/25'
+              }`}
+            >
+              {settings.cursorTracking ? 'On' : 'Off'}
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-medium text-[#2a231d]">
+                Thought/Mood Bubbles
+              </div>
+              <div className="font-sketch-mono text-[10.5px] text-[#6b5e51]">
+                floating comic glyphs (?, !, hearts, thinking clouds)
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-label="Thought/Mood Bubbles"
+              data-testid="toggle-emote-glyphs"
+              aria-checked={settings.showEmoteGlyphs}
+              onClick={() =>
+                worldStore.updateSettings({
+                  showEmoteGlyphs: !settings.showEmoteGlyphs,
+                })
+              }
+              className={`px-3 py-1 rounded-lg text-xs font-sketch-mono border cursor-pointer shrink-0 ${
+                settings.showEmoteGlyphs
+                  ? 'bg-[#27315A] text-[#FAF8F3] border-[#27315A]'
+                  : 'bg-[#e5e2da] text-[#242329] border-[#242329]/25'
+              }`}
+            >
+              {settings.showEmoteGlyphs ? 'On' : 'Off'}
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-medium text-[#2a231d]">
+                Instant Offline Command Reflex
+              </div>
+              <div className="font-sketch-mono text-[10.5px] text-[#6b5e51]">
+                handle lamp, toy, sky &amp; hat commands offline without cloud calls
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              data-testid="toggle-local-fast-actions"
+              aria-checked={settings.localFastActions}
+              onClick={() =>
+                worldStore.updateSettings({
+                  localFastActions: !settings.localFastActions,
+                })
+              }
+              className={`px-3 py-1 rounded-lg text-xs font-sketch-mono border cursor-pointer shrink-0 ${
+                settings.localFastActions
+                  ? 'bg-[#27315A] text-[#FAF8F3] border-[#27315A]'
+                  : 'bg-[#e5e2da] text-[#242329] border-[#242329]/25'
+              }`}
+            >
+              {settings.localFastActions ? 'On' : 'Off'}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* 4. Single Collapsed Developer Mind Lab (Advanced) Accordion */}
+      <section className="rounded-xl bg-white border border-[#242329]/20 overflow-hidden">
+        <button
+          type="button"
+          aria-expanded={devLabOpen}
+          data-testid="dev-mind-lab-accordion-toggle"
+          onClick={() => setDevLabOpen((prev) => !prev)}
+          className="w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left hover:bg-[#FAF8F3] transition-colors cursor-pointer"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <FlaskConical className="w-4 h-4 text-[#27315A] shrink-0" />
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-[#242329]">
+                Developer Mind Lab (Advanced)
+              </div>
+              <div className="font-sketch-mono text-[10px] text-[#6b5e51] truncate">
+                24 rig emotions, 6 MoE sliders, OU noise, drive testers, synapses &amp; weights
+              </div>
+            </div>
+          </div>
+          {devLabOpen ? (
+            <ChevronUp className="w-4 h-4 text-[#27315A] shrink-0" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-[#27315A] shrink-0" />
+          )}
+        </button>
+
+        {devLabOpen && (
+          <div
+            data-testid="dev-mind-lab-content"
+            className="p-3 border-t border-[#242329]/12 bg-[#FAF8F3]/60"
+          >
+            <MiMindInspector />
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+

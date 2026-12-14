@@ -135,6 +135,59 @@
   transform: translateY(-1px);
 }
 
+/* Warm Frosted-Paper Floating Sketchbook UI Pills */
+.frosted-paper-pill {
+  background-color: rgba(250, 248, 243, 0.86);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(39, 49, 90, 0.14);
+  box-shadow: 0 4px 16px rgba(39, 49, 90, 0.08);
+}
+
+.frosted-paper-surface {
+  background-color: rgba(250, 248, 243, 0.94);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(39, 49, 90, 0.14);
+  box-shadow: 0 12px 32px rgba(39, 49, 90, 0.12);
+}
+
+.frosted-paper-btn {
+  background-color: rgba(250, 248, 243, 0.86);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #242329;
+  border: 1px solid rgba(39, 49, 90, 0.14);
+  box-shadow: 0 3px 12px rgba(39, 49, 90, 0.07);
+  transition:
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.frosted-paper-btn:hover:not(:disabled) {
+  background-color: rgba(255, 254, 250, 0.96);
+  border-color: rgba(39, 49, 90, 0.28);
+  transform: translateY(-1px);
+}
+
+.frosted-paper-btn:active:not(:disabled) {
+  transform: translateY(0px);
+}
+
+.frosted-paper-btn-active {
+  background-color: #27315a;
+  color: #faf8f3;
+  border-color: #27315a;
+}
+
+.frosted-paper-btn-active:hover:not(:disabled) {
+  background-color: #1f274a;
+  border-color: #1f274a;
+  color: #faf8f3;
+}
+
 /* Compositor-only quiet micro-animations */
 @keyframes bubblePop {
   0% {
@@ -158,6 +211,18 @@
   }
 }
 
+@keyframes observatoryPulse {
+  0%,
+  100% {
+    opacity: 0.92;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.42;
+    transform: scale(0.84);
+  }
+}
+
 .animate-bubble-pop {
   animation: bubblePop 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -166,14 +231,20 @@
   animation: whisperFade 180ms ease-out both;
 }
 
+.observatory-pulse-dot {
+  animation: observatoryPulse 2.4s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-bubble-pop,
-  .animate-whisper-fade {
+  .animate-whisper-fade,
+  .observatory-pulse-dot {
     animation: none;
   }
   .ink-btn,
   .ink-btn-sage,
-  .ink-chip {
+  .ink-chip,
+  .frosted-paper-btn {
     transition: none;
   }
 }

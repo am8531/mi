@@ -8,7 +8,7 @@ import { GiftDrawer } from './ui/GiftDrawer';
 import { NotebookModal } from './ui/NotebookModal';
 import { SettingsModal } from './ui/SettingsModal';
 import { InputDock } from './ui/InputDock';
-import { MiMindInspector } from './components/MiMindInspector';
+import { MiBrainObservatory } from './components/MiBrainObservatory';
 import { idleController } from './ai/idleController';
 import { miBrainRuntime } from './brain/miBrainRuntime';
 import { miCortexRuntime } from './brain/miCortexRuntime';
@@ -236,7 +236,7 @@ export default function App() {
         <>
           <SpeechBubble />
           <UserSubtitle />
-          {!drawMode && <MiMindInspector />}
+          {!drawMode && <MiBrainObservatory />}
           <DrawToolbar />
           <GiftDrawer />
           <NotebookModal />

@@ -106,7 +106,6 @@ interface TouchEventRecord {
 const ISLAND_RADIUS = 8.4;
 
 const FAVORITE_TOY_POOL: BuiltInPropKind[] = [
-  'music_box',
   'ball',
   'pinwheel',
   'paper_plane',
@@ -214,6 +213,8 @@ class MiBrainRuntime {
     | ((topic: string, affinity: number, salience?: number) => void)
     | null = null;
   private lastSpontaneousSketchAtMs = 0;
+  private lastAutonomousWhisperAtMs = Date.now();
+  private nextWhisperIntervalMs = 75_000;
 
   // Throttled UI subscribers (~4Hz when Mind panel is open, zero work if nobody listens)
   private uiListeners = new Set<() => void>();
@@ -442,7 +443,7 @@ class MiBrainRuntime {
       weightRevision: this.weightRevision,
       topActions: this.brain.getTopActions(this.lastProbs, 3),
       topActions4: this.brain.getTopActions(this.lastProbs, 4),
-      learnedHabits: this.brain.getLearnedHabitsSummary(),
+      learnedHabits: this.brain.getLearnedHabitsSummary(worldStore.getState().settings.wearHat),
       lastActionId: this.lastActionId,
       lastActionLabel: this.lastActionId ? ACTION_LABELS[this.lastActionId] : 'observing quietly',
       lastRewardNote: this.lastRewardNote,
@@ -695,9 +696,8 @@ class MiBrainRuntime {
 
       worldStore.setMood('happy');
       worldStore.triggerHeartBurst();
-      soundEngine.playSoftChime(698);
       const line = pickTouchReactionLine('head_pat', this.dominantEmotion, this.attitudeStance, wasLonelyOrSulky);
-      if (line) worldStore.setSpeech(line, line, 4200);
+      if (line) worldStore.setSpeech(line, line, 4500, 'user');
 
       this.applyLiveReward(
         withinRecentAction ? 0.9 : 0.6,
@@ -721,9 +721,8 @@ class MiBrainRuntime {
       worldStore.setMood('happy');
       worldStore.triggerHeartBurst();
       worldStore.triggerGesture('tilt');
-      soundEngine.playSoftChime(640);
       const line = pickTouchReactionLine('cheek_rub', this.dominantEmotion, this.attitudeStance, wasLonelyOrSulky);
-      if (line) worldStore.setSpeech(line, line, 4000);
+      if (line) worldStore.setSpeech(line, line, 4500, 'user');
       this.applyLiveReward(
         withinRecentAction ? 0.8 : 0.52,
         withinRecentAction ? this.lastActionSnapshot!.action : 'emote_affection',
@@ -741,9 +740,8 @@ class MiBrainRuntime {
       this.sulkyFloorTapRefusalReady = false;
       worldStore.setMood('happy');
       worldStore.triggerHeartBurst();
-      soundEngine.playSoftChime(523);
       const line = pickTouchReactionLine('body_hold', this.dominantEmotion, this.attitudeStance, wasLonelyOrSulky) ?? '...warm.';
-      worldStore.setSpeech(line, line, 4600);
+      worldStore.setSpeech(line, line, 4500, 'user');
       this.applyLiveReward(
         withinRecentAction ? 0.95 : 0.7,
         withinRecentAction ? this.lastActionSnapshot!.action : 'emote_affection',
@@ -755,9 +753,8 @@ class MiBrainRuntime {
     if (kind === 'hand_touch') {
       worldStore.setMood('curious');
       worldStore.triggerGesture('wave');
-      soundEngine.playSoftChime(587);
       const line = pickTouchReactionLine('hand_touch', this.dominantEmotion, this.attitudeStance);
-      if (line) worldStore.setSpeech(line, line, 3600);
+      if (line) worldStore.setSpeech(line, line, 4500, 'user');
       this.applyLiveReward(
         withinRecentAction ? 0.7 : 0.42,
         withinRecentAction ? this.lastActionSnapshot!.action : 'emote_affection',
@@ -1493,21 +1490,47 @@ class MiBrainRuntime {
     const att = this.attitudeStance;
     const mappedMood: CompanionMood = emotionToCompanionMood(emo);
 
+    const RARE_QUIET_WHISPERS: readonly string[] = [
+      '...still here.',
+      '...warm light.',
+      '...the ball didn\'t roll.',
+      '...quiet bench.',
+      '...paper feels cool.',
+      '...wind chime.',
+      '...just watching.',
+    ];
+
     const maybeSpeak = (
       mood: CompanionMood,
-      chance = 0.3,
+      _chance = 0.3,
     ): CompanionResponse['steps'] => {
-      // Embodied restraint: during quiet open-app periods (45s+ without interaction),
-      // Mi performs subtle physical habits silently — only surfacing a rare whispered
-      // bubble when Active Inference Surprise >= 42%.
-      const idleMs = Date.now() - Math.max(this.lastUserInteractionMs, st.lastActivityAt);
+      // True Yumi Quietness: idle wandering, butterfly watching, and prop inspection
+      // happen 100% SILENTLY. At most one rare 2–6 word lowercase whisper every 60–120s
+      // (or when Active Inference Surprise genuinely spikes >= 48%).
+      const now = Date.now();
+      const sinceWhisperMs = now - this.lastAutonomousWhisperAtMs;
       const surprisePct = miActiveInference.getSnapshot().currentSurprisePct;
-      if (idleMs >= 45_000 && surprisePct < 42) {
+      const highSurprise = surprisePct >= 48 && sinceWhisperMs >= 30_000;
+      const rareCooldownDue = sinceWhisperMs >= this.nextWhisperIntervalMs;
+
+      if (!rareCooldownDue && !highSurprise) {
         return [];
       }
-      const effectiveChance = idleMs >= 45_000 ? Math.min(chance, 0.18) : chance;
-      const line = pickAttitudeActionMurmur(action, emo, att, effectiveChance);
-      return line ? [{ type: 'speak', text: line, emotion: mood }] : [];
+
+      this.lastAutonomousWhisperAtMs = now;
+      this.nextWhisperIntervalMs = 60_000 + Math.floor(Math.random() * 60_000);
+
+      const raw = pickAttitudeActionMurmur(action, emo, att, 1.0);
+      const cleaned = (raw ?? '')
+        .replace(/!+/g, '.')
+        .toLowerCase()
+        .trim();
+      const wordCount = cleaned ? cleaned.split(/\s+/).length : 0;
+      const line =
+        cleaned && wordCount >= 1 && wordCount <= 6 && !cleaned.includes('!')
+          ? cleaned
+          : RARE_QUIET_WHISPERS[Math.floor(Math.random() * RARE_QUIET_WHISPERS.length)];
+      return [{ type: 'speak', text: line, emotion: mood }];
     };
 
     if (action !== 'idle_rest_nap' && action !== 'sit_bench') {
@@ -1622,7 +1645,7 @@ class MiBrainRuntime {
           mood: mappedMood,
           steps: [
             { type: 'move_to', target: 'point', x: dest[0], z: dest[1] },
-            { type: 'emote', emotion: mappedMood, gesture: att === 'avoidant' ? 'tilt' : 'hop' },
+            { type: 'emote', emotion: mappedMood, gesture: 'tilt' },
             ...maybeSpeak(mappedMood, 0.36),
           ],
         };
@@ -1663,11 +1686,13 @@ class MiBrainRuntime {
         };
       }
       case 'toggle_beret':
+        // Respect Wear Hat = Off default: never auto-equip a hat without the user asking
+        if (!st.settings.wearHat) return null;
         return {
           mood: 'smug',
           steps: [
-            { type: 'change_appearance', wearHat: !st.settings.wearHat },
-            ...maybeSpeak('smug', 0.3),
+            { type: 'change_appearance', wearHat: false },
+            ...maybeSpeak('smug', 0.25),
           ],
         };
       case 'shift_atmosphere': {
@@ -1696,7 +1721,7 @@ class MiBrainRuntime {
         return {
           mood: 'happy',
           steps: [
-            { type: 'emote', emotion: 'happy', gesture: 'hop' },
+            { type: 'emote', emotion: 'happy', gesture: 'tilt' },
             ...maybeSpeak('happy', 0.48),
           ],
         };
@@ -1774,7 +1799,7 @@ class MiBrainRuntime {
       .map((e) => `${e.name}=${e.pct}%`)
       .join(', ');
 
-    const habits = this.brain.getLearnedHabitsSummary().slice(0, 2);
+    const habits = this.brain.getLearnedHabitsSummary(worldStore.getState().settings.wearHat).slice(0, 2);
     const awayNote =
       this.brain.timeAwayOnReturnSec > 180
         ? `${Math.round(this.brain.timeAwayOnReturnSec / 60)} min away before returning`

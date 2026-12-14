@@ -115,6 +115,8 @@ export interface DynamicStateHeaderInput {
   sees?: string | null;
   recalled?: string | null;
   surprisePct?: number | null;
+  changeDelta?: string | null;
+  workingMemory?: string | null;
   returnNote?: string | null;
   verifiedFact?: string | null;
 }
@@ -127,6 +129,8 @@ export interface CognitivePromptInput {
   sees?: string | null;
   recalled?: string | null;
   surprisePct?: number | null;
+  changeDelta?: string | null;
+  workingMemory?: string | null;
   returnNote?: string | null;
   recentExchanges?: ReadonlyArray<VoiceExchangeTurn> | null;
   mode?: 'inspect' | 'chat';
@@ -153,7 +157,9 @@ export function formatDynamicStateHeader(input: DynamicStateHeaderInput): string
   const near = input.near ? sanitizeLine(input.near, 72) : '';
   const mood = input.mood ? sanitizeLine(input.mood, 24).toLowerCase() : '';
   const sees = input.sees ? sanitizeLine(input.sees, 72) : '';
-  const recalled = input.recalled ? sanitizeLine(input.recalled, 72) : '';
+  const recalled = input.recalled ? sanitizeLine(input.recalled, 132) : '';
+  const changeDelta = input.changeDelta ? sanitizeLine(input.changeDelta, 72) : '';
+  const workingMemory = input.workingMemory ? sanitizeLine(input.workingMemory, 96) : '';
   const returnNote = input.returnNote ? sanitizeLine(input.returnNote, 84) : '';
 
   if (near) {
@@ -171,6 +177,12 @@ export function formatDynamicStateHeader(input: DynamicStateHeaderInput): string
   if (typeof input.surprisePct === 'number' && Number.isFinite(input.surprisePct)) {
     const pct = Math.max(0, Math.min(100, Math.round(input.surprisePct)));
     parts.push(`surprise: ${pct}%`);
+  }
+  if (changeDelta) {
+    parts.push(changeDelta.toLowerCase().startsWith('change:') ? changeDelta : `change: ${changeDelta}`);
+  }
+  if (workingMemory) {
+    parts.push(`note: ${workingMemory}`);
   }
   if (returnNote) {
     parts.push(returnNote);
@@ -336,6 +348,8 @@ export function buildCognitiveMessages(
     sees: input.sees,
     recalled: input.recalled,
     surprisePct: input.surprisePct,
+    changeDelta: input.changeDelta,
+    workingMemory: input.workingMemory,
     returnNote: input.returnNote,
     verifiedFact: input.verifiedFact,
   });

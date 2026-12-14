@@ -1,4 +1,5 @@
 import type { CompanionMood, VoicePitchOption } from '../types';
+import { miVoiceBlips } from './miVoiceBlips';
 
 /**
  * 100% Procedural Web Audio API Foley & Voice Synth Engine.
@@ -17,11 +18,11 @@ class SoundEngine {
   private pianoTimer: number | null = null;
   private pianoStep = 0;
   private lastScratchAt = 0;
-  private lastKeyClickAt = 0;
   private noiseBuffer: AudioBuffer | null = null;
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    miVoiceBlips.setMuted(muted);
     if (muted) {
       this.stopMusicBox();
       this.stopCarouselWaltz();
@@ -29,6 +30,10 @@ class SoundEngine {
     } else if (this.ambientMusicEnabled && this.ctx?.state === 'running') {
       this.startAmbientPiano();
     }
+  }
+
+  public setVoiceBlipsEnabled(enabled: boolean): void {
+    miVoiceBlips.setEnabled(enabled);
   }
 
   public setAmbientMusicEnabled(enabled: boolean): void {
@@ -42,16 +47,12 @@ class SoundEngine {
 
   public setMasterVolume(vol: number): void {
     this.masterVolume = Math.max(0, Math.min(1, vol));
+    miVoiceBlips.setMasterVolume(this.masterVolume);
   }
 
   public setVoicePitch(pitch: VoicePitchOption): void {
     this.voicePitch = pitch;
-  }
-
-  private pitchMultiplier(): number {
-    if (this.voicePitch === 'low') return 0.86;
-    if (this.voicePitch === 'bright') return 1.16;
-    return 1.0;
+    miVoiceBlips.setVoicePitch(pitch);
   }
 
   public isMuted(): boolean {
@@ -60,6 +61,12 @@ class SoundEngine {
 
   private gainScale(): number {
     return this.masterVolume;
+  }
+
+  private pitchMultiplier(): number {
+    if (this.voicePitch === 'low') return 0.86;
+    if (this.voicePitch === 'bright') return 1.16;
+    return 1.0;
   }
 
   public unlock(): void {
@@ -112,78 +119,48 @@ class SoundEngine {
     return buffer;
   }
 
-  /** Playful, rapid Animalese pitched vowel syllable synced to each revealed speech character */
+  /** Soft mood-modulated vocal synth blip delegated to miVoiceBlips */
   public playVoiceBlip(mood: CompanionMood, charCode: number): void {
+    miVoiceBlips.playVoiceBlip(mood, charCode);
+  }
+
+  /** Soft stone block landing thud */
+  public playBlockThud(): void {
     const ctx = this.getContext();
     if (!ctx) return;
-
     const now = ctx.currentTime;
-    const moodBase: Record<CompanionMood, number> = {
-      neutral: 392,
-      curious: 440,
-      happy: 493.88,
-      smug: 370,
-      annoyed: 330,
-      confused: 415,
-      sad: 311,
-      surprised: 523.25,
-      sleepy: 293.66,
-      focused: 369.99,
-    };
-
-    const base = (moodBase[mood] ?? 392) * this.pitchMultiplier();
-    // Soft pentatonic intervals stepping playfully per syllable
-    const pentatonicOffsets = [0, 2, 4, 7, 9, 12];
-    const semi = pentatonicOffsets[charCode % pentatonicOffsets.length];
-    const freq = base * Math.pow(2, semi / 12) * (0.98 + Math.random() * 0.04);
-
-    // Distinct soft vowel formant centers (a, e, i, o, u) mapped from charCode
-    const vowelFormants = [980, 1480, 1850, 820, 690];
-    const formantFreq = vowelFormants[charCode % vowelFormants.length];
-
     const osc = ctx.createOscillator();
-    const harmonic = ctx.createOscillator();
-    const bandpass = ctx.createBiquadFilter();
-    const warmLowpass = ctx.createBiquadFilter();
     const gain = ctx.createGain();
-    const harmGain = ctx.createGain();
-
     osc.type = 'triangle';
-    const rise =
-      mood === 'curious' || mood === 'confused' || mood === 'happy' || mood === 'surprised'
-        ? 1.09
-        : 0.94;
-    osc.frequency.setValueAtTime(freq * 0.95, now);
-    osc.frequency.exponentialRampToValueAtTime(freq * rise, now + 0.048);
-
-    harmonic.type = 'sine';
-    harmonic.frequency.setValueAtTime(freq * 2.0, now);
-    harmonic.frequency.exponentialRampToValueAtTime(freq * 2.0 * rise, now + 0.048);
-    harmGain.gain.value = 0.24;
-
-    bandpass.type = 'bandpass';
-    bandpass.frequency.setValueAtTime(formantFreq, now);
-    bandpass.Q.setValueAtTime(2.2, now);
-
-    warmLowpass.type = 'lowpass';
-    warmLowpass.frequency.setValueAtTime(2200, now);
-    warmLowpass.Q.setValueAtTime(0.8, now);
-
+    osc.frequency.setValueAtTime(165, now);
+    osc.frequency.exponentialRampToValueAtTime(62, now + 0.085);
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.068 * this.gainScale(), now + 0.008);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.064);
-
-    osc.connect(bandpass);
-    harmonic.connect(harmGain);
-    harmGain.connect(bandpass);
-    bandpass.connect(warmLowpass);
-    warmLowpass.connect(gain);
+    gain.gain.linearRampToValueAtTime(0.085 * this.gainScale(), now + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+    osc.connect(gain);
     gain.connect(ctx.destination);
-
     osc.start(now);
-    harmonic.start(now);
-    osc.stop(now + 0.072);
-    harmonic.stop(now + 0.072);
+    osc.stop(now + 0.11);
+  }
+
+  /** Playful cartoon head-bonk boing when a falling stone block taps Mi */
+  public playBonkBoing(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.exponentialRampToValueAtTime(190, now + 0.07);
+    osc.frequency.exponentialRampToValueAtTime(480, now + 0.17);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.09 * this.gainScale(), now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.21);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.23);
   }
 
   /** Gentle felt-tip pen scratching noise while user or AI draws */
@@ -215,26 +192,44 @@ class SoundEngine {
     src.start(now, Math.random() * 0.25, 0.065);
   }
 
-  /** Soft padded chibi hop footstep */
+  /** Tiny muted felt/paper footstep tap (60% quieter than legacy bounce) */
   public playFootstep(): void {
     const ctx = this.getContext();
     if (!ctx) return;
     const now = ctx.currentTime;
+    const scale = this.gainScale();
 
+    // Subtle muted felt thump
     const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
+    const oscGain = ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(165 + Math.random() * 28, now);
-    osc.frequency.exponentialRampToValueAtTime(72, now + 0.06);
+    osc.frequency.setValueAtTime(115 + Math.random() * 16, now);
+    osc.frequency.exponentialRampToValueAtTime(64, now + 0.036);
 
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.05 * this.gainScale(), now + 0.006);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+    oscGain.gain.setValueAtTime(0.0001, now);
+    oscGain.gain.linearRampToValueAtTime(0.02 * scale, now + 0.005);
+    oscGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.038);
 
-    osc.connect(gain);
-    gain.connect(ctx.destination);
+    osc.connect(oscGain);
+    oscGain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.07);
+    osc.stop(now + 0.042);
+
+    // Whisper-soft low-pass paper brush
+    const src = ctx.createBufferSource();
+    src.buffer = this.getNoiseBuffer(ctx);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(480, now);
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.0001, now);
+    noiseGain.gain.linearRampToValueAtTime(0.011 * scale, now + 0.004);
+    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.034);
+
+    src.connect(lp);
+    lp.connect(noiseGain);
+    noiseGain.connect(ctx.destination);
+    src.start(now, Math.random() * 0.25, 0.04);
   }
 
   /** Crisp paper crinkle & pop when spawning a custom standee or folding paper plane */
@@ -802,48 +797,9 @@ class SoundEngine {
     }
   }
 
-  /** Crisp, subtle mechanical/woodblock creator key-click while typing in the input bar */
-  public playKeyClick(): void {
-    const ctx = this.getContext();
-    if (!ctx) return;
-    const nowMs = performance.now();
-    if (nowMs - this.lastKeyClickAt < 28) return;
-    this.lastKeyClickAt = nowMs;
-
-    const now = ctx.currentTime;
-
-    // 1. Soft woodblock body tap
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'triangle';
-    const base = 840 + Math.random() * 180;
-    osc.frequency.setValueAtTime(base, now);
-    osc.frequency.exponentialRampToValueAtTime(base * 0.48, now + 0.018);
-
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.026 * this.gainScale(), now + 0.002);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.024);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.028);
-
-    // 2. Micro tactile mechanical click transient
-    const noise = ctx.createBufferSource();
-    noise.buffer = this.getNoiseBuffer(ctx);
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(2600 + Math.random() * 600, now);
-    bp.Q.setValueAtTime(2.4, now);
-    const nGain = ctx.createGain();
-    nGain.gain.setValueAtTime(0.0001, now);
-    nGain.gain.linearRampToValueAtTime(0.016 * this.gainScale(), now + 0.0015);
-    nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.014);
-    noise.connect(bp);
-    bp.connect(nGain);
-    nGain.connect(ctx.destination);
-    noise.start(now, Math.random() * 0.2, 0.018);
+  /** Gentle soft key-click while typing in the chat bar */
+  public playKeyClick(charCode = 65): void {
+    miVoiceBlips.playKeyClick(charCode);
   }
 
   /** Gentle tin-latch click & paper rustle when opening the garden mailbox */

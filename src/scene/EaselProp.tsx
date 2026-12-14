@@ -320,7 +320,7 @@ export function EaselProp() {
         <mesh material={materials.frameDark} castShadow>
           <boxGeometry args={[0.072, 2.5, 0.072]} />
         </mesh>
-        <mesh material={outlineMat} scale={[1.28, 1.01, 1.28]}>
+        <mesh material={outlineMat} scale={[1.16, 1.01, 1.16]}>
           <boxGeometry args={[0.072, 2.5, 0.072]} />
         </mesh>
       </group>
@@ -330,7 +330,7 @@ export function EaselProp() {
         <mesh material={materials.frameDark} castShadow>
           <boxGeometry args={[1.08, 0.06, 0.06]} />
         </mesh>
-        <mesh material={outlineMat} scale={[1.02, 1.32, 1.32]}>
+        <mesh material={outlineMat} scale={[1.015, 1.18, 1.18]}>
           <boxGeometry args={[1.08, 0.06, 0.06]} />
         </mesh>
       </group>
@@ -340,15 +340,15 @@ export function EaselProp() {
         <mesh material={materials.frame} castShadow>
           <boxGeometry args={[1.64, 0.07, 0.18]} />
         </mesh>
-        <mesh material={outlineMat} scale={[1.02, 1.3, 1.14]}>
+        <mesh material={outlineMat} scale={[1.015, 1.18, 1.1]}>
           <boxGeometry args={[1.64, 0.07, 0.18]} />
         </mesh>
       </group>
 
       {/* Pure White Ink-Bordered Canvas Frame + Interactive Drawing Surface */}
       <group position={[0, 1.65, 0.145]} rotation={[-0.1, 0, 0]}>
-        {/* Crisp dark-ink outline frame */}
-        <mesh material={outlineMat} scale={[1.028, 1.028, 1.18]}>
+        {/* Crisp warm-graphite outline frame */}
+        <mesh material={outlineMat} scale={[1.018, 1.018, 1.12]}>
           <boxGeometry args={[1.56, 1.56, 0.05]} />
         </mesh>
 

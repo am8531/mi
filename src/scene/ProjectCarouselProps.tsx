@@ -12,6 +12,7 @@ import { sampleCircadianVisuals } from '../utils/circadian';
 import { LANDMARKS } from '../utils/navigation';
 import { useWorldStore, worldStore } from '../store/worldStore';
 import { soundEngine } from '../audio/soundEngine';
+import { stepPhysicsBlocks, type BlockStepEvents } from './yumiSpringRig';
 
 function setPropHover(active: boolean, label?: string) {
   if (typeof document === 'undefined') return;
@@ -440,22 +441,20 @@ interface ButterflyState {
   perchKind: 'world' | 'hat' | 'hand';
 }
 
-const BUTTERFLY_PALETTE = ['#e05263', '#f4c542', '#4f86d6', '#eb7a53', '#62b388'];
+const BUTTERFLY_PALETTE = ['#e05263', '#4f86d6', '#f4c542', '#eb7a53', '#62b388'];
 const STATIC_PERCHES: [number, number, number][] = [
   [4.75, 1.12, -3.9], // bench backrest
   [-3.85, 2.02, -2.55], // easel top
   [5.45, 1.38, -0.35], // mailbox top
   [2.95, 0.62, -2.15], // stacked blocks
-  [-2.95, 0.42, -0.35], // flower garden patch
   [2.35, 1.35, -3.25], // carousel finial
   [-2.4, 1.85, -4.6], // tree branch edge
   [0.6, 1.15, -2.4], // open air hover
 ];
 
 /**
- * Ep 8 Feature: Vivid Red, Yellow, and Blue Perching Origami Butterflies + Caught Grey Butterfly.
- * Smoothly flies between perch points including Mi's live `hatPerchAnchor` & `handPerchAnchor`.
- * Tapping a butterfly while Mi holds her net catches it; if kept caught it gradually turns grey.
+ * Crisp Red, Blue, and Yellow Ink-Outlined Perching Origami Butterflies + Caught Grey Butterfly.
+ * Smoothly flies between perch points including Mi's live head/hand anchors and feeds Mi's head-first look.
  */
 export function PerchingOrigamiButterflies() {
   const butterflyCount = useWorldStore((s) => s.butterflyCount);
@@ -463,30 +462,44 @@ export function PerchingOrigamiButterflies() {
   const caughtButterfly = useWorldStore((s) => s.caughtButterfly);
 
   const groupRefs = useRef<(THREE.Group | null)[]>([]);
-  const leftWingRefs = useRef<(THREE.Mesh | null)[]>([]);
-  const rightWingRefs = useRef<(THREE.Mesh | null)[]>([]);
+  const leftWingRefs = useRef<(THREE.Group | null)[]>([]);
+  const rightWingRefs = useRef<(THREE.Group | null)[]>([]);
   const caughtGroupRef = useRef<THREE.Group>(null);
   const caughtLeftRef = useRef<THREE.Mesh>(null);
   const caughtRightRef = useRef<THREE.Mesh>(null);
   const caughtMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const prevBurstSeqRef = useRef(butterflyBurstSeq);
+  const focusPosRef = useRef<[number, number, number]>([0, 1.2, 0]);
 
   const tmpColor = useMemo(() => new THREE.Color(), []);
   const greyColor = useMemo(() => new THREE.Color('#98969c'), []);
 
-  // Crisp origami wing geometry (hinged right along x=0)
+  // Crisp origami winged-triangle geometry + charcoal ink outline edges
   const wingGeo = useMemo(() => {
     const shape = new THREE.Shape();
     shape.moveTo(0, 0);
-    shape.lineTo(0.11, 0.065);
-    shape.lineTo(0.085, -0.01);
-    shape.lineTo(0.095, -0.065);
-    shape.lineTo(0, -0.035);
+    shape.lineTo(0.115, 0.068);
+    shape.lineTo(0.088, -0.01);
+    shape.lineTo(0.098, -0.066);
+    shape.lineTo(0, -0.036);
     shape.closePath();
     return new THREE.ShapeGeometry(shape);
   }, []);
 
-  useEffect(() => () => wingGeo.dispose(), [wingGeo]);
+  const wingEdgesGeo = useMemo(() => new THREE.EdgesGeometry(wingGeo), [wingGeo]);
+  const wingEdgeMat = useMemo(
+    () => new THREE.LineBasicMaterial({ color: ESPRESSO_INK, toneMapped: false }),
+    [],
+  );
+
+  useEffect(
+    () => () => {
+      wingGeo.dispose();
+      wingEdgesGeo.dispose();
+      wingEdgeMat.dispose();
+    },
+    [wingGeo, wingEdgesGeo, wingEdgeMat],
+  );
 
   const statesRef = useRef<ButterflyState[]>([]);
   // Ensure pool matches up to 10 butterflies without recreating existing ones
@@ -550,6 +563,9 @@ export function PerchingOrigamiButterflies() {
     }
 
     let perchedAnchorNow: 'none' | 'hat' | 'hand' = 'none';
+    let nearestDistSq = 2.6 * 2.6;
+    let foundFocus = false;
+    const [miX, , miZ] = anim.position;
 
     for (let i = 0; i < 10; i++) {
       const grp = groupRefs.current[i];
@@ -562,7 +578,7 @@ export function PerchingOrigamiButterflies() {
 
       const bf = statesRef.current[i];
 
-      // Keep tracking Mi's live hat/hand anchor smoothly while approaching or perched on her
+      // Keep tracking Mi's live head/hand anchor smoothly while approaching or perched on her
       if (bf.perchKind === 'hat') {
         bf.to.set(
           anim.hatPerchWorldPos[0],
@@ -581,7 +597,7 @@ export function PerchingOrigamiButterflies() {
       if (bf.perchTimer > 0) {
         isPerched = true;
         bf.perchTimer -= dt;
-        // If Mi starts walking fast, flutter gently off her hat/hand
+        // If Mi starts walking fast, flutter gently off her head/hand
         if (bf.perchKind !== 'world' && anim.isMoving) {
           bf.perchTimer = 0;
         }
@@ -605,7 +621,7 @@ export function PerchingOrigamiButterflies() {
           const u = bf.progress;
           const ease = u * u * (3 - 2 * u);
           const arcY = Math.sin(u * Math.PI) * 0.85;
-          const flutterX = Math.sin(t * 3.8 + bf.phase) * 0.12 * Math.sin(u * Math.PI);
+          const flutterX = Math.sin(t * 3.8 + bf.phase) * 0.14 * Math.sin(u * Math.PI);
           const prevX = bf.pos.x;
           const prevZ = bf.pos.z;
           bf.pos.set(
@@ -623,6 +639,18 @@ export function PerchingOrigamiButterflies() {
 
       grp.position.copy(bf.pos);
 
+      // Feed nearest fluttering/perched butterfly position to Mi's head-first look tracker
+      const dxMi = bf.pos.x - miX;
+      const dzMi = bf.pos.z - miZ;
+      const dSq = dxMi * dxMi + dzMi * dzMi;
+      if (dSq < nearestDistSq) {
+        nearestDistSq = dSq;
+        focusPosRef.current[0] = bf.pos.x;
+        focusPosRef.current[1] = bf.pos.y;
+        focusPosRef.current[2] = bf.pos.z;
+        foundFocus = true;
+      }
+
       const flapSpeed = isPerched ? 3.2 : 16.5;
       const flapAmp = isPerched ? 0.35 : 0.88;
       const flap = Math.sin(t * flapSpeed + bf.phase) * flapAmp + (isPerched ? 0.45 : 0.12);
@@ -631,6 +659,8 @@ export function PerchingOrigamiButterflies() {
       if (lw) lw.rotation.y = flap;
       if (rw) rw.rotation.y = -flap;
     }
+
+    anim.butterflyFocusPos = foundFocus ? focusPosRef.current : null;
 
     if (perchedAnchorNow === 'none' && anim.butterflyPerchOnMi !== 'none') {
       worldStore.clearButterflyPerch();
@@ -693,27 +723,31 @@ export function PerchingOrigamiButterflies() {
             <cylinderGeometry args={[0.008, 0.008, 0.065, 4]} />
             <meshBasicMaterial color={ESPRESSO_INK} toneMapped={false} />
           </mesh>
-          {/* Right origami wing */}
-          <mesh
+          {/* Right origami wing + crisp ink edge outline */}
+          <group
             ref={(el) => {
               rightWingRefs.current[idx] = el;
             }}
-            geometry={wingGeo}
             rotation={[Math.PI / 2, 0, 0]}
           >
-            <meshBasicMaterial color={bf.color} side={THREE.DoubleSide} toneMapped={false} />
-          </mesh>
-          {/* Left origami wing (mirrored) */}
-          <mesh
+            <mesh geometry={wingGeo}>
+              <meshBasicMaterial color={bf.color} side={THREE.DoubleSide} toneMapped={false} />
+            </mesh>
+            <lineSegments geometry={wingEdgesGeo} material={wingEdgeMat} />
+          </group>
+          {/* Left origami wing (mirrored) + crisp ink edge outline */}
+          <group
             ref={(el) => {
               leftWingRefs.current[idx] = el;
             }}
-            geometry={wingGeo}
             rotation={[Math.PI / 2, 0, 0]}
             scale={[-1, 1, 1]}
           >
-            <meshBasicMaterial color={bf.color} side={THREE.DoubleSide} toneMapped={false} />
-          </mesh>
+            <mesh geometry={wingGeo}>
+              <meshBasicMaterial color={bf.color} side={THREE.DoubleSide} toneMapped={false} />
+            </mesh>
+            <lineSegments geometry={wingEdgesGeo} material={wingEdgeMat} />
+          </group>
         </group>
       ))}
 
@@ -905,3 +939,228 @@ export function FlowerGardenPatch() {
     </group>
   );
 }
+
+/**
+ * Stackable Physics Stone Blocks (max 4):
+ * Grey ink-outlined sketchbook blocks dropped into the clearing with lightweight
+ * vertical gravity/stacking + head-bonk (!! + orbiting stars) & near-Mi startle (!).
+ */
+export function StackablePhysicsBlocks() {
+  const count = useWorldStore((s) => s.physicsBlockCount);
+  const meshRefs = useRef<(THREE.Group | null)[]>([]);
+  const eventsRef = useRef<BlockStepEvents>({ bonkedMi: false, startledMi: false, landedCount: 0 });
+  const blockGeo = useMemo(() => new THREE.BoxGeometry(0.42, 0.42, 0.42), []);
+  const edgeGeo = useMemo(() => new THREE.EdgesGeometry(blockGeo), [blockGeo]);
+  const blockMat = useMemo(
+    () =>
+      new THREE.MeshToonMaterial({
+        color: '#c9c6be',
+        gradientMap: getToonGradientMap(),
+      }),
+    [],
+  );
+  const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
+  const edgeMat = useMemo(
+    () => new THREE.LineBasicMaterial({ color: ESPRESSO_INK, toneMapped: false }),
+    [],
+  );
+
+  useEffect(
+    () => () => {
+      blockGeo.dispose();
+      edgeGeo.dispose();
+      blockMat.dispose();
+      edgeMat.dispose();
+    },
+    [blockGeo, edgeGeo, blockMat, edgeMat],
+  );
+
+  useFrame((_, rawDelta) => {
+    const blocks = worldStore.physicsBlocks;
+    if (blocks.length === 0) {
+      for (let i = 0; i < 4; i++) {
+        const g = meshRefs.current[i];
+        if (g) g.visible = false;
+      }
+      return;
+    }
+
+    const dt = Math.min(rawDelta, 0.05);
+    const [miX, , miZ] = worldStore.anim.position;
+    const miHeadY = worldStore.anim.isSitting && !worldStore.anim.isSittingOnGround ? 1.65 : 1.18;
+    const ev = stepPhysicsBlocks(blocks, miX, miZ, miHeadY, dt, eventsRef.current);
+
+    if (ev.bonkedMi) {
+      worldStore.triggerMiBonk();
+    } else if (ev.startledMi) {
+      const b0 = blocks[blocks.length - 1];
+      worldStore.triggerMiStartle([b0.x, b0.y, b0.z]);
+    }
+    if (ev.landedCount > 0) {
+      soundEngine.playBlockThud();
+    }
+
+    for (let i = 0; i < 4; i++) {
+      const g = meshRefs.current[i];
+      if (!g) continue;
+      const b = blocks[i];
+      if (!b || b.carriedByMi) {
+        g.visible = false;
+        continue;
+      }
+      g.visible = true;
+      g.position.set(b.x, b.y, b.z);
+      g.rotation.y = b.rotY;
+    }
+  });
+
+  if (count === 0) return null;
+
+  return (
+    <group name="stackable_physics_blocks">
+      {[0, 1, 2, 3].map((idx) => (
+        <group
+          key={`pblk_${idx}`}
+          ref={(el) => {
+            meshRefs.current[idx] = el;
+          }}
+          visible={false}
+          onClick={(e) => {
+            if (worldStore.getState().drawMode || e.delta > 6) return;
+            e.stopPropagation();
+            const b = worldStore.physicsBlocks[idx];
+            if (!b) return;
+            b.vy = 2.6;
+            b.vx = (Math.random() - 0.5) * 1.4;
+            b.vz = (Math.random() - 0.5) * 1.4;
+            b.grounded = false;
+            b.hasTriggeredStartle = false;
+            soundEngine.playBlockThud();
+            worldStore.anim.lookTarget = [b.x, b.y + 0.5, b.z];
+          }}
+          onPointerOver={(e) => {
+            e.stopPropagation();
+            setPropHover(true, 'stone block · tap to nudge');
+          }}
+          onPointerOut={() => setPropHover(false)}
+        >
+          <mesh geometry={blockGeo} material={blockMat} castShadow receiveShadow />
+          <mesh geometry={blockGeo} material={outlineMat} />
+          <lineSegments geometry={edgeGeo} material={edgeMat} />
+        </group>
+      ))}
+    </group>
+  );
+}
+
+/**
+ * Warm Glowing Portable Lantern near the bench/gazebo.
+ * Tapping lets Mi pick it up in her orb hand and carry its soft amber glow around the clearing!
+ */
+export function PortableWarmLantern() {
+  const lit = useWorldStore((s) => s.portableLanternLit);
+  const carried = useWorldStore((s) => s.portableLanternCarried);
+  const lightRef = useRef<THREE.PointLight>(null);
+  const glowRef = useRef<THREE.MeshBasicMaterial>(null);
+  const autoCarryCheckedRef = useRef(false);
+
+  const mats = useMemo(() => {
+    const gradientMap = getToonGradientMap();
+    return {
+      frame: new THREE.MeshToonMaterial({ color: '#3b3744', gradientMap }),
+      outline: getInkOutlineMaterial(),
+    };
+  }, []);
+
+  useEffect(
+    () => () => {
+      mats.frame.dispose();
+    },
+    [mats],
+  );
+
+  useFrame(({ clock }) => {
+    const t = clock.getElapsedTime();
+    const anim = worldStore.anim;
+    const dimFactor = THREE.MathUtils.clamp(1.1 - anim.ambientLightLevel, 0.18, 1.0);
+
+    // Gently auto-pick up the lantern when dusk/night settles and Mi is standing idle
+    if (
+      !carried &&
+      !autoCarryCheckedRef.current &&
+      anim.ambientLightLevel < 0.36 &&
+      !anim.isMoving &&
+      !anim.isDrawing &&
+      anim.heldProp === 'none'
+    ) {
+      autoCarryCheckedRef.current = true;
+      worldStore.togglePortableLantern('toggle_carry');
+    } else if (anim.ambientLightLevel > 0.65) {
+      autoCarryCheckedRef.current = false;
+    }
+
+    if (lightRef.current) {
+      const flicker = 1.0 + Math.sin(t * 4.2) * 0.06 + Math.cos(t * 7.1) * 0.03;
+      lightRef.current.intensity = lit && !carried ? (0.85 + dimFactor * 1.45) * flicker : 0;
+    }
+    if (glowRef.current) {
+      glowRef.current.color.set(lit ? '#ffe099' : '#c9c4ba');
+    }
+  });
+
+  if (carried) return null;
+
+  return (
+    <group
+      name="portable_warm_lantern"
+      position={[2.98, 0, -2.95]}
+      onClick={(e) => {
+        if (worldStore.getState().drawMode || e.delta > 6) return;
+        e.stopPropagation();
+        worldStore.togglePortableLantern('toggle_carry');
+      }}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        setPropHover(true, 'warm lantern · tap for Mi to carry');
+      }}
+      onPointerOut={() => setPropHover(false)}
+    >
+      {/* Base */}
+      <mesh position={[0, 0.03, 0]} material={mats.frame} castShadow>
+        <cylinderGeometry args={[0.105, 0.12, 0.06, 6]} />
+      </mesh>
+      <mesh position={[0, 0.03, 0]} material={mats.outline}>
+        <cylinderGeometry args={[0.105, 0.12, 0.06, 6]} />
+      </mesh>
+      {/* Glowing amber glass core */}
+      <mesh position={[0, 0.16, 0]}>
+        <cylinderGeometry args={[0.078, 0.078, 0.21, 6]} />
+        <meshBasicMaterial ref={glowRef} color={lit ? '#ffe099' : '#c9c4ba'} toneMapped={false} />
+      </mesh>
+      <mesh position={[0, 0.16, 0]} material={mats.outline}>
+        <cylinderGeometry args={[0.078, 0.078, 0.21, 6]} />
+      </mesh>
+      {/* Peaked ink lantern roof */}
+      <mesh position={[0, 0.31, 0]} material={mats.frame} castShadow>
+        <coneGeometry args={[0.13, 0.1, 6]} />
+      </mesh>
+      <mesh position={[0, 0.31, 0]} material={mats.outline}>
+        <coneGeometry args={[0.13, 0.1, 6]} />
+      </mesh>
+      {/* Carry wire ring */}
+      <mesh position={[0, 0.365, 0]} material={mats.frame}>
+        <torusGeometry args={[0.062, 0.01, 6, 14, Math.PI]} />
+      </mesh>
+      {/* Warm amber glow */}
+      <pointLight
+        ref={lightRef}
+        position={[0, 0.22, 0]}
+        color="#ffbe64"
+        intensity={1.35}
+        distance={5.5}
+        decay={1.8}
+      />
+    </group>
+  );
+}
+

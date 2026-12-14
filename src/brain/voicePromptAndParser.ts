@@ -138,10 +138,7 @@ export function buildBoardVerifiedFact(params: {
     return {
       verifiedFact: `The ${surfacePhrase} is blank right now.`,
       requiredKeywords: [...BLANK_SURFACE_KEYWORDS],
-      fallbackLine:
-        surface === 'easel'
-          ? "looking at the drawing board... it's blank right now—want to draw something on it?"
-          : "looking at the floor paper... it's blank right now—want to draw something on it?",
+      fallbackLine: surface === 'easel' ? '...blank.' : '...nothing on it yet.',
       isPositiveFact: false,
     };
   }
@@ -150,7 +147,7 @@ export function buildBoardVerifiedFact(params: {
     return {
       verifiedFact: `On the ${surfacePhrase} is the ${cleanTaught} you taught me.`,
       requiredKeywords: [cleanTaught],
-      fallbackLine: `looking at the ${surfacePhrase}... that's the ${cleanTaught} you taught me!`,
+      fallbackLine: `...that's the ${cleanTaught}.`,
       isPositiveFact: true,
     };
   }
@@ -159,7 +156,7 @@ export function buildBoardVerifiedFact(params: {
     return {
       verifiedFact: `On the ${surfacePhrase} is a drawing that looks like a ${cleanGuess}.`,
       requiredKeywords: [cleanGuess],
-      fallbackLine: `looking at the ${surfacePhrase}... ooh, that looks like a ${cleanGuess}!`,
+      fallbackLine: `...looks like a ${cleanGuess}.`,
       isPositiveFact: true,
     };
   }
@@ -167,7 +164,7 @@ export function buildBoardVerifiedFact(params: {
   return {
     verifiedFact: `On the ${surfacePhrase} is a fresh ink drawing.`,
     requiredKeywords: ['drawing', 'ink', 'sketch', 'doodle', 'lines', 'board', 'paper'],
-    fallbackLine: `looking at the ${surfacePhrase}... i see fresh ink strokes! tell me what you drew so i can learn it.`,
+    fallbackLine: '...ink lines.',
     isPositiveFact: true,
   };
 }

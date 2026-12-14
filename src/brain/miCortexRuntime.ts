@@ -1393,10 +1393,14 @@ class MiCortexRuntime {
       );
     }
 
-    // Autonomous Epistemic Investigation when idle and surprise >= 42% (25s cooldown enforced inside engine)
+    // Autonomous Epistemic Investigation when idle and surprise genuinely spikes >= 52%
+    if (obs.surprisePct >= 52) {
+      worldStore.triggerQuestionEmote('surprise');
+    }
     if (
       opts.allowAutonomousBeat &&
       obs.shouldInvestigate &&
+      obs.surprisePct >= 52 &&
       this.executeBeat &&
       !this.isRunnerBusy?.() &&
       !worldStore.getState().isThinking &&
@@ -1416,8 +1420,8 @@ class MiCortexRuntime {
       const moveTarget = navigableMap[obs.target];
       const lookTarget = obs.target === 'ground' ? 'scan_floor' : (moveTarget ?? 'easel');
       const speechLine = obs.shouldAskUser
-        ? `wait... the ${obs.displayName} looks brand new! what is this?`
-        : `ooh! the ${obs.displayName} looks different than I remembered!`;
+        ? '...what is that?'
+        : '...that looks different.';
 
       if (obs.shouldAskUser && (obs.target === 'easel' || obs.target === 'ground')) {
         void this.refreshQuickTeachPrompt(obs.target === 'ground' ? 'floor' : 'easel');

@@ -9,6 +9,8 @@ import {
   FlowerGardenPatch,
   OctagonalLanternGazebo,
   PerchingOrigamiButterflies,
+  PortableWarmLantern,
+  StackablePhysicsBlocks,
   WindUpCarouselMusicBox,
 } from './ProjectCarouselProps';
 import { CameraRig } from './CameraRig';
@@ -214,7 +216,10 @@ function AtmosphereLighting({ shadowsEnabled }: { shadowsEnabled: boolean }) {
   useFrame((_, rawDelta) => {
     const dt = Math.min(rawDelta, 0.08);
     const alpha = isSoftwareWebGL() ? 0.65 : 1 - Math.exp(-6.5 * dt);
-    const v = sampleCircadianVisuals(worldStore.anim.circadianHour);
+    const manualSunHeight = worldStore.getState().settings.sunHeight;
+    const effectiveHour =
+      manualSunHeight !== null ? 6.5 + manualSunHeight * 6.5 : worldStore.anim.circadianHour;
+    const v = sampleCircadianVisuals(effectiveHour);
 
     tmpBgCol.set(v.skyColor);
     if (scene.background instanceof THREE.Color) {
@@ -229,7 +234,13 @@ function AtmosphereLighting({ shadowsEnabled }: { shadowsEnabled: boolean }) {
         v.sunIntensity,
         alpha,
       );
-      sunRef.current.position.set(v.sunPos[0] * 1.4, Math.max(5.5, v.sunPos[1] * 3.1), 8.2);
+      const sunLightY =
+        manualSunHeight !== null
+          ? 5.2 + manualSunHeight * 9.5
+          : Math.max(5.5, v.sunPos[1] * 3.1);
+      const sunLightX =
+        manualSunHeight !== null ? -5.0 + manualSunHeight * 6.0 : v.sunPos[0] * 1.4;
+      sunRef.current.position.set(sunLightX, sunLightY, 8.2);
     }
     if (hemiRef.current) {
       tmpHemiSky.set(v.hemiSky);
@@ -314,15 +325,21 @@ function SketchyInkSunAndMoon() {
     }
     pulseRef.current = Math.max(0, pulseRef.current - dt * 1.4);
 
-    const v = sampleCircadianVisuals(worldStore.anim.circadianHour);
+    const manualSunHeight = worldStore.getState().settings.sunHeight;
+    const effectiveHour =
+      manualSunHeight !== null ? 6.5 + manualSunHeight * 6.5 : worldStore.anim.circadianHour;
+    const v = sampleCircadianVisuals(effectiveHour);
     const driftY = sampleAperiodicWave(t * 0.55, 1.3) * 0.09;
     const driftX = sampleAperiodicWave(t * 0.42, 4.1) * 0.07;
     // 6 FPS hand-drawn line boil frame stepping for the wobbly sky sun rays
     const boilFrame = Math.floor(t * 6) % sunFrames.length;
 
     if (sunRef.current) {
-      sunRef.current.visible = v.sunOpacity > 0.02;
-      sunRef.current.position.set(v.sunPos[0] + driftX, v.sunPos[1] + driftY, v.sunPos[2]);
+      const sunOpacity = manualSunHeight !== null ? 0.98 : v.sunOpacity;
+      const sunX = manualSunHeight !== null ? -3.8 + manualSunHeight * 4.4 : v.sunPos[0];
+      const sunY = manualSunHeight !== null ? 1.55 + manualSunHeight * 3.65 : v.sunPos[1];
+      sunRef.current.visible = sunOpacity > 0.02;
+      sunRef.current.position.set(sunX + driftX, sunY + driftY, v.sunPos[2]);
       const sc = 1.65 + Math.sin(pulseRef.current * Math.PI) * 0.24;
       sunRef.current.scale.set(sc, sc, 1);
       if (boilFrame !== lastBoilFrameRef.current) {
@@ -334,14 +351,15 @@ function SketchyInkSunAndMoon() {
         sampleAperiodicWave(t * 0.35, 2.7) * 0.14 +
         (boilFrame - 1) * 0.025 +
         pulseRef.current * 0.4;
-      sunRef.current.material.opacity = v.sunOpacity * 0.96;
+      sunRef.current.material.opacity = sunOpacity * 0.96;
     }
 
     if (moonRef.current) {
-      moonRef.current.visible = v.moonOpacity > 0.02;
+      const moonOpacity = manualSunHeight !== null ? 0 : v.moonOpacity;
+      moonRef.current.visible = moonOpacity > 0.02;
       moonRef.current.position.set(v.moonPos[0] - driftX, v.moonPos[1] + driftY, v.moonPos[2]);
       moonRef.current.scale.set(1.42, 1.42, 1);
-      moonRef.current.material.opacity = v.moonOpacity * 0.92;
+      moonRef.current.material.opacity = moonOpacity * 0.92;
     }
   });
 
@@ -558,7 +576,7 @@ function MinimalistInkBench() {
           <mesh material={materials.slat} castShadow receiveShadow>
             <boxGeometry args={[2.05, 0.065, 0.14]} />
           </mesh>
-          <mesh material={outlineMat} scale={[1.02, 1.32, 1.18]}>
+          <mesh material={outlineMat} scale={[1.012, 1.18, 1.11]}>
             <boxGeometry args={[2.05, 0.065, 0.14]} />
           </mesh>
         </group>
@@ -570,7 +588,7 @@ function MinimalistInkBench() {
           <mesh material={materials.slat} castShadow>
             <boxGeometry args={[2.05, 0.13, 0.055]} />
           </mesh>
-          <mesh material={outlineMat} scale={[1.02, 1.2, 1.38]}>
+          <mesh material={outlineMat} scale={[1.012, 1.12, 1.2]}>
             <boxGeometry args={[2.05, 0.13, 0.055]} />
           </mesh>
         </group>
@@ -582,21 +600,21 @@ function MinimalistInkBench() {
           <mesh position={[0, 0.24, 0.22]} material={materials.iron} castShadow>
             <boxGeometry args={[0.075, 0.48, 0.075]} />
           </mesh>
-          <mesh position={[0, 0.24, 0.22]} material={outlineMat} scale={[1.28, 1.04, 1.28]}>
+          <mesh position={[0, 0.24, 0.22]} material={outlineMat} scale={[1.16, 1.03, 1.16]}>
             <boxGeometry args={[0.075, 0.48, 0.075]} />
           </mesh>
 
           <mesh position={[0, 0.56, -0.25]} material={materials.iron} castShadow>
             <boxGeometry args={[0.075, 1.12, 0.075]} />
           </mesh>
-          <mesh position={[0, 0.56, -0.25]} material={outlineMat} scale={[1.28, 1.02, 1.28]}>
+          <mesh position={[0, 0.56, -0.25]} material={outlineMat} scale={[1.16, 1.015, 1.16]}>
             <boxGeometry args={[0.075, 1.12, 0.075]} />
           </mesh>
 
           <mesh position={[0, 0.46, 0]} material={materials.iron}>
             <boxGeometry args={[0.07, 0.06, 0.54]} />
           </mesh>
-          <mesh position={[0, 0.46, 0]} material={outlineMat} scale={[1.28, 1.32, 1.04]}>
+          <mesh position={[0, 0.46, 0]} material={outlineMat} scale={[1.16, 1.18, 1.03]}>
             <boxGeometry args={[0.07, 0.06, 0.54]} />
           </mesh>
         </group>
@@ -607,7 +625,7 @@ function MinimalistInkBench() {
         <mesh material={materials.note}>
           <boxGeometry args={[0.26, 0.018, 0.18]} />
         </mesh>
-        <mesh material={outlineMat} scale={[1.1, 1.8, 1.12]}>
+        <mesh material={outlineMat} scale={[1.07, 1.45, 1.08]}>
           <boxGeometry args={[0.26, 0.018, 0.18]} />
         </mesh>
       </group>
@@ -1110,7 +1128,7 @@ function SketchyInkTree() {
           <cylinderGeometry args={[0.13, 0.25, 2.36, 10]} />
           <meshToonMaterial color="#d2d0cc" map={halftoneTex} gradientMap={toonGrad} />
         </mesh>
-        <mesh position={[0, 1.18, 0]} scale={[1.18, 1.015, 1.18]} material={outlineMat}>
+        <mesh position={[0, 1.18, 0]} scale={[1.1, 1.01, 1.1]} material={outlineMat}>
           <cylinderGeometry args={[0.13, 0.25, 2.36, 10]} />
         </mesh>
 
@@ -1120,7 +1138,7 @@ function SketchyInkTree() {
             <cylinderGeometry args={[0.055, 0.1, 0.92, 8]} />
             <meshToonMaterial color="#d2d0cc" map={halftoneTex} gradientMap={toonGrad} />
           </mesh>
-          <mesh position={[0, 0.45, 0]} scale={[1.28, 1.03, 1.28]} material={outlineMat}>
+          <mesh position={[0, 0.45, 0]} scale={[1.16, 1.02, 1.16]} material={outlineMat}>
             <cylinderGeometry args={[0.055, 0.1, 0.92, 8]} />
           </mesh>
         </group>
@@ -1131,7 +1149,7 @@ function SketchyInkTree() {
             <cylinderGeometry args={[0.048, 0.092, 1.14, 8]} />
             <meshToonMaterial color="#d2d0cc" map={halftoneTex} gradientMap={toonGrad} />
           </mesh>
-          <mesh position={[0, 0.56, 0]} scale={[1.28, 1.03, 1.28]} material={outlineMat}>
+          <mesh position={[0, 0.56, 0]} scale={[1.16, 1.02, 1.16]} material={outlineMat}>
             <cylinderGeometry args={[0.048, 0.092, 1.14, 8]} />
           </mesh>
         </group>
@@ -1150,7 +1168,7 @@ function SketchyInkTree() {
               <dodecahedronGeometry args={[puff.r, 1]} />
               <meshToonMaterial color={puff.col} map={halftoneTex} gradientMap={toonGrad} />
             </mesh>
-            <mesh scale={1.06} material={outlineMat}>
+            <mesh scale={1.038} material={outlineMat}>
               <dodecahedronGeometry args={[puff.r, 1]} />
             </mesh>
           </group>
@@ -1515,7 +1533,7 @@ function CrookedPaperFence() {
             <boxGeometry args={[0.13, p.h, 0.09]} />
             <meshToonMaterial color="#efeee9" gradientMap={toonGrad} />
           </mesh>
-          <mesh position={[0, p.h * 0.5, 0]} scale={[1.22, 1.04, 1.32]} material={outlineMat}>
+          <mesh position={[0, p.h * 0.5, 0]} scale={[1.13, 1.025, 1.18]} material={outlineMat}>
             <boxGeometry args={[0.13, p.h, 0.09]} />
           </mesh>
           {/* Pointed picket cap */}
@@ -1523,7 +1541,7 @@ function CrookedPaperFence() {
             <coneGeometry args={[0.095, 0.13, 4]} />
             <meshToonMaterial color="#efeee9" gradientMap={toonGrad} />
           </mesh>
-          <mesh position={[0, p.h + 0.06, 0]} rotation={[0, Math.PI / 4, 0]} scale={[1.22, 1.15, 1.22]} material={outlineMat}>
+          <mesh position={[0, p.h + 0.06, 0]} rotation={[0, Math.PI / 4, 0]} scale={[1.13, 1.09, 1.13]} material={outlineMat}>
             <coneGeometry args={[0.095, 0.13, 4]} />
           </mesh>
         </group>
@@ -1536,7 +1554,7 @@ function CrookedPaperFence() {
             <boxGeometry args={[2.75, 0.07, 0.055]} />
             <meshToonMaterial color="#e8e7e2" gradientMap={toonGrad} />
           </mesh>
-          <mesh scale={[1.02, 1.42, 1.55]} material={outlineMat}>
+          <mesh scale={[1.012, 1.24, 1.3]} material={outlineMat}>
             <boxGeometry args={[2.75, 0.07, 0.055]} />
           </mesh>
         </group>
@@ -2063,17 +2081,38 @@ function WebGLContextGuard({ isPageHidden }: { isPageHidden: boolean }) {
         invalidate();
       }
     };
+    let resizeDebounceId: number | null = null;
+    const onViewportResize = () => {
+      if (isPageHidden || frameloop === 'never') return;
+      // Immediately repaint current frame so keyboard open/close never reveals a cleared canvas
+      invalidate();
+      if (resizeDebounceId !== null) {
+        window.clearTimeout(resizeDebounceId);
+      }
+      resizeDebounceId = window.setTimeout(() => {
+        resizeDebounceId = null;
+        if (!isPageHidden) {
+          invalidate();
+        }
+      }, 50);
+    };
+    const vv = window.visualViewport;
     canvas.addEventListener('webglcontextlost', onContextLost, false);
     canvas.addEventListener('webglcontextrestored', onContextRestored, false);
     window.addEventListener('focus', onWake);
     window.addEventListener('pageshow', onWake);
-    window.addEventListener('resize', onWake);
+    window.addEventListener('resize', onViewportResize, { passive: true });
+    vv?.addEventListener('resize', onViewportResize, { passive: true });
     return () => {
+      if (resizeDebounceId !== null) {
+        window.clearTimeout(resizeDebounceId);
+      }
       canvas.removeEventListener('webglcontextlost', onContextLost, false);
       canvas.removeEventListener('webglcontextrestored', onContextRestored, false);
       window.removeEventListener('focus', onWake);
       window.removeEventListener('pageshow', onWake);
-      window.removeEventListener('resize', onWake);
+      window.removeEventListener('resize', onViewportResize);
+      vv?.removeEventListener('resize', onViewportResize);
     };
   }, [gl, invalidate, isPageHidden, frameloop]);
 
@@ -2127,7 +2166,7 @@ export function SketchbookWorld() {
 
   return (
     <div
-      className="fixed inset-0 z-0 select-none bg-[#f8f7f3]"
+      className="fixed inset-0 h-[100dvh] w-full z-0 select-none bg-[#f8f7f3]"
       data-testid="world-canvas"
       data-paused={isWorldPaused ? 'true' : 'false'}
       data-throttled="false"
@@ -2138,9 +2177,11 @@ export function SketchbookWorld() {
         shadows={shadowsEnabled && !swWebGL}
         dpr={swWebGL ? 1 : [1, 2]}
         frameloop={activeFrameloop}
+        resize={{ debounce: { scroll: 50, resize: 45 } }}
         camera={{ position: [0.3, 4.35, 9.6], fov: cameraFov, near: 0.1, far: 140 }}
         gl={{
           antialias: true,
+          preserveDrawingBuffer: true,
           powerPreference: 'high-performance',
           toneMapping: THREE.NoToneMapping,
           outputColorSpace: THREE.SRGBColorSpace,
@@ -2178,6 +2219,8 @@ export function SketchbookWorld() {
         <OctagonalLanternGazebo />
         <FlowerGardenPatch />
         <PerchingOrigamiButterflies />
+        <StackablePhysicsBlocks />
+        <PortableWarmLantern />
 
         {ambientLife && <QuietAtmosphericParticles timeOfDay={timeOfDay} weather={weather} />}
 

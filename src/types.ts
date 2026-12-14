@@ -47,7 +47,17 @@ export type OutfitThemeId = 'sage' | 'terracotta' | 'cobalt' | 'plum';
 
 export type HatStyleOption = 'sunhat' | 'beret';
 
-export type MiHeldProp = 'none' | 'brush' | 'net' | 'tea' | 'watering_can';
+export type CloakStyleOption = 'closed' | 'split';
+
+export type MiHeldProp =
+  | 'none'
+  | 'brush'
+  | 'net'
+  | 'tea'
+  | 'watering_can'
+  | 'letter'
+  | 'block'
+  | 'lantern';
 
 export type GardenWeather = 'breeze' | 'petals' | 'drizzle';
 
@@ -235,6 +245,7 @@ export interface MemoryItem {
   text: string;
   kind: 'fact' | 'rule';
   createdAt: number;
+  strength?: number;
 }
 
 export interface DiaryEntry {
@@ -249,6 +260,7 @@ export interface SavedSketch {
   title: string;
   target: CanvasTarget;
   dataUrl: string;
+  thumbnailDataUrl?: string;
   createdAt: number;
 }
 
@@ -309,6 +321,7 @@ export interface CompanionSettings {
   earsEscalationThreshold: number; // 0.30..0.90
 
   // Companion Wardrobe & Living Presence
+  cloakStyle: CloakStyleOption;
   wearHat: boolean;
   hatStyle: HatStyleOption;
   halftoneEnabled: boolean;
@@ -320,10 +333,12 @@ export interface CompanionSettings {
   cursorTracking: boolean;
   walkSpeed: WalkSpeedOption;
   voicePitch: VoicePitchOption;
+  voiceBlipsEnabled: boolean;
 
   // World, Continuous 24h Circadian Clock, Atmosphere, Camera & Audio
   clockMode: CircadianClockMode;
   manualHour: number; // 0..24 continuous
+  sunHeight: number | null; // null = synced to circadian hour; 0..1 manual sun altitude override
   timeOfDay: TimeOfDay; // legacy quick-preset sync
   weather: GardenWeather;
   stringLights: StringLightsMode;
@@ -449,4 +464,14 @@ export interface CompanionAnimationState {
   hatPerchWorldPos: [number, number, number];
   handPerchWorldPos: [number, number, number];
   butterflyPerchOnMi: 'none' | 'hat' | 'hand';
+  // Yumi spring rig reactions, ground sitting, bonk/startle/pout & butterfly tracking
+  isSittingOnGround: boolean;
+  bonkedUntil: number;
+  startledUntil: number;
+  poutTurnAwaySeq: number;
+  hopTriggerSeq: number;
+  hopTriggerStrength: number;
+  butterflyFocusPos: [number, number, number] | null;
+  questionEmoteUntil: number;
+  questionEmoteSeq: number;
 }

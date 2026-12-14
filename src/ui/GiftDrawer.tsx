@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import type { BuiltInPropKind } from '../types';
 import { worldStore, useWorldStore } from '../store/worldStore';
+import { LANDMARKS } from '../utils/navigation';
 import { actionRunner } from '../ai/actionRunner';
 import { soundEngine } from '../audio/soundEngine';
 
@@ -32,13 +33,6 @@ const BUILTIN_GIFTS: {
   icon: typeof Music;
   featured?: boolean;
 }[] = [
-  {
-    kind: 'music_box',
-    label: 'Music Box',
-    caption: 'blooms in color',
-    icon: Music,
-    featured: true,
-  },
   {
     kind: 'ball',
     label: 'Gray Ball',
@@ -126,6 +120,12 @@ export function GiftDrawer() {
 
   const handleDropGift = (kind: BuiltInPropKind) => {
     soundEngine.unlock();
+    if (kind === 'music_box') {
+      worldStore.windCarousel('user');
+      worldStore.setActiveDrawer('none');
+      worldStore.setAutoCameraTarget([LANDMARKS.carousel.x, 0.5, LANDMARKS.carousel.z]);
+      return;
+    }
     if (kind === 'sticky_note' && !showNoteField) {
       setShowNoteField(true);
       return;

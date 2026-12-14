@@ -166,8 +166,17 @@ test('Static KV-cached system prompt + 1-line [Right now: ...] header only on cu
     'hello there',
   );
 
-  const header = formatDynamicStateHeader({ near: 'tree', mood: 'cozy', surprisePct: 45 });
-  assert.equal(header, '[Right now: near tree, mood cozy, surprise: 45%]');
+  const header = formatDynamicStateHeader({
+    near: 'tree',
+    mood: 'cozy',
+    surprisePct: 45,
+    changeDelta: 'change: rain started',
+    workingMemory: 'user:Sam, game:tic-tac-toe',
+  });
+  assert.equal(
+    header,
+    '[Right now: near tree, mood cozy, surprise: 45%, change: rain started, note: user:Sam, game:tic-tac-toe]',
+  );
 });
 
 test('Yumi pacing helpers, ellipsis beat split, and voice normalization work cleanly', () => {

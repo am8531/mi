@@ -189,7 +189,7 @@ describe('Grounded Top-Right Thought Pill & Mind Stream bounds', () => {
       makeBasePillInput({ butterflyPerchOnMi: 'hat' }),
     );
     assert.equal(perch.category, 'Watching');
-    assert.match(perch.detail, /beret/i);
+    assert.match(perch.detail, /head/i);
 
     const nicknamed = buildGroundedStatusPill(
       makeBasePillInput({

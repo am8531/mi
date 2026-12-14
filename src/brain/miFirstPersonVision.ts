@@ -58,7 +58,7 @@ export interface ClipInterpretationItem {
   source: 'clip' | 'world_prior';
 }
 
-export type MindInspectorTab = 'vision' | 'brain' | 'thoughts';
+export type MindInspectorTab = 'live' | 'vision' | 'memory' | 'engines';
 
 export interface FirstPersonVisionSnapshot {
   frameRevision: number;
@@ -178,7 +178,7 @@ class MiFirstPersonVisionHub {
   private memoryMatchLabel: string | null = null;
   private focusLineEnabled = false;
   private inspectorOpen = false;
-  private activeTab: MindInspectorTab = 'vision';
+  private activeTab: MindInspectorTab = 'live';
   private glanceCallback: ((reason: string) => void) | null = null;
   private glanceWaiters: Array<(snap: FirstPersonVisionSnapshot) => void> = [];
   private snapshotCache: FirstPersonVisionSnapshot | null = null;
@@ -244,9 +244,11 @@ class MiFirstPersonVisionHub {
     this.emit();
   }
 
-  public setActiveTab(tab: MindInspectorTab): void {
-    if (this.activeTab === tab) return;
-    this.activeTab = tab;
+  public setActiveTab(tab: MindInspectorTab | 'brain' | 'thoughts'): void {
+    const normalized: MindInspectorTab =
+      tab === 'brain' ? 'live' : tab === 'thoughts' ? 'memory' : tab;
+    if (this.activeTab === normalized) return;
+    this.activeTab = normalized;
     this.emit();
   }
 

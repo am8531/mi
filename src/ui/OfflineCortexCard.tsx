@@ -147,8 +147,10 @@ function formatSlot2Badge(
  */
 export function OfflineCortexCard({
   onOpenFilesTab,
+  mode = 'full',
 }: {
   onOpenFilesTab?: () => void;
+  mode?: 'slots_only' | 'full';
 }) {
   const cortex = useCortexSnapshot();
   const brain = useBrainSnapshot();
@@ -689,6 +691,8 @@ export function OfflineCortexCard({
         </div>
       </div>
 
+      {mode !== 'slots_only' && (
+        <>
       {/* =================================================================== */}
       {/* 4-TIER FLAGSHIP NEURAL ARCHITECTURE TELEMETRY (~9.48M PARAMS)       */}
       {/* =================================================================== */}
@@ -927,6 +931,8 @@ export function OfflineCortexCard({
           )}
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

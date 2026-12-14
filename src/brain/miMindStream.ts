@@ -43,6 +43,17 @@ export interface InputPulseState {
   eyes: number;
   world: number;
   drives: number;
+  memory: number;
+  surprise: number;
+  voice: number;
+}
+
+export interface RecalledMemoryItem {
+  id: string;
+  label: string;
+  text: string;
+  relevancePct: number;
+  ts: number;
 }
 
 export interface EpisodicPulseEvent {
@@ -54,6 +65,12 @@ export interface EpisodicPulseEvent {
 export interface GroundedPillBadge {
   category: string;
   detail: string;
+}
+
+export interface MinimalStatusPill {
+  label: string;
+  category: string;
+  active: boolean;
 }
 
 export interface GroundedPillInput {
@@ -86,14 +103,122 @@ export interface MindStreamSnapshot {
   deepReflectionEnabled: boolean;
   lastNotableEventAt: number;
   lastNotableEventText: string;
+  recalledMemories: RecalledMemoryItem[];
+  currentThought: string;
+  currentThoughtAt: number;
+  lastKvCacheHit: boolean | null;
+  lastPromptMs: number | null;
 }
 
 const MAX_THOUGHTS = 40;
 const MAX_MOOD_TRAIL = 12;
+const MAX_RECALLED_MEMORIES = 6;
 
 function formatDistDir(distance: number, dir: string): string {
   const d = Number.isFinite(distance) ? `${distance.toFixed(1)}m` : '';
   return d ? `(${d} ${dir})` : `(${dir})`;
+}
+
+/**
+ * Pure Minimal Whisper-Soft Top Status Pill resolver.
+ * Never outputs raw metric distances like "(2.0m ahead)" or "(18s left)".
+ * Produces calm, gentle, storybook-authentic phrases for the top HUD pill.
+ */
+export function formatMinimalStatusPill(input: GroundedPillInput): MinimalStatusPill {
+  if (input.isThinking) {
+    return { label: 'Thinking quietly', category: 'Thinking', active: true };
+  }
+  if (input.isWindingCarousel) {
+    return { label: 'Winding the carousel', category: 'Playing', active: true };
+  }
+  if (input.isDrawing) {
+    return {
+      label: input.recentTaughtLabel
+        ? `Sketching "${input.recentTaughtLabel}"`
+        : 'Sketching in ink',
+      category: 'Drawing',
+      active: true,
+    };
+  }
+  if (input.isSwingingNet) {
+    return { label: 'Chasing a butterfly', category: 'Playing', active: true };
+  }
+  if (input.butterflyPerchOnMi === 'hat') {
+    return { label: 'Butterfly resting on her head', category: 'Watching', active: true };
+  }
+  if (input.butterflyPerchOnMi === 'hand') {
+    return { label: 'Butterfly on her hand', category: 'Watching', active: true };
+  }
+  if (input.hasCaughtButterfly) {
+    return input.caughtButterflyGrey > 0.45
+      ? { label: 'Worrying over the butterfly', category: 'Worrying', active: true }
+      : { label: 'Watching the butterfly', category: 'Watching', active: true };
+  }
+  if (input.carouselSpinning) {
+    return {
+      label: input.isSitting ? 'Listening from the bench' : 'Listening to the carousel',
+      category: 'Listening',
+      active: true,
+    };
+  }
+  if (input.isSitting && input.heldProp === 'tea') {
+    return { label: 'Sipping warm tea', category: 'Resting', active: false };
+  }
+  if (input.heldProp === 'watering_can') {
+    return { label: 'Watering the clearing', category: 'Tending', active: true };
+  }
+  if (input.heldProp === 'tea') {
+    return { label: 'Holding warm tea', category: 'Resting', active: false };
+  }
+  if (input.isNapping || input.mood === 'sleepy') {
+    return {
+      label: input.isSitting ? 'Dozing on the bench' : 'Feeling drowsy',
+      category: 'Resting',
+      active: false,
+    };
+  }
+
+  if (input.primaryFocus) {
+    const f = input.primaryFocus;
+    const lowerLabel = f.label.toLowerCase();
+    if (f.category === 'creature' || lowerLabel.includes('butterfl')) {
+      return { label: 'Watching the butterflies', category: 'Watching', active: true };
+    }
+    if (f.category === 'drawing') {
+      return {
+        label: f.isTaught ? `Looking at "${f.label}"` : 'Looking at the sketch',
+        category: 'Remembering',
+        active: true,
+      };
+    }
+    if (f.taughtNickname) {
+      return {
+        label: `Looking at "${f.taughtNickname}"`,
+        category: 'Watching',
+        active: false,
+      };
+    }
+    const cleanName = f.canonicalName.replace(/^the\s+/i, '').toLowerCase();
+    if (input.isWalking) {
+      return { label: `Wandering to the ${cleanName}`, category: 'Walking', active: true };
+    }
+    if (input.isSitting) {
+      return { label: 'Resting on the bench', category: 'Resting', active: false };
+    }
+    return { label: `Watching the ${cleanName}`, category: 'Watching', active: false };
+  }
+
+  if (input.isSitting) {
+    return { label: 'Resting on the bench', category: 'Resting', active: false };
+  }
+  if (input.isWalking) {
+    return { label: 'Wandering the clearing', category: 'Walking', active: true };
+  }
+  if (input.topClip && input.topClip.score >= 0.25 && input.topClip.isUserTaught) {
+    return { label: `Remembering "${input.topClip.label}"`, category: 'Remembering', active: true };
+  }
+
+  return { label: 'Quiet in the clearing', category: 'Observing', active: false };
 }
 
 /**
@@ -130,7 +255,7 @@ export function buildGroundedStatusPill(input: GroundedPillInput): GroundedPillB
   }
 
   if (input.butterflyPerchOnMi === 'hat') {
-    return { category: 'Watching', detail: 'Butterfly resting softly on her beret' };
+    return { category: 'Watching', detail: 'Butterfly resting softly on her head' };
   }
 
   if (input.butterflyPerchOnMi === 'hand') {
@@ -254,6 +379,9 @@ class MiMindStreamManager {
     eyes: Date.now(),
     world: Date.now(),
     drives: Date.now(),
+    memory: 0,
+    surprise: 0,
+    voice: 0,
   };
   private earsCaption = 'scanning clearing';
   private episodicPulse: EpisodicPulseEvent | null = null;
@@ -262,6 +390,11 @@ class MiMindStreamManager {
   private lastNotableEventText = '';
   private lastThoughtDedupKey = '';
   private lastThoughtDedupAt = 0;
+  private recalledMemories: RecalledMemoryItem[] = [];
+  private currentThought = 'Quietly taking in the sketchbook clearing.';
+  private currentThoughtAt = Date.now();
+  private lastKvCacheHit: boolean | null = null;
+  private lastPromptMs: number | null = null;
   private snapshotCache: MindStreamSnapshot | null = null;
 
   constructor() {
@@ -290,6 +423,11 @@ class MiMindStreamManager {
       deepReflectionEnabled: this.deepReflectionEnabled,
       lastNotableEventAt: this.lastNotableEventAt,
       lastNotableEventText: this.lastNotableEventText,
+      recalledMemories: [...this.recalledMemories],
+      currentThought: this.currentThought,
+      currentThoughtAt: this.currentThoughtAt,
+      lastKvCacheHit: this.lastKvCacheHit,
+      lastPromptMs: this.lastPromptMs,
     };
     this.listeners.forEach((fn) => fn());
   }
@@ -324,7 +462,50 @@ class MiMindStreamManager {
   }
 
   public recordEpisodicPulse(kind: 'learned' | 'recalled', label: string): void {
-    this.episodicPulse = { kind, label, ts: Date.now() };
+    const now = Date.now();
+    this.episodicPulse = { kind, label, ts: now };
+    this.pulses.memory = now;
+    this.emit();
+  }
+
+  public recordRecalledMemories(
+    items: Array<{ id?: string; label: string; text: string; relevancePct: number }>,
+  ): void {
+    if (!items || items.length === 0) return;
+    const now = Date.now();
+    const mapped: RecalledMemoryItem[] = items
+      .filter((it) => it.text.trim().length > 0)
+      .slice(0, MAX_RECALLED_MEMORIES)
+      .map((it, idx) => ({
+        id: it.id || `mem_${now}_${idx}`,
+        label: it.label.trim() || 'memory',
+        text: it.text.trim(),
+        relevancePct: Math.max(0, Math.min(100, Math.round(it.relevancePct))),
+        ts: now,
+      }));
+    if (mapped.length === 0) return;
+    this.recalledMemories = mapped;
+    this.pulses.memory = now;
+    this.emit();
+  }
+
+  public recordCurrentThought(thought: string): void {
+    const clean = thought.trim();
+    if (!clean) return;
+    this.currentThought = clean;
+    this.currentThoughtAt = Date.now();
+    this.emit();
+  }
+
+  public recordVoiceReply(opts?: { kvCacheHit?: boolean | null; promptMs?: number | null }): void {
+    const now = Date.now();
+    this.pulses.voice = now;
+    if (opts?.kvCacheHit !== undefined) {
+      this.lastKvCacheHit = opts.kvCacheHit;
+    }
+    if (opts?.promptMs !== undefined) {
+      this.lastPromptMs = opts.promptMs;
+    }
     this.emit();
   }
 
@@ -384,12 +565,18 @@ class MiMindStreamManager {
       this.lastNotableEventAt = now;
       this.lastNotableEventText = clean;
     }
+    if (isLlmReflection || detail === 'inner_thought') {
+      this.currentThought = clean;
+      this.currentThoughtAt = now;
+    }
     if (tag === 'SEE') this.pulses.eyes = now;
     if (tag === 'HEAR') this.pulses.ears = now;
+    if (tag === 'MEM') this.pulses.memory = now;
     if (tag === 'DECIDE') this.pulses.world = now;
     if (tag === 'FEEL') this.pulses.drives = now;
     if (tag === 'SURPRISE') {
       this.pulses.eyes = now;
+      this.pulses.surprise = now;
       this.pulses.drives = now;
     }
     this.emit();

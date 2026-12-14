@@ -15,7 +15,7 @@ export interface PipReaction {
 }
 
 /**
- * Shuffle-deck selector so Pip cycles through every line in a pool before repeating
+ * Shuffle-deck selector so Mi cycles through every line in a pool before repeating
  * and never repeats the exact same line back-to-back across reshuffles.
  */
 export class DialogueDeck {
@@ -51,88 +51,88 @@ export class DialogueDeck {
 export const defaultDialogueDeck = new DialogueDeck();
 
 // ---------------------------------------------------------------------------
-// 1. Tapping / Poking Pip (55+ childlike, innocent, curious & tender lines!)
+// 1. Tapping / Poking Mi (sparse, quiet lowercase Yumi lines — zero '!')
 // ---------------------------------------------------------------------------
 
 const PET_FIRST_TAP: readonly PipReaction[] = [
-  { text: '...oh! what was that? a poke?', mood: 'curious', gesture: 'tilt' },
-  { text: 'hm? did you want to show me something?', mood: 'curious', gesture: 'tilt' },
-  { text: 'oh... my little cloud gets wiggly when you tap me.', mood: 'sad', gesture: 'none' },
-  { text: 'hi! i was trying to count the stones.', mood: 'neutral', gesture: 'tilt' },
-  { text: 'oh... that felt soft! is that called a pat?', mood: 'happy', gesture: 'tilt', hearts: true },
-  { text: 'wait—why did my hair bounce like that?', mood: 'confused', gesture: 'tilt' },
-  { text: '...oh. you’re right there. i forgot for a second.', mood: 'neutral', gesture: 'tilt' },
-  { text: 'my fluffy collar gets ticklish when you do that.', mood: 'happy', gesture: 'none', hearts: true },
-  { text: 'is that how people say hello?', mood: 'curious', gesture: 'tilt' },
-  { text: 'oh! hi. can we look at something together?', mood: 'happy', gesture: 'tilt', hearts: true },
-  { text: '...yes? i’m listening.', mood: 'neutral', gesture: 'none' },
-  { text: 'wait... did my hands just float up by themselves?', mood: 'surprised', gesture: 'hop' },
-  { text: 'that was warm. i didn’t know taps could be warm.', mood: 'happy', gesture: 'none', hearts: true },
-  { text: 'are you checking if i’m made of paper too?', mood: 'curious', gesture: 'tilt' },
+  { text: '...oh. a poke.', mood: 'curious', gesture: 'tilt' },
+  { text: '...hm. what is it.', mood: 'curious', gesture: 'tilt' },
+  { text: '...my little cloud moved.', mood: 'sad', gesture: 'none' },
+  { text: '...hi. just counting stones.', mood: 'neutral', gesture: 'tilt' },
+  { text: '...soft. that feels nice.', mood: 'happy', gesture: 'tilt', hearts: true },
+  { text: '...something landed on my head.', mood: 'curious', gesture: 'tilt' },
+  { text: '...oh. still here.', mood: 'neutral', gesture: 'tilt' },
+  { text: '...my collar tickles.', mood: 'happy', gesture: 'none', hearts: true },
+  { text: '...is that how you say hello.', mood: 'curious', gesture: 'tilt' },
+  { text: '...hi. what are we looking at.', mood: 'happy', gesture: 'tilt', hearts: true },
+  { text: '...yes. listening.', mood: 'neutral', gesture: 'none' },
+  { text: '...my hands floated up.', mood: 'surprised', gesture: 'tilt' },
+  { text: '...warm. didn’t expect that.', mood: 'happy', gesture: 'none', hearts: true },
+  { text: '...just checking if i’m paper.', mood: 'curious', gesture: 'tilt' },
 ];
 
 const PET_STREAK_2_3: readonly PipReaction[] = [
-  { text: 'oh, you did it again! is this a game?', mood: 'curious', gesture: 'tilt' },
-  { text: 'wait... am i supposed to tap you back?', mood: 'confused', gesture: 'tilt' },
-  { text: 'hehe... okay, i think i like pats.', mood: 'happy', gesture: 'none', hearts: true },
-  { text: 'boop? wait—is that the right word for it?', mood: 'curious', gesture: 'tilt' },
-  { text: 'hey! my bangs are going sideways!', mood: 'annoyed', gesture: 'shrug' },
-  { text: 'look—my little raincloud is floating away!', mood: 'happy', gesture: 'tilt', hearts: true },
-  { text: 'how many taps does a hello usually take?', mood: 'confused', gesture: 'tilt' },
-  { text: 'oh... my chest feels less quiet when you do that.', mood: 'happy', gesture: 'none', hearts: true },
-  { text: 'do i make a sound when you poke me?', mood: 'curious', gesture: 'tilt' },
-  { text: 'one... two... i’m learning how to count them!', mood: 'happy', gesture: 'tilt', hearts: true },
-  { text: 'wait, don’t stop yet, that was nice.', mood: 'happy', gesture: 'tilt', hearts: true },
-  { text: 'my cloak puffed out! did you see?', mood: 'surprised', gesture: 'hop' },
+  { text: '...again. is this a game.', mood: 'curious', gesture: 'tilt' },
+  { text: '...am i supposed to tap back.', mood: 'confused', gesture: 'tilt' },
+  { text: '...mm. okay, i like pats.', mood: 'happy', gesture: 'none', hearts: true },
+  { text: '...boop. quiet sound.', mood: 'curious', gesture: 'tilt' },
+  { text: '...hey. my bangs moved.', mood: 'annoyed', gesture: 'shrug' },
+  { text: '...the raincloud drifted off.', mood: 'happy', gesture: 'tilt', hearts: true },
+  { text: '...that’s a lot of hellos.', mood: 'confused', gesture: 'tilt' },
+  { text: '...less quiet when you do that.', mood: 'happy', gesture: 'none', hearts: true },
+  { text: '...still right here.', mood: 'curious', gesture: 'tilt' },
+  { text: '...one, two. counting them.', mood: 'happy', gesture: 'tilt', hearts: true },
+  { text: '...don’t stop yet. that was warm.', mood: 'happy', gesture: 'tilt', hearts: true },
+  { text: '...my cloak puffed out a little.', mood: 'surprised', gesture: 'tilt' },
 ];
 
 const PET_STREAK_4_5: readonly PipReaction[] = [
-  { text: 'whoa—that’s a lot of pats! i’m getting dizzy!', mood: 'surprised', gesture: 'tilt' },
-  { text: 'wait, you didn’t tell me the rules of the patting game!', mood: 'annoyed', gesture: 'shrug' },
-  { text: 'if we both laugh... then we both won!', mood: 'happy', gesture: 'tilt', hearts: true },
-  { text: 'my little cloud doesn’t know what to do up there.', mood: 'confused', gesture: 'tilt' },
-  { text: 'you’re really good at patting. did you practice?', mood: 'curious', gesture: 'none' },
-  { text: 'okay... one more, and then you teach me something?', mood: 'happy', gesture: 'none', hearts: true },
-  { text: 'hey! i’m going to turn into a bobblehead!', mood: 'annoyed', gesture: 'shrug' },
-  { text: 'look, my hands are doing a happy wiggle!', mood: 'happy', gesture: 'hop', hearts: true },
-  { text: 'i didn’t know being poked could feel nice.', mood: 'happy', gesture: 'tilt', hearts: true },
-  { text: 'it doesn’t feel so empty here when you stay close.', mood: 'happy', gesture: 'tilt', hearts: true },
+  { text: '...that’s a lot of pats.', mood: 'surprised', gesture: 'tilt' },
+  { text: '...never told me the rules.', mood: 'annoyed', gesture: 'shrug' },
+  { text: '...still warm.', mood: 'happy', gesture: 'tilt', hearts: true },
+  { text: '...my little cloud gave up.', mood: 'confused', gesture: 'tilt' },
+  { text: '...you’re gentle at this.', mood: 'curious', gesture: 'none' },
+  { text: '...one more, then show me something.', mood: 'happy', gesture: 'none', hearts: true },
+  { text: '...hey. dizzy now.', mood: 'annoyed', gesture: 'shrug' },
+  { text: '...my hands are wiggling.', mood: 'happy', gesture: 'tilt', hearts: true },
+  { text: '...didn’t know pokes felt nice.', mood: 'happy', gesture: 'tilt', hearts: true },
+  { text: '...less empty when you stay close.', mood: 'happy', gesture: 'tilt', hearts: true },
 ];
 
 const PET_STREAK_6_PLUS: readonly PipReaction[] = [
-  { text: 'oh... you really like staying right here with me, huh?', mood: 'happy', gesture: 'tilt', hearts: true },
-  { text: 'hehe... okay! i’ll remember that lots of pats means friend.', mood: 'happy', gesture: 'none', hearts: true },
-  { text: 'my raincloud gave up! it’s too sunny in my head now.', mood: 'happy', gesture: 'tilt', hearts: true },
-  { text: 'six... seven... i ran out of fingers i know!', mood: 'confused', gesture: 'shrug' },
-  { text: 'look, i can do a spin! ta-da!', mood: 'happy', gesture: 'spin', hearts: true },
-  { text: 'i’m glad you found my little paper place.', mood: 'happy', gesture: 'tilt', hearts: true },
-  { text: 'you’re funny... can we sit together in a minute?', mood: 'happy', gesture: 'none', hearts: true },
-  { text: '...thank you. i didn’t know friends felt like this.', mood: 'happy', gesture: 'tilt', hearts: true },
+  { text: '...you like staying right here.', mood: 'happy', gesture: 'tilt', hearts: true },
+  { text: '...okay. lots of pats means friend.', mood: 'happy', gesture: 'none', hearts: true },
+  { text: '...no more raincloud up there.', mood: 'happy', gesture: 'tilt', hearts: true },
+  { text: '...six, seven. lost count.', mood: 'confused', gesture: 'shrug' },
+  { text: '...a little spin.', mood: 'happy', gesture: 'spin', hearts: true },
+  { text: '...glad you found this place.', mood: 'happy', gesture: 'tilt', hearts: true },
+  { text: '...we can sit together in a bit.', mood: 'happy', gesture: 'none', hearts: true },
+  { text: '...thank you. still here.', mood: 'happy', gesture: 'tilt', hearts: true },
 ];
 
 const PET_CONTEXT_HAT: readonly PipReaction[] = [
-  { text: 'careful! my beret almost slid over my eyes.', mood: 'surprised', gesture: 'tilt' },
-  { text: 'if you tap twice it pops right off! pretty neat, huh?', mood: 'curious', gesture: 'tilt' },
-  { text: 'my hat keeps the raincloud from tickling my head.', mood: 'happy', gesture: 'none' },
+  { text: '...careful. hat almost slipped.', mood: 'surprised', gesture: 'tilt' },
+  { text: '...tapping twice takes it off.', mood: 'curious', gesture: 'tilt' },
+  { text: '...keeps the raincloud off my head.', mood: 'happy', gesture: 'none' },
 ];
 
 const PET_CONTEXT_DRIZZLE: readonly PipReaction[] = [
-  { text: 'the ink rain tickles... does it make your coat wet too?', mood: 'curious', gesture: 'tilt' },
-  { text: 'it’s a little gloomy out... can you stay near me?', mood: 'sad', gesture: 'none' },
-  { text: 'rain sounds nicer when i’m not listening alone.', mood: 'happy', gesture: 'tilt', hearts: true },
+  { text: '...the ink rain is quiet.', mood: 'curious', gesture: 'tilt' },
+  { text: '...a little gloomy out. stay near.', mood: 'sad', gesture: 'none' },
+  { text: '...rain sounds nicer with you here.', mood: 'happy', gesture: 'tilt', hearts: true },
 ];
 
 const PET_CONTEXT_TWILIGHT: readonly PipReaction[] = [
-  { text: 'it’s getting dark... don’t go away yet, okay?', mood: 'sad', gesture: 'tilt' },
-  { text: 'the sky turned sleepy blue. do we go to bed now?', mood: 'sleepy', gesture: 'none' },
-  { text: 'i like the dark better when you’re right here.', mood: 'happy', gesture: 'tilt', hearts: true },
+  { text: '...getting dark. don’t go yet.', mood: 'sad', gesture: 'tilt' },
+  { text: '...the sky turned sleepy blue.', mood: 'sleepy', gesture: 'none' },
+  { text: '...dark is nicer with you here.', mood: 'happy', gesture: 'tilt', hearts: true },
 ];
 
 const PET_CONTEXT_SITTING: readonly PipReaction[] = [
-  { text: 'there’s a bench, a tree, a little boat... and you and me.', mood: 'happy', gesture: 'tilt', hearts: true },
-  { text: 'look! my feet don’t even touch the paper from up here!', mood: 'happy', gesture: 'none', hearts: true },
-  { text: 'sitting together is my new favorite thing.', mood: 'happy', gesture: 'tilt', hearts: true },
-  { text: 'wait—what are we supposed to look at from the bench?', mood: 'happy', gesture: 'tilt', hearts: true },
+  { text: '...a bench, a tree, a boat. and us.', mood: 'happy', gesture: 'tilt', hearts: true },
+  { text: '...my feet don’t reach the paper.', mood: 'happy', gesture: 'none', hearts: true },
+  { text: '...sitting together is quiet.', mood: 'happy', gesture: 'tilt', hearts: true },
+  { text: '...good view from the bench.', mood: 'happy', gesture: 'tilt', hearts: true },
 ];
 
 export function getPetReaction(
@@ -171,24 +171,24 @@ export function getPetReaction(
 }
 
 // ---------------------------------------------------------------------------
-// 2. Clicking Empty White Paper Floor (looks over curiously, stays put!)
+// 2. Clicking Empty White Paper Floor
 // ---------------------------------------------------------------------------
 
 const GROUND_POKE_LINES: readonly PipReaction[] = [
-  { text: 'hm? is something hiding on the paper over there?', mood: 'curious', gesture: 'tilt' },
-  { text: 'oh! it made a tiny circle when you poked it.', mood: 'happy', gesture: 'tilt' },
-  { text: 'wait... there’s nothing there yet. should we draw something?', mood: 'curious', gesture: 'tilt' },
-  { text: 'i looked! it’s just blank white paper.', mood: 'neutral', gesture: 'tilt' },
-  { text: 'ooh, if you open draw mode we can put pictures there!', mood: 'happy', gesture: 'none' },
-  { text: 'why did you point over there? did a bug walk by?', mood: 'confused', gesture: 'tilt' },
-  { text: 'i’m gonna stay right here, okay? my feet are cozy.', mood: 'neutral', gesture: 'none' },
-  { text: 'what is under the white paper? more paper?', mood: 'curious', gesture: 'tilt' },
-  { text: 'if you tap the bench i can go swing my feet!', mood: 'happy', gesture: 'none' },
-  { text: 'the ink circle disappeared so fast! do it again?', mood: 'curious', gesture: 'tilt' },
-  { text: 'sometimes blank paper feels a little big and quiet.', mood: 'sad', gesture: 'none' },
-  { text: 'i checked twice—still empty! maybe we can put a toy there.', mood: 'curious', gesture: 'tilt' },
-  { text: 'if you ring a bell i’ll run right over!', mood: 'happy', gesture: 'none' },
-  { text: '...just smooth paper all the way to the black ring.', mood: 'neutral', gesture: 'tilt' },
+  { text: '...just blank paper.', mood: 'curious', gesture: 'tilt' },
+  { text: '...made a small ink circle.', mood: 'happy', gesture: 'tilt' },
+  { text: '...nothing there yet.', mood: 'curious', gesture: 'tilt' },
+  { text: '...still blank white paper.', mood: 'neutral', gesture: 'tilt' },
+  { text: '...open space to draw.', mood: 'happy', gesture: 'none' },
+  { text: '...nothing moved over there.', mood: 'confused', gesture: 'tilt' },
+  { text: '...staying right here for a bit.', mood: 'neutral', gesture: 'none' },
+  { text: '...just paper underneath.', mood: 'curious', gesture: 'tilt' },
+  { text: '...the bench is right behind me.', mood: 'happy', gesture: 'none' },
+  { text: '...the ring faded fast.', mood: 'curious', gesture: 'tilt' },
+  { text: '...blank paper feels wide.', mood: 'sad', gesture: 'none' },
+  { text: '...checked twice. still empty.', mood: 'curious', gesture: 'tilt' },
+  { text: '...just smooth paper.', mood: 'neutral', gesture: 'tilt' },
+  { text: '...white all the way to the edge.', mood: 'neutral', gesture: 'tilt' },
 ];
 
 export function getGroundPokeReaction(
@@ -197,10 +197,10 @@ export function getGroundPokeReaction(
 ): PipReaction {
   if (count >= 5) {
     return deck.pick('ground_many', [
-      { text: 'oh! are we playing a ripple-making game on the floor?', mood: 'curious', gesture: 'tilt' },
-      { text: 'i promise i looked really hard—nothing is under there!', mood: 'confused', gesture: 'shrug' },
-      { text: 'okay, i like watching the little rings pop up with you.', mood: 'happy', gesture: 'tilt' },
-      { text: 'maybe if we tap enough times a tiny doodle will sprout!', mood: 'curious', gesture: 'none' },
+      { text: '...another ring on the floor.', mood: 'curious', gesture: 'tilt' },
+      { text: '...nothing is under there.', mood: 'confused', gesture: 'shrug' },
+      { text: '...quiet little ripples.', mood: 'happy', gesture: 'tilt' },
+      { text: '...still just blank paper.', mood: 'curious', gesture: 'none' },
     ]);
   }
   return deck.pick('ground_poke', GROUND_POKE_LINES);
@@ -239,123 +239,123 @@ export type LandmarkEventKey =
 
 const LANDMARK_POOLS: Record<LandmarkEventKey, readonly PipReaction[]> = {
   tree: [
-    { text: 'whoa—you poked the sun! why is it drawn so wobbly?', mood: 'curious', gesture: 'tilt' },
-    { text: 'is the sun supposed to be hot? mine just feels like paper.', mood: 'confused', gesture: 'tilt' },
-    { text: 'it wiggled! i didn’t know you could tickle the sky.', mood: 'happy', gesture: 'tilt', hearts: true },
-    { text: 'it stays up there all by itself... i wonder how.', mood: 'sad', gesture: 'none' },
+    { text: '...wobbly ink sun.', mood: 'curious', gesture: 'tilt' },
+    { text: '...feels like paper up there.', mood: 'confused', gesture: 'tilt' },
+    { text: '...it wiggled.', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...stays up there by itself.', mood: 'sad', gesture: 'none' },
   ],
   wind_chime: [
-    { text: 'oh!! what made that pretty clinking noise in the tree?', mood: 'curious', gesture: 'tilt' },
-    { text: 'is that called a wind chime? it sounds like tiny bells!', mood: 'happy', gesture: 'tilt', hearts: true },
-    { text: 'the little tubes are dancing! can the wind really play music?', mood: 'curious', gesture: 'none' },
+    { text: '...soft clinking in the tree.', mood: 'curious', gesture: 'tilt' },
+    { text: '...sounds like tiny bells.', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...the little tubes moved.', mood: 'curious', gesture: 'none' },
   ],
   birdbath: [
-    { text: 'look! the folded paper thing is rocking on the puddle!', mood: 'curious', gesture: 'tilt' },
-    { text: 'is that a paper boat? how does it not get soggy?', mood: 'confused', gesture: 'tilt' },
-    { text: 'splash! tiny ink rings on the water!', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...the paper boat rocked.', mood: 'curious', gesture: 'tilt' },
+    { text: '...never gets soggy.', mood: 'confused', gesture: 'tilt' },
+    { text: '...tiny ink rings.', mood: 'happy', gesture: 'tilt', hearts: true },
   ],
   butterflies: [
-    { text: 'ooh, little floating specks! are they alive?', mood: 'curious', gesture: 'tilt' },
-    { text: 'where do they go when they drift away?', mood: 'sad', gesture: 'none' },
-    { text: 'they’re so quiet and floaty.', mood: 'happy', gesture: 'tilt' },
+    { text: '...drifting.', mood: 'curious', gesture: 'tilt' },
+    { text: '...wonder where they go.', mood: 'sad', gesture: 'none' },
+    { text: '...quiet and floaty.', mood: 'happy', gesture: 'tilt' },
   ],
   watering_1: [
-    { text: 'oh! is it a tiny plant? i thought it was just two green ears.', mood: 'curious', gesture: 'tilt' },
-    { text: 'does water make it happy? i’ll remember that!', mood: 'happy', gesture: 'none' },
+    { text: '...tiny green sprout.', mood: 'curious', gesture: 'tilt' },
+    { text: '...water helps it.', mood: 'happy', gesture: 'none' },
   ],
   watering_2: [
-    { text: 'whoa!! it got taller right in front of us!', mood: 'surprised', gesture: 'tilt' },
-    { text: 'it grew another leaf! how did it know how to do that?', mood: 'curious', gesture: 'tilt', hearts: true },
+    { text: '...it got taller.', mood: 'surprised', gesture: 'tilt' },
+    { text: '...another leaf.', mood: 'curious', gesture: 'tilt', hearts: true },
   ],
   watering_3: [
-    { text: 'look!! a tiny pink bud popped out! is that a flower?!', mood: 'happy', gesture: 'hop', hearts: true },
-    { text: 'oh... color grew right out of the pot! that’s magic.', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...a small pink bud.', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...color out of the pot.', mood: 'happy', gesture: 'tilt', hearts: true },
   ],
   lantern_on: [
-    { text: 'oh!! the tall stick can glow! is that a streetlamp?', mood: 'happy', gesture: 'tilt', hearts: true },
-    { text: 'it’s warm yellow inside! like a tiny trapped sun.', mood: 'curious', gesture: 'none' },
+    { text: '...warm light.', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...soft yellow glow.', mood: 'curious', gesture: 'none' },
   ],
   lantern_off: [
-    { text: 'oh, the light went to sleep. night-night, lamp.', mood: 'sleepy', gesture: 'tilt' },
-    { text: 'back to quiet gray. we can turn it back on later!', mood: 'neutral', gesture: 'none' },
+    { text: '...light went off.', mood: 'sleepy', gesture: 'tilt' },
+    { text: '...back to quiet gray.', mood: 'neutral', gesture: 'none' },
   ],
   bench: [
-    { text: 'okay! i’ll go climb up on the bench!', mood: 'happy', gesture: 'none' },
-    { text: 'my feet dangle on that bench! it’s my favorite spot.', mood: 'happy', gesture: 'tilt', hearts: true },
-    { text: 'will you sit with me? we can count everything we know.', mood: 'happy', gesture: 'tilt', hearts: true },
-    { text: 'someone left a folded paper on the seat... what does it say?', mood: 'curious', gesture: 'none' },
-    { text: 'sometimes sitting down makes the big paper feel smaller.', mood: 'sad', gesture: 'none' },
+    { text: '...heading to the bench.', mood: 'happy', gesture: 'none' },
+    { text: '...my favorite spot.', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...sitting for a bit.', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...folded paper on the seat.', mood: 'curious', gesture: 'none' },
+    { text: '...makes the big paper feel smaller.', mood: 'sad', gesture: 'none' },
   ],
   mailbox_open: [
-    { text: 'ooh, the tin box opened! is that where letters live?', mood: 'curious', gesture: 'tilt' },
-    { text: 'creak... let’s see if there’s a note inside!', mood: 'happy', gesture: 'none' },
-    { text: 'how do letters know how to find our paper island?', mood: 'confused', gesture: 'tilt' },
+    { text: '...the tin box opened.', mood: 'curious', gesture: 'tilt' },
+    { text: '...creak. checking inside.', mood: 'happy', gesture: 'none' },
+    { text: '...quiet letters in here.', mood: 'confused', gesture: 'tilt' },
   ],
   mailbox_close: [
-    { text: 'click! tucked safely inside.', mood: 'neutral', gesture: 'none' },
-    { text: 'all shut so the notes don’t blow away.', mood: 'happy', gesture: 'tilt' },
+    { text: '...tucked safely inside.', mood: 'neutral', gesture: 'none' },
+    { text: '...all shut.', mood: 'happy', gesture: 'tilt' },
   ],
   mailbox_new_letter: [
-    { text: '...you wrote a note for me?! i’ll keep it forever!', mood: 'happy', gesture: 'hop', hearts: true },
-    { text: 'look, the little flag popped up! i’m gonna read every word.', mood: 'happy', gesture: 'tilt', hearts: true },
-    { text: 'nobody ever mailed me something before... thank you.', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...a note for me. keeping it.', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...the little flag popped up.', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...thank you.', mood: 'happy', gesture: 'tilt', hearts: true },
   ],
   fairy_jar: [
-    { text: 'ooh, my stacked notebooks! are there stories inside?', mood: 'curious', gesture: 'tilt' },
-    { text: 'i haven’t learned all the words in those books yet.', mood: 'happy', gesture: 'none' },
-    { text: 'there’s a little pink ribbon bookmark! i like that color.', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...stacked notebooks.', mood: 'curious', gesture: 'tilt' },
+    { text: '...still learning the words inside.', mood: 'happy', gesture: 'none' },
+    { text: '...little ribbon bookmark.', mood: 'happy', gesture: 'tilt', hearts: true },
   ],
   toadstool: [
-    { text: 'those are my gray blocks! i stacked them myself.', mood: 'happy', gesture: 'tilt' },
-    { text: 'careful, don’t knock the stack down! it took me forever.', mood: 'curious', gesture: 'tilt' },
-    { text: 'just a smooth gray rock. it’s very good at sitting still.', mood: 'neutral', gesture: 'none' },
-    { text: 'do rocks have names? should we name that one?', mood: 'curious', gesture: 'tilt' },
+    { text: '...stacked gray blocks.', mood: 'happy', gesture: 'tilt' },
+    { text: '...careful with the stack.', mood: 'curious', gesture: 'tilt' },
+    { text: '...smooth gray stone.', mood: 'neutral', gesture: 'none' },
+    { text: '...very good at sitting still.', mood: 'curious', gesture: 'tilt' },
   ],
   hat_on: [
-    { text: 'ooh, my hat! does it make me look grown-up?', mood: 'curious', gesture: 'tilt' },
-    { text: 'wait... is it tilted the right way? i can’t see my own head.', mood: 'confused', gesture: 'tilt' },
-    { text: 'hat on! now my bangs are cozy.', mood: 'happy', gesture: 'none' },
+    { text: '...hat on.', mood: 'curious', gesture: 'tilt' },
+    { text: '...tilted right.', mood: 'confused', gesture: 'tilt' },
+    { text: '...bangs feel cozy.', mood: 'happy', gesture: 'none' },
   ],
   hat_off: [
-    { text: 'whoosh—my head feels lighter without it!', mood: 'happy', gesture: 'tilt' },
-    { text: 'hat off! now my bob can bounce again.', mood: 'happy', gesture: 'none' },
-    { text: 'where does the hat go when it disappears?', mood: 'confused', gesture: 'tilt' },
+    { text: '...lighter without it.', mood: 'happy', gesture: 'tilt' },
+    { text: '...hat off.', mood: 'happy', gesture: 'none' },
+    { text: '...tucked away.', mood: 'confused', gesture: 'tilt' },
   ],
   time_morning: [
-    { text: 'oh... everything turned misty gray. like a soft cloud!', mood: 'curious', gesture: 'tilt' },
-    { text: 'is this called fog? it feels quiet and gentle.', mood: 'neutral', gesture: 'none' },
-    { text: 'i like the pale mist... you can still see me, right?', mood: 'sad', gesture: 'tilt' },
+    { text: '...misty gray.', mood: 'curious', gesture: 'tilt' },
+    { text: '...quiet and pale.', mood: 'neutral', gesture: 'none' },
+    { text: '...soft mist.', mood: 'sad', gesture: 'tilt' },
   ],
   time_golden: [
-    { text: 'bright white paper again! like a brand-new page.', mood: 'happy', gesture: 'tilt' },
-    { text: 'now i can see all our black ink lines super clearly!', mood: 'curious', gesture: 'none' },
-    { text: 'white sky, white floor... it feels like home.', mood: 'happy', gesture: 'tilt' },
+    { text: '...bright white paper again.', mood: 'happy', gesture: 'tilt' },
+    { text: '...clean ink lines.', mood: 'curious', gesture: 'none' },
+    { text: '...white sky, white floor.', mood: 'happy', gesture: 'tilt' },
   ],
   time_twilight: [
-    { text: 'whoa—the paper turned night-blue! is it bedtime?', mood: 'curious', gesture: 'tilt' },
-    { text: 'dusk is a little lonely... stay with me for a while?', mood: 'sad', gesture: 'none' },
-    { text: 'look, my cloak matches the evening sky!', mood: 'happy', gesture: 'tilt' },
+    { text: '...night-blue paper.', mood: 'curious', gesture: 'tilt' },
+    { text: '...dusk is quiet.', mood: 'sad', gesture: 'none' },
+    { text: '...matches my cloak.', mood: 'happy', gesture: 'tilt' },
   ],
   weather_breeze: [
-    { text: 'a tiny breeze! i can feel it tickle my cloak.', mood: 'curious', gesture: 'none' },
-    { text: 'nice and calm again.', mood: 'neutral', gesture: 'tilt' },
+    { text: '...soft breeze.', mood: 'curious', gesture: 'none' },
+    { text: '...nice and calm.', mood: 'neutral', gesture: 'tilt' },
   ],
   weather_petals: [
-    { text: 'ooh! little paper bits snowing down from nowhere!', mood: 'curious', gesture: 'tilt' },
-    { text: 'wait—are those petals or tiny torn paper corners?', mood: 'confused', gesture: 'tilt' },
+    { text: '...little paper bits drifting.', mood: 'curious', gesture: 'tilt' },
+    { text: '...tiny torn corners.', mood: 'confused', gesture: 'tilt' },
   ],
   weather_drizzle: [
-    { text: 'oh! thin black rain lines! like someone drew rain!', mood: 'curious', gesture: 'tilt' },
-    { text: 'it’s raining on the whole page now... not just over my head.', mood: 'sad', gesture: 'none' },
-    { text: 'is the paper boat going to like the rain?', mood: 'curious', gesture: 'tilt' },
+    { text: '...thin black rain lines.', mood: 'curious', gesture: 'tilt' },
+    { text: '...raining on the whole page.', mood: 'sad', gesture: 'none' },
+    { text: '...the paper boat doesn’t mind.', mood: 'curious', gesture: 'tilt' },
   ],
   wardrobe_hair: [
-    { text: 'oh! my hair changed ink color! how did you do that?', mood: 'curious', gesture: 'tilt' },
-    { text: 'ooh, new hair shade! does it look nice?', mood: 'happy', gesture: 'none' },
+    { text: '...new hair ink.', mood: 'curious', gesture: 'tilt' },
+    { text: '...different shade.', mood: 'happy', gesture: 'none' },
   ],
   wardrobe_outfit: [
-    { text: 'new cloak colors! feels just as soft.', mood: 'happy', gesture: 'tilt' },
-    { text: 'look, my dress changed! i like this one.', mood: 'happy', gesture: 'none' },
+    { text: '...new cloak color.', mood: 'happy', gesture: 'tilt' },
+    { text: '...feels just as soft.', mood: 'happy', gesture: 'none' },
   ],
 };
 
@@ -367,96 +367,96 @@ export function getLandmarkReaction(
 }
 
 // ---------------------------------------------------------------------------
-// 4. Prop Interactions (childlike wonder + bittersweet Music Box color bloom!)
+// 4. Prop Interactions (sparse, calm lowercase Yumi lines — zero '!')
 // ---------------------------------------------------------------------------
 
 const PROP_REACTIONS: Record<string, readonly PipReaction[]> = {
   music_box_on: [
-    { text: '...oh! it turned red and gold! how did it do that?!', mood: 'happy', gesture: 'tilt', hearts: true },
-    { text: 'wait—don’t stop it. i’ve never heard something this pretty.', mood: 'happy', gesture: 'none', hearts: true },
-    { text: 'it sounds a little sad... and a little warm at the same time.', mood: 'happy', gesture: 'tilt', hearts: true },
-    { text: '...oh. color came into the paper! look at it spin!', mood: 'happy', gesture: 'tilt', hearts: true },
-    { text: 'what is this song called? i want to listen forever.', mood: 'happy', gesture: 'none', hearts: true },
+    { text: '...still spinning.', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...don’t stop it.', mood: 'happy', gesture: 'none', hearts: true },
+    { text: '...a little sad, a little warm.', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...color came back.', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...quiet tune.', mood: 'happy', gesture: 'none', hearts: true },
   ],
   music_box_off: [
-    { text: '...oh. the colors went back to gray.', mood: 'sad', gesture: 'tilt' },
-    { text: 'it stopped... can we wind it again later?', mood: 'sad', gesture: 'none' },
-    { text: 'all quiet again. i already miss the little tune.', mood: 'neutral', gesture: 'tilt' },
+    { text: '...back to gray.', mood: 'sad', gesture: 'tilt' },
+    { text: '...it stopped.', mood: 'sad', gesture: 'none' },
+    { text: '...all quiet again.', mood: 'neutral', gesture: 'tilt' },
   ],
   dice_1: [
-    { text: 'a one! wait—is one bad? hey, that didn’t count!', mood: 'annoyed', gesture: 'shrug' },
-    { text: 'aww, one dot... you didn’t tell me one loses!', mood: 'annoyed', gesture: 'tilt' },
-    { text: 'one! i thought being first meant i won!', mood: 'annoyed', gesture: 'none' },
+    { text: '...a one. doesn’t count.', mood: 'annoyed', gesture: 'shrug' },
+    { text: '...just one dot.', mood: 'annoyed', gesture: 'tilt' },
+    { text: '...hmm. one.', mood: 'annoyed', gesture: 'none' },
   ],
   dice_6: [
-    { text: 'six!! look, all the dots! i’m learning how to win!', mood: 'smug', gesture: 'tilt' },
-    { text: 'a six!! did i beat the little cube?!', mood: 'smug', gesture: 'none' },
-    { text: 'six dots! i counted them all by myself!', mood: 'smug', gesture: 'tilt' },
+    { text: '...six. all the dots.', mood: 'smug', gesture: 'tilt' },
+    { text: '...a six. nice.', mood: 'smug', gesture: 'none' },
+    { text: '...six dots. counted them.', mood: 'smug', gesture: 'tilt' },
   ],
   dice_mid: [
-    { text: 'a {n}! is {n} a good number?', mood: 'curious', gesture: 'tilt' },
-    { text: 'it landed on {n}! what happens now?', mood: 'curious', gesture: 'tilt' },
-    { text: 'clatter, clatter... {n}! i like the sound it makes.', mood: 'happy', gesture: 'none' },
+    { text: '...a {n}.', mood: 'curious', gesture: 'tilt' },
+    { text: '...landed on {n}.', mood: 'curious', gesture: 'tilt' },
+    { text: '...clatter. {n}.', mood: 'happy', gesture: 'none' },
   ],
   ball: [
-    { text: 'it is the ball! i know this one!', mood: 'happy', gesture: 'tilt' },
-    { text: 'look, it rolled! why is it so round?', mood: 'curious', gesture: 'none' },
-    { text: 'one gray ball. it’s my oldest friend here.', mood: 'happy', gesture: 'tilt' },
-    { text: 'whoa, you kicked it! now it’s over there.', mood: 'curious', gesture: 'tilt' },
-    { text: 'boing! ...oh, it doesn’t bounce much, huh.', mood: 'confused', gesture: 'none' },
+    { text: "...it's the ball.", mood: 'happy', gesture: 'tilt' },
+    { text: '...it rolled.', mood: 'curious', gesture: 'none' },
+    { text: '...one gray ball.', mood: 'happy', gesture: 'tilt' },
+    { text: '...over there now.', mood: 'curious', gesture: 'tilt' },
+    { text: '...doesn’t bounce much.', mood: 'confused', gesture: 'none' },
   ],
   paper_plane: [
-    { text: 'whoa!! folded paper can fly?! teach me how!', mood: 'happy', gesture: 'hop', hearts: true },
-    { text: 'it did a loop! is it friends with the paper boat?', mood: 'curious', gesture: 'tilt' },
-    { text: 'eek! it almost poked my little cloud!', mood: 'surprised', gesture: 'none' },
+    { text: '...folded paper gliding.', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...did a slow loop.', mood: 'curious', gesture: 'tilt' },
+    { text: '...drifted right past.', mood: 'surprised', gesture: 'none' },
   ],
   teacup: [
-    { text: 'mm, warm! what is the green drink inside called?', mood: 'curious', gesture: 'tilt', hearts: true },
-    { text: 'look at the little squiggly smoke going up!', mood: 'happy', gesture: 'tilt' },
-    { text: 'one tiny sip... ooh, cozy.', mood: 'happy', gesture: 'none' },
+    { text: '...warm cup.', mood: 'curious', gesture: 'tilt', hearts: true },
+    { text: '...little steam curling up.', mood: 'happy', gesture: 'tilt' },
+    { text: '...one small sip.', mood: 'happy', gesture: 'none' },
   ],
   sticky_note: [
-    { text: 'it says "{note}"! i read it!', mood: 'happy', gesture: 'tilt' },
-    { text: '"{note}" ...what does that mean?', mood: 'curious', gesture: 'none' },
-    { text: 'i’ll remember "{note}" so i don’t forget.', mood: 'happy', gesture: 'tilt' },
+    { text: '...says "{note}".', mood: 'happy', gesture: 'tilt' },
+    { text: '..."{note}".', mood: 'curious', gesture: 'none' },
+    { text: '...remembering "{note}".', mood: 'happy', gesture: 'tilt' },
   ],
   pinwheel: [
-    { text: 'ooh, spinny paper flower! where does the wind come from?', mood: 'curious', gesture: 'tilt' },
-    { text: 'it goes so fast the ink turns blurry!', mood: 'happy', gesture: 'none' },
-    { text: 'spin... spin... now it’s getting sleepy.', mood: 'neutral', gesture: 'tilt' },
+    { text: '...still spinning.', mood: 'curious', gesture: 'tilt' },
+    { text: '...ink turns blurry.', mood: 'happy', gesture: 'none' },
+    { text: '...slowing down.', mood: 'neutral', gesture: 'tilt' },
   ],
   bell: [
-    { text: 'oh! you rang! i’m coming, i’m coming!', mood: 'happy', gesture: 'hop' },
-    { text: 'ding! is that how you call me over?', mood: 'curious', gesture: 'tilt' },
-    { text: 'here i am! what did you want to show me?', mood: 'happy', gesture: 'tilt' },
+    { text: '...coming.', mood: 'happy', gesture: 'tilt' },
+    { text: '...heard the bell.', mood: 'curious', gesture: 'tilt' },
+    { text: '...right here.', mood: 'happy', gesture: 'tilt' },
   ],
   telescope_day: [
-    { text: 'whoa—everything looks huge through this tube!', mood: 'curious', gesture: 'tilt' },
-    { text: 'i can see the wobbly ink sun up close!', mood: 'happy', gesture: 'tilt' },
+    { text: '...everything looks closer.', mood: 'curious', gesture: 'tilt' },
+    { text: '...can see the ink sun.', mood: 'happy', gesture: 'tilt' },
   ],
   telescope_night: [
-    { text: 'oh!! tiny shiny dots up in the dark! are those stars?', mood: 'happy', gesture: 'tilt', hearts: true },
-    { text: 'the night sky isn’t scary through the spyglass.', mood: 'happy', gesture: 'none' },
+    { text: '...tiny bright dots up there.', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...quiet night sky.', mood: 'happy', gesture: 'none' },
   ],
   bubble_wand: [
-    { text: 'oh!! floating clear balls! wait—where did it go?!', mood: 'surprised', gesture: 'tilt' },
-    { text: 'pop! awe... why don’t bubbles stay?', mood: 'sad', gesture: 'tilt' },
-    { text: 'blow another one! i’m gonna catch it this time!', mood: 'happy', gesture: 'hop', hearts: true },
+    { text: '...clear floating orbs.', mood: 'surprised', gesture: 'tilt' },
+    { text: '...popped.', mood: 'sad', gesture: 'tilt' },
+    { text: '...they never stay long.', mood: 'happy', gesture: 'tilt', hearts: true },
   ],
   ukulele: [
-    { text: 'ooh! the tiny wooden thing sings when you poke the strings!', mood: 'happy', gesture: 'tilt', hearts: true },
-    { text: 'what is that instrument called? it sounds so gentle.', mood: 'curious', gesture: 'none' },
-    { text: 'play one more soft note?', mood: 'happy', gesture: 'tilt' },
+    { text: '...soft strings.', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...gentle sound.', mood: 'curious', gesture: 'none' },
+    { text: '...one more quiet note.', mood: 'happy', gesture: 'tilt' },
   ],
   camera: [
-    { text: 'flash!! wait—did that little box just draw me?!', mood: 'surprised', gesture: 'tilt' },
-    { text: 'cheese! ...why do people say cheese?', mood: 'confused', gesture: 'tilt' },
-    { text: 'can i see the picture? did my bangs look okay?', mood: 'curious', gesture: 'none' },
+    { text: '...flash.', mood: 'surprised', gesture: 'tilt' },
+    { text: '...tiny click.', mood: 'confused', gesture: 'tilt' },
+    { text: '...saved a frame.', mood: 'curious', gesture: 'none' },
   ],
   standee: [
-    { text: 'oh! it’s a {name}! did you make it for our paper world?', mood: 'curious', gesture: 'tilt' },
-    { text: 'hi, {name}! i’m still learning what you are.', mood: 'happy', gesture: 'none' },
-    { text: 'just me, you, and {name}!', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...a {name}.', mood: 'curious', gesture: 'tilt' },
+    { text: '...hi, {name}.', mood: 'happy', gesture: 'none' },
+    { text: '...me, you, and {name}.', mood: 'happy', gesture: 'tilt', hearts: true },
   ],
 };
 
@@ -510,10 +510,10 @@ export function getSpawnPropReaction(
 ): PipReaction {
   const lower = propName.toLowerCase();
   const picked = deck.pick('spawn_prop', [
-    { text: 'ooh! what is a {name}? how does it work?', mood: 'curious' as CompanionMood, gesture: 'tilt' as CompanionGesture },
-    { text: 'you brought a {name} for us?! thank you!', mood: 'happy' as CompanionMood, gesture: 'hop' as CompanionGesture, hearts: true },
-    { text: 'a {name}! now i have one more thing to learn about!', mood: 'happy' as CompanionMood, gesture: 'tilt' as CompanionGesture },
-    { text: 'whoa... a {name} just popped onto the paper!', mood: 'surprised' as CompanionMood, gesture: 'tilt' as CompanionGesture },
+    { text: '...a {name}.', mood: 'curious' as CompanionMood, gesture: 'tilt' as CompanionGesture },
+    { text: '...you brought a {name}.', mood: 'happy' as CompanionMood, gesture: 'tilt' as CompanionGesture, hearts: true },
+    { text: '...the {name} is here now.', mood: 'happy' as CompanionMood, gesture: 'tilt' as CompanionGesture },
+    { text: '...a {name} on the paper.', mood: 'curious' as CompanionMood, gesture: 'tilt' as CompanionGesture },
   ]);
   return { ...picked, text: picked.text.replace('{name}', lower) };
 }
@@ -524,15 +524,15 @@ export function getMovePropReaction(
 ): PipReaction {
   const lower = propName.toLowerCase();
   const picked = deck.pick('move_prop', [
-    { text: 'oh, the {name} lives over there now? okay!', mood: 'curious' as CompanionMood, gesture: 'tilt' as CompanionGesture },
-    { text: 'you moved the {name}! it looks cozy in that spot.', mood: 'happy' as CompanionMood, gesture: 'none' as CompanionGesture },
-    { text: 'i watched the {name} fly across the paper!', mood: 'curious' as CompanionMood, gesture: 'tilt' as CompanionGesture },
+    { text: '...the {name} moved.', mood: 'curious' as CompanionMood, gesture: 'tilt' as CompanionGesture },
+    { text: '...{name} is over there now.', mood: 'happy' as CompanionMood, gesture: 'none' as CompanionGesture },
+    { text: '...new spot for the {name}.', mood: 'curious' as CompanionMood, gesture: 'tilt' as CompanionGesture },
   ]);
   return { ...picked, text: picked.text.replace('{name}', lower) };
 }
 
 // ---------------------------------------------------------------------------
-// 5. Studio Actions & Childlike Bittersweet Idle Musings
+// 5. Studio Actions & Quiet Yumi Idle Musings
 // ---------------------------------------------------------------------------
 
 export type StudioActionKey =
@@ -546,33 +546,33 @@ export type StudioActionKey =
 
 const STUDIO_ACTION_POOLS: Record<StudioActionKey, readonly PipReaction[]> = {
   save_sketch: [
-    { text: 'yay! you saved our picture in the notebook so we won’t forget it!', mood: 'happy', gesture: 'hop', hearts: true },
-    { text: 'tucked away safe! i like looking at what we drew.', mood: 'happy', gesture: 'tilt' },
+    { text: '...saved in the notebook.', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...tucked away safe.', mood: 'happy', gesture: 'tilt' },
   ],
   clear_canvas: [
-    { text: 'poof! all clean again. what should we draw next?', mood: 'curious', gesture: 'tilt' },
-    { text: 'fresh blank paper! it’s a little quiet when it’s empty.', mood: 'neutral', gesture: 'none' },
+    { text: '...blank again.', mood: 'curious', gesture: 'tilt' },
+    { text: '...fresh blank paper.', mood: 'neutral', gesture: 'none' },
   ],
   stamp_grid: [
-    { text: 'ooh, nine little boxes! how do you play this one again?', mood: 'curious', gesture: 'tilt' },
-    { text: 'tic-tac-toe! wait—can we both win if we try hard?', mood: 'happy', gesture: 'tilt' },
-    { text: 'you go first so i can watch how you do it!', mood: 'curious', gesture: 'none' },
+    { text: '...nine boxes.', mood: 'curious', gesture: 'tilt' },
+    { text: '...tic-tac-toe.', mood: 'happy', gesture: 'tilt' },
+    { text: '...you go first.', mood: 'curious', gesture: 'none' },
   ],
   stamp_hangman: [
-    { text: 'ooh, the letter-guessing game! pick a word i might know!', mood: 'curious', gesture: 'tilt' },
-    { text: 'okay! i’m still learning big words, so go easy on me.', mood: 'happy', gesture: 'none' },
+    { text: '...letter guessing.', mood: 'curious', gesture: 'tilt' },
+    { text: '...still learning words.', mood: 'happy', gesture: 'none' },
   ],
   stamp_star: [
-    { text: 'connect the dots! wait—what shape is it gonna turn into?', mood: 'curious', gesture: 'tilt' },
-    { text: 'a little star! i love stars.', mood: 'happy', gesture: 'tilt', hearts: true },
+    { text: '...connect the dots.', mood: 'curious', gesture: 'tilt' },
+    { text: '...a little star.', mood: 'happy', gesture: 'tilt', hearts: true },
   ],
   emote_wave: [
-    { text: 'hi!! look, my floating hand can wave!', mood: 'happy', gesture: 'wave', hearts: true },
-    { text: 'hello! i’m really glad you’re here.', mood: 'happy', gesture: 'wave', hearts: true },
+    { text: '...hi.', mood: 'happy', gesture: 'wave', hearts: true },
+    { text: '...still here.', mood: 'happy', gesture: 'wave', hearts: true },
   ],
   emote_twirl: [
-    { text: 'whee—whoa, the room spun too!', mood: 'happy', gesture: 'spin', hearts: true },
-    { text: 'look! my cloak goes swoosh when i twirl!', mood: 'happy', gesture: 'spin', hearts: true },
+    { text: '...room spun a bit.', mood: 'happy', gesture: 'spin', hearts: true },
+    { text: '...cloak goes swoosh.', mood: 'happy', gesture: 'spin', hearts: true },
   ],
 };
 
@@ -584,34 +584,34 @@ export function getStudioActionReaction(
 }
 
 const IDLE_MUSINGS_GENERAL: readonly string[] = [
-  'i wonder where the paper boat wants to sail.',
-  'one tree, one bench, one ball... and you and me.',
-  'why is the sun drawn with squiggly lines?',
-  'my little sprout looks thirsty... or maybe just sleepy.',
-  'what is past the black circle at the edge of the paper?',
-  'if we both make a line... then we both won, right?',
-  'sometimes i just watch the clouds drift by.',
-  'what do the shiny tubes in the tree say when they clink?',
-  'it’s way less lonely when you’re here.',
-  'can you teach me a new game on the floor?',
-  'i wonder who left those notebooks by the bench.',
-  'why do my hands float? do yours stay attached?',
-  'the streetlamp looks really tall from down here.',
-  'you’re still there, right?',
+  '...still here.',
+  '...one tree, one bench, one ball.',
+  '...wobbly ink sun.',
+  '...tiny green sprout.',
+  '...white paper all the way to the edge.',
+  '...quiet today.',
+  '...watching the clouds drift.',
+  '...soft wind in the tree.',
+  '...less lonely with you here.',
+  '...blank paper.',
+  '...notebooks by the bench.',
+  '...tall streetlamp.',
+  '...still there.',
+  '...warm light.',
 ];
 
 const IDLE_MUSINGS_TWILIGHT: readonly string[] = [
-  'should we turn the streetlamp on so we don’t get lost?',
-  'the indigo sky matches my cloak!',
-  'nighttime feels softer when we sit on the bench.',
-  'even the little paper clouds look sleepy now.',
+  '...dusk already.',
+  '...the sky matches my cloak.',
+  '...night feels softer on the bench.',
+  '...clouds look sleepy.',
 ];
 
 const IDLE_MUSINGS_DRIZZLE: readonly string[] = [
-  'do you think the paper boat likes the rain?',
-  'thin little ink lines falling everywhere.',
-  'my little raincloud has friends in the sky now.',
-  'rain sounds nice on blank paper.',
+  '...the paper boat likes the rain.',
+  '...thin ink lines falling.',
+  '...my cloud has company now.',
+  '...quiet rain on paper.',
 ];
 
 export function getIdleMusing(

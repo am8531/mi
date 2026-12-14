@@ -35,6 +35,8 @@ import {
 import { onnxSenses } from '../brain/onnxSenses';
 import { formatNativeModelBadgeName, miNativeLlm } from '../brain/miNativeLlm';
 import { miActiveInference } from '../brain/miActiveInference';
+import { formatTopMemoriesForHeader } from '../brain/miMemoryUtils';
+import { miWorkingMemory } from '../brain/miWorkingMemory';
 import { miDistillationStore } from '../brain/miDistillationStore';
 import { miPresence } from '../brain/miPresence';
 import {
@@ -211,8 +213,8 @@ class ActionRunner {
             {
               type: 'speak',
               text: st.lanternBoosted
-                ? 'okay, dimming the streetlamp down a touch.'
-                : 'oh—let me brighten the little streetlamp for us!',
+                ? '...dimming the lamp.'
+                : '...warm light.',
               emotion: 'happy',
             },
           ],
@@ -222,7 +224,7 @@ class ActionRunner {
           mood: 'curious',
           steps: [
             { type: 'interact_landmark', landmark: 'tree' },
-            { type: 'speak', text: 'ting-ling... listen to the wind chimes!', emotion: 'curious' },
+            { type: 'speak', text: '...wind chimes.', emotion: 'curious' },
           ],
         };
       case 'landmark_puddle':
@@ -325,13 +327,13 @@ class ActionRunner {
         const wantOn = /\b(on|wear|put)\b/.test(lower);
         const nextHat = wantOff ? false : wantOn ? true : !st.settings.wearHat;
         return {
-          mood: 'smug',
+          mood: 'neutral',
           steps: [
             { type: 'change_appearance', wearHat: nextHat },
             {
               type: 'speak',
-              text: nextHat ? 'beret back on! looking snappy.' : 'beret off—letting my hair breathe!',
-              emotion: 'smug',
+              text: nextHat ? '...hat on.' : '...hat off.',
+              emotion: 'neutral',
             },
           ],
         };
@@ -360,23 +362,17 @@ class ActionRunner {
                   }
                 : {}),
             },
-            { type: 'speak', text: `ta-da! switched to ${nextOutfit} ink tones!`, emotion: 'happy' },
+            { type: 'speak', text: `...${nextOutfit} ink tones.`, emotion: 'happy' },
           ],
         };
       }
       case 'toy_music_box': {
-        const existing = st.props.find((p) => p.kind === 'music_box');
         return {
           mood: 'happy',
-          steps: existing
-            ? [
-                { type: 'interact_prop', propId: existing.id, interaction: 'wind' },
-                { type: 'speak', text: 'winding up the little music box...', emotion: 'happy' },
-              ]
-            : [
-                { type: 'spawn_prop', propKind: 'music_box' },
-                { type: 'speak', text: 'brought out the music box for us!', emotion: 'happy' },
-              ],
+          steps: [
+            { type: 'spawn_prop', propKind: 'music_box' },
+            { type: 'speak', text: '...winding the carousel.', emotion: 'happy' },
+          ],
         };
       }
       case 'toy_ball': {
@@ -386,11 +382,11 @@ class ActionRunner {
           steps: existing
             ? [
                 { type: 'interact_prop', propId: existing.id, interaction: 'kick' },
-                { type: 'speak', text: 'boop—catch!', emotion: 'happy' },
+                { type: 'speak', text: '...it rolled.', emotion: 'happy' },
               ]
             : [
                 { type: 'spawn_prop', propKind: 'ball' },
-                { type: 'speak', text: 'bouncy ball time!', emotion: 'happy' },
+                { type: 'speak', text: "...it's the ball.", emotion: 'happy' },
               ],
         };
       }
@@ -401,11 +397,11 @@ class ActionRunner {
           steps: existing
             ? [
                 { type: 'interact_prop', propId: existing.id, interaction: 'roll' },
-                { type: 'speak', text: 'rolling the die... fingers crossed!', emotion: 'curious' },
+                { type: 'speak', text: '...rolling it.', emotion: 'curious' },
               ]
             : [
                 { type: 'spawn_prop', propKind: 'dice' },
-                { type: 'speak', text: 'got the lucky die ready!', emotion: 'curious' },
+                { type: 'speak', text: '...the little die.', emotion: 'curious' },
               ],
         };
       }
@@ -596,6 +592,7 @@ class ActionRunner {
     options: { allowWorldActions: boolean },
   ): ActionStep[] {
     if (plan.thought) {
+      miMindStream.recordCurrentThought(plan.thought);
       miMindStream.pushThought('DECIDE', plan.thought, 'inner_thought', false, true);
     }
     if (plan.memoryToAdd) {
@@ -666,6 +663,14 @@ class ActionRunner {
     const visionSnapNow = miFirstPersonVision.getSnapshot();
     const topClipNow = visionSnapNow.clipInterpretations[0]?.label ?? null;
     const activeInfSnap = miActiveInference.getSnapshot();
+    const changeDelta = miActiveInference.getActiveChangeDelta();
+    const workingMemory = miWorkingMemory.formatForHeader();
+    const topMemories = formatTopMemoriesForHeader(
+      worldStore.getState().memories,
+      params.cleanInput,
+      null,
+      3,
+    );
     const returnNote = miPresence.peekReturnNote();
 
     if (miNativeLlm.isReady()) {
@@ -677,7 +682,10 @@ class ActionRunner {
         recentExchanges: params.includeLastExchange ? this.getRecentVoiceExchanges(1) : null,
         mode: 'inspect',
         sees: topClipNow,
+        recalled: topMemories,
         surprisePct: activeInfSnap.currentSurprisePct,
+        changeDelta,
+        workingMemory,
         returnNote,
       });
       if (nativeGen) {
@@ -721,7 +729,10 @@ class ActionRunner {
         near: params.verifiedFact.slice(0, 72),
         mood: chosenMood,
         sees: topClipNow,
+        recalled: topMemories,
         surprisePct: activeInfSnap.currentSurprisePct,
+        changeDelta,
+        workingMemory,
         returnNote,
       });
       const fallbackMessages: VoiceChatMessage[] = [
@@ -842,9 +853,28 @@ class ActionRunner {
         ? miWorldModel.getDrawingPerception(activeDrawingSurface)
         : null;
 
-      const recalledMem = queryVec
-        ? miWorldModel.retrieveRelevantMemories(queryVec, 1, 0.62)[0]?.memory ?? null
+      const recalledHits = queryVec
+        ? miWorldModel.retrieveRelevantMemories(queryVec, 3, 0.55)
+        : [];
+      const recalledMem = recalledHits[0] && recalledHits[0].similarity >= 0.62
+        ? recalledHits[0].memory
         : null;
+      if (recalledHits.length > 0) {
+        miMindStream.recordRecalledMemories(
+          recalledHits.map((h) => ({
+            id: h.memory.id,
+            label: h.memory.kind || 'memory',
+            text: h.memory.text,
+            relevancePct: Math.round(h.similarity * 100),
+          })),
+        );
+      }
+      const topMemories = formatTopMemoriesForHeader(
+        stNow.memories,
+        cleanInput,
+        recalledMem?.text ?? null,
+        3,
+      );
 
       const baseVerifiedFact = buildCompactChatFactLine({
         mood,
@@ -852,7 +882,7 @@ class ActionRunner {
         topClipLabel: topClip,
         activeDrawingLabel: preferredPerc?.label ?? null,
         activeDrawingSurface,
-        recalledMemoryText: recalledMem?.text ?? null,
+        recalledMemoryText: topMemories,
       });
       const surpriseCtx = miActiveInference.formatSurpriseContextForLlm();
       const verifiedFact = surpriseCtx
@@ -870,8 +900,10 @@ class ActionRunner {
         mode: 'chat',
         near: compactNear,
         sees: topClip ?? preferredPerc?.label ?? null,
-        recalled: recalledMem?.text ?? null,
+        recalled: topMemories,
         surprisePct: activeInfSnap.currentSurprisePct,
+        changeDelta: miActiveInference.getActiveChangeDelta(),
+        workingMemory: miWorkingMemory.formatForHeader(),
         returnNote,
       });
 
@@ -909,6 +941,15 @@ class ActionRunner {
               ...nativeGen.messages,
               { role: 'assistant', content: nativeGen.compactAssistantJson },
             ],
+          });
+          miMindStream.recordVoiceReply({
+            kvCacheHit:
+              typeof nativeGen.promptMs === 'number'
+                ? nativeGen.promptMs < 450
+                : typeof nativeGen.latencyMs === 'number'
+                  ? nativeGen.latencyMs < 1400
+                  : null,
+            promptMs: nativeGen.promptMs ?? nativeGen.latencyMs,
           });
           miPresence.consumeReturnNote();
 
@@ -979,11 +1020,7 @@ class ActionRunner {
 
     // 1. Explicit greeting check BEFORE general semantic intents or farewell
     if (isExplicitGreeting(cleanInput) && !cleanInput.includes('?') && wordCount <= 5) {
-      const greetingPool = [
-        'hi!! so happy to see you here in our little paper courtyard!',
-        'hello! i was just wandering by the sketchpad—what should we do today?',
-        'hey!! welcome back! want to draw together or spin the carousel?',
-      ];
+      const greetingPool = ['...hi.', '...oh. hey.', '...still here.'];
       const line = greetingPool[this.offlineReplyCursor % greetingPool.length];
       this.offlineReplyCursor += 1;
       const tok = estimateTokenCount(line);
@@ -1004,7 +1041,7 @@ class ActionRunner {
 
     // 2. Explicit farewell ONLY (NEVER from loose embedding cosine similarity!)
     if (isExplicitFarewell(cleanInput)) {
-      const line = 'see you soon! i’ll keep watching over the carousel and garden while you’re away.';
+      const line = '...okay. see you later.';
       const tok = estimateTokenCount(line);
       onnxSenses.logVoiceReply('Neural', tok, 'farewell');
       return {
@@ -1012,10 +1049,10 @@ class ActionRunner {
         voiceLabel: 'Neural',
         tokenCount: tok,
         response: {
-          mood: 'happy',
+          mood: 'neutral',
           steps: [
-            { type: 'emote', emotion: 'happy', gesture: 'wave' },
-            { type: 'speak', text: line, emotion: 'happy' },
+            { type: 'emote', emotion: 'neutral', gesture: 'wave' },
+            { type: 'speak', text: line, emotion: 'neutral' },
           ],
         },
       };
@@ -1130,14 +1167,14 @@ class ActionRunner {
     }
 
     const groundedPool = [
-      `hmm... i’m standing near ${nearestLabel} right now. want me to draw something or walk over somewhere?`,
+      `...by the ${nearest?.taughtNickname ?? nearest?.canonicalName ?? 'paper'}.`,
       st.carouselSpinning
-        ? 'listening to the little carousel waltz... tell me what you want to draw or teach me next!'
-        : `it’s quiet in the paper world right now (${st.settings.weather}). you can ask me to draw a heart, check what’s near me, or teach me a new name!`,
+        ? '...listening to the carousel.'
+        : '...still here.',
       st.floorDataUrl || st.easelDataUrl
-        ? 'i see ink on the paper! tap "Show Mi" or tell me what you drew so i can learn it.'
-        : `i’m thinking with my local neural brain near ${nearestLabel}. ask me to sketch something, wind the carousel, or teach me something new!`,
-      `right now i’m by ${nearestLabel}—want to draw together, play with the ball, or explore the garden?`,
+        ? '...ink on the paper.'
+        : '...nothing much.',
+      `...quiet over here.`,
     ];
 
     const idx = this.offlineReplyCursor % groundedPool.length;
@@ -1342,6 +1379,12 @@ class ActionRunner {
           route?.sentiment.valenceDelta,
           Boolean(route && route.confidence >= 0.55),
         );
+      }
+
+      if (cleanInput) {
+        miWorkingMemory.updateFromUserTurn(cleanInput, {
+          userMoodHint: route?.sentiment.dominantSentiment ?? null,
+        });
       }
 
       if (route) {
@@ -1571,8 +1614,8 @@ class ActionRunner {
             } else {
               const clipTop = visionSnap.clipInterpretations[0]?.label;
               neuralLine = clipTop
-                ? `looking down... mostly smooth cream paper near my boots (looks like ${clipTop})—want to draw something here?`
-                : 'just smooth cream paper near my boots—want to draw something here?';
+                ? `...looks like ${clipTop}.`
+                : '...nothing on it yet.';
               verifiedFact = clipTop
                 ? `On the ground by my boots is smooth cream paper and maybe ${clipTop}.`
                 : 'On the ground near my boots is only smooth cream paper right now.';
@@ -1736,11 +1779,7 @@ class ActionRunner {
 
               // Distant inspection (> 2.2m): announce brief transition immediately, walk into ~1.2m range, then inspect & reply
               if (!spatialIntent.isFindQuery && targetObj.distance > 2.2) {
-                const transition = isEaselTarget
-                  ? 'let me go check the board...'
-                  : isFloorDrawing
-                    ? 'let me go check the floor paper...'
-                    : `let me go check ${targetObj.taughtNickname ?? `the ${targetObj.canonicalName}`}...`;
+                const transition = '...checking.';
                 worldStore.setMood('curious');
                 worldStore.setSpeech(transition, transition, 3600);
                 await this.runStep(
@@ -2078,6 +2117,11 @@ class ActionRunner {
         miBrainRuntime.recordChatSentimentReward(cleanInput, result.response.mood);
       }
 
+      miMindStream.recordVoiceReply({
+        kvCacheHit: null,
+        promptMs: cloudLatencyMs,
+      });
+
       await this.executeResponse(result.response, controller.signal, {
         tier: 'cloud_llm',
         sourceLabel: result.sourceModel,
@@ -2224,6 +2268,11 @@ class ActionRunner {
         const cleanText = normalizeMiVoiceReply(sanitizeSpokenText(step.text));
         if (!cleanText) break;
         const emotion = step.emotion ?? defaultMood;
+        const speechPriority = meta?.skipTranscript ? 'ambient' : 'user';
+        // Silently drop autonomous/ambient whispers when a bubble is active, recently finished, or inside 45s cooldown
+        if (speechPriority === 'ambient' && !worldStore.canAcceptSpeech('ambient')) {
+          break;
+        }
         // Start expression/mood immediately, then take Yumi's subtle embodied beat before typing words
         worldStore.setMood(emotion);
         if (!meta?.skipTranscript) {
@@ -2240,7 +2289,7 @@ class ActionRunner {
             captureId: meta?.captureId,
           });
         }
-        await this.typewriterSpeak(cleanText, emotion, signal);
+        await this.typewriterSpeak(cleanText, emotion, signal, speechPriority);
         break;
       }
 
@@ -2424,6 +2473,11 @@ class ActionRunner {
       }
 
       case 'spawn_prop': {
+        if (step.propKind === 'music_box') {
+          worldStore.windCarousel('companion');
+          await sleep(460, signal);
+          break;
+        }
         const created = worldStore.spawnBuiltInProp(
           step.propKind,
           step.noteText,
@@ -2441,7 +2495,7 @@ class ActionRunner {
             created.position[2],
           ]);
         }
-        worldStore.triggerGesture('hop');
+        worldStore.triggerGesture('tilt');
         await sleep(460, signal);
         break;
       }
@@ -2468,7 +2522,6 @@ class ActionRunner {
           prop.position[2],
         ];
         await sleep(240, signal);
-        soundEngine.playPaperPop();
         worldStore.movePropPosition(prop.id, step.x, step.z, 'companion');
         worldStore.anim.handInteractTarget = null;
         await sleep(380, signal);
@@ -2493,7 +2546,7 @@ class ActionRunner {
             created.position[2],
           ]);
         }
-        worldStore.triggerGesture('hop');
+        worldStore.triggerGesture('tilt');
         await sleep(450, signal);
         break;
       }
@@ -2530,7 +2583,6 @@ class ActionRunner {
         if (step.weather) patch.weather = step.weather;
         if (Object.keys(patch).length > 0) {
           worldStore.updateSettings(patch, true);
-          soundEngine.playSoftChime(step.timeOfDay === 'twilight' ? 440 : 660);
           worldStore.anim.lookTarget = [0, 3.2, -7.2];
           await sleep(450, signal);
         }
@@ -2544,7 +2596,6 @@ class ActionRunner {
         if (step.outfitTheme) patch.outfitTheme = step.outfitTheme;
         if (Object.keys(patch).length > 0) {
           worldStore.updateSettings(patch, true);
-          soundEngine.playPaperPop();
           worldStore.triggerGesture('spin');
           await sleep(460, signal);
         }
@@ -2698,19 +2749,18 @@ class ActionRunner {
         requiredKeywords = boardFact.requiredKeywords;
         isPositiveFact = boardFact.isPositiveFact;
       } else if (matchedObj) {
+        const cleanName = matchedObj.taughtNickname || matchedObj.canonicalName;
         const label = matchedObj.taughtNickname
           ? `${matchedObj.taughtNickname} (the ${matchedObj.canonicalName})`
           : `the ${matchedObj.canonicalName}`;
-        neuralLine = `here i am by ${label}! ${matchedObj.liveState}.`;
+        neuralLine = `...the ${cleanName}.`;
         verifiedFact = `Right in front of me is ${label}, and it is ${matchedObj.liveState}.`;
         requiredKeywords = matchedObj.taughtNickname
           ? [matchedObj.canonicalName, matchedObj.taughtNickname]
           : [matchedObj.canonicalName];
       } else {
         const clipTop = visionSnap.clipInterpretations[0]?.label;
-        neuralLine = clipTop
-          ? `sniffing around this spot... looks like smooth paper near ${clipTop}!`
-          : 'checking this spot... smooth cream paper here! want to draw something together?';
+        neuralLine = '...just blank paper.';
         verifiedFact = clipTop
           ? `This spot is smooth cream paper near ${clipTop}.`
           : 'This spot is smooth cream paper with nothing else on it right now.';
@@ -2751,51 +2801,63 @@ class ActionRunner {
     text: string,
     mood: CompanionMood,
     signal: AbortSignal,
+    priority: 'user' | 'ambient' = 'user',
   ): Promise<void> {
+    if (priority === 'ambient' && !worldStore.canAcceptSpeech('ambient')) {
+      return;
+    }
     if (performance.now() >= worldStore.anim.headPitchOverrideUntil) {
       worldStore.anim.lookTarget = null;
     }
     if (mood === 'happy') {
       worldStore.triggerHeartBurst();
     }
+    worldStore.maybeTriggerPoutTurnAway(mood, text);
     const baseCharMs =
       mood === 'sad' || mood === 'sleepy'
-        ? 40
+        ? 38
         : mood === 'smug' || mood === 'annoyed'
-          ? 24
-          : 28;
+          ? 28
+          : 32;
 
     const ellipsisSplit = splitLeadingEllipsisBeat(text);
     let shown = '';
     let startIdx = 0;
 
-    // Leading "..." teaser beat: show "..." in the bubble for 550ms before revealing the rest
+    // Leading "..." teaser beat: show "..." in the bubble for 240-480ms before revealing the rest
     if (ellipsisSplit.hasLeadingEllipsis) {
       shown = ellipsisSplit.ellipsisPrefix;
       startIdx = ellipsisSplit.ellipsisPrefix.length;
-      worldStore.setSpeech(shown, text);
-      await sleep(550, signal);
+      worldStore.setSpeech(shown, text, undefined, priority);
+      await sleep(240, signal);
       if (signal.aborted) return;
     }
 
+    let letterStep = 0;
     for (let i = startIdx; i < text.length; i++) {
       if (signal.aborted) return;
       const ch = text[i];
       shown += ch;
-      worldStore.setSpeech(shown, text);
-      if (/[a-z0-9]/i.test(ch) && i % 2 === 0) {
-        soundEngine.playVoiceBlip(mood, ch.charCodeAt(0));
+      worldStore.setSpeech(shown, text, undefined, priority);
+      if (/[a-z0-9]/i.test(ch)) {
+        if (letterStep % 3 === 0) {
+          soundEngine.playVoiceBlip(mood, ch.charCodeAt(0));
+        }
+        letterStep += 1;
       }
-      const pause =
-        ch === '.' || ch === '?' || ch === '!'
-          ? 125
+      const nextCh = text[i + 1] ?? '';
+      const isEllipsisMid = ch === '.' && nextCh === '.';
+      const pause = isEllipsisMid
+        ? 95
+        : ch === '.' || ch === '?' || ch === '!'
+          ? 220
           : ch === ','
-            ? 70
+            ? 85
             : baseCharMs;
       await sleep(pause, signal);
     }
-    const durSec = worldStore.getState().settings.speechDurationSec;
-    worldStore.setSpeech(text, text, durSec > 0 ? durSec * 1000 : undefined);
+    // Always auto-fade cleanly 4.5s after finishing typing
+    worldStore.setSpeech(text, text, 4500, priority);
     await sleep(360, signal);
   }
 }

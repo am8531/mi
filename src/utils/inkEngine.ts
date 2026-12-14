@@ -422,3 +422,92 @@ export function exportCanvasWithCoordGrid(
     hasInk,
   };
 }
+
+/**
+ * Renders a crisp, unmistakable thumbnail PNG onto warm off-white sketchbook paper (`#FAF8F3`)
+ * with tight ink-bounds cropping and subtle 5-point micro-offset stroke reinforcement so thin
+ * strokes drawn on a 1024px/512px transparent canvas stay sharply visible at thumbnail size.
+ */
+export function renderSketchThumbnailDataUrl(
+  sourceCanvas: HTMLCanvasElement,
+  outSize = 320,
+): string {
+  const w = sourceCanvas.width || 512;
+  const h = sourceCanvas.height || 512;
+  const off = document.createElement('canvas');
+  off.width = outSize;
+  off.height = outSize;
+  const ctx = off.getContext('2d');
+  if (!ctx) return sourceCanvas.toDataURL('image/png');
+
+  // Warm sketchbook paper background (#FAF8F3)
+  ctx.fillStyle = '#FAF8F3';
+  ctx.fillRect(0, 0, outSize, outSize);
+
+  // Compute tight ink bounding box so drawings fill the thumbnail cleanly
+  let minX = w;
+  let minY = h;
+  let maxX = -1;
+  let maxY = -1;
+  const srcCtx = sourceCanvas.getContext('2d', { willReadFrequently: true });
+  if (srcCtx) {
+    try {
+      const img = srcCtx.getImageData(0, 0, w, h).data;
+      const step = w >= 1024 ? 2 : 1;
+      for (let y = 0; y < h; y += step) {
+        const rowOffset = y * w * 4;
+        for (let x = 0; x < w; x += step) {
+          if (img[rowOffset + x * 4 + 3] > 18) {
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+    } catch {
+      /* ignore security/canvas errors */
+    }
+  }
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  if (maxX > minX && maxY > minY) {
+    const padSrc = Math.max(12, Math.round(Math.max(maxX - minX, maxY - minY) * 0.08));
+    const sx = Math.max(0, minX - padSrc);
+    const sy = Math.max(0, minY - padSrc);
+    const sw = Math.min(w - sx, maxX - minX + padSrc * 2);
+    const sh = Math.min(h - sy, maxY - minY + padSrc * 2);
+
+    const margin = Math.round(outSize * 0.1);
+    const avail = outSize - margin * 2;
+    const scale = Math.min(avail / Math.max(1, sw), avail / Math.max(1, sh));
+    const dw = Math.max(1, sw * scale);
+    const dh = Math.max(1, sh * scale);
+    const dx = (outSize - dw) * 0.5;
+    const dy = (outSize - dh) * 0.5;
+
+    // 5-point micro-offset reinforcement keeps fine strokes crisp and dark when downscaled
+    const offsets: readonly [number, number, number][] = [
+      [-0.85, 0, 0.55],
+      [0.85, 0, 0.55],
+      [0, -0.85, 0.55],
+      [0, 0.85, 0.55],
+      [0, 0, 1.0],
+    ];
+    for (const [ox, oy, alpha] of offsets) {
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(sourceCanvas, sx, sy, sw, sh, dx + ox, dy + oy, dw, dh);
+    }
+    ctx.globalAlpha = 1;
+  } else {
+    // Subtle faint paper guide if saved blank
+    ctx.strokeStyle = 'rgba(43, 41, 54, 0.12)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(18, 18, outSize - 36, outSize - 36);
+  }
+
+  return off.toDataURL('image/png');
+}
+

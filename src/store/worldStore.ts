@@ -35,7 +35,19 @@ import {
 import { sanitizeStandeeSvg } from '../utils/svgSanitizer';
 import { soundEngine } from '../audio/soundEngine';
 import {
-  getGroundPokeReaction,
+  QUESTION_EMOTE_TTL_MS,
+  SPEECH_AUTO_FADE_MS,
+  canAcceptSpeechTrigger,
+  canTriggerQuestionEmote,
+  createSpeechQueueState,
+  isShortRefusalText,
+  markSpeechFinished,
+  markSpeechStarted,
+  type PhysicsBlock,
+  type SpeechPriority,
+  type SpeechQueueState,
+} from '../scene/yumiSpringRig';
+import {
   getLandmarkReaction,
   getMovePropReaction,
   getPetReaction,
@@ -46,6 +58,12 @@ import {
   type PipReaction,
   type StudioActionKey,
 } from '../data/pipDialogue';
+import {
+  deduplicateMemoryList,
+  upsertDeduplicatedMemory,
+} from '../brain/miMemoryUtils';
+import { miActiveInference } from '../brain/miActiveInference';
+import { renderSketchThumbnailDataUrl } from '../utils/inkEngine';
 
 const STORAGE_KEY = 'atelier_pip_world_v2';
 
@@ -159,6 +177,9 @@ export interface WorldStoreState {
   } | null;
   gardenFlowers: number;
   heldProp: MiHeldProp;
+  physicsBlockCount: number;
+  portableLanternLit: boolean;
+  portableLanternCarried: boolean;
 }
 
 type Listener = () => void;
@@ -272,7 +293,22 @@ class WorldStore {
     hatPerchWorldPos: [0, 1.45, -0.6],
     handPerchWorldPos: [0.33, 0.47, -0.37],
     butterflyPerchOnMi: 'none',
+    isSittingOnGround: false,
+    bonkedUntil: 0,
+    startledUntil: 0,
+    poutTurnAwaySeq: 0,
+    hopTriggerSeq: 0,
+    hopTriggerStrength: 1,
+    butterflyFocusPos: null,
+    questionEmoteUntil: 0,
+    questionEmoteSeq: 0,
   };
+
+  private speechQueue: SpeechQueueState = createSpeechQueueState(Date.now());
+  private lastQuestionEmoteAt = 0;
+
+  // Mutable 60fps physics blocks array (max 4 blocks; zero React re-renders during gravity/stacking!)
+  public physicsBlocks: PhysicsBlock[] = [];
 
   // Screen-space speech bubble projection ref updated smoothly without spamming full app renders
   public speechAnchorListeners = new Set<(pos: { x: number; y: number; visible: boolean }) => void>();
@@ -303,6 +339,7 @@ class WorldStore {
   constructor() {
     const persisted = this.loadFromStorage();
     soundEngine.setMuted(persisted.settings.muted);
+    soundEngine.setVoiceBlipsEnabled(persisted.settings.voiceBlipsEnabled);
     soundEngine.setAmbientMusicEnabled(persisted.settings.ambientMusic);
     soundEngine.setMasterVolume(persisted.settings.masterVolume);
     soundEngine.setVoicePitch(persisted.settings.voicePitch);
@@ -310,7 +347,7 @@ class WorldStore {
     this.state = {
       mood: persisted.mood,
       props: persisted.props,
-      memories: persisted.memories,
+      memories: deduplicateMemoryList(persisted.memories, undefined, 48),
       diary: persisted.diary,
       sketches: persisted.sketches,
       transcript: persisted.transcript,
@@ -326,8 +363,8 @@ class WorldStore {
       eraserMode: false,
       cameraFocus: 'auto',
       autoCameraTarget: null,
-      speechText: "...oh! hi. i didn't know anyone else was here.",
-      speechFullText: "...oh! hi. i didn't know anyone else was here.",
+      speechText: "...oh. hi. didn't know anyone else was here.",
+      speechFullText: "...oh. hi. didn't know anyone else was here.",
       speechVisible: true,
       speechScreenPos: { x: 0, y: 0, visible: false },
       userSubtitle: null,
@@ -368,13 +405,29 @@ class WorldStore {
       carouselEnergy: 0,
       ballGeneration: 1,
       originalBallRemoved: false,
-      butterflyCount: 5,
+      butterflyCount: 3,
       butterflyBurstSeq: 0,
       butterflyTrust: 0,
       caughtButterfly: null,
       gardenFlowers: 1,
       heldProp: 'none',
+      physicsBlockCount: 0,
+      portableLanternLit: true,
+      portableLanternCarried: false,
     };
+
+    // Auto-fade the initial welcome greeting cleanly after 4.5s and start the ambient cooldown
+    const bootNow = Date.now();
+    markSpeechFinished(this.speechQueue, bootNow);
+    this.speechQueue.lastAmbientAt = bootNow;
+    if (typeof window !== 'undefined') {
+      this.speechHideTimer = window.setTimeout(() => {
+        this.speechHideTimer = null;
+        this.anim.isTypingSpeech = false;
+        this.anim.speechChar = '';
+        this.setState({ speechVisible: false });
+      }, SPEECH_AUTO_FADE_MS);
+    }
   }
 
   private loadFromStorage(): PersistedWorldData {
@@ -488,6 +541,9 @@ class WorldStore {
       true,
     );
     this.onWorldEvent?.(`Updated drawing on the ${target} canvas`, 'drawing');
+    miActiveInference.recordWorldChangeDelta(
+      target === 'easel' ? 'change: new sketch on easel' : 'change: new sketch on floor',
+    );
   }
 
   public setLastActiveCanvas(canvas: 'easel' | 'ground' | CanvasTarget): void {
@@ -556,6 +612,7 @@ class WorldStore {
 
     const [px, , pz] = this.anim.position;
     this.anim.isSitting = false;
+    this.anim.isSittingOnGround = false;
     this.anim.isNapping = false;
     this.anim.isCrouching = false;
     this.anim.isDrawing = false;
@@ -619,46 +676,95 @@ class WorldStore {
     this.setState({ hoveredLabel });
   }
 
-  public setSpeech(partialText: string, fullText: string, autoHideMs?: number): void {
+  public canAcceptSpeech(priority: SpeechPriority = 'ambient'): boolean {
+    return canAcceptSpeechTrigger(this.speechQueue, priority, Date.now());
+  }
+
+  public triggerQuestionEmote(
+    _reason: 'surprise' | 'question' | 'unknown_object' = 'question',
+  ): boolean {
+    const now = Date.now();
+    if (!canTriggerQuestionEmote(this.lastQuestionEmoteAt, now)) {
+      return false;
+    }
+    this.lastQuestionEmoteAt = now;
+    this.anim.questionEmoteSeq += 1;
+    this.anim.questionEmoteUntil = performance.now() + QUESTION_EMOTE_TTL_MS;
+    return true;
+  }
+
+  public setSpeech(
+    partialText: string,
+    fullText: string,
+    autoHideMs?: number,
+    priority: SpeechPriority = 'user',
+  ): void {
     const safeFull = sanitizeSpokenText(fullText);
     const safePartial = sanitizeSpokenText(partialText);
     if (!safeFull) return;
+
+    const now = Date.now();
+    const isFreshLine = safeFull !== this.state.speechFullText || !this.state.speechVisible;
+    if (isFreshLine && priority === 'ambient' && !canAcceptSpeechTrigger(this.speechQueue, 'ambient', now)) {
+      return;
+    }
+
     if (this.speechTypeTimer !== null) {
-      clearInterval(this.speechTypeTimer);
+      clearTimeout(this.speechTypeTimer);
       this.speechTypeTimer = null;
     }
     if (this.speechHideTimer !== null) {
       clearTimeout(this.speechHideTimer);
       this.speechHideTimer = null;
     }
+    // Hide any floating ? comic emote immediately whenever a speech bubble opens
+    this.anim.questionEmoteUntil = 0;
+
     const shown = safePartial || safeFull;
     const isTyping = safePartial.length > 0 && safePartial.length < safeFull.length;
     this.anim.isTypingSpeech = isTyping;
     this.anim.speechChar = isTyping ? safePartial.charAt(safePartial.length - 1) : '';
     this.anim.speechCharIndex = shown.length;
 
-    const isFreshLine = safeFull !== this.state.speechFullText || !this.state.speechVisible;
+    if (isFreshLine) {
+      markSpeechStarted(this.speechQueue, priority, now);
+    }
+    if (!isTyping) {
+      markSpeechFinished(this.speechQueue, now);
+    }
+
     this.setState({
       speechText: shown,
       speechFullText: safeFull,
       speechVisible: true,
       speechSeq: isFreshLine ? this.state.speechSeq + 1 : this.state.speechSeq,
     });
-    if (autoHideMs && autoHideMs > 0) {
+    if (!isTyping && typeof window !== 'undefined') {
+      const fadeMs =
+        autoHideMs && autoHideMs > 0
+          ? Math.min(autoHideMs, SPEECH_AUTO_FADE_MS)
+          : SPEECH_AUTO_FADE_MS;
       this.speechHideTimer = window.setTimeout(() => {
+        this.speechHideTimer = null;
         this.anim.isTypingSpeech = false;
         this.anim.speechChar = '';
         this.setState({ speechVisible: false });
-      }, autoHideMs);
+      }, fadeMs);
     }
   }
 
-  public speakReaction(reaction: PipReaction): void {
+  public speakReaction(reaction: PipReaction, priority: SpeechPriority = 'user'): void {
     if (this.state.isThinking) return;
     const full = sanitizeSpokenText(reaction.text);
     if (!full) return;
+
+    const now = Date.now();
+    if (!canAcceptSpeechTrigger(this.speechQueue, priority, now)) {
+      return;
+    }
+
     if (this.speechTypeTimer !== null) {
-      clearInterval(this.speechTypeTimer);
+      clearTimeout(this.speechTypeTimer);
       this.speechTypeTimer = null;
     }
     if (this.speechHideTimer !== null) {
@@ -666,11 +772,15 @@ class WorldStore {
       this.speechHideTimer = null;
     }
 
-    const hideDelay = reaction.durationMs ?? 4200;
+    const hideDelay = SPEECH_AUTO_FADE_MS;
+    markSpeechStarted(this.speechQueue, priority, now);
+    // Hide any floating ? comic emote immediately whenever a speech bubble opens
+    this.anim.questionEmoteUntil = 0;
 
     if (reaction.gesture && reaction.gesture !== 'none') {
       this.triggerGesture(reaction.gesture);
     }
+    this.maybeTriggerPoutTurnAway(reaction.mood, full);
 
     const nextHeartSeq = reaction.hearts
       ? this.state.heartBurstSeq + 1
@@ -681,6 +791,7 @@ class WorldStore {
       this.anim.isTypingSpeech = false;
       this.anim.speechChar = '';
       this.anim.speechCharIndex = full.length;
+      markSpeechFinished(this.speechQueue, now);
       this.setState(
         {
           mood: reaction.mood,
@@ -689,12 +800,13 @@ class WorldStore {
           speechFullText: full,
           speechVisible: true,
           speechSeq: this.state.speechSeq + 1,
-          lastActivityAt: Date.now(),
+          lastActivityAt: now,
         },
         true,
       );
       if (typeof window !== 'undefined') {
         this.speechHideTimer = window.setTimeout(() => {
+          this.speechHideTimer = null;
           this.anim.isTypingSpeech = false;
           this.anim.speechChar = '';
           this.setState({ speechVisible: false });
@@ -703,12 +815,23 @@ class WorldStore {
       return;
     }
 
-    // Crisp letter-by-letter typewriter synced tightly to comic mouth lip-sync & voice blips
+    // Crisp letter-by-letter typewriter (~28-38ms/char, ~220ms pause on '.' / '...') synced to voice blips
     let idx = 1;
+    let letterStep = 0;
+    const baseCharMs =
+      reaction.mood === 'sad' || reaction.mood === 'sleepy'
+        ? 38
+        : reaction.mood === 'annoyed' || reaction.mood === 'smug'
+          ? 28
+          : 32;
+
     this.anim.isTypingSpeech = true;
     this.anim.speechChar = full.charAt(0);
     this.anim.speechCharIndex = 1;
-    soundEngine.playVoiceBlip(reaction.mood, full.charCodeAt(0));
+    if (/[a-z0-9]/i.test(full.charAt(0))) {
+      soundEngine.playVoiceBlip(reaction.mood, full.charCodeAt(0));
+      letterStep = 1;
+    }
 
     this.setState(
       {
@@ -718,35 +841,51 @@ class WorldStore {
         speechFullText: full,
         speechVisible: true,
         speechSeq: this.state.speechSeq + 1,
-        lastActivityAt: Date.now(),
+        lastActivityAt: now,
       },
       true,
     );
 
-    this.speechTypeTimer = window.setInterval(() => {
+    const stepNext = () => {
       idx = Math.min(full.length, idx + 1);
       const ch = full.charAt(Math.max(0, idx - 1));
+      const nextCh = full.charAt(idx) || '';
       const stillTyping = idx < full.length;
       this.anim.isTypingSpeech = stillTyping;
       this.anim.speechChar = stillTyping ? ch : '';
       this.anim.speechCharIndex = idx;
 
-      if (idx % 3 === 0 && stillTyping && !/[\s.,!?]/.test(ch)) {
-        soundEngine.playVoiceBlip(reaction.mood, full.charCodeAt(idx - 1));
+      if (stillTyping && /[a-z0-9]/i.test(ch)) {
+        if (letterStep % 3 === 0) {
+          soundEngine.playVoiceBlip(reaction.mood, full.charCodeAt(idx - 1));
+        }
+        letterStep += 1;
       }
       this.setState({ speechText: full.slice(0, idx), speechVisible: true });
       if (!stillTyping) {
-        if (this.speechTypeTimer !== null) {
-          clearInterval(this.speechTypeTimer);
-          this.speechTypeTimer = null;
-        }
+        this.speechTypeTimer = null;
+        markSpeechFinished(this.speechQueue, Date.now());
         this.speechHideTimer = window.setTimeout(() => {
+          this.speechHideTimer = null;
           this.anim.isTypingSpeech = false;
           this.anim.speechChar = '';
           this.setState({ speechVisible: false });
         }, hideDelay);
+        return;
       }
-    }, 28);
+
+      const isEllipsisMid = ch === '.' && nextCh === '.';
+      const delayMs = isEllipsisMid
+        ? 95
+        : ch === '.' || ch === '?' || ch === '!'
+          ? 220
+          : ch === ','
+            ? 85
+            : baseCharMs;
+      this.speechTypeTimer = window.setTimeout(stepNext, delayMs);
+    };
+
+    this.speechTypeTimer = window.setTimeout(stepNext, baseCharMs);
   }
 
   public showUserSubtitle(text: string): void {
@@ -836,6 +975,7 @@ class WorldStore {
   public commandWalkTo(x: number, z: number, sitOnBench = false): void {
     const clamped = clampToIsland(x, z, 8.8);
     this.anim.isSitting = sitOnBench;
+    this.anim.isSittingOnGround = false;
     this.anim.isCrouching = false;
     this.anim.targetPosition = [clamped.x, 0, clamped.z];
     this.anim.lookTarget = sitOnBench ? [0, 0.9, 1.2] : null;
@@ -886,8 +1026,6 @@ class WorldStore {
       walkRipple: { x: clamped.x, z: clamped.z, seq },
       lastActivityAt: now,
     });
-    soundEngine.playSoftChime(460);
-    this.speakReaction(getGroundPokeReaction(this.groundPokeCount));
   }
 
   public petPip(): void {
@@ -913,7 +1051,6 @@ class WorldStore {
       { target: null, holdSec: 1.8, tilt: (this.petStreak % 2 === 0 ? -1 : 1) * 0.1 },
     ];
 
-    soundEngine.playGiggleBoop();
     this.setState({
       petPipSeq: nextSeq,
       lastActivityAt: now,
@@ -932,9 +1069,16 @@ class WorldStore {
 
   public checkMailbox(source: 'user' | 'companion' = 'user'): void {
     const nextOpen = !this.state.mailboxOpen;
-    soundEngine.playMailboxLatch();
+    if (source === 'user') {
+      soundEngine.playMailboxLatch();
+    }
     this.anim.lookTarget = [LANDMARKS.mailbox.x, 1.05, LANDMARKS.mailbox.z];
-    this.setState({ mailboxOpen: nextOpen, lastActivityAt: Date.now() });
+    this.anim.heldProp = nextOpen ? 'letter' : this.anim.heldProp === 'letter' ? 'none' : this.anim.heldProp;
+    this.setState({
+      mailboxOpen: nextOpen,
+      heldProp: this.anim.heldProp,
+      lastActivityAt: Date.now(),
+    });
 
     if (source === 'user') {
       if (nextOpen) {
@@ -943,8 +1087,8 @@ class WorldStore {
         const opener = getLandmarkReaction('mailbox_open');
         const text = latest
           ? `${opener.text} (${letters.length} inside)`
-          : 'empty postbox — slip me a tiny note anytime!';
-        this.speakReaction({ ...opener, text, durationMs: 4800 });
+          : '...empty tin box.';
+        this.speakReaction({ ...opener, text, durationMs: 4500 });
         this.recordPhysicalEvent(
           `[user opened the garden mailbox (${letters.length} letters inside)]`,
         );
@@ -960,7 +1104,9 @@ class WorldStore {
   ): void {
     const clean = note.trim().slice(0, 120);
     if (!clean) return;
-    soundEngine.playMailboxLatch();
+    if (source === 'user') {
+      soundEngine.playMailboxLatch();
+    }
     const nextLetters = [...this.state.mailboxLetters.slice(-7), clean];
     this.setState({
       mailboxLetters: nextLetters,
@@ -987,7 +1133,6 @@ class WorldStore {
     mood: CompanionMood,
     line?: string,
   ): void {
-    soundEngine.playGiggleBoop();
     if (gesture === 'sit') {
       this.commandWalkTo(LANDMARKS.benchSeat.x, LANDMARKS.benchSeat.z, true);
       return;
@@ -999,7 +1144,7 @@ class WorldStore {
       this.speakReaction(getStudioActionReaction('emote_twirl'));
     } else {
       this.speakReaction({
-        text: line || 'ta-da!',
+        text: line || '...there.',
         mood,
         gesture,
         hearts: mood === 'happy',
@@ -1023,7 +1168,9 @@ class WorldStore {
 
   public shakeBlossomTree(source: 'user' | 'companion' = 'user'): void {
     const nextSeq = this.state.treeShakeSeq + 1;
-    soundEngine.playSoftChime(587);
+    if (source === 'user') {
+      soundEngine.playPaperPop();
+    }
     this.anim.lookTarget = [-1.85, 2.95, -7.2];
     this.anim.gazeQueue = [
       { target: [-1.85, 2.95, -7.2], holdSec: 1.5, tilt: 0.1 },
@@ -1042,7 +1189,9 @@ class WorldStore {
 
   public ringWindChime(source: 'user' | 'companion' = 'user'): void {
     const nextSeq = this.state.windChimeSeq + 1;
-    soundEngine.playWindChimes();
+    if (source === 'user') {
+      soundEngine.playWindChimes();
+    }
     const target: [number, number, number] = [-2.7, 1.55, -5.45];
     this.anim.lookTarget = target;
     this.anim.gazeQueue = [
@@ -1058,7 +1207,9 @@ class WorldStore {
 
   public splashBirdbath(source: 'user' | 'companion' = 'user'): void {
     const nextSeq = this.state.birdbathSplashSeq + 1;
-    soundEngine.playWaterSplash();
+    if (source === 'user') {
+      soundEngine.playWaterSplash();
+    }
     const target: [number, number, number] = [-2.95, 0.18, 1.65];
     this.anim.lookTarget = target;
     this.anim.gazeQueue = [
@@ -1074,7 +1225,6 @@ class WorldStore {
 
   public scatterButterflies(source: 'user' | 'companion' = 'user'): void {
     const nextSeq = this.state.butterflyScatterSeq + 1;
-    soundEngine.playSoftChime(920);
     this.setState({ butterflyScatterSeq: nextSeq, lastActivityAt: Date.now() });
     if (source === 'user') {
       this.speakReaction(getLandmarkReaction('butterflies'));
@@ -1084,7 +1234,9 @@ class WorldStore {
 
   public waterGarden(source: 'user' | 'companion' = 'user'): void {
     const nextBloom = (this.state.gardenBloomLevel % 3) + 1;
-    soundEngine.playWaterSplash();
+    if (source === 'user') {
+      soundEngine.playWaterSplash();
+    }
     const target: [number, number, number] = [-2.55, 0.52, -2.55];
     this.anim.lookTarget = target;
     this.anim.gazeQueue = [
@@ -1102,7 +1254,9 @@ class WorldStore {
 
   public toggleLanternBoost(source: 'user' | 'companion' = 'user'): void {
     const nextBoost = !this.state.lanternBoosted;
-    soundEngine.playSoftChime(nextBoost ? 880 : 620);
+    if (source === 'user') {
+      soundEngine.playPaperPop();
+    }
     const target: [number, number, number] = [2.55, 2.35, -5.0];
     this.anim.lookTarget = target;
     this.anim.gazeQueue = [
@@ -1121,7 +1275,9 @@ class WorldStore {
     jarIndex: number,
     source: 'user' | 'companion' = 'user',
   ): void {
-    soundEngine.playFairyJarChime(jarIndex);
+    if (source === 'user') {
+      soundEngine.playPaperPop();
+    }
     const target: [number, number, number] = [2.95, 0.35, 1.55];
     this.anim.lookTarget = target;
     this.anim.gazeQueue = [
@@ -1130,12 +1286,12 @@ class WorldStore {
     ];
     if (source === 'user') {
       this.speakReaction(getLandmarkReaction('fairy_jar'));
-      this.recordPhysicalEvent('[user flipped the stacked sketchbooks near the bench]');
+      this.recordPhysicalEvent(`[user flipped stacked sketchbooks #${jarIndex} near the bench]`);
     }
   }
 
   public boopToadstool(x: number, z: number): void {
-    soundEngine.playGiggleBoop();
+    soundEngine.playPaperPop();
     this.anim.lookTarget = [x, 0.3, z];
     this.speakReaction(getLandmarkReaction('toadstool'));
     this.recordPhysicalEvent('[user tapped the stacked gray blocks / stones]');
@@ -1199,6 +1355,21 @@ class WorldStore {
     noteText?: string,
     source: 'user' | 'companion' = 'user',
   ): WorldProp {
+    // Only ONE permanent wooden carousel exists in the clearing (LANDMARKS.carousel)
+    if (kind === 'music_box') {
+      this.windCarousel(source);
+      return {
+        id: 'carousel_permanent',
+        kind: 'music_box',
+        name: 'carousel music box',
+        position: [LANDMARKS.carousel.x, 0, LANDMARKS.carousel.z],
+        rotationY: 0,
+        colorBloom: 1,
+        active: true,
+        createdAt: Date.now(),
+      };
+    }
+
     const existingCount = this.state.props.filter((p) => p.kind === kind).length;
     const labels: Record<BuiltInPropKind, string> = {
       music_box: 'carousel music box',
@@ -1238,10 +1409,13 @@ class WorldStore {
         : { props: nextProps },
       true,
     );
-    soundEngine.playPaperPop();
     this.anim.lookTarget = [prop.position[0], 0.55, prop.position[2]];
     this.anim.gazeQueue = buildPropDoubleTakeSequence(prop.position, false);
     if (source === 'user') {
+      soundEngine.playPaperPop();
+      if (existingCount === 0) {
+        this.triggerQuestionEmote('unknown_object');
+      }
       this.speakReaction(getSpawnPropReaction(prop.name));
       this.recordPhysicalEvent(`[user placed ${prop.name} (id: ${prop.id})]`);
     }
@@ -1269,6 +1443,7 @@ class WorldStore {
     const nextProps = [...this.state.props.slice(-17), prop];
     this.setState({ props: nextProps, selectedPropId: prop.id }, true);
     soundEngine.playPaperPop();
+    this.triggerQuestionEmote('unknown_object');
     return prop;
   }
 
@@ -1353,13 +1528,16 @@ class WorldStore {
         mood: 'happy',
         heartBurstSeq: this.state.heartBurstSeq + 1,
       });
-      this.speakReaction({
-        text: '...there it goes. listen.',
-        mood: 'happy',
-        gesture: 'hop',
-        hearts: true,
-        durationMs: 3600,
-      });
+      this.speakReaction(
+        {
+          text: '...there it goes. listen.',
+          mood: 'happy',
+          gesture: 'tilt',
+          hearts: true,
+          durationMs: 4500,
+        },
+        actor === 'user' ? 'user' : 'ambient',
+      );
 
       soundEngine.startCarouselWaltz(
         35000,
@@ -1374,22 +1552,27 @@ class WorldStore {
             carouselEnergy: 0,
             mood: 'curious',
           });
-          this.speakReaction({
-            text: '...again.',
-            mood: 'curious',
-            gesture: 'tilt',
-            durationMs: 4200,
-          });
+          this.speakReaction(
+            {
+              text: '...again.',
+              mood: 'curious',
+              gesture: 'tilt',
+              durationMs: 4500,
+            },
+            'ambient',
+          );
         },
       );
 
-      // After swaying happily for a few seconds, Mi often hops onto the bench to listen with dangling legs
+      // Settle cleanly onto the paper ground right by the carousel, swaying gently with the waltz
       this.carouselSitTimer = window.setTimeout(() => {
         this.carouselSitTimer = null;
         if (this.state.carouselSpinning && !this.anim.isDrawing && !this.anim.isMoving) {
-          this.commandWalkTo(LANDMARKS.benchSeat.x, LANDMARKS.benchSeat.z, true);
+          this.anim.isSitting = true;
+          this.anim.isSittingOnGround = true;
+          this.anim.lookTarget = [LANDMARKS.carousel.x, 0.55, LANDMARKS.carousel.z];
         }
-      }, 3600);
+      }, 2200);
     }, 2050);
   }
 
@@ -1400,12 +1583,12 @@ class WorldStore {
     this.anim.lookTarget = [LANDMARKS.benchSeat.x, 2.2, LANDMARKS.benchSeat.z];
     this.speakReaction({
       text: nextEnabled
-        ? 'oh... a little lantern pavilion over the bench!'
-        : '...back to open paper sky over the bench.',
+        ? '...a lantern pavilion over the bench.'
+        : '...open paper sky again.',
       mood: nextEnabled ? 'happy' : 'curious',
-      gesture: nextEnabled ? 'hop' : 'tilt',
+      gesture: 'tilt',
       hearts: nextEnabled,
-      durationMs: 4000,
+      durationMs: 4500,
     });
     this.recordPhysicalEvent(
       `[${source} toggled octagonal lantern gazebo -> ${nextEnabled ? 'on' : 'off'}]`,
@@ -1427,25 +1610,33 @@ class WorldStore {
     this.anim.heldProp = prop;
     this.anim.isCarrying = prop === 'tea' || prop === 'watering_can';
     this.setState({ heldProp: prop, lastActivityAt: Date.now() });
-    soundEngine.playPaperPop();
+    if (source !== 'companion') {
+      soundEngine.playPaperPop();
+    }
 
     if (prop === 'tea') {
       this.commandWalkTo(LANDMARKS.benchSeat.x, LANDMARKS.benchSeat.z, true);
-      this.speakReaction({
-        text: '...warm tea on the bench. quiet.',
-        mood: 'happy',
-        gesture: 'none',
-        durationMs: 4200,
-      });
+      this.speakReaction(
+        {
+          text: '...warm tea on the bench.',
+          mood: 'happy',
+          gesture: 'none',
+          durationMs: 4500,
+        },
+        source === 'companion' ? 'ambient' : 'user',
+      );
       this.recordPhysicalEvent(`[${source} gave Mi a cozy mug of tea]`);
     } else if (prop === 'net') {
       this.anim.isSitting = false;
-      this.speakReaction({
-        text: 'got my butterfly net! tap a butterfly if you want me to swing.',
-        mood: 'curious',
-        gesture: 'hop',
-        durationMs: 4200,
-      });
+      this.speakReaction(
+        {
+          text: '...got the net.',
+          mood: 'curious',
+          gesture: 'tilt',
+          durationMs: 4500,
+        },
+        source === 'companion' ? 'ambient' : 'user',
+      );
       this.recordPhysicalEvent(`[${source} equipped Mi's butterfly net]`);
     } else if (prop === 'watering_can') {
       this.bloomFlowerGarden(source);
@@ -1454,7 +1645,7 @@ class WorldStore {
         text: '...put it back in my pocket.',
         mood: 'curious',
         gesture: 'none',
-        durationMs: 2800,
+        durationMs: 4500,
       });
     }
   }
@@ -1485,10 +1676,10 @@ class WorldStore {
     }, 680);
 
     this.speakReaction({
-      text: 'oh! i caught one!',
+      text: '...caught one.',
       mood: 'happy',
-      gesture: 'hop',
-      durationMs: 3600,
+      gesture: 'tilt',
+      durationMs: 4500,
     });
     this.recordPhysicalEvent('[Mi swung the butterfly net and caught a colorful butterfly]');
     this.onWorldEvent?.('Mi caught a colorful butterfly in the net', 'creature');
@@ -1514,12 +1705,15 @@ class WorldStore {
         ...(shouldNotice ? { mood: 'sad' as CompanionMood } : {}),
       });
       if (shouldNotice) {
-        this.speakReaction({
-          text: "...it's going grey. is it sad?",
-          mood: 'sad',
-          gesture: 'tilt',
-          durationMs: 5200,
-        });
+        this.speakReaction(
+          {
+            text: "...it's going grey. is it sad?",
+            mood: 'sad',
+            gesture: 'tilt',
+            durationMs: 4500,
+          },
+          'ambient',
+        );
         this.recordPhysicalEvent('[Mi noticed the caught butterfly is fading grey and seems sad]');
       }
       if (nextGrey >= 1 && this.caughtGreyTimer !== null) {
@@ -1539,7 +1733,6 @@ class WorldStore {
     this.anim.heldProp = 'none';
     this.anim.isCarrying = false;
     this.anim.isSwingingNet = false;
-    soundEngine.playSoftChime(880);
 
     this.setState({
       caughtButterfly: null,
@@ -1552,12 +1745,12 @@ class WorldStore {
     });
     this.speakReaction({
       text: hadCaught
-        ? '...fly free. oh—look, they want to land near me now!'
-        : '...go ahead, little butterflies, fly anywhere you want.',
+        ? '...fly free.'
+        : '...go ahead.',
       mood: 'happy',
-      gesture: 'hop',
+      gesture: 'tilt',
       hearts: true,
-      durationMs: 4600,
+      durationMs: 4500,
     });
     this.recordPhysicalEvent('[Mi released the butterfly; butterflies now trust her more]');
     this.onWorldEvent?.('Mi released the butterfly so it could fly free', 'creature');
@@ -1566,19 +1759,23 @@ class WorldStore {
   public notifyButterflyPerched(anchor: 'hat' | 'hand'): void {
     this.anim.butterflyPerchOnMi = anchor;
     const now = Date.now();
-    if (now - this.lastButterflyPerchNoteAt < 12000) return;
-    this.lastButterflyPerchNoteAt = now;
+    if (now - this.lastButterflyPerchNoteAt < 45_000) return;
     if (this.state.isThinking || this.anim.isDrawing || this.state.carouselWinding) return;
+    if (!this.canAcceptSpeech('ambient')) return;
+    this.lastButterflyPerchNoteAt = now;
 
-    this.speakReaction({
-      text:
-        anchor === 'hat'
-          ? "...one's on my hat."
-          : '...shh. a butterfly landed right on my hand.',
-      mood: 'curious',
-      gesture: 'tilt',
-      durationMs: 4000,
-    });
+    this.speakReaction(
+      {
+        text:
+          anchor === 'hat'
+            ? '...one landed on my head.'
+            : '...stay still.',
+        mood: 'curious',
+        gesture: 'tilt',
+        durationMs: 4500,
+      },
+      'ambient',
+    );
   }
 
   public clearButterflyPerch(): void {
@@ -1587,7 +1784,7 @@ class WorldStore {
 
   public releaseButterflyFlutter(): void {
     const nextCount = Math.min(10, Math.max(5, this.state.butterflyCount + 2));
-    soundEngine.playWindChimes();
+    soundEngine.playPaperPop();
     this.setState({
       butterflyCount: nextCount,
       butterflyBurstSeq: this.state.butterflyBurstSeq + 1,
@@ -1595,11 +1792,11 @@ class WorldStore {
       lastActivityAt: Date.now(),
     });
     this.speakReaction({
-      text: 'ooh... so many colorful paper butterflies!',
+      text: '...more paper butterflies.',
       mood: 'happy',
-      gesture: 'hop',
+      gesture: 'tilt',
       hearts: true,
-      durationMs: 4000,
+      durationMs: 4500,
     });
     this.recordPhysicalEvent(`[user spawned origami butterflies -> ${nextCount} fluttering]`);
     this.onWorldEvent?.(`More origami butterflies appeared (${nextCount} fluttering)`, 'creature');
@@ -1675,11 +1872,11 @@ class WorldStore {
     );
     this.speakReaction({
       text: hadBall
-        ? '...hey! where did my ball go?'
-        : "...it's already gone. i liked that first ball.",
+        ? '...where did my ball go?'
+        : "...it's already gone. i liked that first one.",
       mood: 'sad',
       gesture: 'tilt',
-      durationMs: 4400,
+      durationMs: 4500,
     });
     this.recordPhysicalEvent('[user removed the ball from the paper world]');
     this.onWorldEvent?.('User removed the ball from the world', 'world');
@@ -1698,7 +1895,9 @@ class WorldStore {
     this.anim.isCarrying = true;
     this.commandWalkTo(LANDMARKS.gardenFront.x, LANDMARKS.gardenFront.z, false);
     this.anim.lookTarget = [LANDMARKS.garden.x, 0.35, LANDMARKS.garden.z];
-    soundEngine.playWaterSplash();
+    if (source !== 'companion') {
+      soundEngine.playWaterSplash();
+    }
 
     this.setState({
       gardenFlowers: nextFlowers,
@@ -1708,16 +1907,19 @@ class WorldStore {
       lastActivityAt: Date.now(),
     });
 
-    this.speakReaction({
-      text:
-        nextFlowers >= 4
-          ? 'all four little flowers are open now! so bright against the white paper.'
-          : 'drip, drip... ooh, another colorful little flower bloomed!',
-      mood: 'happy',
-      gesture: 'hop',
-      hearts: nextFlowers >= 4,
-      durationMs: 4200,
-    });
+    this.speakReaction(
+      {
+        text:
+          nextFlowers >= 4
+            ? '...all four are open now.'
+            : '...another one opened.',
+        mood: 'happy',
+        gesture: 'tilt',
+        hearts: nextFlowers >= 4,
+        durationMs: 4500,
+      },
+      source === 'companion' ? 'ambient' : 'user',
+    );
     this.recordPhysicalEvent(
       `[${source} watered the 2x2 flower garden -> ${nextFlowers}/4 flowers blooming]`,
     );
@@ -1750,47 +1952,40 @@ class WorldStore {
     let rolledForSpeech: number | undefined = prop.diceValue;
 
     if (prop.kind === 'music_box') {
-      const nextActive = interaction === 'wind' ? true : !prop.active;
-      nextActiveForSpeech = nextActive;
-      patch = { active: nextActive, colorBloom: nextActive ? 1 : 0 };
-      if (nextActive) {
-        soundEngine.startMusicBox(12000);
-      } else {
-        soundEngine.stopMusicBox();
-      }
-      eventNote = `[${actor} wound ${prop.name} -> playing=${nextActive}]`;
+      this.windCarousel(actor);
+      return prop;
     } else if (prop.kind === 'dice' && (interaction === 'roll' || interaction === 'kick')) {
       const rolled = Math.floor(Math.random() * 6) + 1;
       rolledForSpeech = rolled;
       patch = { diceValue: rolled, active: true, colorBloom: 1 };
-      soundEngine.playDiceClatter();
+      if (actor === 'user') soundEngine.playDiceClatter();
       eventNote = `[${actor} rolled ${prop.name} -> ${rolled}]`;
     } else if (prop.kind === 'ball') {
       patch = { active: true, colorBloom: 1 };
-      soundEngine.playSoftChime(390);
+      if (actor === 'user') soundEngine.playPaperPop();
       eventNote = `[${actor} kicked ${prop.name}]`;
     } else if (prop.kind === 'paper_plane') {
       patch = { active: true, colorBloom: 1 };
-      soundEngine.playPaperPop();
+      if (actor === 'user') soundEngine.playPaperPop();
       eventNote = `[${actor} threw ${prop.name}]`;
     } else if (prop.kind === 'teacup') {
       patch = { active: true, colorBloom: 1 };
-      soundEngine.playSoftChime(780);
+      if (actor === 'user') soundEngine.playPaperPop();
       if (actor === 'companion') {
         this.setMood('happy');
       }
       eventNote = `[${actor} sipped ${prop.name}]`;
     } else if (prop.kind === 'sticky_note') {
       patch = { active: true, colorBloom: prop.colorBloom > 0.5 ? 0 : 1 };
-      soundEngine.playPaperPop();
+      if (actor === 'user') soundEngine.playPaperPop();
       eventNote = `[${actor} tapped ${prop.name} ("${prop.noteText || ''}")]`;
     } else if (prop.kind === 'pinwheel') {
       patch = { active: true, colorBloom: 1 };
-      soundEngine.playWindWhoosh();
+      if (actor === 'user') soundEngine.playWindWhoosh();
       eventNote = `[${actor} spun ${prop.name}]`;
     } else if (prop.kind === 'bell') {
       patch = { active: true, colorBloom: 1 };
-      soundEngine.playBellChime();
+      if (actor === 'user') soundEngine.playBellChime();
       // Ringing the brass bell summons Pip right over!
       const angleToCenter = Math.atan2(-prop.position[0], -prop.position[2]);
       this.commandWalkTo(
@@ -1802,25 +1997,25 @@ class WorldStore {
     } else if (prop.kind === 'telescope') {
       nextActiveForSpeech = !prop.active;
       patch = { active: nextActiveForSpeech, colorBloom: 1 };
-      soundEngine.playSoftChime(740);
+      if (actor === 'user') soundEngine.playPaperPop();
       eventNote = `[${actor} peered through ${prop.name} during ${this.state.settings.timeOfDay}]`;
     } else if (prop.kind === 'bubble_wand') {
       patch = { active: true, colorBloom: 1 };
-      soundEngine.playBubblePop();
+      if (actor === 'user') soundEngine.playBubblePop();
       eventNote = `[${actor} blew soap bubbles with ${prop.name}]`;
     } else if (prop.kind === 'ukulele') {
       patch = { active: true, colorBloom: 1 };
-      soundEngine.playUkuleleStrum();
+      if (actor === 'user') soundEngine.playUkuleleStrum();
       eventNote = `[${actor} strummed ${prop.name}]`;
     } else if (prop.kind === 'camera') {
       patch = { active: true, colorBloom: 1 };
-      soundEngine.playShutterClick();
+      if (actor === 'user') soundEngine.playShutterClick();
       eventNote = `[${actor} snapped a photo with ${prop.name}]`;
     } else {
       const bloom = prop.colorBloom > 0.5 ? 0 : 1;
       nextActiveForSpeech = bloom === 1;
       patch = { active: bloom === 1, colorBloom: bloom };
-      soundEngine.playPaperPop();
+      if (actor === 'user') soundEngine.playPaperPop();
       eventNote = `[${actor} inspected ${prop.name}]`;
     }
 
@@ -1829,10 +2024,7 @@ class WorldStore {
     if (actor === 'user') {
       if (prop.kind !== 'bell') {
         this.anim.lookTarget = [prop.position[0], 0.55, prop.position[2]];
-        this.anim.gazeQueue = buildPropDoubleTakeSequence(
-          prop.position,
-          prop.kind === 'music_box' && Boolean(nextActiveForSpeech),
-        );
+        this.anim.gazeQueue = buildPropDoubleTakeSequence(prop.position, false);
       } else {
         this.anim.gazeQueue = buildWorldSurveySequence([prop.position], Date.now() * 0.001);
       }
@@ -1855,30 +2047,25 @@ class WorldStore {
     return this.state.props.find((p) => p.id === propId) ?? null;
   }
 
-  public addMemory(text: string, kind: 'fact' | 'rule' = 'fact'): void {
+  public addMemory(
+    text: string,
+    kind: 'fact' | 'rule' = 'fact',
+    embedding?: Float32Array | null,
+  ): void {
     const clean = text.trim().slice(0, 200);
     if (!clean) return;
-    if (
-      this.state.memories.some(
-        (m) => m.text.toLowerCase() === clean.toLowerCase(),
-      )
-    ) {
-      return;
-    }
     const inferredKind: 'fact' | 'rule' =
       kind === 'rule' || /\b(rule|never|don't|do not|must|only one|no cheating)\b/i.test(clean)
         ? 'rule'
         : 'fact';
-    const item: MemoryItem = {
-      id: `mem_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-      text: clean,
-      kind: inferredKind,
-      createdAt: Date.now(),
-    };
-    this.setState(
-      { memories: [item, ...this.state.memories].slice(0, 48) },
-      true,
+    const { items } = upsertDeduplicatedMemory(
+      this.state.memories,
+      { text: clean, kind: inferredKind, embedding },
+      Date.now(),
+      undefined,
+      48,
     );
+    this.setState({ memories: items }, true);
   }
 
   public removeMemory(id: string): void {
@@ -1904,11 +2091,16 @@ class WorldStore {
     const bridge = this.canvases[target];
     if (!bridge) return null;
     const dataUrl = bridge.getRawDataUrl();
+    const canvasEl = bridge.getCanvasElement?.();
+    const thumbnailDataUrl = canvasEl
+      ? renderSketchThumbnailDataUrl(canvasEl, 320)
+      : undefined;
     const item: SavedSketch = {
       id: `sketch_${Date.now()}`,
       title: (title?.trim() || `${target} sketch ${this.state.sketches.length + 1}`).slice(0, 48),
       target,
       dataUrl,
+      ...(thumbnailDataUrl ? { thumbnailDataUrl } : {}),
       createdAt: Date.now(),
     };
     this.setState({ sketches: [item, ...this.state.sketches].slice(0, 20) }, true);
@@ -1957,6 +2149,9 @@ class WorldStore {
     if (typeof patch.muted === 'boolean') {
       soundEngine.setMuted(patch.muted);
     }
+    if (typeof patch.voiceBlipsEnabled === 'boolean') {
+      soundEngine.setVoiceBlipsEnabled(patch.voiceBlipsEnabled);
+    }
     if (typeof patch.ambientMusic === 'boolean') {
       soundEngine.setAmbientMusicEnabled(patch.ambientMusic);
     }
@@ -1979,6 +2174,13 @@ class WorldStore {
         this.speakReaction(getLandmarkReaction(key));
       } else if (patch.weather && patch.weather !== prev.weather) {
         this.onUserWorldAction?.('weather', patch.weather);
+        miActiveInference.recordWorldChangeDelta(
+          patch.weather === 'drizzle'
+            ? 'change: rain started'
+            : patch.weather === 'petals'
+              ? 'change: petals drifting'
+              : 'change: rain stopped',
+        );
         const key: LandmarkEventKey =
           patch.weather === 'petals'
             ? 'weather_petals'
@@ -1997,6 +2199,169 @@ class WorldStore {
   public triggerGesture(gesture: CompanionGesture): void {
     this.anim.activeGesture = gesture;
     this.anim.gestureStartedAt = performance.now();
+    if (gesture === 'hop') {
+      this.triggerImpulseHop(1.0);
+    }
+  }
+
+  public triggerImpulseHop(strength = 1.0): void {
+    this.anim.hopTriggerStrength = strength;
+    this.anim.hopTriggerSeq += 1;
+  }
+
+  public maybeTriggerPoutTurnAway(mood: CompanionMood, text: string): void {
+    if (
+      (mood === 'annoyed' || mood === 'smug') &&
+      isShortRefusalText(text)
+    ) {
+      this.anim.poutTurnAwaySeq += 1;
+      this.triggerImpulseHop(0.75);
+    }
+  }
+
+  public triggerMiBonk(): void {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.anim.bonkedUntil = now + 2600;
+    this.anim.isSitting = false;
+    this.anim.isSittingOnGround = false;
+    this.triggerImpulseHop(1.25);
+    soundEngine.playBonkBoing();
+    this.setMood('annoyed');
+    this.speakReaction({
+      text: 'ow!! hey—watch where you drop that.',
+      mood: 'annoyed',
+      gesture: 'hop',
+      durationMs: 3600,
+    });
+    this.recordPhysicalEvent('[a falling stone block bonked Mi on the head]');
+  }
+
+  public triggerMiStartle(blockPos: [number, number, number]): void {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.anim.startledUntil = now + 1800;
+    this.anim.lookTarget = [blockPos[0], 0.35, blockPos[2]];
+    this.triggerImpulseHop(0.95);
+    soundEngine.playPaperPop();
+    this.setMood('surprised');
+    this.speakReaction({
+      text: '...whoa! where did that block come from?',
+      mood: 'surprised',
+      gesture: 'hop',
+      durationMs: 3200,
+    });
+    this.recordPhysicalEvent('[a stone block dropped right next to Mi]');
+  }
+
+  public dropPhysicsBlock(nearMi = false): void {
+    soundEngine.unlock();
+    const maxBlocks = 4;
+    // Recycle oldest block if already at 4
+    if (this.physicsBlocks.length >= maxBlocks) {
+      this.physicsBlocks.shift();
+    }
+    const [mx, , mz] = this.anim.position;
+    let x: number;
+    let z: number;
+    if (nearMi) {
+      // Drop playfully near Mi (sometimes right above for a bonk!)
+      const angle = Math.random() * Math.PI * 2;
+      const radius = Math.random() < 0.38 ? 0.14 : 0.78 + Math.random() * 0.55;
+      const clamped = clampToIsland(mx + Math.cos(angle) * radius, mz + Math.sin(angle) * radius, 6.4);
+      x = clamped.x;
+      z = clamped.z;
+    } else {
+      // Drop near a neat stacking spot beside the clearing / near Mi
+      const idx = this.physicsBlocks.length;
+      const stackBaseX = 1.45;
+      const stackBaseZ = 0.65;
+      const jitter = idx === 0 ? 0 : (Math.random() - 0.5) * 0.28;
+      x = stackBaseX + jitter;
+      z = stackBaseZ + (Math.random() - 0.5) * 0.28;
+    }
+    const block: PhysicsBlock = {
+      id: `pblock_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      x,
+      y: 3.1 + Math.random() * 0.45,
+      z,
+      vx: (Math.random() - 0.5) * 0.25,
+      vy: -0.6,
+      vz: (Math.random() - 0.5) * 0.25,
+      rotY: (Math.random() - 0.5) * 0.45,
+      size: 0.42,
+      grounded: false,
+      hasTriggeredBonk: false,
+      hasTriggeredStartle: false,
+      carriedByMi: false,
+    };
+    this.physicsBlocks.push(block);
+    soundEngine.playPaperPop();
+    this.anim.lookTarget = [x, 1.35, z];
+    this.setState({
+      physicsBlockCount: this.physicsBlocks.length,
+      lastActivityAt: Date.now(),
+    });
+    this.recordPhysicalEvent(`[user dropped a stackable stone block (${this.physicsBlocks.length}/4)]`);
+    miActiveInference.recordWorldChangeDelta('change: block dropped nearby');
+  }
+
+  public clearPhysicsBlocks(): void {
+    this.physicsBlocks.length = 0;
+    if (this.anim.heldProp === 'block') {
+      this.anim.heldProp = 'none';
+      this.anim.isCarrying = false;
+    }
+    soundEngine.playPaperPop();
+    this.setState({
+      physicsBlockCount: 0,
+      heldProp: this.anim.heldProp,
+      lastActivityAt: Date.now(),
+    });
+  }
+
+  public togglePortableLantern(mode: 'toggle_light' | 'toggle_carry' = 'toggle_carry'): void {
+    soundEngine.unlock();
+    if (mode === 'toggle_light') {
+      const nextLit = !this.state.portableLanternLit;
+      soundEngine.playSoftChime(nextLit ? 820 : 540);
+      this.setState({ portableLanternLit: nextLit, lastActivityAt: Date.now() });
+      return;
+    }
+    const nextCarried = !this.state.portableLanternCarried;
+    soundEngine.playSoftChime(nextCarried ? 780 : 580);
+    if (nextCarried) {
+      this.anim.heldProp = 'lantern';
+      this.anim.isCarrying = true;
+      this.anim.isSitting = false;
+      this.anim.isSittingOnGround = false;
+      this.setState({
+        portableLanternLit: true,
+        portableLanternCarried: true,
+        heldProp: 'lantern',
+        lastActivityAt: Date.now(),
+      });
+      this.speakReaction({
+        text: '...warm little light. i can carry it.',
+        mood: 'happy',
+        gesture: 'tilt',
+        durationMs: 3600,
+      });
+      this.recordPhysicalEvent('[Mi picked up the warm glowing lantern]');
+    } else {
+      if (this.anim.heldProp === 'lantern') {
+        this.anim.heldProp = 'none';
+        this.anim.isCarrying = false;
+      }
+      this.setState({
+        portableLanternCarried: false,
+        heldProp: this.anim.heldProp,
+        lastActivityAt: Date.now(),
+      });
+      this.speakReaction({
+        text: '...setting the lantern back by the bench.',
+        mood: 'neutral',
+        durationMs: 3000,
+      });
+    }
   }
 
   public setLastLocalRouteFeedback(feedback: LocalRouteFeedback | null): void {
@@ -2031,6 +2396,7 @@ class WorldStore {
       if (!validated.ok) return validated;
       const d = validated.data;
       soundEngine.setMuted(d.settings.muted);
+      soundEngine.setVoiceBlipsEnabled(d.settings.voiceBlipsEnabled);
       soundEngine.setAmbientMusicEnabled(d.settings.ambientMusic);
       soundEngine.setMasterVolume(d.settings.masterVolume);
       soundEngine.setVoicePitch(d.settings.voicePitch);

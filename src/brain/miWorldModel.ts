@@ -820,8 +820,8 @@ export class MiWorldModel {
       const objId = isBall ? 'ball' : p.id;
       const liveState = isBall
         ? st.ballGeneration === 1 && !st.originalBallRemoved
-          ? 'original #1 ball (gen=1)'
-          : `replacement ball (gen=${st.ballGeneration})`
+          ? 'resting quietly on the paper'
+          : 'resting on the paper'
         : p.active
           ? 'active'
           : 'resting on ground';

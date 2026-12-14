@@ -177,11 +177,11 @@ let cachedCharmHeartBoil: THREE.CanvasTexture[] | null = null;
 let cachedInkOutlineMat: THREE.MeshBasicMaterial | null = null;
 let cachedToonGradient: THREE.DataTexture | null = null;
 
-/** Shared crisp flat charcoal-ink (#222026) inverted-hull outline material */
+/** Shared crisp warm charcoal-graphite (#2B2936) inverted-hull outline material */
 export function getInkOutlineMaterial(): THREE.MeshBasicMaterial {
   if (cachedInkOutlineMat) return cachedInkOutlineMat;
   cachedInkOutlineMat = new THREE.MeshBasicMaterial({
-    color: '#222026',
+    color: '#2B2936',
     side: THREE.BackSide,
     toneMapped: false,
   });

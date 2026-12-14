@@ -162,6 +162,10 @@ export function sanitizeSpokenText(raw: string): string {
   return raw
     .replace(/<[^>]+>/g, ' ')
     .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\(\s*gen\s*=\s*\d+\s*\)/gi, '')
+    .replace(/\b(?:original|replacement)\s*#\d+\b/gi, '')
+    .replace(/\bprop_[a-z0-9_-]+\b/gi, '')
+    .replace(/\s+([.,?!])/g, '$1')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 220);

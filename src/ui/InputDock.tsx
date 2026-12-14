@@ -1,18 +1,17 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowUp,
   Armchair,
   BookOpen,
   Camera,
   Check,
-  ChevronDown,
-  ChevronUp,
   Gift,
   Grid3X3,
   Hand,
   PenTool,
   SlidersHorizontal,
   Sparkles,
+  Tag,
   Volume2,
   VolumeX,
   X,
@@ -21,7 +20,12 @@ import { worldStore, useWorldStore } from '../store/worldStore';
 import { actionRunner } from '../ai/actionRunner';
 import { soundEngine } from '../audio/soundEngine';
 import { LANDMARKS } from '../utils/navigation';
-import { miCortexRuntime, useCortexSnapshot } from '../brain/miCortexRuntime';
+import { miCortexRuntime } from '../brain/miCortexRuntime';
+import { miFirstPersonVision } from '../brain/miFirstPersonVision';
+import {
+  QUICK_TEACH_CHIP_TTL_MS,
+  isQuickTeachChipVisible,
+} from '../brain/observatoryMath';
 import {
   EARS_INTENTS,
   EARS_INTENT_LABELS,
@@ -36,19 +40,22 @@ const CAMERA_LABELS = {
 } as const;
 
 /**
- * Minimalist stark white paper & black-ink bottom Dock:
- * - Subtle monochrome desktop quick actions (poke, bench, sketch, tic-tac-toe)
- * - Crisp stark white rectangular input bar + black ink send button
- * - Non-truncating single-row icon toolbar: Draw, Pocket, Notes, Camera Focus, Mute
+ * Full-bleed translucent warm frosted-paper bottom Dock:
+ * - Zero permanently pinned Teach box above the chat bar (reclaims 35%+ viewport height)
+ * - Subtle dismissible 8-second quick-teach chip appearing ONLY right after finishing a drawing
+ * - Floating frosted-paper "say something..." input bar + 5-button pill dock
  */
 export function InputDock() {
   const [text, setText] = useState('');
   const [teachMenuOpen, setTeachMenuOpen] = useState(false);
   const [teachIntent, setTeachIntent] = useState<EarsIntentId>('landmark_lamp');
-  const [doodleLabelDraft, setDoodleLabelDraft] = useState('');
-  const [teachCollapsed, setTeachCollapsed] = useState(false);
+  const [quickTeachOpen, setQuickTeachOpen] = useState(false);
+  const [quickTeachDraft, setQuickTeachDraft] = useState('');
+  const [drawingFinishedAt, setDrawingFinishedAt] = useState<number | null>(null);
+  const [quickTeachDismissedAt, setQuickTeachDismissedAt] = useState<number | null>(null);
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+
   const drawMode = useWorldStore((s) => s.drawMode);
-  const activeCanvas = useWorldStore((s) => s.activeCanvas);
   const activeDrawer = useWorldStore((s) => s.activeDrawer);
   const cameraFocus = useWorldStore((s) => s.cameraFocus);
   const muted = useWorldStore((s) => s.settings.muted);
@@ -61,22 +68,62 @@ export function InputDock() {
   const floorDataUrl = useWorldStore((s) => s.floorDataUrl);
   const easelDataUrl = useWorldStore((s) => s.easelDataUrl);
   const lastActiveCanvas = useWorldStore((s) => s.lastActiveCanvas);
-  const cortex = useCortexSnapshot();
-  const hasEaselDrawing = Boolean(easelDataUrl);
-  const hasGroundDrawing = Boolean(floorDataUrl);
-  const hasBothDrawings = hasEaselDrawing && hasGroundDrawing;
-  const hasAnyDrawing = Boolean(hasGroundDrawing || hasEaselDrawing || doodlePrompt);
-  const resolvedTeachCanvas: 'easel' | 'floor' = hasBothDrawings
-    ? lastActiveCanvas === 'easel'
+
+  const prevDrawModeRef = useRef(drawMode);
+  const prevPromptRef = useRef(doodlePrompt);
+
+  const resolvedTeachCanvas: 'easel' | 'floor' =
+    lastActiveCanvas === 'easel' && easelDataUrl
       ? 'easel'
-      : 'floor'
-    : hasEaselDrawing
-      ? 'easel'
-      : hasGroundDrawing
+      : floorDataUrl
         ? 'floor'
-        : doodlePrompt?.canvas ?? (lastActiveCanvas === 'easel' ? 'easel' : 'floor');
-  const teachCanvasLabel = resolvedTeachCanvas === 'easel' ? 'Easel' : 'Ground';
-  const recentTaughtLabels = cortex.visionTaughtDoodles.slice(0, 4).map((d) => d.label);
+        : easelDataUrl
+          ? 'easel'
+          : doodlePrompt?.canvas ?? 'floor';
+
+  // Detect finishing a drawing (Draw Mode exit with a sketch, or freshly detected sketch)
+  useEffect(() => {
+    const wasDrawing = prevDrawModeRef.current;
+    prevDrawModeRef.current = drawMode;
+    if (wasDrawing && !drawMode && (floorDataUrl || easelDataUrl)) {
+      const now = Date.now();
+      setDrawingFinishedAt(now);
+      setNowTick(now);
+      setQuickTeachOpen(false);
+    }
+  }, [drawMode, floorDataUrl, easelDataUrl]);
+
+  useEffect(() => {
+    if (doodlePrompt && doodlePrompt !== prevPromptRef.current && !drawMode) {
+      prevPromptRef.current = doodlePrompt;
+      const now = Date.now();
+      setDrawingFinishedAt(now);
+      setNowTick(now);
+      setQuickTeachOpen(false);
+    } else if (!doodlePrompt) {
+      prevPromptRef.current = null;
+    }
+  }, [doodlePrompt, drawMode]);
+
+  // Auto-expire the 8-second quick-teach chip unless the user opened the inline input
+  useEffect(() => {
+    if (drawingFinishedAt === null || quickTeachOpen) return;
+    const remaining = QUICK_TEACH_CHIP_TTL_MS - (Date.now() - drawingFinishedAt);
+    if (remaining <= 0) {
+      setNowTick(Date.now());
+      return;
+    }
+    const id = window.setTimeout(() => {
+      setNowTick(Date.now());
+    }, remaining + 40);
+    return () => window.clearTimeout(id);
+  }, [drawingFinishedAt, quickTeachOpen]);
+
+  const showQuickTeachChip =
+    !drawMode &&
+    activeDrawer === 'none' &&
+    !statusError &&
+    (quickTeachOpen || isQuickTeachChipVisible(drawingFinishedAt, quickTeachDismissedAt, nowTick));
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -90,13 +137,24 @@ export function InputDock() {
     actionRunner.handleTurn(trimmed);
   };
 
+  const handleQuickTeachSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const label = quickTeachDraft.trim();
+    if (!label) return;
+    soundEngine.unlock();
+    void miCortexRuntime.teachCurrentCanvasByLabel(label, resolvedTeachCanvas);
+    setQuickTeachDraft('');
+    setQuickTeachOpen(false);
+    setQuickTeachDismissedAt(Date.now());
+  };
+
   return (
     <div className="fixed bottom-3 sm:bottom-5 left-1/2 -translate-x-1/2 z-20 w-[min(452px,calc(100vw-24px))] flex flex-col gap-2 pointer-events-auto">
       {statusError && (
         <div
           role="alert"
           data-testid="connection-error-banner"
-          className="px-3.5 py-2.5 rounded-xl bg-white border-[1.5px] border-[#242329] text-[#242329] flex items-start gap-2 shadow-[0_4px_14px_rgba(36,35,41,0.12)] animate-whisper-fade"
+          className="px-3.5 py-2.5 rounded-2xl frosted-paper-surface text-[#242329] flex items-start gap-2 animate-whisper-fade"
         >
           <p className="flex-1 min-w-0 font-sketch-mono text-[11px] leading-snug text-[#5a2f52] break-words">
             {statusError}
@@ -104,7 +162,7 @@ export function InputDock() {
           <button
             type="button"
             onClick={() => worldStore.setActiveDrawer('settings')}
-            className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#f8f7f3] border border-[#242329]/45 text-[10px] font-sketch-mono hover:bg-[#e5e2da] cursor-pointer"
+            className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#27315A]/8 text-[10px] font-sketch-mono text-[#27315A] hover:bg-[#27315A]/15 cursor-pointer"
           >
             <SlidersHorizontal className="w-3 h-3" />
             <span>Fix</span>
@@ -113,22 +171,22 @@ export function InputDock() {
             type="button"
             aria-label="Dismiss error"
             onClick={() => worldStore.setStatusError(null)}
-            className="shrink-0 p-1 rounded-lg hover:bg-[#e5e2da] cursor-pointer"
+            className="shrink-0 p-1 rounded-full hover:bg-[#27315A]/10 cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
 
-      {/* Non-intrusive Local Route Feedback Chip (ask Gemini instead / teach action) */}
+      {/* Non-intrusive Local Route Feedback Chip */}
       {localFeedback && activeDrawer === 'none' && !statusError && (
         <div
           data-testid="local-route-feedback-chip"
-          className="px-2.5 py-1.5 rounded-lg bg-white/95 border border-[#242329]/30 shadow-[0_2px_10px_rgba(36,35,41,0.08)] flex flex-col gap-1.5"
+          className="px-3 py-1.5 rounded-2xl frosted-paper-pill flex flex-col gap-1.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-1.5 font-sketch-mono text-[10px] text-[#43414c]">
             <span className="truncate">
-              <strong className="text-[#2e6b4e]">
+              <strong className="text-[#27315A]">
                 local {localFeedback.backend === 'onnx' ? 'onnx' : 'brain'} · {localFeedback.latencyMs}ms
               </strong>{' '}
               ({localFeedback.intentLabel})
@@ -141,7 +199,7 @@ export function InputDock() {
                   setTeachMenuOpen(false);
                   void actionRunner.escalateLastToGemini(localFeedback.userText);
                 }}
-                className="px-1.5 py-0.5 rounded bg-[#f5f3ed] border border-[#242329]/25 hover:bg-[#e5e2da] text-[#242329] cursor-pointer"
+                className="px-2 py-0.5 rounded-full bg-[#27315A]/8 hover:bg-[#27315A]/14 text-[#242329] cursor-pointer"
               >
                 ask Gemini instead
               </button>
@@ -152,7 +210,7 @@ export function InputDock() {
                   setTeachIntent(localFeedback.intent as EarsIntentId);
                   setTeachMenuOpen((v) => !v);
                 }}
-                className="px-1.5 py-0.5 rounded bg-[#f5f3ed] border border-[#242329]/25 hover:bg-[#e5e2da] text-[#313466] cursor-pointer"
+                className="px-2 py-0.5 rounded-full bg-[#27315A]/8 hover:bg-[#27315A]/14 text-[#27315A] cursor-pointer"
               >
                 teach action
               </button>
@@ -163,7 +221,7 @@ export function InputDock() {
                   setTeachMenuOpen(false);
                   worldStore.setLastLocalRouteFeedback(null);
                 }}
-                className="p-0.5 rounded hover:bg-[#e5e2da] text-[#6c6a74] cursor-pointer"
+                className="p-0.5 rounded-full hover:bg-[#27315A]/10 text-[#6c6a74] cursor-pointer"
               >
                 <X className="w-3 h-3" />
               </button>
@@ -171,12 +229,12 @@ export function InputDock() {
           </div>
 
           {teachMenuOpen && (
-            <div className="flex items-center gap-1.5 pt-1 border-t border-[#242329]/12">
+            <div className="flex items-center gap-1.5 pt-1 border-t border-[#27315A]/10">
               <select
                 aria-label="Choose action to teach Mi"
                 value={teachIntent}
                 onChange={(e) => setTeachIntent(e.target.value as EarsIntentId)}
-                className="flex-1 min-w-0 px-1.5 py-1 rounded bg-[#f8f7f3] border border-[#242329]/30 font-sketch-mono text-[10px] text-[#242329]"
+                className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-white/80 border border-[#27315A]/18 font-sketch-mono text-[10px] text-[#242329]"
               >
                 {EARS_INTENTS.map((id) => (
                   <option key={id} value={id}>
@@ -194,7 +252,7 @@ export function InputDock() {
                     teachIntent,
                   );
                 }}
-                className="px-2 py-1 rounded bg-[#242329] text-white font-sketch-mono text-[10px] hover:bg-[#313466] cursor-pointer shrink-0"
+                className="px-2.5 py-1 rounded-full bg-[#27315A] text-[#FAF8F3] font-sketch-mono text-[10px] cursor-pointer shrink-0"
               >
                 Learn
               </button>
@@ -203,133 +261,96 @@ export function InputDock() {
         </div>
       )}
 
-      {/* Permanent Always-Available "Teach Mi" Pill Bar whenever ANY drawing exists (NEVER hidden by confidence!) */}
-      {hasAnyDrawing && activeDrawer === 'none' && !statusError && (
+      {/* Subtle Dismissible 8-Second Quick-Teach Chip — ONLY right after finishing a drawing */}
+      {showQuickTeachChip && (
         <div
-          data-testid="teach-mi-doodle-pill"
-          className="px-2.5 py-1.5 rounded-lg bg-white/95 border-[1.5px] border-[#242329]/45 shadow-[0_3px_12px_rgba(36,35,41,0.1)] flex flex-col gap-1.5"
+          data-testid="quick-teach-chip"
+          className="self-center max-w-full px-3 py-1.5 rounded-full frosted-paper-pill flex items-center gap-2 animate-whisper-fade"
         >
-          <div className="flex items-center justify-between gap-1.5">
-            <div className="flex items-center gap-1.5 min-w-0 font-sketch-mono text-[10px]">
-              {hasBothDrawings ? (
-                <button
-                  type="button"
-                  data-testid="teach-canvas-tag"
-                  aria-label={`Teaching ${teachCanvasLabel} drawing — tap to switch`}
-                  title="Switch between Easel and Ground drawing"
-                  onClick={() => {
-                    soundEngine.unlock();
-                    worldStore.setLastActiveCanvas(
-                      resolvedTeachCanvas === 'easel' ? 'ground' : 'easel',
-                    );
-                  }}
-                  className="px-1.5 py-0.5 rounded bg-[#ebe8ff] border border-[#313466]/40 text-[#313466] hover:bg-[#ded9fb] font-sketch-mono text-[9.5px] font-semibold shrink-0 cursor-pointer"
-                >
-                  {teachCanvasLabel} ⇄
-                </button>
-              ) : (
-                <span
-                  data-testid="teach-canvas-tag"
-                  className="px-1.5 py-0.5 rounded bg-[#f3f1ea] border border-[#242329]/25 text-[#43414c] font-sketch-mono text-[9.5px] font-semibold shrink-0"
-                >
-                  {teachCanvasLabel}
-                </span>
-              )}
-              <span className="text-[#313466] font-semibold truncate">
-                {doodlePrompt?.guess && doodlePrompt.canvas === resolvedTeachCanvas
-                  ? `Mi thinks: ${doodlePrompt.guess} (${Math.round(doodlePrompt.confidence * 100)}%)`
-                  : `Teach Mi`}
+          {!quickTeachOpen ? (
+            <>
+              <Tag className="w-3.5 h-3.5 text-[#27315A] shrink-0" />
+              <span className="text-[11px] font-medium text-[#242329] truncate">
+                {doodlePrompt?.guess
+                  ? `Mi guesses "${doodlePrompt.guess}"`
+                  : 'Name this sketch for Mi?'}
               </span>
-              {doodlePrompt?.guess && doodlePrompt.canvas === resolvedTeachCanvas && (
+              {doodlePrompt?.guess && (
                 <button
                   type="button"
-                  data-testid="teach-mi-confirm-yes-btn"
                   onClick={() => {
                     soundEngine.unlock();
                     miCortexRuntime.confirmCurrentDoodleGuess();
+                    setQuickTeachDismissedAt(Date.now());
                   }}
-                  className="px-1.5 py-0.5 rounded bg-[#e8f4ec] border border-[#265c3e]/35 text-[#265c3e] hover:bg-[#d7ecde] font-sketch-mono text-[10px] inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
+                  className="px-2 py-0.5 rounded-full bg-emerald-700/12 text-emerald-800 text-[10.5px] font-medium inline-flex items-center gap-0.5 whitespace-nowrap cursor-pointer"
                 >
-                  <Check className="w-2.5 h-2.5" />
+                  <Check className="w-3 h-3" />
                   <span>Yes</span>
                 </button>
               )}
-            </div>
-            <button
-              type="button"
-              data-testid="teach-mi-collapse-toggle"
-              aria-expanded={!teachCollapsed}
-              onClick={() => setTeachCollapsed((v) => !v)}
-              className="px-1.5 py-0.5 rounded hover:bg-[#e5e2da] text-[#43414c] font-sketch-mono text-[10px] inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
-            >
-              <span>Teach</span>
-              {teachCollapsed ? (
-                <ChevronUp className="w-3 h-3" />
-              ) : (
-                <ChevronDown className="w-3 h-3" />
-              )}
-            </button>
-          </div>
-
-          {!teachCollapsed && (
-            <>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const label = doodleLabelDraft.trim();
-                  if (!label) return;
-                  soundEngine.unlock();
-                  void miCortexRuntime.teachCurrentCanvasByLabel(label, resolvedTeachCanvas);
-                  setDoodleLabelDraft('');
-                }}
-                className="flex items-center gap-1.5"
+              <button
+                type="button"
+                onClick={() => setQuickTeachOpen(true)}
+                className="px-2.5 py-0.5 rounded-full bg-[#27315A] text-[#FAF8F3] text-[10.5px] font-medium whitespace-nowrap cursor-pointer"
               >
-                <input
-                  type="text"
-                  data-testid="teach-mi-label-input"
-                  value={doodleLabelDraft}
-                  onChange={(e) => setDoodleLabelDraft(e.target.value)}
-                  placeholder={`Teach Mi (${teachCanvasLabel.toLowerCase()})...`}
-                  aria-label="Teach Mi what this is"
-                  maxLength={28}
-                  className="flex-1 min-w-0 px-2 py-1 rounded bg-[#f8f7f3] border border-[#242329]/30 font-sketch-mono text-[11px] text-[#242329] placeholder:text-[#86838f] focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  data-testid="teach-mi-submit-btn"
-                  disabled={!doodleLabelDraft.trim()}
-                  className="px-2.5 py-1 rounded bg-[#242329] text-white font-sketch-mono text-[10px] font-semibold hover:bg-[#313466] disabled:opacity-35 cursor-pointer shrink-0"
-                >
-                  Teach
-                </button>
-              </form>
-
-              {recentTaughtLabels.length > 0 && (
-                <div className="flex items-center gap-1 flex-wrap">
-                  <span className="font-sketch-mono text-[9px] text-[#6c6a74]">
-                    recent:
-                  </span>
-                  {recentTaughtLabels.map((lbl) => (
-                    <button
-                      key={lbl}
-                      type="button"
-                      onClick={() => {
-                        soundEngine.unlock();
-                        void miCortexRuntime.teachCurrentCanvasByLabel(lbl, resolvedTeachCanvas);
-                      }}
-                      className="px-1.5 py-0.5 rounded bg-[#f5f3ed] border border-[#242329]/20 hover:bg-[#e5e2da] font-sketch-mono text-[9px] text-[#242329] cursor-pointer"
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-              )}
+                Teach Mi
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  miFirstPersonVision.setActiveTab('vision');
+                  miFirstPersonVision.setInspectorOpen(true);
+                  setQuickTeachDismissedAt(Date.now());
+                }}
+                className="text-[10.5px] text-[#27315A]/75 hover:text-[#27315A] underline underline-offset-2 whitespace-nowrap cursor-pointer"
+              >
+                Vision
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss quick teach prompt"
+                onClick={() => setQuickTeachDismissedAt(Date.now())}
+                className="p-0.5 rounded-full text-[#27315A]/60 hover:bg-[#27315A]/10 cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+              </button>
             </>
+          ) : (
+            <form onSubmit={handleQuickTeachSubmit} className="flex items-center gap-1.5 w-full">
+              <input
+                type="text"
+                autoFocus
+                value={quickTeachDraft}
+                onChange={(e) => setQuickTeachDraft(e.target.value)}
+                placeholder="What did you draw?"
+                maxLength={28}
+                className="w-40 sm:w-48 bg-transparent text-xs text-[#242329] placeholder:text-[#27315A]/45 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!quickTeachDraft.trim()}
+                className="px-2.5 py-0.5 rounded-full bg-[#27315A] text-[#FAF8F3] text-[10.5px] font-medium disabled:opacity-40 cursor-pointer"
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                aria-label="Close quick teach input"
+                onClick={() => {
+                  setQuickTeachOpen(false);
+                  setQuickTeachDismissedAt(Date.now());
+                }}
+                className="p-0.5 rounded-full text-[#27315A]/60 hover:bg-[#27315A]/10 cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </form>
           )}
         </div>
       )}
 
-      {/* Subtle monochrome desktop quick actions */}
+      {/* Subtle desktop quick actions */}
       {!drawMode && activeDrawer === 'none' && !statusError && (
         <div className="hidden sm:flex items-center justify-center gap-1.5">
           <button
@@ -339,9 +360,9 @@ export function InputDock() {
               soundEngine.unlock();
               worldStore.petPip();
             }}
-            className="px-2.5 py-1 rounded-lg ink-chip flex items-center gap-1 text-[11px] font-sketch-mono whitespace-nowrap cursor-pointer"
+            className="px-2.5 py-1 rounded-full frosted-paper-btn flex items-center gap-1 text-[11px] font-sketch-mono whitespace-nowrap cursor-pointer"
           >
-            <Hand className="w-3 h-3 text-[#5a2f52]" />
+            <Hand className="w-3 h-3 text-[#7D426C]" />
             <span>poke</span>
           </button>
           <button
@@ -351,9 +372,9 @@ export function InputDock() {
               soundEngine.unlock();
               worldStore.commandWalkTo(LANDMARKS.benchSeat.x, LANDMARKS.benchSeat.z, true);
             }}
-            className="px-2.5 py-1 rounded-lg ink-chip flex items-center gap-1 text-[11px] font-sketch-mono whitespace-nowrap cursor-pointer"
+            className="px-2.5 py-1 rounded-full frosted-paper-btn flex items-center gap-1 text-[11px] font-sketch-mono whitespace-nowrap cursor-pointer"
           >
-            <Armchair className="w-3 h-3 text-[#313466]" />
+            <Armchair className="w-3 h-3 text-[#27315A]" />
             <span>bench</span>
           </button>
           <button
@@ -364,7 +385,7 @@ export function InputDock() {
               soundEngine.unlock();
               void miCortexRuntime.triggerTestSketchNow();
             }}
-            className="px-2.5 py-1 rounded-lg ink-chip flex items-center gap-1 text-[11px] font-sketch-mono whitespace-nowrap disabled:opacity-45 cursor-pointer"
+            className="px-2.5 py-1 rounded-full frosted-paper-btn flex items-center gap-1 text-[11px] font-sketch-mono whitespace-nowrap disabled:opacity-45 cursor-pointer"
           >
             <Sparkles className="w-3 h-3 text-[#43414c]" />
             <span>draw me</span>
@@ -377,135 +398,137 @@ export function InputDock() {
               soundEngine.unlock();
               void miCortexRuntime.playOfflineTicTacToeTurn('floor', true);
             }}
-            className="px-2.5 py-1 rounded-lg ink-chip flex items-center gap-1 text-[11px] font-sketch-mono whitespace-nowrap disabled:opacity-45 cursor-pointer"
+            className="px-2.5 py-1 rounded-full frosted-paper-btn flex items-center gap-1 text-[11px] font-sketch-mono whitespace-nowrap disabled:opacity-45 cursor-pointer"
           >
-            <Grid3X3 className="w-3 h-3 text-[#313466]" />
+            <Grid3X3 className="w-3 h-3 text-[#27315A]" />
             <span>tic-tac-toe</span>
           </button>
         </div>
       )}
 
-      {/* Stark white paper rectangular input bar with crisp black ink border */}
-      <form
-        onSubmit={handleSubmit}
-        className="flex items-center gap-1.5 px-2 py-1.5 rounded-md bg-white border-[1.5px] border-[#242329] shadow-[0_2px_0_rgba(36,35,41,0.08)]"
-      >
-        <input
-          type="text"
-          value={text}
-          onChange={(e) => {
-            const nextVal = e.target.value;
-            if (nextVal.length > text.length) {
+      {/* Translucent warm frosted-paper chat pill */}
+      {!drawMode && (
+        <form
+          onSubmit={handleSubmit}
+          className="flex items-center gap-1.5 pl-3 pr-1.5 py-1.5 rounded-full frosted-paper-pill"
+        >
+          <input
+            type="text"
+            value={text}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              if (nextVal.length > text.length) {
+                soundEngine.unlock();
+                soundEngine.playKeyClick();
+              }
+              setText(nextVal);
+            }}
+            placeholder="say something..."
+            aria-label="Say something to Mi"
+            maxLength={240}
+            className="flex-1 min-w-0 bg-transparent px-1.5 py-1 text-sm font-sketch-mono text-[#242329] placeholder:text-[#27315A]/45 focus:outline-none"
+          />
+          <button
+            type="submit"
+            aria-label="Send message"
+            data-testid="send-chat-btn"
+            disabled={!text.trim() || isTurnActive}
+            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full bg-[#27315A] text-[#FAF8F3] hover:bg-[#1f274a] disabled:opacity-30 transition-colors shrink-0 cursor-pointer"
+          >
+            <ArrowUp className="w-4 h-4" />
+          </button>
+        </form>
+      )}
+
+      {/* Floating 5-button warm frosted-paper dock (hidden in Draw Mode to keep 80%+ canvas open) */}
+      {!drawMode && (
+        <nav
+          aria-label="Paper world controls"
+          className="flex items-center justify-between gap-1 sm:gap-1.5"
+        >
+          <button
+            type="button"
+            aria-label="Toggle Draw Mode"
+            aria-pressed={drawMode}
+            onClick={() => {
               soundEngine.unlock();
-              soundEngine.playKeyClick();
-            }
-            setText(nextVal);
-          }}
-          placeholder="say something..."
-          aria-label="Say something to Mi"
-          maxLength={240}
-          className="flex-1 min-w-0 bg-transparent px-2 py-1.5 text-sm font-sketch-mono text-[#242329] placeholder:text-[#86838f] focus:outline-none"
-        />
-        <button
-          type="submit"
-          aria-label="Send message"
-          data-testid="send-chat-btn"
-          disabled={!text.trim() || isTurnActive}
-          className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded bg-[#242329] text-[#f8f7f3] hover:bg-[#313466] disabled:opacity-30 transition-colors shrink-0 cursor-pointer"
-        >
-          <ArrowUp className="w-4 h-4" />
-        </button>
-      </form>
+              worldStore.setDrawMode(!drawMode);
+            }}
+            className="flex-1 min-w-0 min-h-[40px] px-2 sm:px-2.5 rounded-full frosted-paper-btn flex items-center justify-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-medium whitespace-nowrap cursor-pointer"
+          >
+            <PenTool className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+            <span>Draw</span>
+          </button>
 
-      {/* Compact single-row monochrome toolbar */}
-      <nav
-        aria-label="Paper world controls"
-        className="flex items-center justify-between gap-1 sm:gap-1.5"
-      >
-        <button
-          type="button"
-          aria-label="Toggle Draw Mode"
-          aria-pressed={drawMode}
-          onClick={() => {
-            soundEngine.unlock();
-            worldStore.setDrawMode(!drawMode);
-          }}
-          className={`flex-1 min-w-0 min-h-[42px] px-1.5 sm:px-2.5 rounded-xl ink-btn flex items-center justify-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-medium whitespace-nowrap cursor-pointer ${
-            drawMode ? 'ink-btn-active' : ''
-          }`}
-        >
-          <PenTool className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-          <span>{drawMode ? 'Drawing' : 'Draw'}</span>
-        </button>
+          <button
+            type="button"
+            aria-label="Open Pocket and Toys"
+            aria-expanded={activeDrawer === 'gift'}
+            onClick={() => {
+              soundEngine.unlock();
+              worldStore.setActiveDrawer(activeDrawer === 'gift' ? 'none' : 'gift');
+            }}
+            className={`flex-1 min-w-0 min-h-[40px] px-2 sm:px-2.5 rounded-full frosted-paper-btn flex items-center justify-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-medium whitespace-nowrap cursor-pointer ${
+              activeDrawer === 'gift' ? 'frosted-paper-btn-active' : ''
+            }`}
+          >
+            <Gift className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+            <span>Pocket</span>
+          </button>
 
-        <button
-          type="button"
-          aria-label="Open Pocket and Toys"
-          aria-expanded={activeDrawer === 'gift'}
-          onClick={() => {
-            soundEngine.unlock();
-            worldStore.setActiveDrawer(activeDrawer === 'gift' ? 'none' : 'gift');
-          }}
-          className={`flex-1 min-w-0 min-h-[42px] px-1.5 sm:px-2.5 rounded-xl ink-btn flex items-center justify-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-medium whitespace-nowrap cursor-pointer ${
-            activeDrawer === 'gift' ? 'ink-btn-active' : ''
-          }`}
-        >
-          <Gift className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-          <span>Pocket</span>
-        </button>
+          <button
+            type="button"
+            aria-label="Open Notebook"
+            aria-expanded={activeDrawer === 'notebook'}
+            onClick={() => {
+              soundEngine.unlock();
+              worldStore.setActiveDrawer(
+                activeDrawer === 'notebook' ? 'none' : 'notebook',
+              );
+            }}
+            className={`flex-1 min-w-0 min-h-[40px] px-2 sm:px-2.5 rounded-full frosted-paper-btn flex items-center justify-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-medium whitespace-nowrap cursor-pointer ${
+              activeDrawer === 'notebook' ? 'frosted-paper-btn-active' : ''
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+            <span>Notes</span>
+          </button>
 
-        <button
-          type="button"
-          aria-label="Open Notebook"
-          aria-expanded={activeDrawer === 'notebook'}
-          onClick={() => {
-            soundEngine.unlock();
-            worldStore.setActiveDrawer(
-              activeDrawer === 'notebook' ? 'none' : 'notebook',
-            );
-          }}
-          className={`flex-1 min-w-0 min-h-[42px] px-1.5 sm:px-2.5 rounded-xl ink-btn flex items-center justify-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-medium whitespace-nowrap cursor-pointer ${
-            activeDrawer === 'notebook' ? 'ink-btn-active' : ''
-          }`}
-        >
-          <BookOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-          <span>Notes</span>
-        </button>
+          <button
+            type="button"
+            aria-label={`Cycle Camera Focus (current: ${CAMERA_LABELS[cameraFocus]})`}
+            onClick={() => {
+              soundEngine.unlock();
+              worldStore.cycleCameraFocus();
+            }}
+            className="min-h-[40px] px-2.5 rounded-full frosted-paper-btn flex items-center justify-center gap-1 text-[11px] sm:text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+            title="Cycle camera angle"
+          >
+            <Camera className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+            <span className="font-sketch-mono text-[11px]">
+              {CAMERA_LABELS[cameraFocus]}
+            </span>
+          </button>
 
-        <button
-          type="button"
-          aria-label={`Cycle Camera Focus (current: ${CAMERA_LABELS[cameraFocus]})`}
-          onClick={() => {
-            soundEngine.unlock();
-            worldStore.cycleCameraFocus();
-          }}
-          className="min-h-[42px] px-2 sm:px-2.5 rounded-xl ink-btn flex items-center justify-center gap-1 text-[11px] sm:text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
-          title="Cycle camera angle"
-        >
-          <Camera className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-          <span className="font-sketch-mono text-[11px]">
-            {CAMERA_LABELS[cameraFocus]}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          aria-label={muted ? 'Unmute sound' : 'Mute sound'}
-          aria-pressed={muted}
-          onClick={() => {
-            soundEngine.unlock();
-            worldStore.updateSettings({ muted: !muted });
-          }}
-          className="min-h-[42px] min-w-[40px] sm:min-w-[42px] rounded-xl ink-btn flex items-center justify-center shrink-0 cursor-pointer"
-          title={muted ? 'Unmute audio' : 'Mute audio'}
-        >
-          {muted ? (
-            <VolumeX className="w-4 h-4 text-[#5a2f52]" />
-          ) : (
-            <Volume2 className="w-4 h-4" />
-          )}
-        </button>
-      </nav>
+          <button
+            type="button"
+            aria-label={muted ? 'Unmute sound' : 'Mute sound'}
+            aria-pressed={muted}
+            onClick={() => {
+              soundEngine.unlock();
+              worldStore.updateSettings({ muted: !muted });
+            }}
+            className="min-h-[40px] min-w-[40px] rounded-full frosted-paper-btn flex items-center justify-center shrink-0 cursor-pointer"
+            title={muted ? 'Unmute audio' : 'Mute audio'}
+          >
+            {muted ? (
+              <VolumeX className="w-4 h-4 text-[#7D426C]" />
+            ) : (
+              <Volume2 className="w-4 h-4" />
+            )}
+          </button>
+        </nav>
+      )}
     </div>
   );
 }

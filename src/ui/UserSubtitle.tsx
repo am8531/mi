@@ -20,8 +20,8 @@ import type { GardenWeather, TimeOfDay } from '../types';
 import { worldStore, useWorldStore } from '../store/worldStore';
 import { actionRunner } from '../ai/actionRunner';
 import {
-  buildGroundedStatusPill,
-  type GroundedPillBadge,
+  formatMinimalStatusPill,
+  type MinimalStatusPill,
 } from '../brain/miMindStream';
 import {
   miFirstPersonVision,
@@ -84,9 +84,10 @@ export function UserSubtitle() {
   const visionSnap = useFirstPersonVision();
   const distillation = useDistillationSnapshot();
 
-  const [aiBadge, setAiBadge] = useState<GroundedPillBadge>({
+  const [statusPill, setStatusPill] = useState<MinimalStatusPill>({
+    label: 'Quiet in the clearing',
     category: 'Observing',
-    detail: 'Scanning the quiet clearing',
+    active: false,
   });
 
   useEffect(() => {
@@ -97,7 +98,7 @@ export function UserSubtitle() {
       const vSnap = miFirstPersonVision.getSnapshot();
       const perceived = miWorldModel.getPerceivedObjects();
       const taught = miWorldModel.getTaughtMemories();
-      const next = buildGroundedStatusPill({
+      const next = formatMinimalStatusPill({
         isThinking: st.isThinking,
         isDrawing: anim.isDrawing,
         isWindingCarousel: anim.isWindingCarousel || st.carouselWinding,
@@ -117,8 +118,8 @@ export function UserSubtitle() {
         perceivedObjects: perceived,
         recentTaughtLabel: taught.length > 0 ? taught[taught.length - 1].label : null,
       });
-      setAiBadge((prev) =>
-        prev.category === next.category && prev.detail === next.detail ? prev : next,
+      setStatusPill((prev) =>
+        prev.label === next.label && prev.active === next.active ? prev : next,
       );
     };
     sync();
@@ -148,14 +149,14 @@ export function UserSubtitle() {
 
   return (
     <>
-      {/* Top-left Monochrome Atmosphere & Weather switcher */}
+      {/* Top-left Frosted-Paper Atmosphere & Weather switcher */}
       {!drawMode && (
         <div
           role="group"
           aria-label="Paper world atmosphere and weather"
-          className="fixed top-3 left-3 z-20 flex items-center gap-0.5 sm:gap-1 p-1 rounded-xl ink-card"
+          className="fixed top-3 left-3 z-20 flex items-center gap-0.5 sm:gap-1 p-1 rounded-full frosted-paper-pill"
         >
-          <span className="hidden md:inline font-sketch-mono text-[12px] font-medium tracking-[-0.01em] text-[#242329] pl-2.5 pr-2 border-r border-[#242329]/20 whitespace-nowrap">
+          <span className="hidden md:inline font-sketch-mono text-[12px] font-medium tracking-[-0.01em] text-[#27315A] pl-2.5 pr-2 border-r border-[#27315A]/15 whitespace-nowrap">
             mi
           </span>
           {TIME_OPTIONS.map((opt) => {
@@ -173,10 +174,10 @@ export function UserSubtitle() {
                   worldStore.updateSettings({ timeOfDay: opt.id });
                   soundEngine.playWindWhoosh();
                 }}
-                className={`min-h-[34px] px-2 sm:px-2.5 rounded-lg flex items-center justify-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                className={`min-h-[32px] px-2 sm:px-2.5 rounded-full flex items-center justify-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                   active
-                    ? 'bg-[#242329] text-[#f8f7f3]'
-                    : 'text-[#43414c] hover:bg-[#e5e2da]/70 hover:text-[#242329]'
+                    ? 'bg-[#27315A] text-[#FAF8F3]'
+                    : 'text-[#43414c] hover:bg-[#27315A]/8 hover:text-[#242329]'
                 }`}
                 title={`${opt.label} paper tone`}
               >
@@ -185,13 +186,13 @@ export function UserSubtitle() {
               </button>
             );
           })}
-          <span className="h-4 w-px bg-[#242329]/18 mx-0.5 hidden sm:inline-block" />
+          <span className="h-4 w-px bg-[#27315A]/14 mx-0.5 hidden sm:inline-block" />
           <button
             type="button"
             aria-label={`Weather: ${WEATHER_META[weather].label} (tap to cycle)`}
             data-testid="cycle-weather-btn"
             onClick={handleCycleWeather}
-            className="min-h-[34px] px-2 sm:px-2.5 rounded-lg flex items-center justify-center gap-1 text-xs font-medium text-[#313466] hover:bg-[#e5e2da]/70 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            className="min-h-[32px] px-2 sm:px-2.5 rounded-full flex items-center justify-center gap-1 text-xs font-medium text-[#27315A] hover:bg-[#27315A]/8 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
             title={`Weather: ${WEATHER_META[weather].label} (click to cycle)`}
           >
             <WeatherIcon className="w-3.5 h-3.5 shrink-0" />
@@ -204,7 +205,7 @@ export function UserSubtitle() {
       {userSubtitle && !drawMode && (
         <div
           data-testid="user-subtitle"
-          className="fixed top-[60px] md:top-3.5 left-1/2 -translate-x-1/2 z-20 pointer-events-none max-w-[84vw] sm:max-w-md px-5 py-1.5 bg-[#f2ede3]/92 rounded-sm animate-whisper-fade"
+          className="fixed top-[60px] md:top-3.5 left-1/2 -translate-x-1/2 z-20 pointer-events-none max-w-[84vw] sm:max-w-md px-4 py-1.5 rounded-full frosted-paper-pill animate-whisper-fade"
         >
           <p className="font-sketch-mono text-[12px] leading-snug text-[#242329] text-center truncate">
             {userSubtitle}
@@ -212,12 +213,30 @@ export function UserSubtitle() {
         </div>
       )}
 
-      {/* Minimal top-right piano, settings, zen & transcript controls */}
+      {/* Minimal top-right Brain Observatory, Piano, Settings, Zen & Transcript controls */}
       <div
         className={`fixed top-3 right-3 z-20 items-center gap-1.5 ${
           drawMode ? 'hidden md:flex' : 'flex'
         }`}
       >
+        <button
+          type="button"
+          aria-label="Toggle Mi's Mind Brain Observatory"
+          aria-expanded={visionSnap.inspectorOpen}
+          data-testid="top-observatory-btn"
+          onClick={() => {
+            soundEngine.unlock();
+            if (activeDrawer !== 'none') worldStore.setActiveDrawer('none');
+            miFirstPersonVision.toggleInspector();
+          }}
+          className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full frosted-paper-btn shrink-0 cursor-pointer ${
+            visionSnap.inspectorOpen ? 'frosted-paper-btn-active' : 'text-[#27315A]'
+          }`}
+          title="Mi's Mind Observatory"
+        >
+          <Brain className="w-4 h-4" />
+        </button>
+
         <button
           type="button"
           aria-label={ambientMusic ? 'Pause ambient piano' : 'Play ambient piano'}
@@ -231,8 +250,8 @@ export function UserSubtitle() {
               ...(nextMusic && muted ? { muted: false } : {}),
             });
           }}
-          className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl ink-btn shrink-0 cursor-pointer ${
-            ambientMusic && !muted ? 'text-[#313466]' : 'text-[#8c8a94]'
+          className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full frosted-paper-btn shrink-0 cursor-pointer ${
+            ambientMusic && !muted ? 'text-[#27315A]' : 'text-[#8c8a94]'
           }`}
           title={ambientMusic ? 'Quiet piano: On' : 'Quiet piano: Off'}
         >
@@ -246,12 +265,13 @@ export function UserSubtitle() {
           data-testid="open-settings-btn"
           onClick={() => {
             soundEngine.unlock();
+            if (visionSnap.inspectorOpen) miFirstPersonVision.setInspectorOpen(false);
             worldStore.setActiveDrawer(
               activeDrawer === 'settings' ? 'none' : 'settings',
             );
           }}
-          className={`min-h-[42px] px-3 flex items-center justify-center gap-1.5 rounded-xl ink-btn text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
-            activeDrawer === 'settings' ? 'ink-btn-active' : ''
+          className={`min-h-[40px] px-3 flex items-center justify-center gap-1.5 rounded-full frosted-paper-btn text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+            activeDrawer === 'settings' ? 'frosted-paper-btn-active' : ''
           }`}
           title="API, Model & World Settings"
         >
@@ -267,7 +287,7 @@ export function UserSubtitle() {
             soundEngine.unlock();
             worldStore.setZenMode(true);
           }}
-          className="hidden sm:flex min-h-[42px] min-w-[42px] items-center justify-center rounded-xl ink-btn shrink-0 cursor-pointer"
+          className="hidden sm:flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full frosted-paper-btn shrink-0 cursor-pointer"
           title="Clean view (H)"
         >
           <EyeOff className="w-4 h-4" />
@@ -279,12 +299,13 @@ export function UserSubtitle() {
           aria-expanded={activeDrawer === 'transcript'}
           onClick={() => {
             soundEngine.unlock();
+            if (visionSnap.inspectorOpen) miFirstPersonVision.setInspectorOpen(false);
             worldStore.setActiveDrawer(
               activeDrawer === 'transcript' ? 'none' : 'transcript',
             );
           }}
-          className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl ink-btn shrink-0 cursor-pointer ${
-            activeDrawer === 'transcript' ? 'ink-btn-active' : ''
+          className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full frosted-paper-btn shrink-0 cursor-pointer ${
+            activeDrawer === 'transcript' ? 'frosted-paper-btn-active' : ''
           }`}
           title="Recent words"
         >
@@ -292,39 +313,28 @@ export function UserSubtitle() {
         </button>
       </div>
 
-      {/* Grounded Top-Right Thought Pill — clicking toggles "Inside Mi's Head" inspector */}
-      {showAiStateCard && !drawMode && activeDrawer === 'none' && (
+      {/* Whisper-Soft Translucent Top Status Pill — tapping opens Mi's Mind Observatory */}
+      {showAiStateCard && !drawMode && activeDrawer === 'none' && !visionSnap.inspectorOpen && (
         <button
           type="button"
           data-testid="live-ai-state-card"
           aria-expanded={visionSnap.inspectorOpen}
-          aria-label={`Inside Mi's Head — ${aiBadge.category}: ${aiBadge.detail}`}
+          aria-label={`Mi's Mind — ${statusPill.label}`}
           onClick={() => {
             soundEngine.unlock();
-            miFirstPersonVision.toggleInspector();
+            miFirstPersonVision.setActiveTab('live');
+            miFirstPersonVision.setInspectorOpen(true);
           }}
-          title="Click to open Inside Mi's Head"
-          className={`fixed top-[62px] right-3 z-20 px-3 py-1.5 rounded-lg flex items-center gap-1.5 max-w-[min(360px,calc(100vw-24px))] cursor-pointer transition-colors ${
-            visionSnap.inspectorOpen
-              ? 'bg-[#2b2633] text-[#faf6ef] border border-[#2b2633] shadow-[2px_2px_0_rgba(43,38,51,0.22)]'
-              : 'bg-[#faf6ef] text-[#2b2633] border border-[#2b2633]/40 hover:border-[#313466] shadow-[2px_2px_0_rgba(43,38,51,0.12)]'
-          }`}
+          title="Open Mi's Mind Observatory"
+          className="fixed top-[58px] right-3 z-20 px-3 py-1.5 rounded-full frosted-paper-pill flex items-center gap-2 max-w-[min(280px,calc(100vw-24px))] hover:border-[#27315A]/30 transition-colors cursor-pointer"
         >
-          <Brain
-            className={`w-3.5 h-3.5 shrink-0 ${
-              visionSnap.inspectorOpen ? 'text-[#f3c6d3]' : 'text-[#313466]'
+          <span
+            className={`w-2 h-2 rounded-full bg-[#27315A] shrink-0 ${
+              statusPill.active ? 'observatory-pulse-dot' : 'opacity-65'
             }`}
           />
-          <span className="font-sketch-mono text-[11px] font-semibold whitespace-nowrap">
-            {aiBadge.category}
-          </span>
-          <span className="opacity-40 text-[10px]">·</span>
-          <span
-            className={`font-sketch-mono text-[11px] truncate ${
-              visionSnap.inspectorOpen ? 'text-[#ece5d8]' : 'text-[#575460]'
-            }`}
-          >
-            {aiBadge.detail}
+          <span className="text-[11.5px] font-medium text-[#27315A]/90 truncate">
+            {statusPill.label}
           </span>
         </button>
       )}
