@@ -16,6 +16,7 @@ import {
   getToonGradientMap,
   getWarmSteamTexture,
 } from './StudioMaterials';
+import { registerPropObjectBounds, unregisterPropObjectBounds } from './propBoundsRegistry';
 
 interface SinglePropProps {
   prop: WorldProp;
@@ -49,9 +50,22 @@ function DraggablePropWrapper({
       livePosRef.current = [prop.position[0], prop.position[2]];
       if (groupRef.current) {
         groupRef.current.position.set(prop.position[0], 0, prop.position[2]);
+        registerPropObjectBounds(prop.id, groupRef.current, { minRadius: 0.38, maxRadius: 0.85 });
+        if (prop.kind === 'ball') {
+          registerPropObjectBounds('ball', groupRef.current, { minRadius: 0.42, maxRadius: 0.65 });
+        }
       }
     }
-  }, [prop.position]);
+  }, [prop.id, prop.kind, prop.position]);
+
+  useEffect(() => {
+    return () => {
+      unregisterPropObjectBounds(prop.id);
+      if (prop.kind === 'ball') {
+        unregisterPropObjectBounds('ball');
+      }
+    };
+  }, [prop.id, prop.kind]);
 
   const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {
     if (worldStore.getState().drawMode || disableDrag) return;

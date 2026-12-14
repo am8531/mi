@@ -110,14 +110,15 @@ export function buildPropDoubleTakeSequence(
 export function buildWorldSurveySequence(
   propPositions: [number, number, number][],
   seed = 0,
+  floorDrawingCentroid?: [number, number, number] | null,
 ): GazeWaypoint[] {
   const landmarks: [number, number, number][] = [
     [-3.85, 1.45, -2.1], // easel
-    [0, 0.06, 2.35], // floor drawings
     [2.45, 0.35, -1.65], // gray ball & blocks
     [3.85, 1.0, 0.35], // mailbox
     [-1.4, 4.1, -6.5], // sketchy ink sun in sky
     [4.55, 0.65, -3.55], // bench
+    ...(floorDrawingCentroid ? [floorDrawingCentroid] : []),
     ...propPositions.slice(0, 3).map((p): [number, number, number] => [p[0], 0.35, p[2]]),
   ];
 

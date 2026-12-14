@@ -2073,13 +2073,13 @@ export class MiCharacterRig {
       this.rightSitLeg.rotation.x = -0.15 + Math.sin(this.elapsed * 2.3 + Math.PI) * 0.14;
     }
 
-    // Smooth head-first turns
-    const targetHeadYaw = clamp(input.headYawOffset ?? 0, -0.62, 0.62);
+    // Smooth head-first turns (exact bodyGroup yaw compensation so local +Z aligns dead-center)
+    const targetHeadYaw = clamp(input.headYawOffset ?? 0, -0.95, 0.95);
     const isSadHead = emoLower === 'sad' || emoLower === 'lonely' || emoLower === 'wistful';
     const targetHeadPitch =
-      clamp(input.headPitchOffset ?? 0, -0.24, 0.16) + slump * 0.05 + (isSadHead ? 0.08 : 0);
+      clamp(input.headPitchOffset ?? 0, -0.32, 0.36) + slump * 0.05 + (isSadHead ? 0.08 : 0);
     const targetHeadRoll = clamp(input.headTiltRollZ ?? 0, -0.28, 0.28);
-    const targetShoulderYaw = clamp(input.shoulderAngleAway ?? 0, -0.40, 0.40);
+    const targetShoulderYaw = clamp(input.shoulderAngleAway ?? 0, -0.32, 0.32);
 
     const headLerp = 1.0 - Math.exp(-10.5 * dt);
     const bodyLerp = 1.0 - Math.exp(-4.8 * dt);
@@ -2095,7 +2095,7 @@ export class MiCharacterRig {
     this.bodyGroup.rotation.y = this.smoothBodyYaw;
     this.headPivot.rotation.set(
       this.smoothHeadPitch,
-      this.smoothHeadYaw - this.smoothBodyYaw * 0.45,
+      this.smoothHeadYaw - this.smoothBodyYaw,
       this.smoothHeadRoll - walkWaddle * 0.35
     );
 

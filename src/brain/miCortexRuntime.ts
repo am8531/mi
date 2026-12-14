@@ -1203,12 +1203,24 @@ class MiCortexRuntime {
           ? 'Morning Mist'
           : 'Golden Paper';
 
+    const activeFocus = worldStore.anim.focusTarget;
+    const focusFresh =
+      activeFocus !== null &&
+      (st.cameraFocus === 'focus' || performance.now() - worldStore.anim.focusUpdatedAt < 14_000);
+
     let best: PrimaryAttentionFocus | null = null;
     for (let i = 0; i < objects.length; i++) {
       const obj = objects[i];
       if (!obj.visible) continue;
+      if (obj.id === 'floor_drawing' || obj.id === 'easel_drawing') {
+        const canvasKey = obj.id === 'floor_drawing' ? 'floor' : 'easel';
+        const bridge = worldStore.canvases[canvasKey];
+        if ((bridge && !bridge.hasInk()) || /^blank\b/i.test(obj.liveState)) {
+          continue;
+        }
+      }
       const isTaught = Boolean(obj.taughtNickname) || obj.category === 'drawing';
-      const sal = this.computeObjectSaliencePct(
+      let sal = this.computeObjectSaliencePct(
         i,
         obj.distance,
         obj.relativeDir,
@@ -1216,6 +1228,16 @@ class MiCortexRuntime {
         isTaught,
         obj.id,
       );
+      // Keep Mind's Eye primary focus synchronized with the exact 3D focused prop
+      if (
+        focusFresh &&
+        activeFocus &&
+        (obj.id === activeFocus.id ||
+          obj.moveTarget === activeFocus.id ||
+          (obj.id === 'ball' && activeFocus.label.toLowerCase().includes('ball')))
+      ) {
+        sal = 99;
+      }
       if (!best || sal > best.saliencePct) {
         best = {
           objectId: obj.id,
@@ -1853,10 +1875,17 @@ class MiCortexRuntime {
     this.resetTicTacToeSession(canvas);
     if (stamp === 'blank' || stamp === null) {
       miWorldModel.setDrawingPerception(canvas, null);
+      const drawingObjId = canvas === 'floor' ? 'floor_drawing' : 'easel_drawing';
+      if (worldStore.anim.focusTarget?.id === drawingObjId) {
+        worldStore.setFocusTarget(null, { gaze: false });
+      }
       const curPrompt = worldStore.getState().doodleTeachPrompt;
       if (curPrompt && curPrompt.canvas === canvas) {
         worldStore.setDoodleTeachPrompt(null);
       }
+      const { primaryFocus, lightingLabel, memoryMatchLabel } =
+        this.resolvePrimaryAttentionFocus();
+      miFirstPersonVision.publishPrimaryFocusOnly(primaryFocus, lightingLabel, memoryMatchLabel);
     }
     if (stamp === 'grid') {
       const preview = this.game.forward(

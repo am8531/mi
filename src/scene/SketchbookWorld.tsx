@@ -35,6 +35,17 @@ import { miBrainRuntime } from '../brain/miBrainRuntime';
 import { miWorldModel } from '../brain/miWorldModel';
 import { actionRunner } from '../ai/actionRunner';
 import { soundEngine } from '../audio/soundEngine';
+import {
+  resolveFocusVignetteOpacity,
+  resolveFogExp2Density,
+  stepDampedSpring1D,
+  stepDampedSpring3D,
+} from './cameraFocusMath';
+import {
+  getCachedPropBounds,
+  registerPropObjectBounds,
+  unregisterPropObjectBounds,
+} from './propBoundsRegistry';
 import type { GardenWeather, TimeOfDay } from '../types';
 
 function setHoverCursor(active: boolean, label?: string) {
@@ -262,17 +273,20 @@ function AtmosphereLighting({ shadowsEnabled }: { shadowsEnabled: boolean }) {
         alpha,
       );
     }
-    if (scene.fog && scene.fog instanceof THREE.Fog) {
+    if (scene.fog && scene.fog instanceof THREE.FogExp2) {
       tmpFogCol.set(v.fogColor);
       scene.fog.color.lerp(tmpFogCol, alpha);
-      scene.fog.near = THREE.MathUtils.lerp(scene.fog.near, v.fogNear, alpha);
-      scene.fog.far = THREE.MathUtils.lerp(scene.fog.far, v.fogFar, alpha);
+      const targetDensity = resolveFogExp2Density({
+        isNight: v.isNight,
+        weatherMode: worldStore.getState().settings.weather,
+      });
+      scene.fog.density = THREE.MathUtils.lerp(scene.fog.density, targetDensity, alpha);
     }
   });
 
   return (
     <>
-      <fog attach="fog" args={[initial.fogColor, initial.fogNear, initial.fogFar]} />
+      <fogExp2 attach="fog" args={[initial.fogColor, 0.021]} />
       <hemisphereLight
         ref={hemiRef}
         args={[initial.hemiSky, initial.hemiGround, initial.hemiIntensity]}
@@ -474,7 +488,8 @@ function FloatingPaperIsland() {
     e.stopPropagation();
     soundEngine.unlock();
     worldStore.selectProp(null);
-    if (st.cameraFocus === 'easel' || st.cameraFocus === 'floor') {
+    worldStore.setFocusTarget(null, { gaze: false });
+    if (st.cameraFocus === 'easel' || st.cameraFocus === 'floor' || st.cameraFocus === 'focus') {
       worldStore.setCameraFocus('auto');
       worldStore.setAutoCameraTarget(null);
     }
@@ -519,6 +534,7 @@ function FloatingPaperIsland() {
  * Minimalist ink-outlined monochrome park bench with a tiny folded paper letter on the seat.
  */
 function MinimalistInkBench() {
+  const groupRef = useRef<THREE.Group>(null);
   const halftoneTex = useMemo(() => getHalftonePaperTexture(), []);
   const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
   const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
@@ -542,7 +558,9 @@ function MinimalistInkBench() {
   }, [halftoneTex, toonGrad]);
 
   useEffect(() => {
+    registerPropObjectBounds('bench', groupRef.current, { minRadius: 0.9, maxRadius: 1.35 });
     return () => {
+      unregisterPropObjectBounds('bench');
       materials.slat.dispose();
       materials.iron.dispose();
       materials.note.dispose();
@@ -551,6 +569,7 @@ function MinimalistInkBench() {
 
   return (
     <group
+      ref={groupRef}
       position={[4.75, 0, -3.9]}
       rotation={[0, -0.65, 0]}
       onPointerOver={(e) => {
@@ -562,6 +581,7 @@ function MinimalistInkBench() {
         if (worldStore.getState().drawMode || e.delta > 6) return;
         e.stopPropagation();
         soundEngine.unlock();
+        worldStore.focusLandmark('bench', { inspected: true });
         worldStore.commandWalkTo(LANDMARKS.benchSeat.x, LANDMARKS.benchSeat.z, true);
       }}
     >
@@ -637,6 +657,7 @@ function MinimalistInkBench() {
  * Minimalist ink-outlined monochrome tin mailbox on the right side (opens on click!).
  */
 function MinimalistInkMailbox() {
+  const groupRef = useRef<THREE.Group>(null);
   const mailboxOpen = useWorldStore((s) => s.mailboxOpen);
   const letterCount = useWorldStore((s) => s.mailboxLetters.length);
   const doorRef = useRef<THREE.Group>(null);
@@ -669,7 +690,9 @@ function MinimalistInkMailbox() {
   }, [halftoneTex, toonGrad]);
 
   useEffect(() => {
+    registerPropObjectBounds('mailbox', groupRef.current, { minRadius: 0.42, maxRadius: 0.72 });
     return () => {
+      unregisterPropObjectBounds('mailbox');
       materials.body.dispose();
       materials.post.dispose();
       materials.flag.dispose();
@@ -700,6 +723,7 @@ function MinimalistInkMailbox() {
 
   return (
     <group
+      ref={groupRef}
       position={[LANDMARKS.mailbox.x, 0, LANDMARKS.mailbox.z]}
       rotation={[0, -1.05, 0]}
       onPointerOver={(e) => {
@@ -1062,6 +1086,7 @@ function QuietAtmosphericParticles({
  * Hand-drawn monochrome ink tree with puffy halftone foliage clouds and a swaying hanging wind chime.
  */
 function SketchyInkTree() {
+  const groupRef = useRef<THREE.Group>(null);
   const windChimeSeq = useWorldStore((s) => s.windChimeSeq);
   const canopyRef = useRef<THREE.Group>(null);
   const chimeRef = useRef<THREE.Group>(null);
@@ -1071,6 +1096,11 @@ function SketchyInkTree() {
   const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
   const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
   const toonGrad = useMemo(() => getToonGradientMap(), []);
+
+  useEffect(() => {
+    registerPropObjectBounds('tree', groupRef.current, { minRadius: 0.95, maxRadius: 1.45 });
+    return () => unregisterPropObjectBounds('tree');
+  }, []);
 
   useEffect(() => {
     if (windChimeSeq > 0) {
@@ -1106,6 +1136,7 @@ function SketchyInkTree() {
 
   return (
     <group
+      ref={groupRef}
       position={[-3.35, 0, -5.55]}
       rotation={[0, 0.52, 0]}
       scale={0.76}
@@ -1223,6 +1254,7 @@ function SketchyInkTree() {
  * Slender storybook ink-outlined gooseneck streetlamp with toggleable warm butter-cream glow.
  */
 function InkStreetLamp() {
+  const groupRef = useRef<THREE.Group>(null);
   const lanternBoosted = useWorldStore((s) => s.lanternBoosted);
   const lanternSwingRef = useRef<THREE.Group>(null);
   const glassMatRef = useRef<THREE.MeshStandardMaterial>(null);
@@ -1254,7 +1286,9 @@ function InkStreetLamp() {
   }, []);
 
   useEffect(() => {
+    registerPropObjectBounds('lamp', groupRef.current, { minRadius: 0.5, maxRadius: 0.85 });
     return () => {
+      unregisterPropObjectBounds('lamp');
       neckGeo.dispose();
       neckOutlineGeo.dispose();
     };
@@ -1284,6 +1318,7 @@ function InkStreetLamp() {
 
   return (
     <group
+      ref={groupRef}
       position={[2.15, 0, -5.35]}
       rotation={[0, -0.65, 0]}
       onClick={handleClick}
@@ -1378,6 +1413,7 @@ function InkStreetLamp() {
  * Hand-drawn pale blue-gray rain puddle with a tiny folded white origami paper boat bobbing gently on top.
  */
 function RainPuddleAndPaperBoat() {
+  const groupRef = useRef<THREE.Group>(null);
   const splashSeq = useWorldStore((s) => s.birdbathSplashSeq);
   const boatRef = useRef<THREE.Group>(null);
   const rippleRef = useRef<THREE.Mesh>(null);
@@ -1396,7 +1432,9 @@ function RainPuddleAndPaperBoat() {
   }, []);
 
   useEffect(() => {
+    registerPropObjectBounds('puddle', groupRef.current, { minRadius: 0.72, maxRadius: 1.05 });
     return () => {
+      unregisterPropObjectBounds('puddle');
       puddleGeo.dispose();
     };
   }, [puddleGeo]);
@@ -1447,6 +1485,7 @@ function RainPuddleAndPaperBoat() {
 
   return (
     <group
+      ref={groupRef}
       position={[-2.95, 0, 1.65]}
       onClick={handleClick}
       onPointerOver={(e) => {
@@ -1567,12 +1606,18 @@ function CrookedPaperFence() {
  * Tiny monochrome potted sprout beside the easel that grows & buds as you water/tap it (gardenBloomLevel 1..3).
  */
 function TinyPottedSprout() {
+  const groupRef = useRef<THREE.Group>(null);
   const bloomLevel = useWorldStore((s) => s.gardenBloomLevel);
   const sproutRef = useRef<THREE.Group>(null);
   const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
   const halftoneTex = useMemo(() => getHalftonePaperTexture(), []);
   const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
   const toonGrad = useMemo(() => getToonGradientMap(), []);
+
+  useEffect(() => {
+    registerPropObjectBounds('sprout', groupRef.current, { minRadius: 0.42, maxRadius: 0.7 });
+    return () => unregisterPropObjectBounds('sprout');
+  }, []);
 
   useFrame((state) => {
     if (!sproutRef.current) return;
@@ -1592,6 +1637,7 @@ function TinyPottedSprout() {
 
   return (
     <group
+      ref={groupRef}
       position={[-2.55, 0, -2.55]}
       onClick={handleClick}
       onPointerOver={(e) => {
@@ -1694,9 +1740,15 @@ function TinyPottedSprout() {
  * Small tilted stack of monochrome sketchbooks and a chunky graphite pencil near the bench.
  */
 function StackedStorybooksAndPencil() {
+  const groupRef = useRef<THREE.Group>(null);
   const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
   const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
   const toonGrad = useMemo(() => getToonGradientMap(), []);
+
+  useEffect(() => {
+    registerPropObjectBounds('books', groupRef.current, { minRadius: 0.48, maxRadius: 0.78 });
+    return () => unregisterPropObjectBounds('books');
+  }, []);
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
     e.stopPropagation();
@@ -1706,6 +1758,7 @@ function StackedStorybooksAndPencil() {
 
   return (
     <group
+      ref={groupRef}
       position={[2.95, 0, 1.55]}
       rotation={[0, -0.45, 0]}
       onClick={handleClick}
@@ -1913,6 +1966,174 @@ function TripleRingInspectRipple() {
           />
         </mesh>
       ))}
+    </group>
+  );
+}
+
+// Pre-allocated scratch buffers for SketchbookFocusReticle (zero per-frame GC)
+const _reticlePos = new THREE.Vector3(0, 0.005, 0);
+const _reticleVel = new THREE.Vector3(0, 0, 0);
+const _reticleTargetPos = new THREE.Vector3(0, 0.005, 0);
+
+/**
+ * Delicate, ground-hugging hand-drawn charcoal-indigo ink ring (`#27315A`, thin line weight,
+ * `opacity: 0.38`) at `y = 0.005` around the actual focused 3D prop's base.
+ * Smoothly scales in when a discrete 3D prop/landmark is focused and fades to 0 when Mi is
+ * wandering, drawing, or looking at the user.
+ */
+function SketchbookFocusReticle() {
+  const rootRef = useRef<THREE.Group>(null);
+  const outerRingGroupRef = useRef<THREE.Group>(null);
+  const innerMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const outerMatRef = useRef<THREE.MeshBasicMaterial>(null);
+
+  const scaleSpringRef = useRef({ value: 0.6, velocity: 0 });
+  const opacitySpringRef = useRef({ value: 0, velocity: 0 });
+  const lastTargetIdRef = useRef<string | null>(null);
+  const hasSnappedPosRef = useRef(false);
+
+  const geos = useMemo(() => {
+    const innerRing = new THREE.RingGeometry(0.91, 0.936, 56);
+    const outerRing = new THREE.RingGeometry(1.0, 1.016, 56);
+    const tick = new THREE.PlaneGeometry(0.11, 0.018);
+    const tickMat = new THREE.MeshBasicMaterial({
+      color: '#27315A',
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      toneMapped: false,
+      side: THREE.DoubleSide,
+    });
+    return { innerRing, outerRing, tick, tickMat };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      geos.innerRing.dispose();
+      geos.outerRing.dispose();
+      geos.tick.dispose();
+      geos.tickMat.dispose();
+    };
+  }, [geos]);
+
+  const tickAngles = useMemo(() => [Math.PI * 0.25, Math.PI * 0.75, Math.PI * 1.25, Math.PI * 1.75], []);
+
+  useFrame((_, rawDelta) => {
+    const root = rootRef.current;
+    if (!root) return;
+
+    const dt = Math.min(Math.max(rawDelta, 0.001), 0.05);
+    const anim = worldStore.anim;
+    const st = worldStore.getState();
+    const target = anim.focusTarget;
+    const nowPerf = performance.now();
+    const ageMs = nowPerf - anim.focusUpdatedAt;
+
+    // Never show reticle on blank floor/easel canvases, while wandering, or while looking at user
+    const isBlankCanvasTarget =
+      (target?.id === 'floor_drawing' && !(worldStore.canvases.floor?.hasInk() ?? false)) ||
+      (target?.id === 'easel_drawing' && !(worldStore.canvases.easel?.hasInk() ?? false));
+    const isLookingAtUser = (anim.isTypingSpeech || st.isThinking) && !anim.isDrawing;
+
+    const shouldShow =
+      !st.drawMode &&
+      !isLookingAtUser &&
+      target !== null &&
+      !isBlankCanvasTarget &&
+      (st.cameraFocus === 'focus' ||
+        st.cameraFocus === 'easel' ||
+        (st.cameraFocus === 'auto' && ageMs < 14_000));
+
+    let desiredRadius = 0.62;
+    if (target && !isBlankCanvasTarget) {
+      const cached = getCachedPropBounds(target.id);
+      const gx = cached ? cached.groundCenter[0] : target.position[0];
+      const gz = cached ? cached.groundCenter[2] : target.position[2];
+      desiredRadius = Math.max(0.42, cached ? cached.footprintRadius : target.footprintRadius);
+
+      _reticleTargetPos.set(gx, 0.005, gz);
+      if (target.id !== lastTargetIdRef.current) {
+        lastTargetIdRef.current = target.id;
+        scaleSpringRef.current.value = Math.max(0.38, desiredRadius * 0.76);
+        scaleSpringRef.current.velocity = 2.4;
+        if (!hasSnappedPosRef.current || opacitySpringRef.current.value < 0.05) {
+          _reticlePos.copy(_reticleTargetPos);
+          _reticleVel.set(0, 0, 0);
+          hasSnappedPosRef.current = true;
+        }
+      }
+      stepDampedSpring3D(_reticlePos, _reticleVel, _reticleTargetPos, 34, 0.96, dt);
+      root.position.set(_reticlePos.x, 0.005, _reticlePos.z);
+    }
+
+    const scaleVal = stepDampedSpring1D(
+      scaleSpringRef.current,
+      shouldShow ? desiredRadius : desiredRadius * 0.85,
+      40,
+      0.82,
+      dt,
+    );
+    const opacityVal = Math.max(
+      0,
+      Math.min(1, stepDampedSpring1D(opacitySpringRef.current, shouldShow ? 1 : 0, 26, 1.0, dt)),
+    );
+
+    root.visible = opacityVal > 0.015;
+    if (!root.visible) return;
+
+    root.scale.set(scaleVal, scaleVal, 1);
+
+    if (outerRingGroupRef.current) {
+      outerRingGroupRef.current.rotation.z += dt * 0.18;
+    }
+
+    if (innerMatRef.current) {
+      innerMatRef.current.opacity = opacityVal * 0.38;
+    }
+    if (outerMatRef.current) {
+      outerMatRef.current.opacity = opacityVal * 0.2;
+    }
+    geos.tickMat.opacity = opacityVal * 0.34;
+  });
+
+  return (
+    <group ref={rootRef} visible={false} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.005, 0]}>
+      {/* Delicate hand-drawn charcoal-indigo ink ring */}
+      <mesh geometry={geos.innerRing} renderOrder={4}>
+        <meshBasicMaterial
+          ref={innerMatRef}
+          color="#27315A"
+          transparent
+          opacity={0}
+          depthWrite={false}
+          toneMapped={false}
+          side={THREE.DoubleSide}
+        />
+      </mesh>
+      {/* Subtle hairline outer ring + 4 gentle corner marks */}
+      <group ref={outerRingGroupRef}>
+        <mesh geometry={geos.outerRing} renderOrder={4}>
+          <meshBasicMaterial
+            ref={outerMatRef}
+            color="#27315A"
+            transparent
+            opacity={0}
+            depthWrite={false}
+            toneMapped={false}
+            side={THREE.DoubleSide}
+          />
+        </mesh>
+        {tickAngles.map((ang, i) => (
+          <mesh
+            key={`ftick_${i}`}
+            geometry={geos.tick}
+            material={geos.tickMat}
+            position={[Math.cos(ang) * 1.08, Math.sin(ang) * 1.08, 0.001]}
+            rotation={[0, 0, ang]}
+            renderOrder={4}
+          />
+        ))}
+      </group>
     </group>
   );
 }
@@ -2142,6 +2363,8 @@ export function SketchbookWorld() {
   const ambientLife = useWorldStore((s) => s.settings.ambientLife);
   const shadowsEnabled = useWorldStore((s) => s.settings.shadowsEnabled);
   const cameraFov = useWorldStore((s) => s.settings.cameraFov);
+  const cameraFocus = useWorldStore((s) => s.cameraFocus);
+  const vignetteOpacity = resolveFocusVignetteOpacity(cameraFocus);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -2170,12 +2393,13 @@ export function SketchbookWorld() {
       data-testid="world-canvas"
       data-paused={isWorldPaused ? 'true' : 'false'}
       data-throttled="false"
+      data-camera-focus={cameraFocus}
       onPointerDownCapture={() => worldStore.markUserInteraction()}
       onWheelCapture={() => worldStore.markUserInteraction()}
     >
       <Canvas
         shadows={shadowsEnabled && !swWebGL}
-        dpr={swWebGL ? 1 : [1, 2]}
+        dpr={swWebGL ? 1 : [1, 2.5]}
         frameloop={activeFrameloop}
         resize={{ debounce: { scroll: 50, resize: 45 } }}
         camera={{ position: [0.3, 4.35, 9.6], fov: cameraFov, near: 0.1, far: 140 }}
@@ -2189,6 +2413,7 @@ export function SketchbookWorld() {
         onPointerMissed={() => {
           if (!worldStore.getState().drawMode) {
             worldStore.selectProp(null);
+            worldStore.setFocusTarget(null, { gaze: false });
           }
         }}
       >
@@ -2203,6 +2428,7 @@ export function SketchbookWorld() {
 
         <FloatingPaperIsland />
         <WalkRippleIndicator />
+        <SketchbookFocusReticle />
         <TripleRingInspectRipple />
 
         <MinimalistInkBench />
@@ -2230,6 +2456,19 @@ export function SketchbookWorld() {
         <ChibiCharacter />
         <CameraRig />
       </Canvas>
+
+      {/* Subtle radial focus vignette overlay drawing the eye to the 3D focal subject */}
+      <div
+        aria-hidden="true"
+        data-testid="focus-vignette-overlay"
+        data-vignette-opacity={vignetteOpacity}
+        className="pointer-events-none fixed inset-0 z-[1] transition-opacity duration-500 ease-out"
+        style={{
+          opacity: vignetteOpacity,
+          background:
+            'radial-gradient(ellipse 68% 62% at 50% 45%, rgba(28, 33, 56, 0) 56%, rgba(28, 33, 56, 0.55) 100%)',
+        }}
+      />
     </div>
   );
 }

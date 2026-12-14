@@ -34,6 +34,8 @@ import {
 
 const CAMERA_LABELS = {
   auto: 'Auto',
+  mi: 'Mi',
+  focus: 'Focus',
   wide: 'Wide',
   floor: 'Floor',
   easel: 'Easel',
@@ -496,13 +498,14 @@ export function InputDock() {
 
           <button
             type="button"
+            data-testid="camera-focus-btn"
             aria-label={`Cycle Camera Focus (current: ${CAMERA_LABELS[cameraFocus]})`}
             onClick={() => {
               soundEngine.unlock();
               worldStore.cycleCameraFocus();
             }}
             className="min-h-[40px] px-2.5 rounded-full frosted-paper-btn flex items-center justify-center gap-1 text-[11px] sm:text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
-            title="Cycle camera angle"
+            title="Cycle camera focus (Auto / Mi / Focus / Wide)"
           >
             <Camera className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
             <span className="font-sketch-mono text-[11px]">

@@ -566,9 +566,11 @@ class NativeSensesFacade {
         opts?.title ?? null,
       );
       if (nativeRes) {
+        const adapted = adaptEmbeddingDimension(nativeRes.vector, EARS_EMBED_DIM);
+        miMindStream.recordEmbeddingVector(adapted, 'ears');
         miMindStream.pulseInput('ears');
         return {
-          vector: adaptEmbeddingDimension(nativeRes.vector, EARS_EMBED_DIM),
+          vector: adapted,
           backend: 'onnx',
           usedOnnx: true,
           device: 'native',
@@ -579,6 +581,7 @@ class NativeSensesFacade {
     const fallbackVec = computeFallbackTextEmbedding(text);
     const latencyMs = Math.max(1, Math.round(performance.now() - t0));
     miNativeSenses.recordLanePulse('ears', latencyMs);
+    miMindStream.recordEmbeddingVector(fallbackVec, 'ears');
     miMindStream.pulseInput('ears');
     return {
       vector: fallbackVec,
@@ -604,9 +607,11 @@ class NativeSensesFacade {
     if (rgba224 && miNativeSenses.isReady()) {
       const nativeRes = await miNativeSenses.embedImage(rgba224);
       if (nativeRes) {
+        const adapted = adaptEmbeddingDimension(nativeRes.vector, EYES_EMBED_DIM);
+        miMindStream.recordEmbeddingVector(adapted, 'eyes');
         miMindStream.pulseInput('eyes');
         return {
-          vector: adaptEmbeddingDimension(nativeRes.vector, EYES_EMBED_DIM),
+          vector: adapted,
           backend: 'onnx',
           usedOnnx: true,
           device: 'native',
@@ -617,6 +622,7 @@ class NativeSensesFacade {
     const fallbackVec = computeFallbackImageEmbedding(grid20x20, geom8);
     const latencyMs = Math.max(1, Math.round(performance.now() - t0));
     miNativeSenses.recordLanePulse('eyes', latencyMs);
+    miMindStream.recordEmbeddingVector(fallbackVec, 'eyes');
     miMindStream.pulseInput('eyes');
     return {
       vector: fallbackVec,
@@ -638,9 +644,11 @@ class NativeSensesFacade {
     if (rgba224 && miNativeSenses.isReady() && candidateLabels.length > 0) {
       const nativeRes = await miNativeSenses.scoreImageAgainstLabels(rgba224, candidateLabels);
       if (nativeRes) {
+        const adapted = adaptEmbeddingDimension(nativeRes.vector, EYES_EMBED_DIM);
+        miMindStream.recordEmbeddingVector(adapted, 'eyes');
         miMindStream.pulseInput('eyes');
         return {
-          vector: adaptEmbeddingDimension(nativeRes.vector, EYES_EMBED_DIM),
+          vector: adapted,
           scores: nativeRes.scores,
           usedClip: true,
           device: 'native',
@@ -652,6 +660,7 @@ class NativeSensesFacade {
     const fallbackVec = computeFallbackImageEmbedding(grid20x20, geom8);
     const latencyMs = Math.max(1, Math.round(performance.now() - t0));
     miNativeSenses.recordLanePulse('eyes', latencyMs);
+    miMindStream.recordEmbeddingVector(fallbackVec, 'eyes');
     miMindStream.pulseInput('eyes');
     return {
       vector: fallbackVec,

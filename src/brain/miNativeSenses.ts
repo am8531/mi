@@ -39,10 +39,84 @@ import {
 export const NATIVE_SENSES_REPO = 'ggml-org/embeddinggemma-2-GGUF';
 export const NATIVE_SENSES_ENCODER_ID = 'ggml-org/embeddinggemma-2-GGUF';
 export const LIVE_EYES_CAPTURE_SIZE = 192;
-export const LIVE_EYES_JPEG_QUALITY = 0.65;
-export const LIVE_EYES_INTERVAL_MS = 2500;
+export const LIVE_EYES_JPEG_QUALITY = 0.68;
+export const LIVE_EYES_ACTIVE_INTERVAL_MS = 350;
+export const LIVE_EYES_IDLE_INTERVAL_MS = 1000;
+export const LIVE_EYES_MAX_INTERVAL_MS = 2000;
+export const LIVE_EYES_STATIC_SKIP_MAX_MS = 2500;
+export const LIVE_EYES_DIFF_THRESHOLD = 0.006;
+export const LIVE_EYES_ACTIVITY_WINDOW_MS = 12_000;
+export const LIVE_EYES_INTERVAL_MS = LIVE_EYES_ACTIVE_INTERVAL_MS;
 
 const LIVE_EYES_STORAGE_KEY = 'mi_native_live_eyes_v1';
+
+/**
+ * Computes the next chained `setTimeout` delay for Mi's Live Eyes loop.
+ * Enforces `350ms` active / `1000ms` idle cadence with a strict self-throttling
+ * duty-cycle floor (`lastEmbedLatencyMs * 3`, capped at `2000ms`) so Slot 2
+ * never exceeds ~25% duty cycle and never queues overlapping calls.
+ */
+export function computeAdaptiveLiveEyesDelayMs(
+  isActive: boolean,
+  lastEmbedLatencyMs: number,
+): number {
+  const targetMs = isActive ? LIVE_EYES_ACTIVE_INTERVAL_MS : LIVE_EYES_IDLE_INTERVAL_MS;
+  const safeLatency = Number.isFinite(lastEmbedLatencyMs) ? Math.max(0, lastEmbedLatencyMs) : 0;
+  const dutyFloorMs = Math.round(safeLatency * 3);
+  return Math.min(LIVE_EYES_MAX_INTERVAL_MS, Math.max(targetMs, dutyFloorMs));
+}
+
+/**
+ * Zero-allocation 16x16 grayscale luma sampler and normalized frame-diff ratio in [0, 1].
+ * Writes the current 256-byte luma grid into `currLuma256` and compares against `prevLuma256`.
+ * Returns `1.0` when `hasPrev` is false so the very first frame is always embedded.
+ */
+export function computeLuma16x16DiffRatio(
+  rgba: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+  prevLuma256: Uint8Array,
+  currLuma256: Uint8Array,
+  hasPrev: boolean,
+): number {
+  if (width <= 0 || height <= 0 || rgba.length < width * height * 4) {
+    return 1.0;
+  }
+  let totalAbsDiff = 0;
+  for (let gy = 0; gy < 16; gy++) {
+    const py = Math.min(height - 1, Math.floor(((gy + 0.5) * height) / 16));
+    const rowOff = py * width;
+    for (let gx = 0; gx < 16; gx++) {
+      const px = Math.min(width - 1, Math.floor(((gx + 0.5) * width) / 16));
+      const idx = (rowOff + px) * 4;
+      // Fast integer Rec.601 luma approximation in [0..255]
+      const luma = (rgba[idx] * 77 + rgba[idx + 1] * 150 + rgba[idx + 2] * 29) >> 8;
+      const cell = (gy << 4) | gx;
+      currLuma256[cell] = luma;
+      if (hasPrev) {
+        const d = luma - prevLuma256[cell];
+        totalAbsDiff += d < 0 ? -d : d;
+      }
+    }
+  }
+  if (!hasPrev) return 1.0;
+  return totalAbsDiff / (256 * 255);
+}
+
+/**
+ * Skips redundant static-frame embeddings (< 0.6% luma change) while ensuring
+ * at least one heartbeat refresh every `2500ms`.
+ */
+export function shouldSkipStaticLiveEyesFrame(
+  diffRatio: number,
+  msSinceLastEmbed: number,
+): boolean {
+  return (
+    Number.isFinite(diffRatio) &&
+    diffRatio < LIVE_EYES_DIFF_THRESHOLD &&
+    msSinceLastEmbed < LIVE_EYES_STATIC_SKIP_MAX_MS
+  );
+}
 
 export interface NativeSensesFileSpec {
   id: 'model' | 'mmproj';

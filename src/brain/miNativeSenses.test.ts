@@ -8,14 +8,22 @@ import {
   parseOpenAiEmbeddingResponse,
 } from './miLlamaServerBridge';
 import {
+  computeAdaptiveLiveEyesDelayMs,
   computeCombinedSensesProgress,
+  computeLuma16x16DiffRatio,
+  LIVE_EYES_ACTIVE_INTERVAL_MS,
   LIVE_EYES_CAPTURE_SIZE,
+  LIVE_EYES_DIFF_THRESHOLD,
+  LIVE_EYES_IDLE_INTERVAL_MS,
   LIVE_EYES_INTERVAL_MS,
   LIVE_EYES_JPEG_QUALITY,
+  LIVE_EYES_MAX_INTERVAL_MS,
+  LIVE_EYES_STATIC_SKIP_MAX_MS,
   miNativeSenses,
   NATIVE_SENSES_APPROX_TOTAL_MB,
   NATIVE_SENSES_FILES,
   NATIVE_SENSES_REPO,
+  shouldSkipStaticLiveEyesFrame,
   verifyDownloadedFileBytes,
 } from './miNativeSenses';
 import { buildHfGgufUrl } from './miNativeLlm';
@@ -219,8 +227,13 @@ test('computeCombinedSensesProgress computes smooth combined percentage across b
 
 test('miNativeSenses supports setLlmBusy pause gate, defaults Live Eyes On, and stays inert on Web/Node', async () => {
   assert.equal(LIVE_EYES_CAPTURE_SIZE, 192);
-  assert.equal(LIVE_EYES_JPEG_QUALITY, 0.65);
-  assert.equal(LIVE_EYES_INTERVAL_MS, 2500);
+  assert.equal(LIVE_EYES_JPEG_QUALITY, 0.68);
+  assert.equal(LIVE_EYES_ACTIVE_INTERVAL_MS, 350);
+  assert.equal(LIVE_EYES_IDLE_INTERVAL_MS, 1000);
+  assert.equal(LIVE_EYES_INTERVAL_MS, 350);
+  assert.equal(LIVE_EYES_MAX_INTERVAL_MS, 2000);
+  assert.equal(LIVE_EYES_STATIC_SKIP_MAX_MS, 2500);
+  assert.equal(LIVE_EYES_DIFF_THRESHOLD, 0.006);
 
   assert.equal(miNativeSenses.isLlmBusy(), false);
   miNativeSenses.setLlmBusy(true);
@@ -237,3 +250,44 @@ test('miNativeSenses supports setLlmBusy pause gate, defaults Live Eyes On, and 
   const emb = await miNativeSenses.embedText('hello');
   assert.equal(emb, null);
 });
+
+test('computeAdaptiveLiveEyesDelayMs enforces 350ms active, 1000ms idle, 3x latency duty floor, and 2000ms cap', () => {
+  assert.equal(computeAdaptiveLiveEyesDelayMs(true, 80), 350);
+  assert.equal(computeAdaptiveLiveEyesDelayMs(false, 80), 1000);
+  // Duty-cycle floor: 220ms * 3 = 660ms > 350ms active target
+  assert.equal(computeAdaptiveLiveEyesDelayMs(true, 220), 660);
+  // Duty-cycle floor: 450ms * 3 = 1350ms > 1000ms idle target
+  assert.equal(computeAdaptiveLiveEyesDelayMs(false, 450), 1350);
+  // Strict cap at 2000ms even if a slow embed took 900ms
+  assert.equal(computeAdaptiveLiveEyesDelayMs(true, 900), 2000);
+});
+
+test('computeLuma16x16DiffRatio and shouldSkipStaticLiveEyesFrame skip static frames under 0.6% within 2.5s', () => {
+  const w = 32;
+  const h = 32;
+  const frameA = new Uint8Array(w * h * 4);
+  const frameB = new Uint8Array(w * h * 4);
+  frameA.fill(180);
+  frameB.fill(180);
+  const prev = new Uint8Array(256);
+  const curr = new Uint8Array(256);
+
+  // First frame always reports diff 1.0
+  const firstDiff = computeLuma16x16DiffRatio(frameA, w, h, prev, curr, false);
+  assert.equal(firstDiff, 1.0);
+  prev.set(curr);
+
+  // Identical frame yields 0 diff -> skipped while under 2.5s
+  const staticDiff = computeLuma16x16DiffRatio(frameB, w, h, prev, curr, true);
+  assert.equal(staticDiff, 0);
+  assert.equal(shouldSkipStaticLiveEyesFrame(staticDiff, 1200), true);
+  // Heartbeat forces embed once 2.5s elapses
+  assert.equal(shouldSkipStaticLiveEyesFrame(staticDiff, 2600), false);
+
+  // Meaningful change (> 0.6%) is never skipped
+  frameB.fill(210);
+  const movedDiff = computeLuma16x16DiffRatio(frameB, w, h, prev, curr, true);
+  assert.ok(movedDiff > 0.05);
+  assert.equal(shouldSkipStaticLiveEyesFrame(movedDiff, 400), false);
+});
+

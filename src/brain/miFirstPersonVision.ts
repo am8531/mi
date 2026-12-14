@@ -220,7 +220,7 @@ class MiFirstPersonVisionHub {
   }
 
   public isVisionStreamNeeded(): boolean {
-    return this.inspectorOpen && this.activeTab === 'vision';
+    return this.inspectorOpen && (this.activeTab === 'live' || this.activeTab === 'vision');
   }
 
   public isFocusLineEnabled(): boolean {
@@ -349,7 +349,7 @@ class MiFirstPersonVisionHub {
     backend: string;
     memoryMatchLabel?: string | null;
   }): void {
-    this.clipInterpretations = params.items.slice(0, 3);
+    this.clipInterpretations = params.items.slice(0, 4);
     this.lastClipAt = Date.now();
     this.lastClipLatencyMs = params.latencyMs;
     this.lastClipBackend = params.backend;

@@ -23,6 +23,13 @@ import {
   getSoftContactShadowTexture,
   getToonGradientMap,
 } from './StudioMaterials';
+import {
+  computeInkStrokeCentroidNormalized,
+  computeRasterInkCentroidNormalized,
+  hasActiveCanvasInk,
+  mapEaselCanvasNormalizedToWorld,
+} from './gazeAndFocusMath';
+import { registerPropObjectBounds, unregisterPropObjectBounds } from './propBoundsRegistry';
 
 const EASEL_CANVAS_SIZE = 512;
 
@@ -34,11 +41,14 @@ export function EaselProp() {
   const drawMode = useWorldStore((s) => s.drawMode);
   const activeCanvas = useWorldStore((s) => s.activeCanvas);
 
+  const groupRef = useRef<THREE.Group>(null);
   const isDrawingRef = useRef(false);
   const strokePointsRef = useRef<[number, number][]>([]);
   const recentUserStrokesRef = useRef<[number, number][][]>([]);
   const lastStampRef = useRef<'grid' | 'hangman' | 'star' | 'blank' | null>(null);
   const undoStackRef = useRef<ImageData[]>([]);
+  const hasInkPixelsRef = useRef(false);
+  const inkCentroidWorldRef = useRef<[number, number, number] | null>(null);
 
   const halftoneTex = useMemo(() => getHalftonePaperTexture(), []);
   const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
@@ -76,7 +86,9 @@ export function EaselProp() {
   }, []);
 
   useEffect(() => {
+    registerPropObjectBounds('easel', groupRef.current, { minRadius: 0.72, maxRadius: 1.15 });
     return () => {
+      unregisterPropObjectBounds('easel');
       materials.frame.dispose();
       materials.frameDark.dispose();
       materials.board.dispose();
@@ -93,6 +105,35 @@ export function EaselProp() {
     }
   };
 
+  const recomputeInkMetrics = () => {
+    const strokeCentroid = computeInkStrokeCentroidNormalized(recentUserStrokesRef.current);
+    let rasterInfo: { centroid: [number, number]; inkSamples: number } | null = null;
+    try {
+      const img = ctx.getImageData(0, 0, EASEL_CANVAS_SIZE, EASEL_CANVAS_SIZE);
+      rasterInfo = computeRasterInkCentroidNormalized(
+        img.data,
+        EASEL_CANVAS_SIZE,
+        EASEL_CANVAS_SIZE,
+        8,
+      );
+    } catch {
+      rasterInfo = null;
+    }
+    hasInkPixelsRef.current = rasterInfo !== null && rasterInfo.inkSamples > 0;
+    const hasStamp = lastStampRef.current !== null && lastStampRef.current !== 'blank';
+    const active = hasActiveCanvasInk(
+      recentUserStrokesRef.current.length,
+      hasStamp,
+      hasInkPixelsRef.current,
+    );
+    if (!active) {
+      inkCentroidWorldRef.current = null;
+      return;
+    }
+    const norm = strokeCentroid ?? rasterInfo?.centroid ?? [0.5, 0.5];
+    inkCentroidWorldRef.current = mapEaselCanvasNormalizedToWorld(norm[0], norm[1]);
+  };
+
   useEffect(() => {
     const bridge: CanvasBridge = {
       getSnapshotWithGrid: () => {
@@ -102,7 +143,11 @@ export function EaselProp() {
       getRawDataUrl: () => canvas.toDataURL('image/png'),
       loadDataUrl: (dataUrl) => {
         ctx.clearRect(0, 0, EASEL_CANVAS_SIZE, EASEL_CANVAS_SIZE);
+        recentUserStrokesRef.current = [];
+        lastStampRef.current = null;
         if (!dataUrl) {
+          hasInkPixelsRef.current = false;
+          inkCentroidWorldRef.current = null;
           texture.needsUpdate = true;
           return;
         }
@@ -111,6 +156,7 @@ export function EaselProp() {
           ctx.clearRect(0, 0, EASEL_CANVAS_SIZE, EASEL_CANVAS_SIZE);
           ctx.drawImage(img, 0, 0, EASEL_CANVAS_SIZE, EASEL_CANVAS_SIZE);
           texture.needsUpdate = true;
+          recomputeInkMetrics();
         };
         img.src = dataUrl;
       },
@@ -119,6 +165,8 @@ export function EaselProp() {
         ctx.clearRect(0, 0, EASEL_CANVAS_SIZE, EASEL_CANVAS_SIZE);
         recentUserStrokesRef.current = [];
         lastStampRef.current = null;
+        hasInkPixelsRef.current = false;
+        inkCentroidWorldRef.current = null;
         texture.needsUpdate = true;
         worldStore.markCanvasDirty('easel');
         miCortexRuntime.onCanvasClearedOrStamped('easel', null);
@@ -129,6 +177,7 @@ export function EaselProp() {
           ctx.putImageData(prev, 0, 0);
           recentUserStrokesRef.current.pop();
           texture.needsUpdate = true;
+          recomputeInkMetrics();
           worldStore.markCanvasDirty('easel');
         }
       },
@@ -151,12 +200,28 @@ export function EaselProp() {
         }
         soundEngine.playPaperPop();
         texture.needsUpdate = true;
+        recomputeInkMetrics();
         worldStore.markCanvasDirty('easel');
         miCortexRuntime.onCanvasClearedOrStamped('easel', lastStampRef.current);
       },
       getCanvasElement: () => canvas,
       getRecentUserStrokes: () => recentUserStrokesRef.current.map((s) => [...s]),
       getLastStamp: () => lastStampRef.current,
+      getInkStrokeCount: () => recentUserStrokesRef.current.length,
+      hasInk: () =>
+        hasActiveCanvasInk(
+          recentUserStrokesRef.current.length,
+          lastStampRef.current !== null && lastStampRef.current !== 'blank',
+          hasInkPixelsRef.current,
+        ),
+      getInkCentroidWorld: () =>
+        inkCentroidWorldRef.current
+          ? [
+              inkCentroidWorldRef.current[0],
+              inkCentroidWorldRef.current[1],
+              inkCentroidWorldRef.current[2],
+            ]
+          : null,
       animateOperation: async (
         op: DrawOperation,
         onHandMove: (nx: number, ny: number) => void,
@@ -165,6 +230,10 @@ export function EaselProp() {
         pushUndo();
         if (op.op === 'clear') {
           ctx.clearRect(0, 0, EASEL_CANVAS_SIZE, EASEL_CANVAS_SIZE);
+          recentUserStrokesRef.current = [];
+          lastStampRef.current = null;
+          hasInkPixelsRef.current = false;
+          inkCentroidWorldRef.current = null;
           texture.needsUpdate = true;
           return;
         }
@@ -175,6 +244,7 @@ export function EaselProp() {
           eraseInkRegion(ctx, nx, ny, op.r ?? 0.08);
           soundEngine.playPenScratch();
           texture.needsUpdate = true;
+          recomputeInkMetrics();
           await new Promise((r) => setTimeout(r, 140));
           return;
         }
@@ -185,6 +255,7 @@ export function EaselProp() {
           drawInkText(ctx, op.value, nx, ny, op.size ?? 0.08, op.color ?? ESPRESSO_INK);
           soundEngine.playPenScratch();
           texture.needsUpdate = true;
+          recomputeInkMetrics();
           await new Promise((r) => setTimeout(r, 200));
           return;
         }
@@ -210,6 +281,7 @@ export function EaselProp() {
             await new Promise((r) => setTimeout(r, 34));
           }
         }
+        recomputeInkMetrics();
       },
     };
 
@@ -280,15 +352,22 @@ export function EaselProp() {
         recentUserStrokesRef.current.shift();
       }
     }
+    recomputeInkMetrics();
     worldStore.markCanvasDirty('easel');
     worldStore.recordPhysicalEvent('[user drew on easel]');
-    worldStore.anim.lookTarget = [-3.85, 1.55, -2.1];
+    if (inkCentroidWorldRef.current) {
+      worldStore.anim.lookTarget = [
+        inkCentroidWorldRef.current[0],
+        inkCentroidWorldRef.current[1],
+        inkCentroidWorldRef.current[2],
+      ];
+    }
     miBrainRuntime.recordUserDrawing(false, null);
     miCortexRuntime.onUserStrokeFinished('easel');
   };
 
   return (
-    <group position={[-3.85, 0, -2.1]} rotation={[0, 0.62, 0]}>
+    <group ref={groupRef} position={[-3.85, 0, -2.1]} rotation={[0, 0.62, 0]}>
       {/* Soft pencil contact shadow */}
       <mesh position={[0, 0.012, -0.1]} rotation={[-Math.PI / 2, 0, 0]}>
         <circleGeometry args={[1.15, 24]} />
@@ -381,9 +460,10 @@ export function EaselProp() {
               const st = worldStore.getState();
               if (st.cameraFocus === 'easel') {
                 worldStore.setCameraFocus('auto');
-                worldStore.setAutoCameraTarget(null);
+                worldStore.setFocusTarget(null, { gaze: false });
               } else {
                 worldStore.setActiveCanvas('easel');
+                worldStore.focusLandmark('easel', { inspected: true });
                 worldStore.setCameraFocus('easel');
                 worldStore.anim.lookTarget = [-3.85, 1.55, -2.1];
               }

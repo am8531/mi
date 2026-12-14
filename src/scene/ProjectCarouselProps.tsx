@@ -13,6 +13,7 @@ import { LANDMARKS } from '../utils/navigation';
 import { useWorldStore, worldStore } from '../store/worldStore';
 import { soundEngine } from '../audio/soundEngine';
 import { stepPhysicsBlocks, type BlockStepEvents } from './yumiSpringRig';
+import { registerPropObjectBounds, unregisterPropObjectBounds } from './propBoundsRegistry';
 
 function setPropHover(active: boolean, label?: string) {
   if (typeof document === 'undefined') return;
@@ -31,6 +32,7 @@ export function WindUpCarouselMusicBox() {
   const carouselWinding = useWorldStore((s) => s.carouselWinding);
   const carouselEnergy = useWorldStore((s) => s.carouselEnergy);
 
+  const groupRef = useRef<THREE.Group>(null);
   const rotorRef = useRef<THREE.Group>(null);
   const crankRef = useRef<THREE.Group>(null);
   const horseRefs = useRef<(THREE.Group | null)[]>([]);
@@ -54,7 +56,9 @@ export function WindUpCarouselMusicBox() {
   }, [toonGrad]);
 
   useEffect(() => {
+    registerPropObjectBounds('carousel', groupRef.current, { minRadius: 0.62, maxRadius: 0.95 });
     return () => {
+      unregisterPropObjectBounds('carousel');
       mats.woodBase.dispose();
       mats.woodTrim.dispose();
       mats.brass.dispose();
@@ -104,6 +108,7 @@ export function WindUpCarouselMusicBox() {
 
   return (
     <group
+      ref={groupRef}
       position={[LANDMARKS.carousel.x, 0, LANDMARKS.carousel.z]}
       onClick={handleClick}
       onPointerOver={(e) => {
@@ -801,6 +806,7 @@ export function PerchingOrigamiButterflies() {
  * Hand-drawn colorful flowers sprout and bloom when watered or via `/spawn garden`.
  */
 export function FlowerGardenPatch() {
+  const groupRef = useRef<THREE.Group>(null);
   const gardenFlowers = useWorldStore((s) => s.gardenFlowers);
   const flowerRefs = useRef<(THREE.Group | null)[]>([]);
 
@@ -820,7 +826,9 @@ export function FlowerGardenPatch() {
   }, [toonGrad]);
 
   useEffect(() => {
+    registerPropObjectBounds('garden', groupRef.current, { minRadius: 0.72, maxRadius: 1.05 });
     return () => {
+      unregisterPropObjectBounds('garden');
       mats.border.dispose();
       mats.soil.dispose();
       mats.stem.dispose();
@@ -853,11 +861,13 @@ export function FlowerGardenPatch() {
     if (worldStore.getState().drawMode || e.delta > 6) return;
     e.stopPropagation();
     soundEngine.unlock();
+    worldStore.focusLandmark('garden', { inspected: true });
     worldStore.bloomFlowerGarden('user');
   };
 
   return (
     <group
+      ref={groupRef}
       position={[LANDMARKS.garden.x, 0, LANDMARKS.garden.z]}
       rotation={[0, 0.14, 0]}
       onClick={handleClick}
@@ -1058,6 +1068,7 @@ export function StackablePhysicsBlocks() {
  * Tapping lets Mi pick it up in her orb hand and carry its soft amber glow around the clearing!
  */
 export function PortableWarmLantern() {
+  const groupRef = useRef<THREE.Group>(null);
   const lit = useWorldStore((s) => s.portableLanternLit);
   const carried = useWorldStore((s) => s.portableLanternCarried);
   const lightRef = useRef<THREE.PointLight>(null);
@@ -1072,12 +1083,17 @@ export function PortableWarmLantern() {
     };
   }, []);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    if (!carried) {
+      registerPropObjectBounds('portable_lantern', groupRef.current, { minRadius: 0.36, maxRadius: 0.6 });
+    } else {
+      unregisterPropObjectBounds('portable_lantern');
+    }
+    return () => {
+      unregisterPropObjectBounds('portable_lantern');
       mats.frame.dispose();
-    },
-    [mats],
-  );
+    };
+  }, [mats, carried]);
 
   useFrame(({ clock }) => {
     const t = clock.getElapsedTime();
@@ -1112,6 +1128,7 @@ export function PortableWarmLantern() {
 
   return (
     <group
+      ref={groupRef}
       name="portable_warm_lantern"
       position={[2.98, 0, -2.95]}
       onClick={(e) => {

@@ -108,11 +108,15 @@ export interface MindStreamSnapshot {
   currentThoughtAt: number;
   lastKvCacheHit: boolean | null;
   lastPromptMs: number | null;
+  embeddingSource: 'ears' | 'eyes' | 'idle';
+  embeddingDim: number;
+  embeddingUpdatedAt: number;
 }
 
 const MAX_THOUGHTS = 40;
 const MAX_MOOD_TRAIL = 12;
 const MAX_RECALLED_MEMORIES = 6;
+export const EMBEDDING_SPECTRUM_BINS = 64;
 
 function formatDistDir(distance: number, dir: string): string {
   const d = Number.isFinite(distance) ? `${distance.toFixed(1)}m` : '';
@@ -395,6 +399,10 @@ class MiMindStreamManager {
   private currentThoughtAt = Date.now();
   private lastKvCacheHit: boolean | null = null;
   private lastPromptMs: number | null = null;
+  private embeddingSpectrum = new Float32Array(EMBEDDING_SPECTRUM_BINS);
+  private embeddingSource: 'ears' | 'eyes' | 'idle' = 'idle';
+  private embeddingDim = 768;
+  private embeddingUpdatedAt = 0;
   private snapshotCache: MindStreamSnapshot | null = null;
 
   constructor() {
@@ -428,6 +436,9 @@ class MiMindStreamManager {
       currentThoughtAt: this.currentThoughtAt,
       lastKvCacheHit: this.lastKvCacheHit,
       lastPromptMs: this.lastPromptMs,
+      embeddingSource: this.embeddingSource,
+      embeddingDim: this.embeddingDim,
+      embeddingUpdatedAt: this.embeddingUpdatedAt,
     };
     this.listeners.forEach((fn) => fn());
   }
@@ -451,6 +462,58 @@ class MiMindStreamManager {
     this.pulses[channel] = Date.now();
     this.snapshotCache = null;
     if (this.listeners.size > 0) this.emit();
+  }
+
+  /**
+   * Downsamples a live 768-dim (or arbitrary length) embedding vector in-place into the
+   * pre-allocated 64-bin spectrum buffer for zero-allocation Canvas2D waveform rendering.
+   */
+  public recordEmbeddingVector(
+    vec: ArrayLike<number> | null | undefined,
+    source: 'ears' | 'eyes',
+  ): void {
+    if (!vec || vec.length === 0) return;
+    const len = vec.length;
+    const bins = this.embeddingSpectrum.length;
+    const stride = len / bins;
+    let peak = 0.0001;
+    for (let i = 0; i < bins; i++) {
+      const start = Math.floor(i * stride);
+      const end = Math.max(start + 1, Math.min(len, Math.floor((i + 1) * stride)));
+      let sum = 0;
+      for (let j = start; j < end; j++) {
+        const val = vec[j];
+        if (Number.isFinite(val)) sum += val;
+      }
+      const avg = sum / (end - start);
+      this.embeddingSpectrum[i] = avg;
+      const abs = Math.abs(avg);
+      if (abs > peak) peak = abs;
+    }
+    const invPeak = 1 / peak;
+    for (let i = 0; i < bins; i++) {
+      this.embeddingSpectrum[i] = Math.max(-1, Math.min(1, this.embeddingSpectrum[i] * invPeak));
+    }
+    this.embeddingSource = source;
+    this.embeddingDim = len;
+    this.embeddingUpdatedAt = Date.now();
+    this.snapshotCache = null;
+    if (this.listeners.size > 0) this.emit();
+  }
+
+  /** Direct read-only view of the pre-allocated 64-bin embedding spectrum (zero allocations). */
+  public getEmbeddingSpectrum(): {
+    bins: Float32Array;
+    source: 'ears' | 'eyes' | 'idle';
+    dim: number;
+    updatedAt: number;
+  } {
+    return {
+      bins: this.embeddingSpectrum,
+      source: this.embeddingSource,
+      dim: this.embeddingDim,
+      updatedAt: this.embeddingUpdatedAt,
+    };
   }
 
   public setEarsCaption(caption: string): void {

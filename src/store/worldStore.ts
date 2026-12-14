@@ -11,6 +11,7 @@ import type {
   CompanionSettings,
   DiaryEntry,
   DrawOperation,
+  FocusTargetInfo,
   InkColor,
   MemoryItem,
   MiHeldProp,
@@ -20,6 +21,12 @@ import type {
   TranscriptMessage,
   WorldProp,
 } from '../types';
+import {
+  createFocusTargetFromLandmark,
+  FOCUS_LANDMARK_SPECS,
+  nextUserCameraFocusMode,
+} from '../scene/cameraFocusMath';
+import { getCachedPropBounds } from '../scene/propBoundsRegistry';
 import { sanitizeSpokenText } from '../ai/actionSchema';
 import { resolveBallIdentityReaction } from '../ai/slashCommands';
 import { timeOfDayPresetToHour } from '../utils/circadian';
@@ -82,6 +89,9 @@ export interface CanvasBridge {
   getCanvasElement: () => HTMLCanvasElement;
   getRecentUserStrokes: () => [number, number][][];
   getLastStamp: () => 'grid' | 'hangman' | 'star' | 'blank' | null;
+  getInkStrokeCount: () => number;
+  hasInk: () => boolean;
+  getInkCentroidWorld: () => [number, number, number] | null;
 }
 
 export interface LocalRouteFeedback {
@@ -125,6 +135,7 @@ export interface WorldStoreState {
   eraserMode: boolean;
   cameraFocus: CameraFocusMode;
   autoCameraTarget: [number, number, number] | null;
+  focusTarget: FocusTargetInfo | null;
   speechText: string;
   speechFullText: string;
   speechVisible: boolean;
@@ -302,6 +313,9 @@ class WorldStore {
     butterflyFocusPos: null,
     questionEmoteUntil: 0,
     questionEmoteSeq: 0,
+    focusTarget: null,
+    focusUpdatedAt: 0,
+    cameraMovingAt: 0,
   };
 
   private speechQueue: SpeechQueueState = createSpeechQueueState(Date.now());
@@ -363,6 +377,7 @@ class WorldStore {
       eraserMode: false,
       cameraFocus: 'auto',
       autoCameraTarget: null,
+      focusTarget: null,
       speechText: "...oh. hi. didn't know anyone else was here.",
       speechFullText: "...oh. hi. didn't know anyone else was here.",
       speechVisible: true,
@@ -526,24 +541,36 @@ class WorldStore {
 
   public markCanvasDirty(target: CanvasTarget): void {
     const bridge = this.canvases[target];
-    const dataUrl = bridge ? bridge.getRawDataUrl() : null;
+    const hasRealInk = bridge ? bridge.hasInk() : false;
+    const dataUrl = bridge && hasRealInk ? bridge.getRawDataUrl() : null;
+    const drawingObjId = target === 'floor' ? 'floor_drawing' : 'easel_drawing';
+    if (!hasRealInk && this.anim.focusTarget?.id === drawingObjId) {
+      this.anim.focusTarget = null;
+      this.anim.lookTarget = null;
+    }
     this.setState(
       {
         canvasDirtySinceTurn: {
           ...this.state.canvasDirtySinceTurn,
-          [target]: true,
+          [target]: hasRealInk,
         },
         lastActiveCanvas: target === 'easel' ? 'easel' : 'ground',
         floorDataUrl: target === 'floor' ? dataUrl : this.state.floorDataUrl,
         easelDataUrl: target === 'easel' ? dataUrl : this.state.easelDataUrl,
+        focusTarget:
+          !hasRealInk && this.state.focusTarget?.id === drawingObjId
+            ? null
+            : this.state.focusTarget,
         lastActivityAt: Date.now(),
       },
       true,
     );
-    this.onWorldEvent?.(`Updated drawing on the ${target} canvas`, 'drawing');
-    miActiveInference.recordWorldChangeDelta(
-      target === 'easel' ? 'change: new sketch on easel' : 'change: new sketch on floor',
-    );
+    if (hasRealInk) {
+      this.onWorldEvent?.(`Updated drawing on the ${target} canvas`, 'drawing');
+      miActiveInference.recordWorldChangeDelta(
+        target === 'easel' ? 'change: new sketch on easel' : 'change: new sketch on floor',
+      );
+    }
   }
 
   public setLastActiveCanvas(canvas: 'easel' | 'ground' | CanvasTarget): void {
@@ -1072,6 +1099,7 @@ class WorldStore {
     if (source === 'user') {
       soundEngine.playMailboxLatch();
     }
+    this.focusLandmark('mailbox', { inspected: true });
     this.anim.lookTarget = [LANDMARKS.mailbox.x, 1.05, LANDMARKS.mailbox.z];
     this.anim.heldProp = nextOpen ? 'letter' : this.anim.heldProp === 'letter' ? 'none' : this.anim.heldProp;
     this.setState({
@@ -1192,6 +1220,7 @@ class WorldStore {
     if (source === 'user') {
       soundEngine.playWindChimes();
     }
+    this.focusLandmark('tree', { inspected: true });
     const target: [number, number, number] = [-2.7, 1.55, -5.45];
     this.anim.lookTarget = target;
     this.anim.gazeQueue = [
@@ -1210,6 +1239,7 @@ class WorldStore {
     if (source === 'user') {
       soundEngine.playWaterSplash();
     }
+    this.focusLandmark('puddle', { inspected: true });
     const target: [number, number, number] = [-2.95, 0.18, 1.65];
     this.anim.lookTarget = target;
     this.anim.gazeQueue = [
@@ -1237,6 +1267,7 @@ class WorldStore {
     if (source === 'user') {
       soundEngine.playWaterSplash();
     }
+    this.focusLandmark('sprout', { inspected: true });
     const target: [number, number, number] = [-2.55, 0.52, -2.55];
     this.anim.lookTarget = target;
     this.anim.gazeQueue = [
@@ -1257,6 +1288,7 @@ class WorldStore {
     if (source === 'user') {
       soundEngine.playPaperPop();
     }
+    this.focusLandmark('lamp', { inspected: true });
     const target: [number, number, number] = [2.55, 2.35, -5.0];
     this.anim.lookTarget = target;
     this.anim.gazeQueue = [
@@ -1278,6 +1310,7 @@ class WorldStore {
     if (source === 'user') {
       soundEngine.playPaperPop();
     }
+    this.focusLandmark('books', { inspected: true });
     const target: [number, number, number] = [2.95, 0.35, 1.55];
     this.anim.lookTarget = target;
     this.anim.gazeQueue = [
@@ -1323,15 +1356,113 @@ class WorldStore {
     }
   }
 
+  public setFocusTarget(
+    target: FocusTargetInfo | null,
+    opts?: { switchToFocusMode?: boolean; gaze?: boolean },
+  ): void {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.anim.focusTarget = target
+      ? {
+          ...target,
+          position: [target.position[0], target.position[1], target.position[2]],
+        }
+      : null;
+    this.anim.focusUpdatedAt = now;
+
+    if (target && opts?.gaze !== false) {
+      this.anim.lookTarget = [
+        target.position[0],
+        target.position[1] + target.lookHeight,
+        target.position[2],
+      ];
+    }
+
+    this.setState({
+      focusTarget: this.anim.focusTarget,
+      autoCameraTarget: target ? [target.position[0], target.position[1], target.position[2]] : null,
+      ...(opts?.switchToFocusMode && target ? { cameraFocus: 'focus' as CameraFocusMode } : {}),
+      lastActivityAt: Date.now(),
+    });
+  }
+
+  public focusLandmark(
+    landmarkKey: keyof typeof FOCUS_LANDMARK_SPECS,
+    opts?: { inspected?: boolean; switchToFocusMode?: boolean; gaze?: boolean },
+  ): void {
+    const target = createFocusTargetFromLandmark(landmarkKey, opts?.inspected ?? true);
+    const cached = getCachedPropBounds(landmarkKey);
+    if (cached) {
+      target.position = [cached.groundCenter[0], cached.groundCenter[1], cached.groundCenter[2]];
+      target.lookHeight = cached.lookHeight;
+      target.footprintRadius = cached.footprintRadius;
+    }
+    this.setFocusTarget(target, {
+      switchToFocusMode: opts?.switchToFocusMode,
+      gaze: opts?.gaze,
+    });
+  }
+
+  public focusWorldProp(
+    prop: WorldProp,
+    opts?: { inspected?: boolean; switchToFocusMode?: boolean; gaze?: boolean },
+  ): void {
+    const cached =
+      getCachedPropBounds(prop.id) ?? (prop.kind === 'ball' ? getCachedPropBounds('ball') : null);
+    const lookHeight = cached
+      ? cached.lookHeight
+      : prop.kind === 'standee'
+        ? 0.62
+        : prop.kind === 'telescope' || prop.kind === 'camera'
+          ? 0.68
+          : 0.36;
+    const footprintRadius = cached
+      ? cached.footprintRadius
+      : prop.kind === 'standee'
+        ? 0.64
+        : prop.kind === 'ball'
+          ? 0.52
+          : 0.58;
+    const pos: [number, number, number] = cached
+      ? [cached.groundCenter[0], cached.groundCenter[1], cached.groundCenter[2]]
+      : [prop.position[0], prop.position[1], prop.position[2]];
+    this.setFocusTarget(
+      {
+        id: prop.id,
+        label: prop.name,
+        position: pos,
+        lookHeight,
+        footprintRadius,
+        inspected: opts?.inspected ?? true,
+      },
+      {
+        switchToFocusMode: opts?.switchToFocusMode,
+        gaze: opts?.gaze,
+      },
+    );
+  }
+
   public cycleCameraFocus(): void {
-    const order: CameraFocusMode[] = ['auto', 'wide', 'floor', 'easel'];
-    const idx = order.indexOf(this.state.cameraFocus);
-    const next = order[(idx + 1) % order.length];
-    this.setState({ cameraFocus: next, autoCameraTarget: null });
+    const next = nextUserCameraFocusMode(this.state.cameraFocus);
+    if (next === 'focus' && !this.state.focusTarget) {
+      const selected = this.state.selectedPropId
+        ? this.state.props.find((p) => p.id === this.state.selectedPropId)
+        : null;
+      if (selected) {
+        this.focusWorldProp(selected, { inspected: true, switchToFocusMode: true });
+        return;
+      }
+      this.focusLandmark('carousel', { inspected: true, switchToFocusMode: true });
+      return;
+    }
+    this.setState({
+      cameraFocus: next,
+      autoCameraTarget: next === 'wide' || next === 'mi' ? null : this.state.autoCameraTarget,
+      lastActivityAt: Date.now(),
+    });
   }
 
   public setCameraFocus(cameraFocus: CameraFocusMode): void {
-    this.setState({ cameraFocus });
+    this.setState({ cameraFocus, lastActivityAt: Date.now() });
   }
 
   public setAutoCameraTarget(target: [number, number, number] | null): void {
@@ -1347,6 +1478,12 @@ class WorldStore {
   }
 
   public selectProp(propId: string | null): void {
+    const prop = propId ? this.state.props.find((p) => p.id === propId) : null;
+    if (prop) {
+      this.focusWorldProp(prop, { inspected: true });
+    } else if (propId === null && this.state.focusTarget && this.state.props.some((p) => p.id === this.state.focusTarget?.id)) {
+      this.setFocusTarget(null, { gaze: false });
+    }
     this.setState({ selectedPropId: propId, lastActivityAt: Date.now() });
   }
 
@@ -1493,6 +1630,7 @@ class WorldStore {
     this.anim.heldProp = 'none';
     this.anim.isCarrying = false;
     this.commandWalkTo(LANDMARKS.carouselFront.x, LANDMARKS.carouselFront.z, false);
+    this.focusLandmark('carousel', { inspected: true });
     this.anim.lookTarget = [LANDMARKS.carousel.x, 0.55, LANDMARKS.carousel.z];
 
     this.setState({

@@ -11,7 +11,13 @@ import { miBrainRuntime } from '../brain/miBrainRuntime';
 import { miCortexRuntime } from '../brain/miCortexRuntime';
 import { miWorldModel } from '../brain/miWorldModel';
 import { onnxSenses } from '../brain/onnxSenses';
-import { miNativeSenses } from '../brain/miNativeSenses';
+import {
+  computeAdaptiveLiveEyesDelayMs,
+  computeLuma16x16DiffRatio,
+  LIVE_EYES_ACTIVITY_WINDOW_MS,
+  miNativeSenses,
+  shouldSkipStaticLiveEyesFrame,
+} from '../brain/miNativeSenses';
 import {
   FIRST_PERSON_CAPTURE_SIZE,
   flipRgbaRowsVertically,
@@ -49,20 +55,28 @@ import {
 import {
   BODY_YAW_SPRING_DAMPING,
   BODY_YAW_SPRING_STIFFNESS,
-  HEAD_PITCH_MAX_RAD,
-  HEAD_YAW_MAX_RAD,
+  HEAD_PITCH_MAX_RAD as YUMI_HEAD_PITCH_MAX_RAD,
+  HEAD_YAW_MAX_RAD as YUMI_HEAD_YAW_MAX_RAD,
   clampOrbHandPosition,
   createGazeHysteresisState,
   createPoutTurnAwayState,
   createSpring1D,
   samplePoutTurnAway,
-  solveHeadFirstYaw,
   stepAngleSpring,
   stepGazeHysteresis,
   triggerPoutTurnAway,
 } from './yumiSpringRig';
+import {
+  HEAD_PITCH_MAX_RAD,
+  HEAD_PITCH_MIN_RAD,
+  HEAD_YAW_CLAMP_RAD,
+  computeLocalHeadLookAngles,
+  type LocalHeadLookResult,
+} from './gazeAndFocusMath';
+import { getCachedPropBounds } from './propBoundsRegistry';
 
 const _vecA = new THREE.Vector3();
+const _gazeWorldTuple: [number, number, number] = [0, 0, 0];
 const _proj = new THREE.Vector3();
 const _camFwd = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
@@ -72,6 +86,19 @@ const _eyeWorldPos = new THREE.Vector3();
 const _eyeForward = new THREE.Vector3();
 const _cornerWorld = new THREE.Vector3();
 const _toCorner = new THREE.Vector3();
+const _headWorldPos = new THREE.Vector3();
+const _headWorldQuat = new THREE.Quaternion();
+const _headWorldForward = new THREE.Vector3();
+const _localTarget = new THREE.Vector3();
+const _eyeLookTarget = new THREE.Vector3();
+const _toFocusFromEye = new THREE.Vector3();
+const _localLookOut: LocalHeadLookResult = {
+  rawYaw: 0,
+  rawPitch: 0,
+  targetHeadYaw: 0,
+  targetHeadPitch: 0,
+  shouldTurnBody: false,
+};
 
 // Precomputed linear -> sRGB 8-bit LUT so WebGLRenderTarget readback matches viewport brightness
 const LINEAR_TO_SRGB_LUT = new Uint8Array(256);
@@ -168,25 +195,18 @@ export function ChibiCharacter() {
     () => new Uint8ClampedArray(FIRST_PERSON_CAPTURE_SIZE * FIRST_PERSON_CAPTURE_SIZE * 4),
     [],
   );
-
-  // Subtle hand-drawn dashed charcoal-ink 3D Focus Line + target ring (default Off)
-  const focusLineGroupRef = useRef<THREE.Group>(null);
-  const focusRingRef = useRef<THREE.Mesh>(null);
-  const focusLineObj = useMemo(() => {
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
-    const mat = new THREE.LineDashedMaterial({
-      color: '#2b2633',
-      dashSize: 0.14,
-      gapSize: 0.09,
-      transparent: true,
-      opacity: 0.72,
-      toneMapped: false,
-    });
-    const line = new THREE.Line(geom, mat);
-    line.frustumCulled = false;
-    return line;
-  }, []);
+  // Pre-allocated scratch buffers for zero-GC adaptive Live Eyes & 16x16 static-frame diff
+  const eyeDispatchBuffer = useMemo(
+    () => new Uint8ClampedArray(FIRST_PERSON_CAPTURE_SIZE * FIRST_PERSON_CAPTURE_SIZE * 4),
+    [],
+  );
+  const prevLuma256 = useMemo(() => new Uint8Array(256), []);
+  const currLuma256 = useMemo(() => new Uint8Array(256), []);
+  const hasPrevLumaRef = useRef(false);
+  const lastEmbeddedAtMsRef = useRef(0);
+  const lastEmbedLatencyMsRef = useRef(0);
+  const liveEyesReadyForNextRef = useRef(true);
+  const liveEyesCooldownTimerRef = useRef<number | null>(null);
 
   const lastVisionStreamMsRef = useRef(0);
   const lastAutoClipMsRef = useRef(0);
@@ -198,19 +218,19 @@ export function ChibiCharacter() {
   useEffect(() => {
     // Contact shadow lies flat on the floor — prevent it from intercepting clicks meant for open floor
     miRig.contactShadow.raycast = () => {};
-    miRig.headPivot.add(miEyeCamera);
     miFirstPersonVision.bindGlanceTrigger((reason) => {
       pendingGlanceReasonRef.current = reason;
     });
     return () => {
+      if (liveEyesCooldownTimerRef.current !== null) {
+        clearTimeout(liveEyesCooldownTimerRef.current);
+        liveEyesCooldownTimerRef.current = null;
+      }
       miFirstPersonVision.bindGlanceTrigger(null);
-      miRig.headPivot.remove(miEyeCamera);
       eyeRenderTarget.dispose();
-      focusLineObj.geometry.dispose();
-      (focusLineObj.material as THREE.Material).dispose();
       miRig.dispose();
     };
-  }, [miRig, miEyeCamera, eyeRenderTarget, focusLineObj]);
+  }, [miRig, eyeRenderTarget]);
 
   // Keep Mi's touch hitboxes raycastable by R3F while completely invisible (0 pixels, 0 depth writes)
   // Disabled automatically in drawMode so sketching near Mi's feet is never blocked
@@ -277,7 +297,6 @@ export function ChibiCharacter() {
   const poutStateRef = useRef(createPoutTurnAwayState());
   const prevPoutSeqRef = useRef(0);
   const prevHopSeqRef = useRef(0);
-  const headFirstOutRef = useRef({ targetBodyYaw: 0, targetHeadLocalYaw: 0 });
   const poutOutRef = useRef({ active: false, targetBodyYaw: 0, targetHeadLocalYaw: 0 });
   const gazeHysteresisRef = useRef(createGazeHysteresisState());
   const handClampOutRef = useRef({ x: 0, y: 0, z: 0 });
@@ -766,6 +785,30 @@ export function ChibiCharacter() {
       immediateGaze = true;
     } else if (!walkingNow && anim.butterflyFocusPos) {
       rawLookPoint = anim.butterflyFocusPos;
+    } else if ((anim.isTypingSpeech || storeState.isThinking) && !anim.isDrawing) {
+      // Pinpoint 3D world eye contact directly with the user's camera when speaking
+      _gazeWorldTuple[0] = camera.position.x;
+      _gazeWorldTuple[1] = Math.max(0.85, camera.position.y);
+      _gazeWorldTuple[2] = camera.position.z;
+      rawLookPoint = _gazeWorldTuple;
+      immediateGaze = true;
+    } else if (
+      anim.focusTarget &&
+      (storeState.cameraFocus === 'focus' || performance.now() - anim.focusUpdatedAt < 14_000)
+    ) {
+      // Exact 3D world Box3 center of the tapped/focused prop or landmark
+      const cached = getCachedPropBounds(anim.focusTarget.id);
+      if (cached) {
+        _gazeWorldTuple[0] = cached.center[0];
+        _gazeWorldTuple[1] = cached.center[1];
+        _gazeWorldTuple[2] = cached.center[2];
+      } else {
+        _gazeWorldTuple[0] = anim.focusTarget.position[0];
+        _gazeWorldTuple[1] = anim.focusTarget.position[1] + anim.focusTarget.lookHeight;
+        _gazeWorldTuple[2] = anim.focusTarget.position[2];
+      }
+      rawLookPoint = _gazeWorldTuple;
+      immediateGaze = true;
     } else if (!walkingNow) {
       if (idleGazeQueueRef.current.length > 0) {
         const res = advanceGazeQueue(idleGazeQueueRef.current, idleGazeElapsedRef.current, dt);
@@ -778,12 +821,19 @@ export function ChibiCharacter() {
         idleGlanceTimerRef.current -= dt;
         if (idleGlanceTimerRef.current <= 0) {
           idleGlanceTimerRef.current = 2.6 + Math.random() * 3.8;
-          if (storeState.floorDataUrl && Math.random() < 0.38) {
-            idleGazeQueueRef.current = buildFloorScanSequence(2.35, false);
+          const floorBridge = worldStore.canvases.floor;
+          const floorHasInk = floorBridge ? floorBridge.hasInk() : false;
+          const floorCentroid = floorHasInk ? floorBridge?.getInkCentroidWorld() ?? null : null;
+          if (floorHasInk && Math.random() < 0.38) {
+            idleGazeQueueRef.current = buildFloorScanSequence(
+              floorCentroid ? floorCentroid[2] : 2.35,
+              false,
+            );
           } else {
             idleGazeQueueRef.current = buildWorldSurveySequence(
               storeState.props.map((p) => p.position),
               t + Math.random() * 10,
+              floorCentroid,
             );
           }
           idleGazeElapsedRef.current = 0;
@@ -814,6 +864,17 @@ export function ChibiCharacter() {
     let computedGazeX = 0;
     let computedGazeY = 0;
 
+    // Sync bodyRoot transform & world matrix BEFORE world-to-local gaze math
+    if (rootRef.current) {
+      rootRef.current.position.set(
+        anim.position[0],
+        Math.max(0, sitLift),
+        anim.position[2],
+      );
+      rootRef.current.rotation.y = headingRef.current + gestureSpin;
+      rootRef.current.updateWorldMatrix(true, false);
+    }
+
     // Sample Pout Turn-Away override first (if active & not walking)
     const poutSample = walkingNow
       ? (poutOutRef.current.active = false, poutOutRef.current)
@@ -829,52 +890,59 @@ export function ChibiCharacter() {
       );
       targetHeadYaw = poutSample.targetHeadLocalYaw;
       computedGazeX = THREE.MathUtils.clamp(targetHeadYaw * 0.9, -0.85, 0.85);
-    } else if (activeLookPoint) {
-      const dx = activeLookPoint[0] - anim.position[0];
-      const dy = activeLookPoint[1] - (1.22 + sitLift);
-      const dz = activeLookPoint[2] - anim.position[2];
-      const horizDist = Math.max(0.35, Math.hypot(dx, dz));
-      const worldAng = Math.atan2(dx, dz);
+    } else if (activeLookPoint && rootRef.current) {
+      // Exact 3D world-to-local transform relative to bodyRoot and headPivot
+      _localTarget.set(activeLookPoint[0], activeLookPoint[1], activeLookPoint[2]);
+      rootRef.current.worldToLocal(_localTarget);
+      computeLocalHeadLookAngles(_localTarget, miRig.headPivot.position, _localLookOut);
 
-      if (!walkingNow) {
-        const forceBodyFollow = anim.isTypingSpeech || anim.isDrawing || anim.isWindingCarousel;
-        const solved = solveHeadFirstYaw(
-          worldAng,
-          headingRef.current,
-          forceBodyFollow && !benchSeatedNow,
-          headFirstOutRef.current,
+      // Body follow-through whenever |rawYaw| > 0.42 rad (~24°) or during active interaction
+      if (
+        !walkingNow &&
+        !benchSeatedNow &&
+        (_localLookOut.shouldTurnBody ||
+          anim.isTypingSpeech ||
+          anim.isDrawing ||
+          anim.isWindingCarousel)
+      ) {
+        const worldAng = Math.atan2(
+          activeLookPoint[0] - anim.position[0],
+          activeLookPoint[2] - anim.position[2],
         );
-        if (!benchSeatedNow) {
-          headingRef.current = stepAngleSpring(
-            bodyYawSpringRef.current,
-            solved.targetBodyYaw,
-            BODY_YAW_SPRING_STIFFNESS,
-            BODY_YAW_SPRING_DAMPING,
-            dt,
-          );
-        }
-        targetHeadYaw = solved.targetHeadLocalYaw;
-      } else {
-        let relYaw = worldAng - headingRef.current;
-        while (relYaw > Math.PI) relYaw -= Math.PI * 2;
-        while (relYaw < -Math.PI) relYaw += Math.PI * 2;
-        targetHeadYaw = THREE.MathUtils.clamp(relYaw * 0.85, -HEAD_YAW_MAX_RAD, HEAD_YAW_MAX_RAD);
+        headingRef.current = stepAngleSpring(
+          bodyYawSpringRef.current,
+          worldAng,
+          BODY_YAW_SPRING_STIFFNESS,
+          BODY_YAW_SPRING_DAMPING,
+          dt,
+        );
+        rootRef.current.rotation.y = headingRef.current + gestureSpin;
+        rootRef.current.updateWorldMatrix(true, false);
+        _localTarget.set(activeLookPoint[0], activeLookPoint[1], activeLookPoint[2]);
+        rootRef.current.worldToLocal(_localTarget);
+        computeLocalHeadLookAngles(_localTarget, miRig.headPivot.position, _localLookOut);
+      } else if (!walkingNow) {
+        bodyYawSpringRef.current.pos = headingRef.current;
       }
 
-      const rawPitch = Math.atan2(-dy, horizDist);
-      targetHeadPitch = THREE.MathUtils.clamp(rawPitch * 0.72, -HEAD_PITCH_MAX_RAD, HEAD_PITCH_MAX_RAD);
+      targetHeadYaw = _localLookOut.targetHeadYaw;
+      targetHeadPitch = _localLookOut.targetHeadPitch;
       computedGazeX = THREE.MathUtils.clamp(targetHeadYaw * 0.95, -0.96, 0.96);
-      computedGazeY = THREE.MathUtils.clamp(rawPitch * 0.92, -0.7, 0.88);
+      computedGazeY = THREE.MathUtils.clamp(targetHeadPitch * 0.92, -0.7, 0.88);
     } else if (cursorTrackOn || anim.neuralGazeFinger > 0.42) {
       const fingerBlend = cursorTrackOn
         ? Math.max(0.55, anim.neuralGazeFinger)
         : anim.neuralGazeFinger * 0.8;
       targetHeadYaw = THREE.MathUtils.clamp(
         targetHeadYaw + pNdcX * 0.46 * fingerBlend,
-        -HEAD_YAW_MAX_RAD,
-        HEAD_YAW_MAX_RAD,
+        -YUMI_HEAD_YAW_MAX_RAD,
+        YUMI_HEAD_YAW_MAX_RAD,
       );
-      targetHeadPitch = THREE.MathUtils.clamp(-pNdcY * 0.22 * fingerBlend, -HEAD_PITCH_MAX_RAD, HEAD_PITCH_MAX_RAD);
+      targetHeadPitch = THREE.MathUtils.clamp(
+        -pNdcY * 0.22 * fingerBlend,
+        -YUMI_HEAD_PITCH_MAX_RAD,
+        YUMI_HEAD_PITCH_MAX_RAD,
+      );
       computedGazeX = THREE.MathUtils.clamp(pNdcX * 0.88 * fingerBlend, -0.88, 0.88);
       computedGazeY = THREE.MathUtils.clamp(-pNdcY * 0.65 * fingerBlend, -0.62, 0.62);
     } else if (!walkingNow) {
@@ -899,17 +967,34 @@ export function ChibiCharacter() {
     const rigEyeDartY = safeNum(rig.eyeDartY, 0, -0.65, 0.65);
     const gazeAvoid = safeNum(rig.gazeAvoidance, 0, 0, 1);
 
-    if (!anim.isDrawing) {
-      targetHeadYaw = THREE.MathUtils.clamp(targetHeadYaw + rigHeadYaw * 0.85, -0.74, 0.74);
-      targetHeadPitch = THREE.MathUtils.clamp(targetHeadPitch + rigHeadPitch * 0.85, -0.3, 0.48);
+    // Only apply ambient MoE head/eye wander when NOT locked onto an exact 3D focus point
+    if (!anim.isDrawing && !activeLookPoint) {
+      targetHeadYaw = THREE.MathUtils.clamp(
+        targetHeadYaw + rigHeadYaw * 0.85,
+        -HEAD_YAW_CLAMP_RAD,
+        HEAD_YAW_CLAMP_RAD,
+      );
+      targetHeadPitch = THREE.MathUtils.clamp(
+        targetHeadPitch + rigHeadPitch * 0.85,
+        HEAD_PITCH_MIN_RAD,
+        HEAD_PITCH_MAX_RAD,
+      );
       computedGazeX = THREE.MathUtils.clamp(computedGazeX + rigEyeDartX * 0.74, -0.96, 0.96);
       computedGazeY = THREE.MathUtils.clamp(computedGazeY + rigEyeDartY * 0.68, -0.8, 0.88);
     }
 
-    if (gazeAvoid > 0.32 && !anim.isDrawing) {
+    if (gazeAvoid > 0.32 && !anim.isDrawing && !activeLookPoint) {
       const shyStrength = (gazeAvoid - 0.32) / 0.68;
-      targetHeadYaw = THREE.MathUtils.clamp(targetHeadYaw + shyStrength * 0.28, -0.74, 0.74);
-      targetHeadPitch += shyStrength * 0.18;
+      targetHeadYaw = THREE.MathUtils.clamp(
+        targetHeadYaw + shyStrength * 0.28,
+        -HEAD_YAW_CLAMP_RAD,
+        HEAD_YAW_CLAMP_RAD,
+      );
+      targetHeadPitch = THREE.MathUtils.clamp(
+        targetHeadPitch + shyStrength * 0.18,
+        HEAD_PITCH_MIN_RAD,
+        HEAD_PITCH_MAX_RAD,
+      );
       computedGazeX = THREE.MathUtils.clamp(computedGazeX + shyStrength * 0.44, -0.96, 0.96);
       computedGazeY = THREE.MathUtils.clamp(computedGazeY + shyStrength * 0.36, -0.8, 0.88);
     }
@@ -950,8 +1035,10 @@ export function ChibiCharacter() {
       anim.headPitchOverride = null;
     }
     const clampedPitch = hasPitchOverride
-      ? THREE.MathUtils.clamp(anim.headPitchOverride!, -0.35, 0.56)
-      : THREE.MathUtils.clamp(targetHeadPitch + moodPitch, -0.32, 0.52);
+      ? THREE.MathUtils.clamp(anim.headPitchOverride!, HEAD_PITCH_MIN_RAD, 0.52)
+      : activeLookPoint
+        ? THREE.MathUtils.clamp(targetHeadPitch, HEAD_PITCH_MIN_RAD, HEAD_PITCH_MAX_RAD)
+        : THREE.MathUtils.clamp(targetHeadPitch + moodPitch, HEAD_PITCH_MIN_RAD, 0.52);
 
     const effectiveGazeY = hasPitchOverride
       ? THREE.MathUtils.clamp(-anim.headPitchOverride! * 0.9, -0.45, 0.45)
@@ -1351,31 +1438,37 @@ export function ChibiCharacter() {
     const isNativeEyesReady = miNativeSenses.isReady();
     const isLiveEyesOn = isNativeEyesReady && miNativeSenses.isLiveEyesEnabled();
     const visionStreamOpen = !isSceneHidden && !isSettingsOpen && miFirstPersonVision.isVisionStreamNeeded();
-    const dueManual = !isSceneHidden && !visionInFlight && pendingGlanceReasonRef.current !== null;
-    const dueArrival =
+
+    // Adaptive activity signal: 350ms active when walking/turning, camera moving,
+    // user chatted/interacted within 12s, or Mind's Eye HUD open; relaxes to 1000ms idle.
+    const isCameraRecentlyMoving = nowMs - anim.cameraMovingAt < 1200;
+    const isUserRecentlyActive = Date.now() - storeState.lastActivityAt < LIVE_EYES_ACTIVITY_WINDOW_MS;
+    const isLiveEyesActive =
+      isMovingNow || headTurning || isCameraRecentlyMoving || isUserRecentlyActive || visionStreamOpen;
+
+    // Priority Yielding: skip capture while Slot 1 LLM is busy or tab/app is hidden.
+    const canDispatchEmbed =
       !isSceneHidden &&
       !isSettingsOpen &&
       !isOnnxBusy &&
       !isLlmBusy &&
       !visionInFlight &&
+      liveEyesReadyForNextRef.current;
+
+    const dueManual = !isSceneHidden && !isLlmBusy && !visionInFlight && pendingGlanceReasonRef.current !== null;
+    const dueArrival =
+      canDispatchEmbed &&
       (isLiveEyesOn || visionStreamOpen) &&
       scheduledArrivalGlanceAtRef.current > 0 &&
       nowMs >= scheduledArrivalGlanceAtRef.current;
-    // Continuous Live Eyes runs every 2.5s whenever Native Slot 2 is ready and Live Eyes is On
-    // (paused while Settings is open, document is hidden, or Slot 1 LLM is generating).
-    const periodicCadenceMs = 2500;
-    const duePeriodicClip =
-      !isSceneHidden &&
-      !isSettingsOpen &&
-      !isOnnxBusy &&
-      !isLlmBusy &&
-      !visionInFlight &&
-      isLiveEyesOn &&
-      nowMs - lastAutoClipMsRef.current >= periodicCadenceMs;
-    const dueStreamFrame = visionStreamOpen && nowMs - lastVisionStreamMsRef.current >= 1500;
+    const duePeriodicClip = canDispatchEmbed && isLiveEyesOn;
+
+    const streamIntervalMs = isLiveEyesActive ? 350 : 1000;
+    const dueStreamFrame =
+      visionStreamOpen && !isLlmBusy && nowMs - lastVisionStreamMsRef.current >= streamIntervalMs;
 
     const shouldRunClip = dueManual || dueArrival || duePeriodicClip;
-    const shouldCaptureEye = !isSceneHidden && !isSettingsOpen && (dueStreamFrame || shouldRunClip);
+    const shouldCaptureEye = !isSceneHidden && !isSettingsOpen && !isLlmBusy && (dueStreamFrame || shouldRunClip);
 
     if (shouldCaptureEye && rootRef.current) {
       lastVisionStreamMsRef.current = nowMs;
@@ -1387,20 +1480,36 @@ export function ChibiCharacter() {
         clipReason = 'arrival';
         scheduledArrivalGlanceAtRef.current = 0;
       }
-      if (shouldRunClip) {
-        lastAutoClipMsRef.current = nowMs;
-      }
 
-      // Sync exact headPivot + miEyeCamera world matrices before hiding Mi
+      // Sync exact headPivot world pose and align miEyeCamera directly along Mi's true gaze
       rootRef.current.updateWorldMatrix(true, true);
+      miRig.headPivot.getWorldPosition(_headWorldPos);
+      miRig.headPivot.getWorldQuaternion(_headWorldQuat);
+      _headWorldForward.set(0, 0, 1).applyQuaternion(_headWorldQuat).normalize();
+      miEyeCamera.position.copy(_headWorldPos).addScaledVector(_headWorldForward, 0.26);
+      miEyeCamera.position.y += 0.22;
+
+      if (activeLookPoint) {
+        _toFocusFromEye
+          .set(activeLookPoint[0], activeLookPoint[1], activeLookPoint[2])
+          .sub(miEyeCamera.position);
+        const distToFocus = _toFocusFromEye.length();
+        if (distToFocus > 0.25 && _toFocusFromEye.dot(_headWorldForward) / distToFocus > 0.35) {
+          miEyeCamera.lookAt(activeLookPoint[0], activeLookPoint[1], activeLookPoint[2]);
+        } else {
+          _eyeLookTarget.copy(miEyeCamera.position).addScaledVector(_headWorldForward, 4.0);
+          miEyeCamera.lookAt(_eyeLookTarget);
+        }
+      } else {
+        _eyeLookTarget.copy(miEyeCamera.position).addScaledVector(_headWorldForward, 4.0);
+        miEyeCamera.lookAt(_eyeLookTarget);
+      }
       miEyeCamera.updateMatrixWorld(true);
       miEyeCamera.updateProjectionMatrix();
 
-      // Hide ALL of Mi (meshes, puff hands, shadow, FX sprites) + 3D Focus Line before offscreen render
+      // Hide ALL of Mi (meshes, puff hands, shadow, FX sprites) before offscreen POV render
       const prevRootVisible = rootRef.current.visible;
-      const prevFocusVisible = focusLineGroupRef.current ? focusLineGroupRef.current.visible : false;
       rootRef.current.visible = false;
-      if (focusLineGroupRef.current) focusLineGroupRef.current.visible = false;
 
       const prevTarget = gl.getRenderTarget();
       gl.setRenderTarget(eyeRenderTarget);
@@ -1418,7 +1527,6 @@ export function ChibiCharacter() {
 
       // Immediately restore visibility before the main user frame renders (zero flicker!)
       rootRef.current.visible = prevRootVisible;
-      if (focusLineGroupRef.current) focusLineGroupRef.current.visible = prevFocusVisible;
 
       // Vertical Y-flip (WebGL bottom-to-top -> top-to-bottom 2D canvas / CLIP RawImage) + linear->sRGB
       flipRgbaRowsVertically(
@@ -1518,48 +1626,72 @@ export function ChibiCharacter() {
       });
 
       if (shouldRunClip && !miNativeSenses.isVisionInFlight()) {
-        const frameCopy = new Uint8ClampedArray(eyeFlippedPixels);
-        const reasonForGlance = clipReason;
-        miNativeSenses.setVisionInFlight(true);
-        // Dispatch JPEG encoding + HTTP POST asynchronously OUTSIDE requestAnimationFrame
-        // so the 3D WebGL render loop never stalls waiting on Canvas.toDataURL or fetch.
-        window.setTimeout(() => {
-          void miCortexRuntime
-            .runFirstPersonClipGlance(frameCopy, reasonForGlance)
-            .finally(() => {
-              miNativeSenses.setVisionInFlight(false);
-            });
-        }, 0);
-      }
-    }
-
-    // 9. Update subtle dashed charcoal-ink 3D Focus Line (visible ONLY when toggled On)
-    if (focusLineGroupRef.current) {
-      const showFocusLine = miFirstPersonVision.isFocusLineEnabled();
-      const focusTarget = miFirstPersonVision.getSnapshot().primaryFocus;
-      if (showFocusLine && focusTarget) {
-        miEyeCamera.getWorldPosition(_eyeWorldPos);
-        const posAttr = focusLineObj.geometry.getAttribute('position') as THREE.BufferAttribute;
-        posAttr.setXYZ(0, _eyeWorldPos.x, _eyeWorldPos.y, _eyeWorldPos.z);
-        posAttr.setXYZ(
-          1,
-          focusTarget.worldPos[0],
-          Math.max(0.18, focusTarget.worldPos[1]),
-          focusTarget.worldPos[2],
+        // Zero-allocation 16x16 luma diff static-frame protection (< 0.6% within 2.5s skips embedImage)
+        const diffRatio = computeLuma16x16DiffRatio(
+          eyeFlippedPixels,
+          FIRST_PERSON_CAPTURE_SIZE,
+          FIRST_PERSON_CAPTURE_SIZE,
+          prevLuma256,
+          currLuma256,
+          hasPrevLumaRef.current,
         );
-        posAttr.needsUpdate = true;
-        focusLineObj.computeLineDistances();
-        if (focusRingRef.current) {
-          focusRingRef.current.position.set(
-            focusTarget.worldPos[0],
-            Math.max(0.18, focusTarget.worldPos[1]),
-            focusTarget.worldPos[2],
+        const msSinceLastEmbed = nowMs - lastEmbeddedAtMsRef.current;
+
+        if (!dueManual && shouldSkipStaticLiveEyesFrame(diffRatio, msSinceLastEmbed)) {
+          // Static frame: skip redundant Slot 2 embed while scheduling next adaptive check cleanly
+          liveEyesReadyForNextRef.current = false;
+          if (liveEyesCooldownTimerRef.current !== null) {
+            clearTimeout(liveEyesCooldownTimerRef.current);
+          }
+          const skipDelay = computeAdaptiveLiveEyesDelayMs(
+            isLiveEyesActive,
+            lastEmbedLatencyMsRef.current,
           );
-          focusRingRef.current.quaternion.copy(camera.quaternion);
+          liveEyesCooldownTimerRef.current = window.setTimeout(() => {
+            liveEyesCooldownTimerRef.current = null;
+            liveEyesReadyForNextRef.current = true;
+          }, skipDelay);
+        } else {
+          prevLuma256.set(currLuma256);
+          hasPrevLumaRef.current = true;
+          eyeDispatchBuffer.set(eyeFlippedPixels);
+          lastAutoClipMsRef.current = nowMs;
+
+          const reasonForGlance = clipReason;
+          miNativeSenses.setVisionInFlight(true);
+          liveEyesReadyForNextRef.current = false;
+          if (liveEyesCooldownTimerRef.current !== null) {
+            clearTimeout(liveEyesCooldownTimerRef.current);
+            liveEyesCooldownTimerRef.current = null;
+          }
+
+          // Dispatch JPEG encoding + HTTP POST asynchronously OUTSIDE requestAnimationFrame,
+          // and chain the next adaptive setTimeout inside finally {} with 3x latency duty floor.
+          window.setTimeout(() => {
+            const embedStartMs = performance.now();
+            void miCortexRuntime
+              .runFirstPersonClipGlance(eyeDispatchBuffer, reasonForGlance)
+              .finally(() => {
+                const embedLatencyMs = Math.max(0, performance.now() - embedStartMs);
+                lastEmbedLatencyMsRef.current = embedLatencyMs;
+                lastEmbeddedAtMsRef.current = performance.now();
+                miNativeSenses.setVisionInFlight(false);
+
+                const curState = worldStore.getState();
+                const curAnim = worldStore.anim;
+                const activeNow =
+                  curAnim.isMoving ||
+                  performance.now() - curAnim.cameraMovingAt < 1200 ||
+                  Date.now() - curState.lastActivityAt < LIVE_EYES_ACTIVITY_WINDOW_MS ||
+                  miFirstPersonVision.isVisionStreamNeeded();
+                const nextDelayMs = computeAdaptiveLiveEyesDelayMs(activeNow, embedLatencyMs);
+                liveEyesCooldownTimerRef.current = window.setTimeout(() => {
+                  liveEyesCooldownTimerRef.current = null;
+                  liveEyesReadyForNextRef.current = true;
+                }, nextDelayMs);
+              });
+          }, 0);
         }
-        focusLineGroupRef.current.visible = true;
-      } else {
-        focusLineGroupRef.current.visible = false;
       }
     }
   });
@@ -1673,22 +1805,6 @@ export function ChibiCharacter() {
           </sprite>
         ))}
       </group>
-    </group>
-
-    {/* Toggleable hand-drawn dashed charcoal-ink 3D Focus Line + tiny target ring (hidden during miEyeCamera render) */}
-    <group ref={focusLineGroupRef} visible={false}>
-      <primitive object={focusLineObj} />
-      <mesh ref={focusRingRef}>
-        <ringGeometry args={[0.14, 0.18, 24]} />
-        <meshBasicMaterial
-          color="#b34b68"
-          transparent
-          opacity={0.85}
-          side={THREE.DoubleSide}
-          depthTest={false}
-          toneMapped={false}
-        />
-      </mesh>
     </group>
     </>
   );

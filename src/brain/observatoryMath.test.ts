@@ -10,6 +10,14 @@ import {
   buildNamedLandmarkExpectations,
   isQuickTeachChipVisible,
   QUICK_TEACH_CHIP_TTL_MS,
+  createIcosahedronGeometry,
+  CORTICAL_NODES_3D,
+  CORTICAL_SYNAPSE_EDGES,
+  projectPoint3D,
+  computeCubicSynapseControls,
+  sampleCubicBezier,
+  downsampleEmbeddingToSpectrum,
+  formatLandmarkTacticalStatus,
 } from './observatoryMath';
 import { formatMinimalStatusPill, type GroundedPillInput } from './miMindStream';
 import type { WorldExpectationSummary } from './miActiveInference';
@@ -177,4 +185,72 @@ describe('Observatory pure math & minimal status pill', () => {
     assert.equal(carousel.label, 'Listening to the carousel');
     assert.ok(!carousel.label.includes('17s'));
   });
+
+  it('builds a valid unit-sphere icosahedron with 12 vertices and 30 unique edges', () => {
+    const ico = createIcosahedronGeometry();
+    assert.equal(ico.vertices.length, 12);
+    assert.equal(ico.edges.length, 30);
+    for (const [x, y, z] of ico.vertices) {
+      assert.ok(Math.abs(Math.hypot(x, y, z) - 1) < 1e-6);
+    }
+    const edgeKeys = new Set(ico.edges.map(([a, b]) => `${Math.min(a, b)}-${Math.max(a, b)}`));
+    assert.equal(edgeKeys.size, 30);
+  });
+
+  it('defines 5 orbiting 3D cortical nodes and projects depth + perspective scale cleanly', () => {
+    assert.equal(CORTICAL_NODES_3D.length, 5);
+    const validIds = new Set(['inference', ...CORTICAL_NODES_3D.map((n) => n.id)]);
+    for (const edge of CORTICAL_SYNAPSE_EDGES) {
+      assert.ok(validIds.has(edge.from));
+      assert.ok(validIds.has(edge.to));
+    }
+
+    const front = { sx: 0, sy: 0, depth: 0, scale: 0 };
+    const back = { sx: 0, sy: 0, depth: 0, scale: 0 };
+    projectPoint3D(0, 0, 1, 0, 0, 200, 150, 4.5, 50, front);
+    projectPoint3D(0, 0, -1, 0, 0, 200, 150, 4.5, 50, back);
+    assert.ok(front.scale > back.scale, 'closer point should project with larger scale');
+    assert.ok(front.depth > back.depth);
+  });
+
+  it('samples cubic-Bezier plasma synapses accurately into pre-allocated scratch points', () => {
+    const p0 = { x: 40, y: 60 };
+    const p3 = { x: 260, y: 140 };
+    const cp1 = { x: 0, y: 0 };
+    const cp2 = { x: 0, y: 0 };
+    computeCubicSynapseControls(p0, p3, 0.2, 180, cp1, cp2);
+
+    const out = { x: 0, y: 0 };
+    sampleCubicBezier(p0, cp1, cp2, p3, 0, out);
+    assert.ok(Math.hypot(out.x - p0.x, out.y - p0.y) < 1e-6);
+
+    sampleCubicBezier(p0, cp1, cp2, p3, 1, out);
+    assert.ok(Math.hypot(out.x - p3.x, out.y - p3.y) < 1e-6);
+
+    sampleCubicBezier(p0, cp1, cp2, p3, 0.5, out);
+    assert.ok(Math.hypot(out.x - 150, out.y - 100) > 8);
+  });
+
+  it('downsamples a 768-dim embedding vector into normalized [-1, +1] spectrum bins', () => {
+    const vec = new Float32Array(768);
+    for (let i = 0; i < 768; i++) {
+      vec[i] = Math.sin(i * 0.09) * 3.5;
+    }
+    const bins = new Float32Array(64);
+    downsampleEmbeddingToSpectrum(vec, bins);
+
+    let maxAbs = 0;
+    for (let i = 0; i < bins.length; i++) {
+      assert.ok(bins[i] >= -1 && bins[i] <= 1);
+      maxAbs = Math.max(maxAbs, Math.abs(bins[i]));
+    }
+    assert.ok(maxAbs > 0.95, 'normalized peak should reach ~1.0');
+  });
+
+  it('maps landmark statuses to tactical LOCKED / UPDATING / ANOMALY codes', () => {
+    assert.equal(formatLandmarkTacticalStatus('familiar'), 'LOCKED');
+    assert.equal(formatLandmarkTacticalStatus('updating'), 'UPDATING');
+    assert.equal(formatLandmarkTacticalStatus('surprised'), 'ANOMALY');
+  });
 });
+

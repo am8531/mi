@@ -12,6 +12,7 @@
 import { worldStore } from '../store/worldStore';
 import { LANDMARKS } from '../utils/navigation';
 import { formatClockHour, getCircadianPhase } from '../utils/circadian';
+import { getCachedPropBounds } from '../scene/propBoundsRegistry';
 import {
   loadAllWorldMemories,
   saveAllWorldMemories,
@@ -743,69 +744,79 @@ export class MiWorldModel {
     const objects: WorldObjectPerception[] = [];
 
     for (const def of STATIC_WORLD_OBJECTS) {
-      const eg = computeEgocentricBearing(miX, miZ, facing, def.position[0], def.position[2]);
+      let resolvedPos: [number, number, number] = def.position;
       let liveState = 'resting quietly';
-      if (def.id === 'carousel') {
-        const remSec = Math.round(st.carouselEnergy * 35);
-        liveState = st.carouselWinding
-          ? 'being wound up right now'
-          : st.carouselSpinning
-            ? `spinning & playing waltz (~${remSec}s left)`
-            : 'stopped, waiting to be wound';
-      } else if (def.id === 'bench') {
-        liveState = worldStore.anim.isSitting ? 'Mi is sitting on it' : 'empty and cozy';
-      } else if (def.id === 'gazebo') {
-        const isNight = worldStore.anim.ambientLightLevel < 0.55;
-        liveState = st.settings.gazeboEnabled
-          ? isNight
-            ? 'active over bench, lanterns glowing'
-            : 'active over bench'
-          : 'currently hidden (can toggle with /spawn gazebo)';
-      } else if (def.id === 'garden') {
-        liveState = `${st.gardenFlowers} flower(s) sprouted (bloom lvl ${st.gardenBloomLevel})`;
-      } else if (def.id === 'sprout') {
-        liveState = `bloom level ${st.gardenBloomLevel}/3`;
-      } else if (def.id === 'lamp') {
-        liveState = st.lanternBoosted ? 'glowing bright' : 'soft standby glow';
-      } else if (def.id === 'mailbox') {
-        liveState = `${st.mailboxLetters.length} letter(s) inside (${st.mailboxOpen ? 'open' : 'closed'})`;
-      } else if (def.id === 'butterflies') {
-        if (st.caughtButterfly) {
-          liveState = st.caughtButterfly.noticedGrey
-            ? 'one butterfly caught in net and fading grey'
-            : 'one butterfly caught inside net';
-        } else if (worldStore.anim.butterflyPerchOnMi !== 'none') {
-          liveState = `${st.butterflyCount} butterflies, one perched on Mi's ${worldStore.anim.butterflyPerchOnMi}`;
-        } else {
-          liveState = `${st.butterflyCount} colorful butterflies fluttering nearby (trust ${Math.round(st.butterflyTrust * 100)}%)`;
+
+      if (def.id === 'floor_drawing' || def.id === 'easel_drawing') {
+        const canvasKey = def.id === 'floor_drawing' ? 'floor' : 'easel';
+        const bridge = worldStore.canvases[canvasKey];
+        const hasRealInk = bridge
+          ? bridge.hasInk()
+          : Boolean(canvasKey === 'floor' ? st.floorDataUrl : st.easelDataUrl);
+        // Ignore blank canvases completely so Mi never stares at empty floor/easel as a drawing
+        if (!hasRealInk) continue;
+        const inkCentroid = bridge?.getInkCentroidWorld();
+        if (inkCentroid) {
+          resolvedPos = inkCentroid;
         }
-      } else if (def.id === 'floor_drawing') {
-        const hasInk = Boolean(st.floorDataUrl);
-        const dl = this.drawingLabels.floor;
+        const dl = this.drawingLabels[canvasKey];
         liveState = dl
           ? `drawing of "${dl.label}" (${dl.taught ? 'user-taught' : `${Math.round(dl.confidence * 100)}% guess`})`
-          : hasInk
+          : canvasKey === 'floor'
             ? 'has user ink strokes on floor paper'
-            : 'blank white floor paper';
-      } else if (def.id === 'easel_drawing') {
-        const hasInk = Boolean(st.easelDataUrl);
-        const dl = this.drawingLabels.easel;
-        liveState = dl
-          ? `drawing of "${dl.label}" (${dl.taught ? 'user-taught' : `${Math.round(dl.confidence * 100)}% guess`})`
-          : hasInk
-            ? 'has user ink strokes on easel'
-            : 'blank easel canvas';
-      } else if (def.id === 'sun') {
-        const phase = getCircadianPhase(worldStore.anim.circadianHour);
-        liveState = `${phase} (${formatClockHour(worldStore.anim.circadianHour)}), weather: ${st.settings.weather}`;
+            : 'has user ink strokes on easel';
+      } else {
+        const cached = getCachedPropBounds(def.id);
+        if (cached) {
+          resolvedPos = [cached.center[0], cached.center[1], cached.center[2]];
+        }
+        if (def.id === 'carousel') {
+          const remSec = Math.round(st.carouselEnergy * 35);
+          liveState = st.carouselWinding
+            ? 'being wound up right now'
+            : st.carouselSpinning
+              ? `spinning & playing waltz (~${remSec}s left)`
+              : 'stopped, waiting to be wound';
+        } else if (def.id === 'bench') {
+          liveState = worldStore.anim.isSitting ? 'Mi is sitting on it' : 'empty and cozy';
+        } else if (def.id === 'gazebo') {
+          const isNight = worldStore.anim.ambientLightLevel < 0.55;
+          liveState = st.settings.gazeboEnabled
+            ? isNight
+              ? 'active over bench, lanterns glowing'
+              : 'active over bench'
+            : 'currently hidden (can toggle with /spawn gazebo)';
+        } else if (def.id === 'garden') {
+          liveState = `${st.gardenFlowers} flower(s) sprouted (bloom lvl ${st.gardenBloomLevel})`;
+        } else if (def.id === 'sprout') {
+          liveState = `bloom level ${st.gardenBloomLevel}/3`;
+        } else if (def.id === 'lamp') {
+          liveState = st.lanternBoosted ? 'glowing bright' : 'soft standby glow';
+        } else if (def.id === 'mailbox') {
+          liveState = `${st.mailboxLetters.length} letter(s) inside (${st.mailboxOpen ? 'open' : 'closed'})`;
+        } else if (def.id === 'butterflies') {
+          if (st.caughtButterfly) {
+            liveState = st.caughtButterfly.noticedGrey
+              ? 'one butterfly caught in net and fading grey'
+              : 'one butterfly caught inside net';
+          } else if (worldStore.anim.butterflyPerchOnMi !== 'none') {
+            liveState = `${st.butterflyCount} butterflies, one perched on Mi's ${worldStore.anim.butterflyPerchOnMi}`;
+          } else {
+            liveState = `${st.butterflyCount} colorful butterflies fluttering nearby (trust ${Math.round(st.butterflyTrust * 100)}%)`;
+          }
+        } else if (def.id === 'sun') {
+          const phase = getCircadianPhase(worldStore.anim.circadianHour);
+          liveState = `${phase} (${formatClockHour(worldStore.anim.circadianHour)}), weather: ${st.settings.weather}`;
+        }
       }
 
+      const eg = computeEgocentricBearing(miX, miZ, facing, resolvedPos[0], resolvedPos[2]);
       objects.push({
         id: def.id,
         canonicalName: def.canonicalName,
         taughtNickname: this.getNicknameForObject(def.id),
         category: def.category,
-        position: def.position,
+        position: resolvedPos,
         moveTarget: def.moveTarget,
         ...eg,
         liveState,
@@ -815,9 +826,13 @@ export class MiWorldModel {
 
     // Add live dynamic props (including white/gray ball with generation #1 vs replacement tracking!)
     for (const p of st.props) {
-      const eg = computeEgocentricBearing(miX, miZ, facing, p.position[0], p.position[2]);
       const isBall = p.kind === 'ball';
       const objId = isBall ? 'ball' : p.id;
+      const cached = getCachedPropBounds(p.id) ?? (isBall ? getCachedPropBounds('ball') : null);
+      const resolvedPos: [number, number, number] = cached
+        ? [cached.center[0], cached.center[1], cached.center[2]]
+        : p.position;
+      const eg = computeEgocentricBearing(miX, miZ, facing, resolvedPos[0], resolvedPos[2]);
       const liveState = isBall
         ? st.ballGeneration === 1 && !st.originalBallRemoved
           ? 'resting quietly on the paper'
@@ -830,7 +845,7 @@ export class MiWorldModel {
         canonicalName: p.name,
         taughtNickname: this.getNicknameForObject(objId),
         category: 'prop',
-        position: p.position,
+        position: resolvedPos,
         moveTarget: p.id,
         ...eg,
         liveState,

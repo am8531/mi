@@ -18,6 +18,12 @@ import { soundEngine } from '../audio/soundEngine';
 import { miBrainRuntime } from '../brain/miBrainRuntime';
 import { miCortexRuntime } from '../brain/miCortexRuntime';
 import { ESPRESSO_INK } from './StudioMaterials';
+import {
+  computeInkStrokeCentroidNormalized,
+  computeRasterInkCentroidNormalized,
+  hasActiveCanvasInk,
+  mapFloorCanvasNormalizedToWorld,
+} from './gazeAndFocusMath';
 
 const CANVAS_SIZE = 1024;
 const WORLD_SIZE = 5.0;
@@ -37,6 +43,8 @@ export function FloorCanvas() {
   const lastStampRef = useRef<'grid' | 'hangman' | 'star' | 'blank' | null>(null);
   const undoStackRef = useRef<ImageData[]>([]);
   const dirtyUploadTimerRef = useRef<number | null>(null);
+  const hasInkPixelsRef = useRef(false);
+  const inkCentroidWorldRef = useRef<[number, number, number] | null>(null);
 
   const { canvas, ctx, texture } = useMemo(() => {
     const c = document.createElement('canvas');
@@ -73,6 +81,35 @@ export function FloorCanvas() {
     }
   };
 
+  const recomputeInkMetrics = () => {
+    const strokeCentroid = computeInkStrokeCentroidNormalized(recentUserStrokesRef.current);
+    let rasterInfo: { centroid: [number, number]; inkSamples: number } | null = null;
+    try {
+      const img = ctx.getImageData(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+      rasterInfo = computeRasterInkCentroidNormalized(img.data, CANVAS_SIZE, CANVAS_SIZE, 16);
+    } catch {
+      rasterInfo = null;
+    }
+    hasInkPixelsRef.current = rasterInfo !== null && rasterInfo.inkSamples > 0;
+    const hasStamp = lastStampRef.current !== null && lastStampRef.current !== 'blank';
+    const active = hasActiveCanvasInk(
+      recentUserStrokesRef.current.length,
+      hasStamp,
+      hasInkPixelsRef.current,
+    );
+    if (!active) {
+      inkCentroidWorldRef.current = null;
+      return;
+    }
+    const norm = strokeCentroid ?? rasterInfo?.centroid ?? [0.5, 0.5];
+    inkCentroidWorldRef.current = mapFloorCanvasNormalizedToWorld(
+      norm[0],
+      norm[1],
+      WORLD_SIZE,
+      CENTER_Z,
+    );
+  };
+
   useEffect(() => {
     const bridge: CanvasBridge = {
       getSnapshotWithGrid: () => {
@@ -82,7 +119,11 @@ export function FloorCanvas() {
       getRawDataUrl: () => canvas.toDataURL('image/png'),
       loadDataUrl: (dataUrl) => {
         ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+        recentUserStrokesRef.current = [];
+        lastStampRef.current = null;
         if (!dataUrl) {
+          hasInkPixelsRef.current = false;
+          inkCentroidWorldRef.current = null;
           texture.needsUpdate = true;
           return;
         }
@@ -91,6 +132,7 @@ export function FloorCanvas() {
           ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
           ctx.drawImage(img, 0, 0, CANVAS_SIZE, CANVAS_SIZE);
           texture.needsUpdate = true;
+          recomputeInkMetrics();
         };
         img.src = dataUrl;
       },
@@ -99,6 +141,8 @@ export function FloorCanvas() {
         ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
         recentUserStrokesRef.current = [];
         lastStampRef.current = null;
+        hasInkPixelsRef.current = false;
+        inkCentroidWorldRef.current = null;
         texture.needsUpdate = true;
         worldStore.markCanvasDirty('floor');
         miCortexRuntime.onCanvasClearedOrStamped('floor', null);
@@ -109,6 +153,7 @@ export function FloorCanvas() {
           ctx.putImageData(prev, 0, 0);
           recentUserStrokesRef.current.pop();
           texture.needsUpdate = true;
+          recomputeInkMetrics();
           worldStore.markCanvasDirty('floor');
         }
       },
@@ -134,12 +179,28 @@ export function FloorCanvas() {
         }
         soundEngine.playPaperPop();
         texture.needsUpdate = true;
+        recomputeInkMetrics();
         worldStore.markCanvasDirty('floor');
         miCortexRuntime.onCanvasClearedOrStamped('floor', lastStampRef.current);
       },
       getCanvasElement: () => canvas,
       getRecentUserStrokes: () => recentUserStrokesRef.current.map((s) => [...s]),
       getLastStamp: () => lastStampRef.current,
+      getInkStrokeCount: () => recentUserStrokesRef.current.length,
+      hasInk: () =>
+        hasActiveCanvasInk(
+          recentUserStrokesRef.current.length,
+          lastStampRef.current !== null && lastStampRef.current !== 'blank',
+          hasInkPixelsRef.current,
+        ),
+      getInkCentroidWorld: () =>
+        inkCentroidWorldRef.current
+          ? [
+              inkCentroidWorldRef.current[0],
+              inkCentroidWorldRef.current[1],
+              inkCentroidWorldRef.current[2],
+            ]
+          : null,
       animateOperation: async (
         op: DrawOperation,
         onHandMove: (nx: number, ny: number) => void,
@@ -148,6 +209,10 @@ export function FloorCanvas() {
         pushUndo();
         if (op.op === 'clear') {
           ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+          recentUserStrokesRef.current = [];
+          lastStampRef.current = null;
+          hasInkPixelsRef.current = false;
+          inkCentroidWorldRef.current = null;
           texture.needsUpdate = true;
           return;
         }
@@ -158,6 +223,7 @@ export function FloorCanvas() {
           eraseInkRegion(ctx, nx, ny, op.r ?? 0.08);
           soundEngine.playPenScratch();
           texture.needsUpdate = true;
+          recomputeInkMetrics();
           await new Promise((r) => setTimeout(r, 140));
           return;
         }
@@ -168,6 +234,7 @@ export function FloorCanvas() {
           drawInkText(ctx, op.value, nx, ny, op.size ?? 0.075, op.color ?? ESPRESSO_INK);
           soundEngine.playPenScratch();
           texture.needsUpdate = true;
+          recomputeInkMetrics();
           await new Promise((r) => setTimeout(r, 220));
           return;
         }
@@ -193,6 +260,7 @@ export function FloorCanvas() {
             await new Promise((r) => setTimeout(r, 34));
           }
         }
+        recomputeInkMetrics();
       },
     };
 
@@ -264,12 +332,15 @@ export function FloorCanvas() {
         recentUserStrokesRef.current.shift();
       }
     }
+    recomputeInkMetrics();
     worldStore.markCanvasDirty('floor');
     worldStore.recordPhysicalEvent('[user drew on floor]');
     miBrainRuntime.recordUserDrawing(false, null);
     miCortexRuntime.onUserStrokeFinished('floor');
-    // Immediately scan back & forth across what was just drawn!
-    worldStore.anim.gazeQueue = buildFloorScanSequence(CENTER_Z, true);
+    // Immediately scan back & forth across what was just drawn (centered on real ink centroid)!
+    if (inkCentroidWorldRef.current) {
+      worldStore.anim.gazeQueue = buildFloorScanSequence(inkCentroidWorldRef.current[2], true);
+    }
   };
 
   const showGuideCorners = drawMode && activeCanvas === 'floor';

@@ -37,7 +37,16 @@ export type PropKind = BuiltInPropKind | 'standee';
 
 export type CanvasTarget = 'floor' | 'easel';
 
-export type CameraFocusMode = 'auto' | 'wide' | 'floor' | 'easel';
+export type CameraFocusMode = 'auto' | 'mi' | 'focus' | 'wide' | 'floor' | 'easel';
+
+export interface FocusTargetInfo {
+  id: string;
+  label: string;
+  position: [number, number, number];
+  lookHeight: number;
+  footprintRadius: number;
+  inspected: boolean;
+}
 
 export type TimeOfDay = 'morning' | 'golden' | 'twilight';
 
@@ -474,4 +483,8 @@ export interface CompanionAnimationState {
   butterflyFocusPos: [number, number, number] | null;
   questionEmoteUntil: number;
   questionEmoteSeq: number;
+  // Precision 3D Focus target & camera movement timestamp (read at 60 FPS without React re-renders)
+  focusTarget: FocusTargetInfo | null;
+  focusUpdatedAt: number;
+  cameraMovingAt: number;
 }

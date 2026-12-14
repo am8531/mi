@@ -3,170 +3,322 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
-import { worldStore, useWorldStore } from '../store/worldStore';
-import { isSoftwareWebGL } from './StudioMaterials';
+import { useWorldStore, worldStore } from '../store/worldStore';
+import {
+  CAMERA_MIN_GROUND_Y,
+  CAMERA_UI_SAFE_Y_OFFSET,
+  clampCameraGroundClearance,
+  computeAutoTwoShotFrame,
+  computeMiPortraitFrame,
+  computePropFocusFrame,
+  computeWideClearingFrame,
+  FOCUS_LANDMARK_SPECS,
+  stepDampedSpring1D,
+  stepDampedSpring3D,
+} from './cameraFocusMath';
+import { getCachedPropBounds } from './propBoundsRegistry';
+import type { FocusTargetInfo } from '../types';
 
-const _desiredPos = new THREE.Vector3();
-const _desiredTarget = new THREE.Vector3();
+// Pre-allocated scratch vectors & spring states outside useFrame (zero per-frame GC!)
+const _desiredPos = new THREE.Vector3(0, 2.42, 5.85);
+const _desiredTarget = new THREE.Vector3(0, 1.0, -0.45);
+const _posVel = new THREE.Vector3(0, 0, 0);
+const _targetVel = new THREE.Vector3(0, 0, 0);
+const _prevCamPos = new THREE.Vector3(0, 2.42, 5.85);
+const _camForward = new THREE.Vector3();
+const _toMi = new THREE.Vector3();
+const _activeTargetTuple: [number, number, number] = [0, 0, 0];
+const _focusTargetScratch: FocusTargetInfo = {
+  id: 'carousel',
+  label: 'carousel',
+  position: [0, 0, 0],
+  lookHeight: 0.65,
+  footprintRadius: 0.72,
+  inspected: true,
+};
 
 /**
- * Responsive, user-respecting OrbitControls camera rig:
- * - Smoothly glides once whenever a camera preset or draw surface is requested.
- * - Immediately yields whenever the user orbits manually or taps elsewhere on the ground
- *   so the camera NEVER stays forcibly locked on the easel or floor board.
+ * Critically-damped spring 3D camera rig with Smart Director two-shot framing,
+ * Portrait Close-Up (`Mi`), Prop Target Lock (`Focus`), Clearing Overview (`Wide`),
+ * UI-safe vertical framing offset, ground-clearance clamping (`y >= 0.35`),
+ * and zero per-frame allocations.
  */
 export function CameraRig() {
-  const controlsRef = useRef<OrbitControlsImpl>(null);
+  const controlsRef = useRef<OrbitControlsImpl | null>(null);
+  const { camera, size } = useThree();
   const drawMode = useWorldStore((s) => s.drawMode);
-  const isDraggingProp = useWorldStore((s) => s.isDraggingProp);
+  const activeCanvas = useWorldStore((s) => s.activeCanvas);
   const cameraFocus = useWorldStore((s) => s.cameraFocus);
+  const isDraggingProp = useWorldStore((s) => s.isDraggingProp);
   const autoCameraTarget = useWorldStore((s) => s.autoCameraTarget);
+  const settingsCameraFov = useWorldStore((s) => s.settings.cameraFov);
 
-  const userDraggingRef = useRef(false);
-  const manualLockRef = useRef(false);
-  const presetGlidingRef = useRef(false);
-  const initializedRef = useRef(false);
-  const { camera } = useThree();
-  const softwareGl = isSoftwareWebGL();
+  const userOverrideUntil = useRef<number>(0);
+  const isUserInteracting = useRef<boolean>(false);
+  const initializedRef = useRef<boolean>(false);
+  const prevFocusUpdatedAtRef = useRef<number>(0);
+  const fovSpringRef = useRef<{ value: number; velocity: number }>({
+    value: settingsCameraFov || 46,
+    velocity: 0,
+  });
 
-  // Set a calm initial look-at target once on mount with zero drift or sway
+  // Immediately clear orbit pause whenever user switches focus mode or draw target
   useEffect(() => {
-    const controls = controlsRef.current;
-    if (!controls || initializedRef.current) return;
-    initializedRef.current = true;
-    controls.target.set(0, 1.05, 0);
-    controls.update();
-  }, []);
+    userOverrideUntil.current = 0;
+  }, [cameraFocus, drawMode, activeCanvas]);
 
-  // Trigger a clean one-shot glide only when an explicit preset (floor/easel/wide) or drawMode is requested
-  useEffect(() => {
-    const autoFollow = worldStore.getState().settings.autoCameraFollow;
-    if (drawMode || cameraFocus !== 'auto' || autoFollow) {
-      manualLockRef.current = false;
-      presetGlidingRef.current = true;
-    } else {
-      presetGlidingRef.current = false;
-    }
-  }, [cameraFocus, drawMode]);
-
-  // Trigger a gentle glide on autoCameraTarget ONLY when Auto-Camera Follow is explicitly enabled
-  useEffect(() => {
-    const autoFollow = worldStore.getState().settings.autoCameraFollow;
-    if (
-      autoFollow &&
-      autoCameraTarget &&
-      cameraFocus === 'auto' &&
-      !userDraggingRef.current
-    ) {
-      manualLockRef.current = false;
-      presetGlidingRef.current = true;
-    }
-  }, [autoCameraTarget, cameraFocus]);
-
-  useFrame((_, rawDelta) => {
+  useFrame((state, rawDelta) => {
     const controls = controlsRef.current;
     if (!controls) return;
 
-    const dt = Math.min(rawDelta, 0.08);
-    const autoFollow = worldStore.getState().settings.autoCameraFollow;
+    const dt = Math.min(Math.max(rawDelta, 0.001), 0.05);
+    const nowSec = state.clock.elapsedTime;
+    const nowPerf = performance.now();
+    const anim = worldStore.anim;
+    const isPortrait = size.width / Math.max(size.height, 1) < 0.85;
+    const baseFov = Math.max(38, Math.min(58, settingsCameraFov || 46));
 
-    const shouldGlide =
-      !userDraggingRef.current &&
-      !manualLockRef.current &&
-      (presetGlidingRef.current || (cameraFocus === 'auto' && autoFollow));
+    // If user tapped a new 3D prop, release any lingering orbit override right away
+    if (anim.focusUpdatedAt !== prevFocusUpdatedAtRef.current) {
+      prevFocusUpdatedAtRef.current = anim.focusUpdatedAt;
+      if (!isUserInteracting.current) {
+        userOverrideUntil.current = 0;
+      }
+    }
 
-    if (shouldGlide) {
-      const charPos = worldStore.anim.position;
+    // Track camera movement for Live Eyes adaptive 350ms cadence
+    const camMovedDist = _prevCamPos.distanceTo(camera.position);
+    if (initializedRef.current && camMovedDist > 0.012) {
+      anim.cameraMovingAt = nowPerf;
+    }
+    if (!initializedRef.current) {
+      _prevCamPos.copy(camera.position);
+      if (camera instanceof THREE.PerspectiveCamera) {
+        fovSpringRef.current.value = camera.fov;
+        fovSpringRef.current.velocity = 0;
+      }
+      initializedRef.current = true;
+    }
 
-      if (cameraFocus === 'floor') {
-        _desiredTarget.set(0, 0.05, 2.5);
-        _desiredPos.set(0, 6.5, 6.7);
-      } else if (cameraFocus === 'easel') {
-        _desiredTarget.set(-3.85, 1.58, -2.1);
-        _desiredPos.set(-1.55, 2.02, 0.72);
-      } else if (cameraFocus === 'wide') {
-        _desiredTarget.set(0, 0.9, 0.0);
-        _desiredPos.set(0, 5.4, 11.4);
+    // Feed live spatial camera cues into Mi's sensory state (zero allocations)
+    const camDistToMi = Math.hypot(
+      camera.position.x - anim.position[0],
+      camera.position.y - (anim.position[1] + 0.9),
+      camera.position.z - anim.position[2],
+    );
+    anim.cameraProximity = camDistToMi;
+
+    camera.getWorldDirection(_camForward);
+    _toMi
+      .set(
+        anim.position[0] - camera.position.x,
+        anim.position[1] + 0.9 - camera.position.y,
+        anim.position[2] - camera.position.z,
+      )
+      .normalize();
+    const stareDot = _camForward.dot(_toMi);
+    anim.cameraStareDot = stareDot;
+    if (stareDot > 0.82 && camDistToMi < 9.5) {
+      anim.cameraStareDuration = Math.min(20, anim.cameraStareDuration + dt);
+    } else {
+      anim.cameraStareDuration = Math.max(0, anim.cameraStareDuration - dt * 1.4);
+    }
+
+    const angularSpeed = dt > 0.0005 ? camMovedDist / Math.max(camDistToMi, 1) / dt : 0;
+    anim.cameraAngularSpeed = anim.cameraAngularSpeed * 0.82 + angularSpeed * 0.18;
+    _prevCamPos.copy(camera.position);
+
+    let targetFov = baseFov;
+    let shouldDriveCamera = false;
+
+    if (drawMode) {
+      shouldDriveCamera = true;
+      if (activeCanvas === 'floor') {
+        _desiredTarget.set(0, 0.08, 2.35);
+        _desiredPos.set(0, isPortrait ? 6.5 : 5.4, 3.05);
+        targetFov = baseFov;
       } else {
-        // Auto-frame: gently follow Pip or active interaction target with storybook cinematography
-        if (autoCameraTarget) {
-          _desiredTarget.set(
-            autoCameraTarget[0] * 0.65,
-            Math.max(0.55, autoCameraTarget[1]),
-            autoCameraTarget[2] * 0.65 + 0.25,
-          );
-          _desiredPos.set(
-            autoCameraTarget[0] * 0.42,
-            3.45,
-            autoCameraTarget[2] * 0.42 + 7.1,
-          );
-        } else if (worldStore.anim.isSitting && !worldStore.anim.isMoving) {
-          // Cozy intimate bench portrait framing Pip dangling her boots under the warm lantern
-          _desiredTarget.set(4.15, 1.18, -3.35);
-          _desiredPos.set(1.65, 2.08, 0.35);
-        } else if (
-          worldStore.anim.isDrawing &&
-          worldStore.anim.drawingCanvas === 'easel'
-        ) {
-          // 3/4 studio angle showing both Pip painting and the easel canvas
-          _desiredTarget.set(-3.55, 1.48, -1.9);
-          _desiredPos.set(-0.95, 2.25, 1.35);
+        // Perpendicular front view of the wooden easel at [-3.85, 0, -2.1], rotationY = 0.52
+        _desiredTarget.set(-3.76, 1.56 + CAMERA_UI_SAFE_Y_OFFSET * 0.4, -1.96);
+        const dist = isPortrait ? 3.55 : 2.95;
+        _desiredPos.set(
+          -3.76 + Math.sin(0.52) * dist,
+          1.72,
+          -1.96 + Math.cos(0.52) * dist,
+        );
+        targetFov = 42;
+      }
+    } else if (cameraFocus === 'floor') {
+      shouldDriveCamera = !isUserInteracting.current && nowSec >= userOverrideUntil.current;
+      _desiredTarget.set(0, 0.12 + CAMERA_UI_SAFE_Y_OFFSET, 2.2);
+      _desiredPos.set(0, isPortrait ? 6.6 : 5.5, 4.1);
+      targetFov = baseFov;
+    } else if (cameraFocus === 'easel') {
+      shouldDriveCamera = !isUserInteracting.current && nowSec >= userOverrideUntil.current;
+      _desiredTarget.set(-3.76, 1.52 + CAMERA_UI_SAFE_Y_OFFSET * 0.6, -1.96);
+      const dist = isPortrait ? 3.65 : 3.05;
+      _desiredPos.set(
+        -3.76 + Math.sin(0.52) * dist,
+        1.7,
+        -1.96 + Math.cos(0.52) * dist,
+      );
+      targetFov = 40;
+    } else if (!isUserInteracting.current && nowSec >= userOverrideUntil.current) {
+      shouldDriveCamera = true;
+
+      if (cameraFocus === 'mi') {
+        targetFov = computeMiPortraitFrame(
+          anim.position,
+          anim.facingAngle,
+          nowSec,
+          isPortrait,
+          _desiredPos,
+          _desiredTarget,
+        );
+      } else if (cameraFocus === 'focus') {
+        const rawTarget = anim.focusTarget ?? FOCUS_LANDMARK_SPECS.carousel;
+        const cached = getCachedPropBounds(rawTarget.id);
+        _focusTargetScratch.id = rawTarget.id;
+        _focusTargetScratch.label = rawTarget.label;
+        _focusTargetScratch.inspected = rawTarget.inspected;
+        if (cached) {
+          _focusTargetScratch.position[0] = cached.groundCenter[0];
+          _focusTargetScratch.position[1] = cached.groundCenter[1];
+          _focusTargetScratch.position[2] = cached.groundCenter[2];
+          _focusTargetScratch.lookHeight = cached.lookHeight;
+          _focusTargetScratch.footprintRadius = cached.footprintRadius;
         } else {
-          _desiredTarget.set(
-            charPos[0] * 0.45,
-            1.08,
-            charPos[2] * 0.45 + 0.15,
+          _focusTargetScratch.position[0] = rawTarget.position[0];
+          _focusTargetScratch.position[1] = rawTarget.position[1];
+          _focusTargetScratch.position[2] = rawTarget.position[2];
+          _focusTargetScratch.lookHeight = rawTarget.lookHeight;
+          _focusTargetScratch.footprintRadius = rawTarget.footprintRadius;
+        }
+        targetFov = computePropFocusFrame(
+          _focusTargetScratch,
+          isPortrait,
+          _desiredPos,
+          _desiredTarget,
+        );
+      } else if (cameraFocus === 'wide') {
+        targetFov = computeWideClearingFrame(
+          isPortrait,
+          baseFov,
+          _desiredPos,
+          _desiredTarget,
+        );
+      } else {
+        // `auto` Smart Director: two-shot when Mi walks to / inspects a prop or user focused a prop,
+        // warm medium shot when Mi is idle or talking to the user.
+        const st = worldStore.getState();
+        const isConversing = anim.isTypingSpeech || st.isThinking;
+        let activeTarget: readonly [number, number, number] | null = null;
+        let targetLookHeight = 0.65;
+
+        const focusAgeMs = nowPerf - anim.focusUpdatedAt;
+        if (anim.focusTarget && (focusAgeMs < 14_000 || anim.isMoving || anim.isWindingCarousel)) {
+          const cached = getCachedPropBounds(anim.focusTarget.id);
+          if (cached) {
+            _activeTargetTuple[0] = cached.groundCenter[0];
+            _activeTargetTuple[1] = cached.groundCenter[1];
+            _activeTargetTuple[2] = cached.groundCenter[2];
+            targetLookHeight = cached.lookHeight;
+          } else {
+            _activeTargetTuple[0] = anim.focusTarget.position[0];
+            _activeTargetTuple[1] = anim.focusTarget.position[1];
+            _activeTargetTuple[2] = anim.focusTarget.position[2];
+            targetLookHeight = anim.focusTarget.lookHeight;
+          }
+          activeTarget = _activeTargetTuple;
+        } else if (autoCameraTarget) {
+          _activeTargetTuple[0] = autoCameraTarget[0];
+          _activeTargetTuple[1] = autoCameraTarget[1];
+          _activeTargetTuple[2] = autoCameraTarget[2];
+          activeTarget = _activeTargetTuple;
+          targetLookHeight = 0.65;
+        } else if (anim.isMoving) {
+          const walkDist = Math.hypot(
+            anim.targetPosition[0] - anim.position[0],
+            anim.targetPosition[2] - anim.position[2],
           );
-          _desiredPos.set(charPos[0] * 0.34, 3.85, charPos[2] * 0.34 + 8.45);
+          if (walkDist > 0.75) {
+            _activeTargetTuple[0] = anim.targetPosition[0];
+            _activeTargetTuple[1] = 0;
+            _activeTargetTuple[2] = anim.targetPosition[2];
+            activeTarget = _activeTargetTuple;
+            targetLookHeight = 0.65;
+          }
+        }
+
+        targetFov = computeAutoTwoShotFrame(
+          anim.position,
+          activeTarget,
+          targetLookHeight,
+          baseFov,
+          isPortrait,
+          isConversing,
+          _desiredPos,
+          _desiredTarget,
+        );
+      }
+    }
+
+    if (shouldDriveCamera) {
+      // Critically-damped second-order springs for silky, zero-jitter camera motion
+      const posStiffness = drawMode ? 34 : cameraFocus === 'mi' ? 22 : 20;
+      const targetStiffness = drawMode ? 40 : 28;
+      stepDampedSpring3D(camera.position, _posVel, _desiredPos, posStiffness, 1.0, dt);
+      stepDampedSpring3D(controls.target, _targetVel, _desiredTarget, targetStiffness, 1.0, dt);
+      clampCameraGroundClearance(camera.position);
+
+      if (camera instanceof THREE.PerspectiveCamera) {
+        const nextFov = stepDampedSpring1D(fovSpringRef.current, targetFov, 24, 1.0, dt);
+        if (Math.abs(camera.fov - nextFov) > 0.005) {
+          camera.fov = nextFov;
+          camera.updateProjectionMatrix();
         }
       }
-
-      const lambda = cameraFocus === 'auto' ? 3.2 : 5.4;
-      const alpha = 1 - Math.exp(-lambda * dt);
-
-      controls.target.lerp(_desiredTarget, alpha);
-      camera.position.lerp(_desiredPos, alpha);
-
-      // Once a one-shot preset glide arrives close enough, stop forcing camera position
-      if (
-        cameraFocus !== 'auto' &&
-        camera.position.distanceTo(_desiredPos) < 0.06 &&
-        controls.target.distanceTo(_desiredTarget) < 0.06
-      ) {
-        presetGlidingRef.current = false;
+    } else {
+      // While user orbits manually, keep spring velocity zeroed so handover is seamless
+      _posVel.set(0, 0, 0);
+      _targetVel.set(0, 0, 0);
+      if (camera instanceof THREE.PerspectiveCamera) {
+        fovSpringRef.current.value = camera.fov;
+        fovSpringRef.current.velocity = 0;
+      }
+      if (camera.position.y < CAMERA_MIN_GROUND_Y) {
+        camera.position.y = CAMERA_MIN_GROUND_Y;
       }
     }
 
     controls.update();
+    if (camera.position.y < CAMERA_MIN_GROUND_Y) {
+      camera.position.y = CAMERA_MIN_GROUND_Y;
+    }
   });
 
   return (
     <OrbitControls
       ref={controlsRef}
-      makeDefault
       enabled={!drawMode && !isDraggingProp}
-      enableDamping={!softwareGl}
-      dampingFactor={0.07}
+      enableDamping
+      dampingFactor={0.075}
       enablePan={false}
-      minDistance={3.0}
-      maxDistance={15.2}
+      minDistance={2.2}
+      maxDistance={18.5}
       minPolarAngle={0.22}
-      maxPolarAngle={Math.PI / 2 - 0.07}
+      maxPolarAngle={Math.PI * 0.475}
       onStart={() => {
-        userDraggingRef.current = true;
-        manualLockRef.current = true;
-        presetGlidingRef.current = false;
+        isUserInteracting.current = true;
         worldStore.setUserOrbitingCamera(true);
-        // If user manually drags away from easel/floor focus outside draw mode, unlock focus cleanly
-        const st = worldStore.getState();
-        if (!st.drawMode && (st.cameraFocus === 'easel' || st.cameraFocus === 'floor')) {
-          worldStore.setCameraFocus('auto');
-          worldStore.setAutoCameraTarget(null);
-        }
+        worldStore.anim.cameraMovingAt = performance.now();
       }}
       onEnd={() => {
-        userDraggingRef.current = false;
+        isUserInteracting.current = false;
         worldStore.setUserOrbitingCamera(false);
+        worldStore.anim.cameraMovingAt = performance.now();
+        // Give user 5s of uninterrupted manual viewing before Smart Director glides back
+        userOverrideUntil.current = performance.now() / 1000 + 5.0;
       }}
     />
   );
