@@ -13,6 +13,8 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.google.mediapipe.framework.image.BitmapImageBuilder;
 import com.google.mediapipe.framework.image.MPImage;
+import com.google.mediapipe.tasks.components.containers.Embedding;
+import com.google.mediapipe.tasks.components.containers.EmbeddingResult;
 import com.google.mediapipe.tasks.core.BaseOptions;
 import com.google.mediapipe.tasks.core.Delegate;
 import com.google.mediapipe.tasks.retrieval.universalembedder.UniversalEmbedder;
@@ -20,7 +22,6 @@ import com.google.mediapipe.tasks.retrieval.universalembedder.UniversalEmbedderO
 
 import java.io.File;
 import java.io.FileInputStream;
-import java.lang.reflect.Method;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
 import java.util.ArrayList;
@@ -37,6 +38,8 @@ import java.util.concurrent.Executors;
  * (`com.google.mediapipe:tasks-retrieval`) for hardware-accelerated `.litertlm`
  * multimodal embeddings (EmbeddingGemma 2 Text + Vision):
  *   - Supports `auto` (`NPU -> GPU -> CPU` cascade), `npu`, `gpu`, and `cpu`.
+ *   - Uses exact typed MediaPipe Tasks Java signatures (`UniversalEmbedderOptions`,
+ *     `EmbeddingResult`, `Embedding`, `MPImage`, `BitmapImageBuilder`).
  *   - Runs all model loading, warm-up probes, and inference on a dedicated
  *     single-thread `ExecutorService` so Android's main UI thread is never blocked.
  *   - Releases resources cleanly in `unloadModel()` and `handleOnDestroy()`.
@@ -117,24 +120,21 @@ public class MiLiteRtSensesPlugin extends Plugin {
         }
     }
 
-    private Delegate resolveDelegate(String backendName) {
-        if ("NPU".equals(backendName)) {
-            // Compile-safe lookup for Delegate.NPU across MediaPipe tasks-core versions
-            return Delegate.valueOf("NPU");
+    private Delegate resolveDelegate(String name) {
+        if ("NPU".equals(name)) {
+            try {
+                return Delegate.valueOf("NPU");
+            } catch (IllegalArgumentException e) {
+                return null;
+            }
         }
-        if ("GPU".equals(backendName)) {
+        if ("GPU".equals(name)) {
             return Delegate.GPU;
         }
-        return Delegate.CPU;
-    }
-
-    private void trySetL2Normalize(UniversalEmbedderOptions.Builder builder, boolean enable) {
-        try {
-            Method m = builder.getClass().getMethod("setL2Normalize", boolean.class);
-            m.invoke(builder, enable);
-        } catch (Exception ignored) {
-            // Older/newer tasks-retrieval builds may normalize by default; Java safety pass always runs.
+        if ("CPU".equals(name)) {
+            return Delegate.CPU;
         }
+        return null;
     }
 
     private MappedByteBuffer mapFileReadOnly(File file) throws Exception {
@@ -144,17 +144,18 @@ public class MiLiteRtSensesPlugin extends Plugin {
         }
     }
 
-    private UniversalEmbedder createEmbedderForBackend(File modelFile, Delegate delegate) throws Exception {
+    private UniversalEmbedder createEmbedderForBackend(File modelFile, Delegate d) throws Exception {
         String absPath = modelFile.getAbsolutePath();
         try {
             BaseOptions baseOptions = BaseOptions.builder()
                 .setModelAssetPath(absPath)
-                .setDelegate(delegate)
+                .setDelegate(d)
                 .build();
-            UniversalEmbedderOptions.Builder optBuilder = UniversalEmbedderOptions.builder()
-                .setBaseOptions(baseOptions);
-            trySetL2Normalize(optBuilder, true);
-            return UniversalEmbedder.createFromOptions(getContext(), optBuilder.build());
+            UniversalEmbedderOptions options = UniversalEmbedderOptions.builder()
+                .setBaseOptions(baseOptions)
+                .setL2Normalize(true)
+                .build();
+            return UniversalEmbedder.createFromOptions(getContext(), options);
         } catch (Exception assetPathError) {
             // Fallback to zero-copy read-only mmap buffer if AssetManager rejects absolute paths
             String msg = assetPathError.getMessage() != null
@@ -169,68 +170,33 @@ public class MiLiteRtSensesPlugin extends Plugin {
             MappedByteBuffer buffer = mapFileReadOnly(modelFile);
             BaseOptions bufOptions = BaseOptions.builder()
                 .setModelAssetBuffer(buffer)
-                .setDelegate(delegate)
+                .setDelegate(d)
                 .build();
-            UniversalEmbedderOptions.Builder optBuilder = UniversalEmbedderOptions.builder()
-                .setBaseOptions(bufOptions);
-            trySetL2Normalize(optBuilder, true);
-            return UniversalEmbedder.createFromOptions(getContext(), optBuilder.build());
+            UniversalEmbedderOptions options = UniversalEmbedderOptions.builder()
+                .setBaseOptions(bufOptions)
+                .setL2Normalize(true)
+                .build();
+            return UniversalEmbedder.createFromOptions(getContext(), options);
         }
     }
 
-    /**
-     * Extracts the primary float[] embedding vector from MediaPipe's result container,
-     * supporting both `result.embeddings().get(0).floatEmbedding()` and
-     * `result.embeddingResult().embeddings().get(0).floatEmbedding()` / `floatArray()`.
-     */
-    @SuppressWarnings("unchecked")
-    private float[] extractFloatEmbedding(Object embedResult) throws Exception {
-        if (embedResult == null) {
-            throw new IllegalStateException("UniversalEmbedder returned null result");
+    private float[] extractFloatEmbedding(EmbeddingResult res) {
+        if (res == null) {
+            throw new IllegalStateException("UniversalEmbedder returned null EmbeddingResult");
         }
-
-        Object embeddingsListObj = null;
-        try {
-            Method mEmbeddings = embedResult.getClass().getMethod("embeddings");
-            embeddingsListObj = mEmbeddings.invoke(embedResult);
-        } catch (NoSuchMethodException ignored) {
-            Method mInner = embedResult.getClass().getMethod("embeddingResult");
-            Object inner = mInner.invoke(embedResult);
-            if (inner != null) {
-                Method mEmbeddings = inner.getClass().getMethod("embeddings");
-                embeddingsListObj = mEmbeddings.invoke(inner);
-            }
-        }
-
-        if (!(embeddingsListObj instanceof List)) {
-            throw new IllegalStateException("UniversalEmbedder result contained no embeddings list");
-        }
-        List<Object> list = (List<Object>) embeddingsListObj;
-        if (list.isEmpty()) {
+        List<Embedding> embeddings = res.embeddings();
+        if (embeddings == null || embeddings.isEmpty()) {
             throw new IllegalStateException("UniversalEmbedder returned empty embeddings list");
         }
-
-        Object first = list.get(0);
-        if (first == null) {
-            throw new IllegalStateException("UniversalEmbedder returned null embedding item");
+        Embedding emb = embeddings.get(0);
+        if (emb == null) {
+            throw new IllegalStateException("UniversalEmbedder returned null Embedding");
         }
-
-        try {
-            Method mFloatEmb = first.getClass().getMethod("floatEmbedding");
-            Object vec = mFloatEmb.invoke(first);
-            if (vec instanceof float[]) {
-                return (float[]) vec;
-            }
-        } catch (NoSuchMethodException ignored) {
-            // Try floatArray() fallback
+        float[] vec = emb.floatEmbedding();
+        if (vec == null || vec.length == 0) {
+            throw new IllegalStateException("UniversalEmbedder returned empty floatEmbedding");
         }
-
-        Method mFloatArr = first.getClass().getMethod("floatArray");
-        Object vec = mFloatArr.invoke(first);
-        if (vec instanceof float[]) {
-            return (float[]) vec;
-        }
-        throw new IllegalStateException("Could not extract float[] vector from UniversalEmbedder result");
+        return vec;
     }
 
     private float[] l2Normalize(float[] input) {
@@ -295,12 +261,18 @@ public class MiLiteRtSensesPlugin extends Plugin {
             for (String backendName : cascade) {
                 UniversalEmbedder candidate = null;
                 try {
-                    Delegate delegate = resolveDelegate(backendName);
+                    Delegate d = resolveDelegate(backendName);
+                    if (d == null) {
+                        Log.i(TAG, "Delegate " + backendName + " unavailable at runtime; skipping");
+                        failures.add(backendName + ": delegate unavailable");
+                        continue;
+                    }
+
                     Log.i(TAG, "Initializing UniversalEmbedder (" + backendName + "): " + modelFile.getName());
-                    candidate = createEmbedderForBackend(modelFile, delegate);
+                    candidate = createEmbedderForBackend(modelFile, d);
 
                     // Warm-up probe to confirm delegate executes cleanly & verify embedding dimension
-                    Object warmupResult = candidate.embedText("warmup");
+                    EmbeddingResult warmupResult = candidate.embedText("warmup");
                     float[] warmupVec = l2Normalize(extractFloatEmbedding(warmupResult));
                     if (warmupVec == null || warmupVec.length == 0) {
                         throw new IllegalStateException("Warm-up probe produced empty/NaN embedding");
@@ -369,7 +341,7 @@ public class MiLiteRtSensesPlugin extends Plugin {
             }
             long t0 = System.currentTimeMillis();
             try {
-                Object result = activeEmbedder.embedText(text);
+                EmbeddingResult result = activeEmbedder.embedText(text);
                 float[] normalized = l2Normalize(extractFloatEmbedding(result));
                 if (normalized == null) {
                     call.reject("LiteRT embedText returned invalid/zero vector");
@@ -405,6 +377,7 @@ public class MiLiteRtSensesPlugin extends Plugin {
             long t0 = System.currentTimeMillis();
             Bitmap decoded = null;
             Bitmap argbBitmap = null;
+            MPImage mpImage = null;
             try {
                 String cleanB64 = stripDataUrlPrefix(rawBase64);
                 byte[] jpegBytes = Base64.decode(cleanB64, Base64.DEFAULT);
@@ -424,8 +397,8 @@ public class MiLiteRtSensesPlugin extends Plugin {
                     }
                 }
 
-                MPImage mpImage = new BitmapImageBuilder(targetBitmap).build();
-                Object result = activeEmbedder.embedImage(mpImage);
+                mpImage = new BitmapImageBuilder(targetBitmap).build();
+                EmbeddingResult result = activeEmbedder.embedImage(mpImage);
                 float[] normalized = l2Normalize(extractFloatEmbedding(result));
                 if (normalized == null) {
                     call.reject("LiteRT embedImage returned invalid/zero vector");
@@ -442,6 +415,13 @@ public class MiLiteRtSensesPlugin extends Plugin {
                 lastError = msg;
                 call.reject(msg);
             } finally {
+                if (mpImage != null) {
+                    try {
+                        mpImage.close();
+                    } catch (Exception ignored) {
+                        // ignore MPImage close error
+                    }
+                }
                 if (argbBitmap != null && !argbBitmap.isRecycled()) {
                     argbBitmap.recycle();
                 }

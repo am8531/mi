@@ -7,6 +7,7 @@ import {
   applyAndroidPatches,
   ensureGradleHeapSize,
   ensureLargeHeapInManifest,
+  ensureMinSdkVersionInAppBuildGradle,
   ensureMinSdkVersionInVariables,
   patchAppBuildGradleForLiteRt,
   patchMainActivityForMiLlamaServer,
@@ -55,11 +56,15 @@ public class MainActivity extends BridgeActivity {
   assert.equal(patchMainActivityForMiLlamaServer(patched), patched);
 });
 
-test('patchAppBuildGradleForLiteRt injects MediaPipe tasks-retrieval dependency and preserves jniLibs packaging idempotently', () => {
+test('patchAppBuildGradleForLiteRt injects MediaPipe tasks-retrieval dependency, bumps hardcoded minSdk to 28, and preserves jniLibs packaging idempotently', () => {
   const baseGradle = `apply plugin: 'com.android.application'
 
 android {
     namespace "com.am8531.mi"
+    defaultConfig {
+        minSdkVersion 24
+        targetSdkVersion 35
+    }
 }
 
 dependencies {
@@ -68,6 +73,8 @@ dependencies {
 `;
 
   const patched = patchAppBuildGradleForLiteRt(baseGradle);
+  assert.equal(patched.includes('minSdkVersion 28'), true);
+  assert.equal(patched.includes('minSdkVersion 24'), false);
   assert.equal(
     patched.includes('implementation("com.google.mediapipe:tasks-retrieval:latest.release")'),
     true,
@@ -77,12 +84,62 @@ dependencies {
   assert.equal(patchAppBuildGradleForLiteRt(patched), patched);
 });
 
+test('ensureMinSdkVersionInAppBuildGradle bumps hardcoded minSdk/minSdkVersion < 28 while preserving rootProject.ext and >= 28', () => {
+  const gradleExt = `android {\n    defaultConfig {\n        minSdkVersion rootProject.ext.minSdkVersion\n    }\n}\n`;
+  assert.equal(ensureMinSdkVersionInAppBuildGradle(gradleExt, 28), gradleExt);
+
+  const gradleHardcoded = `android {\n    defaultConfig {\n        minSdk = 23\n    }\n}\n`;
+  assert.equal(
+    ensureMinSdkVersionInAppBuildGradle(gradleHardcoded, 28).includes('minSdk = 28'),
+    true,
+  );
+
+  const gradleHigher = `android {\n    defaultConfig {\n        minSdk 31\n    }\n}\n`;
+  assert.equal(ensureMinSdkVersionInAppBuildGradle(gradleHigher, 28), gradleHigher);
+});
+
 test('ensureMinSdkVersionInVariables raises minSdkVersion below 28 and preserves >= 28', () => {
   const v24 = 'ext {\n    minSdkVersion = 24\n    compileSdkVersion = 35\n}\n';
   assert.equal(ensureMinSdkVersionInVariables(v24, 28).includes('minSdkVersion = 28'), true);
 
   const v30 = 'ext {\n    minSdkVersion = 30\n}\n';
   assert.equal(ensureMinSdkVersionInVariables(v30, 28), v30);
+});
+
+test('MiLiteRtSensesPlugin.java uses exact typed MediaPipe Tasks Retrieval imports, safe NPU lookup, and MPImage cleanup', () => {
+  const javaSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'native/android/MiLiteRtSensesPlugin.java'),
+    'utf8',
+  );
+  const requiredSnippets = [
+    'import com.google.mediapipe.framework.image.BitmapImageBuilder;',
+    'import com.google.mediapipe.framework.image.MPImage;',
+    'import com.google.mediapipe.tasks.components.containers.Embedding;',
+    'import com.google.mediapipe.tasks.components.containers.EmbeddingResult;',
+    'import com.google.mediapipe.tasks.core.BaseOptions;',
+    'import com.google.mediapipe.tasks.core.Delegate;',
+    'import com.google.mediapipe.tasks.retrieval.universalembedder.UniversalEmbedder;',
+    'import com.google.mediapipe.tasks.retrieval.universalembedder.UniversalEmbedderOptions;',
+    'Delegate.valueOf("NPU")',
+    '.setL2Normalize(true)',
+    'UniversalEmbedder.createFromOptions(getContext(), options)',
+    'EmbeddingResult',
+    '.floatEmbedding()',
+    'mpImage.close();',
+    'public void loadModel(PluginCall call)',
+    'public void unloadModel(PluginCall call)',
+    'public void embedText(PluginCall call)',
+    'public void embedImage(PluginCall call)',
+    'public void getStatus(PluginCall call)',
+  ];
+  for (const snippet of requiredSnippets) {
+    assert.equal(
+      javaSrc.includes(snippet),
+      true,
+      `Expected MiLiteRtSensesPlugin.java to include: ${snippet}`,
+    );
+  }
+  assert.equal(javaSrc.includes('java.lang.reflect'), false);
 });
 
 test('applyAndroidPatches copies both Java plugins and patches Android files end-to-end', () => {

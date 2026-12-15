@@ -55,19 +55,44 @@ export function patchMainActivityForMiLlamaServer(javaContent) {
 }
 
 /**
+ * Ensures any hardcoded `minSdkVersion` / `minSdk` inside `android/app/build.gradle`
+ * is at least 28 (required by `com.google.mediapipe:tasks-retrieval`), while leaving
+ * `rootProject.ext.minSdkVersion` references intact (handled via `variables.gradle`).
+ */
+export function ensureMinSdkVersionInAppBuildGradle(gradleContent, minSdk = 28) {
+  return gradleContent.replace(
+    /\b(minSdk(?:Version)?\s*(?:=\s*|\s+))(\d+)\b/g,
+    (full, prefix, val) => {
+      const current = Number.parseInt(val, 10);
+      if (Number.isFinite(current) && current < minSdk) {
+        return `${prefix}${minSdk}`;
+      }
+      return full;
+    },
+  );
+}
+
+/**
  * Injects `implementation("com.google.mediapipe:tasks-retrieval:latest.release")`
- * into `android/app/build.gradle`'s `dependencies { ... }` block while keeping
- * jniLibs `pickFirsts` (`libc++_shared.so`) and `useLegacyPackaging = true` intact.
+ * into `android/app/build.gradle`'s `dependencies { ... }` block, bumps any
+ * hardcoded minSdk/minSdkVersion to >= 28, and ensures jniLibs `pickFirsts`
+ * (`libc++_shared.so`) and `useLegacyPackaging = true` are present.
  * Idempotent: running multiple times produces the exact same output.
  */
 export function patchAppBuildGradleForLiteRt(gradleContent) {
-  let next = gradleContent;
+  let next = ensureMinSdkVersionInAppBuildGradle(gradleContent, 28);
 
   if (!next.includes('com.google.mediapipe:tasks-retrieval')) {
-    const depsPattern = /(dependencies\s*\{)/;
-    if (depsPattern.test(next)) {
+    const topLevelDepsPattern = /(^dependencies\s*\{)/m;
+    const anyDepsPattern = /(dependencies\s*\{)/;
+    if (topLevelDepsPattern.test(next)) {
       next = next.replace(
-        depsPattern,
+        topLevelDepsPattern,
+        `$1\n    ${MEDIAPIPE_RETRIEVAL_DEP}`,
+      );
+    } else if (anyDepsPattern.test(next)) {
+      next = next.replace(
+        anyDepsPattern,
         `$1\n    ${MEDIAPIPE_RETRIEVAL_DEP}`,
       );
     } else {
@@ -79,6 +104,11 @@ export function patchAppBuildGradleForLiteRt(gradleContent) {
   if (!next.includes('useLegacyPackaging')) {
     const sep = next.endsWith('\n') || next.length === 0 ? '' : '\n';
     next = `${next}${sep}\nandroid {\n    packaging {\n        jniLibs {\n            pickFirsts.add("**/libc++_shared.so")\n            useLegacyPackaging = true\n        }\n    }\n}\n`;
+  } else if (!next.includes('libc++_shared.so')) {
+    next = next.replace(
+      /(jniLibs\s*\{)/,
+      `$1\n            pickFirsts.add("**/libc++_shared.so")`,
+    );
   }
 
   return next;
@@ -90,7 +120,7 @@ export function patchAppBuildGradleForLiteRt(gradleContent) {
  */
 export function ensureMinSdkVersionInVariables(variablesGradle, minSdk = 28) {
   return variablesGradle.replace(
-    /(minSdkVersion\s*=\s*)(\d+)/,
+    /\b(minSdkVersion\s*(?:=\s*|\s+))(\d+)\b/,
     (full, prefix, val) => {
       const current = Number.parseInt(val, 10);
       if (Number.isFinite(current) && current < minSdk) {
