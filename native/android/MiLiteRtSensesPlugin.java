@@ -20,6 +20,8 @@ import com.google.mediapipe.tasks.core.Delegate;
 import com.google.mediapipe.tasks.retrieval.universalembedder.UniversalEmbedder;
 import com.google.mediapipe.tasks.retrieval.universalembedder.UniversalEmbedderOptions;
 
+import org.json.JSONException;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.nio.MappedByteBuffer;
@@ -224,7 +226,9 @@ public class MiLiteRtSensesPlugin extends Plugin {
     private JSArray toJsArray(float[] vec) {
         JSArray arr = new JSArray();
         for (float v : vec) {
-            arr.put(v);
+            try {
+                arr.put(Float.isFinite(v) ? (double) v : 0.0);
+            } catch (JSONException ignored) {}
         }
         return arr;
     }
