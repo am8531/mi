@@ -2,17 +2,21 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
+const MEDIAPIPE_RETRIEVAL_DEP = 'implementation("com.google.mediapipe:tasks-retrieval:latest.release")';
+
 /**
- * Patches `MainActivity.java` so Capacitor registers `MiLlamaServerPlugin.class`
- * right BEFORE `super.onCreate(savedInstanceState);`.
+ * Patches `MainActivity.java` so Capacitor registers both `MiLlamaServerPlugin.class`
+ * and `MiLiteRtSensesPlugin.class` right BEFORE `super.onCreate(savedInstanceState);`.
  * Idempotent: running multiple times produces the exact same output.
  */
 export function patchMainActivityForMiLlamaServer(javaContent) {
-  if (javaContent.includes('registerPlugin(MiLlamaServerPlugin.class)')) {
-    return javaContent;
-  }
-
   let next = javaContent;
+
+  const needsLlama = !next.includes('registerPlugin(MiLlamaServerPlugin.class)');
+  const needsLiteRt = !next.includes('registerPlugin(MiLiteRtSensesPlugin.class)');
+  if (!needsLlama && !needsLiteRt) {
+    return next;
+  }
 
   // Ensure android.os.Bundle import exists when injecting onCreate override
   if (!next.includes('import android.os.Bundle;')) {
@@ -22,20 +26,28 @@ export function patchMainActivityForMiLlamaServer(javaContent) {
     );
   }
 
-  // Case 1: MainActivity already overrides onCreate -> insert registerPlugin right BEFORE super.onCreate(...)
+  const linesToInsert = [];
+  if (needsLlama) linesToInsert.push('registerPlugin(MiLlamaServerPlugin.class);');
+  if (needsLiteRt) linesToInsert.push('registerPlugin(MiLiteRtSensesPlugin.class);');
+
+  // Case 1: MainActivity already overrides onCreate -> insert missing registerPlugin calls right BEFORE super.onCreate(...)
   if (/super\.onCreate\s*\(\s*savedInstanceState\s*\)\s*;/.test(next)) {
     return next.replace(
       /([ \t]*)super\.onCreate\s*\(\s*savedInstanceState\s*\)\s*;/,
-      '$1registerPlugin(MiLlamaServerPlugin.class);\n$1super.onCreate(savedInstanceState);',
+      (_, indent) => {
+        const prefix = linesToInsert.map((line) => `${indent}${line}`).join('\n');
+        return `${prefix}\n${indent}super.onCreate(savedInstanceState);`;
+      },
     );
   }
 
   // Case 2: Standard Capacitor MainActivity (`public class MainActivity extends BridgeActivity {}`)
   const classBodyPattern = /(public\s+class\s+MainActivity\s+extends\s+BridgeActivity\s*\{)([\s\S]*?)(\}\s*)$/;
   if (classBodyPattern.test(next)) {
+    const regBlock = linesToInsert.map((line) => `        ${line}`).join('\n');
     return next.replace(
       classBodyPattern,
-      `$1\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(MiLlamaServerPlugin.class);\n        super.onCreate(savedInstanceState);\n    }\n$2$3`,
+      `$1\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n${regBlock}\n        super.onCreate(savedInstanceState);\n    }\n$2$3`,
     );
   }
 
@@ -43,8 +55,55 @@ export function patchMainActivityForMiLlamaServer(javaContent) {
 }
 
 /**
+ * Injects `implementation("com.google.mediapipe:tasks-retrieval:latest.release")`
+ * into `android/app/build.gradle`'s `dependencies { ... }` block while keeping
+ * jniLibs `pickFirsts` (`libc++_shared.so`) and `useLegacyPackaging = true` intact.
+ * Idempotent: running multiple times produces the exact same output.
+ */
+export function patchAppBuildGradleForLiteRt(gradleContent) {
+  let next = gradleContent;
+
+  if (!next.includes('com.google.mediapipe:tasks-retrieval')) {
+    const depsPattern = /(dependencies\s*\{)/;
+    if (depsPattern.test(next)) {
+      next = next.replace(
+        depsPattern,
+        `$1\n    ${MEDIAPIPE_RETRIEVAL_DEP}`,
+      );
+    } else {
+      const sep = next.endsWith('\n') || next.length === 0 ? '' : '\n';
+      next = `${next}${sep}\ndependencies {\n    ${MEDIAPIPE_RETRIEVAL_DEP}\n}\n`;
+    }
+  }
+
+  if (!next.includes('useLegacyPackaging')) {
+    const sep = next.endsWith('\n') || next.length === 0 ? '' : '\n';
+    next = `${next}${sep}\nandroid {\n    packaging {\n        jniLibs {\n            pickFirsts.add("**/libc++_shared.so")\n            useLegacyPackaging = true\n        }\n    }\n}\n`;
+  }
+
+  return next;
+}
+
+/**
+ * Ensures `minSdkVersion` in `android/variables.gradle` is at least 28
+ * (required by `com.google.mediapipe:tasks-retrieval` and matching our NDK android-28 build).
+ */
+export function ensureMinSdkVersionInVariables(variablesGradle, minSdk = 28) {
+  return variablesGradle.replace(
+    /(minSdkVersion\s*=\s*)(\d+)/,
+    (full, prefix, val) => {
+      const current = Number.parseInt(val, 10);
+      if (Number.isFinite(current) && current < minSdk) {
+        return `${prefix}${minSdk}`;
+      }
+      return full;
+    },
+  );
+}
+
+/**
  * Adds `android:largeHeap="true"` to `<application ...>` in AndroidManifest.xml
- * so native GGUF sidecars + WebView + Three.js WebGL have ample memory headroom on Android.
+ * so native GGUF/LiteRT engines + WebView + Three.js WebGL have ample memory headroom on Android.
  */
 export function ensureLargeHeapInManifest(manifestXml) {
   if (/android:largeHeap\s*=/.test(manifestXml)) {
@@ -68,10 +127,29 @@ export function ensureGradleHeapSize(gradleProps) {
   return `${gradleProps}${suffix}${desired}\n`;
 }
 
+function copyNativeJavaPluginIfChanged(rootDir, androidJavaPkgDir, fileName) {
+  const srcPath = path.join(rootDir, 'native', 'android', fileName);
+  const destPath = path.join(androidJavaPkgDir, fileName);
+  if (!fs.existsSync(srcPath) || !fs.existsSync(path.join(rootDir, 'android'))) {
+    return false;
+  }
+  fs.mkdirSync(androidJavaPkgDir, { recursive: true });
+  const srcContent = fs.readFileSync(srcPath, 'utf8');
+  const destContent = fs.existsSync(destPath) ? fs.readFileSync(destPath, 'utf8') : null;
+  if (destContent !== srcContent) {
+    fs.writeFileSync(destPath, srcContent, 'utf8');
+    return true;
+  }
+  return false;
+}
+
 export function applyAndroidPatches(rootDir = process.cwd()) {
   const results = {
     pluginCopied: false,
+    liteRtPluginCopied: false,
     mainActivityPatched: false,
+    appBuildGradlePatched: false,
+    variablesGradlePatched: false,
     manifestPatched: false,
     gradlePropsPatched: false,
   };
@@ -88,22 +166,19 @@ export function applyAndroidPatches(rootDir = process.cwd()) {
     'mi',
   );
 
-  // 1. Copy native/android/MiLlamaServerPlugin.java into android/app/src/main/java/com/am8531/mi/
-  const pluginSrcPath = path.join(rootDir, 'native', 'android', 'MiLlamaServerPlugin.java');
-  const pluginDestPath = path.join(androidJavaPkgDir, 'MiLlamaServerPlugin.java');
-  if (fs.existsSync(pluginSrcPath) && fs.existsSync(path.join(rootDir, 'android'))) {
-    fs.mkdirSync(androidJavaPkgDir, { recursive: true });
-    const srcContent = fs.readFileSync(pluginSrcPath, 'utf8');
-    const destContent = fs.existsSync(pluginDestPath)
-      ? fs.readFileSync(pluginDestPath, 'utf8')
-      : null;
-    if (destContent !== srcContent) {
-      fs.writeFileSync(pluginDestPath, srcContent, 'utf8');
-      results.pluginCopied = true;
-    }
-  }
+  // 1. Copy MiLlamaServerPlugin.java & MiLiteRtSensesPlugin.java into android/app/src/main/java/com/am8531/mi/
+  results.pluginCopied = copyNativeJavaPluginIfChanged(
+    rootDir,
+    androidJavaPkgDir,
+    'MiLlamaServerPlugin.java',
+  );
+  results.liteRtPluginCopied = copyNativeJavaPluginIfChanged(
+    rootDir,
+    androidJavaPkgDir,
+    'MiLiteRtSensesPlugin.java',
+  );
 
-  // 2. Patch MainActivity.java to call registerPlugin(MiLlamaServerPlugin.class) BEFORE super.onCreate
+  // 2. Patch MainActivity.java to register both plugins BEFORE super.onCreate
   const mainActivityPath = path.join(androidJavaPkgDir, 'MainActivity.java');
   if (fs.existsSync(mainActivityPath)) {
     const orig = fs.readFileSync(mainActivityPath, 'utf8');
@@ -114,7 +189,29 @@ export function applyAndroidPatches(rootDir = process.cwd()) {
     }
   }
 
-  // 3. Patch android/app/src/main/AndroidManifest.xml (if android/ has been generated)
+  // 3. Patch android/app/build.gradle to inject MediaPipe tasks-retrieval & keep jniLibs packaging
+  const appBuildGradlePath = path.join(rootDir, 'android', 'app', 'build.gradle');
+  if (fs.existsSync(appBuildGradlePath)) {
+    const orig = fs.readFileSync(appBuildGradlePath, 'utf8');
+    const patched = patchAppBuildGradleForLiteRt(orig);
+    if (patched !== orig) {
+      fs.writeFileSync(appBuildGradlePath, patched, 'utf8');
+      results.appBuildGradlePatched = true;
+    }
+  }
+
+  // 4. Patch android/variables.gradle minSdkVersion >= 28 for MediaPipe tasks-retrieval
+  const variablesGradlePath = path.join(rootDir, 'android', 'variables.gradle');
+  if (fs.existsSync(variablesGradlePath)) {
+    const orig = fs.readFileSync(variablesGradlePath, 'utf8');
+    const patched = ensureMinSdkVersionInVariables(orig, 28);
+    if (patched !== orig) {
+      fs.writeFileSync(variablesGradlePath, patched, 'utf8');
+      results.variablesGradlePatched = true;
+    }
+  }
+
+  // 5. Patch android/app/src/main/AndroidManifest.xml (if android/ has been generated)
   const manifestPath = path.join(rootDir, 'android', 'app', 'src', 'main', 'AndroidManifest.xml');
   if (fs.existsSync(manifestPath)) {
     const orig = fs.readFileSync(manifestPath, 'utf8');
@@ -125,7 +222,7 @@ export function applyAndroidPatches(rootDir = process.cwd()) {
     }
   }
 
-  // 4. Patch android/gradle.properties heap size (if android/ has been generated)
+  // 6. Patch android/gradle.properties heap size (if android/ has been generated)
   const gradlePropsPath = path.join(rootDir, 'android', 'gradle.properties');
   if (fs.existsSync(gradlePropsPath)) {
     const orig = fs.readFileSync(gradlePropsPath, 'utf8');

@@ -163,13 +163,14 @@ public class MiLlamaServerPlugin extends Plugin {
         return p;
     }
 
-    private static String sanitizeGgufFileName(String rawName) {
+    private static String sanitizeModelFileName(String rawName) {
         if (rawName == null) return null;
         String base = new File(rawName.trim()).getName().trim();
         if (base.isEmpty() || base.contains("..") || base.contains("/") || base.contains("\\")) {
             return null;
         }
-        if (!base.toLowerCase(Locale.ROOT).endsWith(".gguf")) {
+        String lower = base.toLowerCase(Locale.ROOT);
+        if (!lower.endsWith(".gguf") && !lower.endsWith(".litertlm")) {
             return null;
         }
         return base;
@@ -648,14 +649,14 @@ public class MiLlamaServerPlugin extends Plugin {
     }
 
     /**
-     * Streams a single `.gguf` from `filesDir/models/<fileName>` to `Download/MiModels/<fileName>`
+     * Streams a single `.gguf` or `.litertlm` from `filesDir/models/<fileName>` to `Download/MiModels/<fileName>`
      * via MediaStore.Downloads (API 29+, zero storage permissions, survives APK uninstalls).
      */
     @PluginMethod
     public void exportModel(PluginCall call) {
-        final String safeFileName = sanitizeGgufFileName(call.getString("fileName", ""));
+        final String safeFileName = sanitizeModelFileName(call.getString("fileName", ""));
         if (safeFileName == null) {
-            call.reject("Valid .gguf fileName is required");
+            call.reject("Valid .gguf or .litertlm fileName is required");
             return;
         }
 
@@ -680,7 +681,7 @@ public class MiLlamaServerPlugin extends Plugin {
     }
 
     /**
-     * Streams ALL `.gguf` files from `filesDir/models/` into `Download/MiModels/`.
+     * Streams ALL `.gguf` and `.litertlm` files from `filesDir/models/` into `Download/MiModels/`.
      */
     @PluginMethod
     public void exportAllModels(PluginCall call) {
@@ -688,13 +689,13 @@ public class MiLlamaServerPlugin extends Plugin {
             try {
                 File modelsDir = getModelsDir();
                 File[] listed = modelsDir.listFiles((dir, name) ->
-                        name != null && name.toLowerCase(Locale.ROOT).endsWith(".gguf"));
+                        sanitizeModelFileName(name) != null);
                 JSArray exportedArr = new JSArray();
                 if (listed != null && listed.length > 0) {
                     Arrays.sort(listed, Comparator.comparing(File::getName));
                     for (File f : listed) {
                         if (!f.isFile()) continue;
-                        String safeName = sanitizeGgufFileName(f.getName());
+                        String safeName = sanitizeModelFileName(f.getName());
                         if (safeName == null) continue;
                         long copied = exportSingleFileInternal(f, safeName);
                         JSObject item = new JSObject();
@@ -898,7 +899,7 @@ public class MiLlamaServerPlugin extends Plugin {
                         displayName = segment != null ? new File(segment).getName() : "";
                     }
 
-                    String safeName = sanitizeGgufFileName(displayName);
+                    String safeName = sanitizeModelFileName(displayName);
                     if (safeName == null) {
                         skippedArr.put(displayName != null ? displayName : uri.toString());
                         continue;

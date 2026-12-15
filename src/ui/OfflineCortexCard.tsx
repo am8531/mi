@@ -32,10 +32,13 @@ import {
   type NativeLlmDiagnosticResult,
 } from '../brain/miNativeLlm';
 import {
+  LITERT_SENSES_CATALOG,
   miNativeSenses,
   NATIVE_SENSES_APPROX_TOTAL_MB,
   NATIVE_SENSES_FILES,
   useNativeSensesSnapshot,
+  type LiteRtPreferredBackend,
+  type NativeSensesSnapshot,
 } from '../brain/miNativeSenses';
 import {
   miDistillationStore,
@@ -88,43 +91,51 @@ function formatSlot1Badge(
   };
 }
 
-function formatSlot2Badge(
-  status: ReturnType<typeof useNativeSensesSnapshot>['status'],
-  isNativePlatform: boolean,
-  progressPercent: number,
-  totalDiskBytes: number,
-): { text: string; tone: string } {
-  if (!isNativePlatform) {
+const LITERT_BACKEND_OPTIONS: ReadonlyArray<{
+  id: LiteRtPreferredBackend;
+  label: string;
+}> = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'npu', label: 'NPU' },
+  { id: 'gpu', label: 'GPU' },
+  { id: 'cpu', label: 'CPU' },
+];
+
+function formatSlot2Badge(nativeSenses: NativeSensesSnapshot): { text: string; tone: string } {
+  if (!nativeSenses.isNativePlatform) {
     return {
       text: 'Android APK Only',
       tone: 'bg-[#f4f2ec] text-[#5e5c66] border-[#242329]/20',
     };
   }
-  if (status === 'ready') {
+  if (nativeSenses.status === 'ready') {
+    const badge =
+      nativeSenses.activeAcceleratorBadge ||
+      (nativeSenses.activeEngine === 'litert' ? 'LiteRT · AUTO' : 'llama.cpp · CPU');
     return {
-      text: 'Active · Slot 2 (--parallel 2)',
+      text: badge,
       tone: 'bg-[#e8f4ec] text-[#265c3e] border-[#265c3e]/35',
     };
   }
-  if (status === 'loading') {
+  if (nativeSenses.status === 'loading') {
     return {
-      text: 'Starting Sidecar...',
+      text: nativeSenses.engineMode === 'litert' ? 'Loading LiteRT...' : 'Starting Sidecar...',
       tone: 'bg-[#f4ecfa] text-[#5a2f52] border-[#5a2f52]/30',
     };
   }
-  if (status === 'downloading') {
+  if (nativeSenses.status === 'downloading') {
     return {
-      text: `Downloading ${Math.min(99, progressPercent)}%`,
+      text: `Downloading ${Math.min(99, nativeSenses.progressPercent)}%`,
       tone: 'bg-[#eef1fa] text-[#313466] border-[#313466]/30',
     };
   }
-  if (status === 'on_disk') {
+  if (nativeSenses.status === 'on_disk') {
     return {
-      text: `Ready on Disk · ${formatGgufSize(totalDiskBytes)}`,
+      text: `Ready on Disk · ${formatGgufSize(nativeSenses.totalDiskBytes)}`,
       tone: 'bg-[#e8f0fa] text-[#264b7a] border-[#264b7a]/30',
     };
   }
-  if (status === 'error') {
+  if (nativeSenses.status === 'error') {
     return {
       text: 'Error',
       tone: 'bg-[#faecea] text-[#8f3636] border-[#8f3636]/30',
@@ -190,12 +201,7 @@ export function OfflineCortexCard({
   const totalGamesPlayed =
     cortex.gameStats.wins + cortex.gameStats.losses + cortex.gameStats.draws;
 
-  const slot2Badge = formatSlot2Badge(
-    nativeSenses.status,
-    nativeSenses.isNativePlatform,
-    nativeSenses.progressPercent,
-    nativeSenses.totalDiskBytes,
-  );
+  const slot2Badge = formatSlot2Badge(nativeSenses);
 
   const handleCopyRuntimeLog = async () => {
     const text = cortex.onnx.runtimeLogs.map(formatRuntimeLogLine).join('\n');
@@ -542,7 +548,7 @@ export function OfflineCortexCard({
       </div>
 
       {/* =================================================================== */}
-      {/* SLOT 2: NATIVE UNIFIED MULTIMODAL SENSES (127.0.0.1:18082)          */}
+      {/* SLOT 2: HYBRID HARDWARE-ACCELERATED SENSES (LiteRT / llama.cpp)     */}
       {/* =================================================================== */}
       <div
         data-testid="native-slot2-senses-card"
@@ -556,118 +562,396 @@ export function OfflineCortexCard({
                 Slot 2 · Unified Multimodal Senses (EmbeddingGemma 2)
               </div>
               <div className="font-sketch-mono text-[9px] text-[#6c6a74]">
-                127.0.0.1:{nativeSenses.port} · Text + Vision mmproj ONLY (~
-                {NATIVE_SENSES_APPROX_TOTAL_MB} MB) · parallel Ears &amp; Eyes
+                Hybrid 768-D Text + Vision · LiteRT Hardware (NPU → GPU → CPU) or llama.cpp CPU
+                fallback
               </div>
             </div>
           </div>
           <span
-            className={`px-1.5 py-0.5 rounded border font-sketch-mono text-[8.5px] font-medium shrink-0 ${slot2Badge.tone}`}
+            data-testid="slot2-accelerator-badge"
+            className={`px-1.5 py-0.5 rounded border font-sketch-mono text-[8.5px] font-medium shrink-0 tabular-nums ${slot2Badge.tone}`}
           >
             {slot2Badge.text}
           </span>
         </div>
 
-        {/* Two GGUF Files Status Chips */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-sketch-mono text-[9px]">
-          {NATIVE_SENSES_FILES.map((spec) => {
-            const disk = nativeSenses.diskFiles.find((f) => f.filename === spec.filename);
-            const present = Boolean(disk?.present);
-            return (
-              <div
-                key={spec.id}
-                className="px-2 py-1.5 rounded-md bg-[#f8f7f3] border border-[#242329]/14 flex items-center justify-between gap-1.5"
+        {/* Slot 2 Accelerator Selector */}
+        <div
+          role="radiogroup"
+          aria-label="Slot 2 Accelerator Engine"
+          className="grid grid-cols-1 sm:grid-cols-2 gap-1.5"
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={nativeSenses.engineMode === 'litert'}
+            data-testid="slot2-mode-litert"
+            disabled={nativeSenses.status === 'downloading' || nativeSenses.status === 'loading'}
+            onClick={() => miNativeSenses.setEngineMode('litert')}
+            className={`px-2.5 py-1.5 rounded-md border text-left cursor-pointer disabled:opacity-50 ${
+              nativeSenses.engineMode === 'litert'
+                ? 'bg-[#313466] border-[#242329] text-[#f8f7f3]'
+                : 'bg-[#f8f7f3] border-[#242329]/20 text-[#242329] hover:bg-[#efede6]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1 font-sketch-mono text-[9.5px] font-semibold">
+              <span>LiteRT Hardware</span>
+              <span
+                className={`text-[8px] px-1 py-0.2 rounded ${
+                  nativeSenses.engineMode === 'litert'
+                    ? 'bg-white/20 text-[#f8f7f3]'
+                    : 'bg-[#313466] text-[#f8f7f3]'
+                }`}
               >
-                <span className="truncate text-[#242329] font-medium" title={spec.filename}>
-                  {spec.filename}
-                </span>
+                Recommended
+              </span>
+            </div>
+            <div
+              className={`font-sketch-mono text-[8.5px] ${
+                nativeSenses.engineMode === 'litert' ? 'text-[#dce0f5]' : 'text-[#6c6a74]'
+              }`}
+            >
+              Hybrid · Auto NPU → GPU → CPU · 388 MB
+            </div>
+          </button>
+
+          <button
+            type="button"
+            role="radio"
+            aria-checked={nativeSenses.engineMode === 'llamacpp'}
+            data-testid="slot2-mode-llamacpp"
+            disabled={nativeSenses.status === 'downloading' || nativeSenses.status === 'loading'}
+            onClick={() => miNativeSenses.setEngineMode('llamacpp')}
+            className={`px-2.5 py-1.5 rounded-md border text-left cursor-pointer disabled:opacity-50 ${
+              nativeSenses.engineMode === 'llamacpp'
+                ? 'bg-[#5a2f52] border-[#242329] text-[#f8f7f3]'
+                : 'bg-[#f8f7f3] border-[#242329]/20 text-[#242329] hover:bg-[#efede6]'
+            }`}
+          >
+            <div className="font-sketch-mono text-[9.5px] font-semibold">
+              llama.cpp CPU Fallback
+            </div>
+            <div
+              className={`font-sketch-mono text-[8.5px] ${
+                nativeSenses.engineMode === 'llamacpp' ? 'text-[#f0dce9]' : 'text-[#6c6a74]'
+              }`}
+            >
+              Slot 2 · 127.0.0.1:{nativeSenses.port} · ~{NATIVE_SENSES_APPROX_TOTAL_MB} MB GGUF
+            </div>
+          </button>
+        </div>
+
+        {/* =================== MODE A: LITERT HARDWARE (.litertlm) =================== */}
+        {nativeSenses.engineMode === 'litert' ? (
+          <div data-testid="slot2-litert-panel" className="space-y-2">
+            {/* Hardware Delegate Preference Pills (Auto / NPU / GPU / CPU) */}
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="font-sketch-mono text-[9px] text-[#5e5c66]">
+                Hardware Delegate Preference
+              </span>
+              <div className="inline-flex items-center gap-1 bg-[#f8f7f3] p-0.5 rounded-md border border-[#242329]/15">
+                {LITERT_BACKEND_OPTIONS.map((opt) => {
+                  const selected = nativeSenses.preferredBackend === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`slot2-backend-${opt.id}`}
+                      onClick={() => miNativeSenses.setPreferredBackend(opt.id)}
+                      className={`px-2 py-0.5 rounded font-sketch-mono text-[8.8px] font-medium cursor-pointer ${
+                        selected
+                          ? 'bg-[#313466] text-[#f8f7f3]'
+                          : 'text-[#5e5c66] hover:text-[#242329]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Official Ungated .litertlm Catalog Entry */}
+            <div className="p-2 rounded-md bg-[#f8f7f3] border border-[#242329]/14 space-y-1.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-sketch-mono text-[9.5px] font-semibold text-[#242329] leading-snug">
+                    {LITERT_SENSES_CATALOG.displayName}
+                  </div>
+                  <div className="font-sketch-mono text-[8.5px] text-[#6c6a74] truncate">
+                    {LITERT_SENSES_CATALOG.filename}
+                  </div>
+                </div>
                 <span
-                  className={`shrink-0 tabular-nums ${
-                    present ? 'text-[#265c3e] font-semibold' : 'text-[#6c6a74]'
+                  className={`shrink-0 font-sketch-mono text-[8.8px] tabular-nums ${
+                    nativeSenses.liteRtCatalogOnDisk
+                      ? 'text-[#265c3e] font-semibold'
+                      : 'text-[#6c6a74]'
                   }`}
                 >
-                  {present && disk ? formatGgufSize(disk.sizeBytes) : `~${spec.approxSizeMb} MB`}
+                  {nativeSenses.liteRtCatalogOnDisk
+                    ? formatGgufSize(
+                        nativeSenses.liteRtDiskFiles.find((f) => f.isOfficialCatalog)?.sizeBytes ||
+                          0,
+                      )
+                    : `~${LITERT_SENSES_CATALOG.approxSizeMb} MB`}
                 </span>
               </div>
-            );
-          })}
-        </div>
 
-        {/* Live Download Progress */}
-        {nativeSenses.status === 'downloading' && (
-          <div className="space-y-1">
-            <div className="h-1.5 w-full rounded-full bg-[#e4e1d8] overflow-hidden">
-              <div
-                className="h-full rounded-full bg-[#5a2f52] transition-all duration-200"
-                style={{ width: `${Math.max(3, nativeSenses.progressPercent)}%` }}
-              />
+              {/* Discovered .litertlm bundles on disk (official + offline-imported Qualcomm/custom bundles) */}
+              {nativeSenses.liteRtDiskFiles.length > 0 && (
+                <div className="space-y-1 pt-1 border-t border-[#242329]/10">
+                  <div className="font-sketch-mono text-[8.5px] text-[#6c6a74]">
+                    Available .litertlm bundles on device (tap to select):
+                  </div>
+                  {nativeSenses.liteRtDiskFiles.map((file) => {
+                    const isSelected =
+                      file.filename.toLowerCase() ===
+                      nativeSenses.selectedLiteRtFilename.toLowerCase();
+                    return (
+                      <button
+                        key={file.filename}
+                        type="button"
+                        onClick={() => miNativeSenses.selectLiteRtFile(file.filename)}
+                        className={`w-full px-2 py-1 rounded border text-left flex items-center justify-between gap-2 font-sketch-mono text-[8.8px] cursor-pointer ${
+                          isSelected
+                            ? 'bg-white border-[#313466] text-[#242329]'
+                            : 'bg-transparent border-[#242329]/12 text-[#5e5c66] hover:bg-white/70'
+                        }`}
+                      >
+                        <span className="truncate font-medium" title={file.filename}>
+                          {file.displayName}
+                        </span>
+                        <span className="shrink-0 tabular-nums text-[#265c3e]">
+                          {file.isLoaded ? 'Active · ' : ''}
+                          {formatGgufSize(file.sizeBytes)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-            <div className="flex items-center justify-between font-sketch-mono text-[8.5px] text-[#5a2f52] tabular-nums">
-              <span className="truncate">{nativeSenses.activeFile || 'Downloading GGUF...'}</span>
-              <span className="shrink-0">
-                {formatGgufProgress(nativeSenses.downloadedBytes, nativeSenses.totalBytes).label}
-              </span>
-            </div>
-          </div>
-        )}
 
-        {nativeSenses.lastError && (
-          <div className="font-sketch-mono text-[9px] text-[#8f3636] break-words">
-            {nativeSenses.lastError}
-          </div>
-        )}
-
-        {/* Slot 2 Controls + Live Latency Readout */}
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {nativeSenses.status === 'downloading' ? (
-              <span className="font-sketch-mono text-[9.5px] text-[#5a2f52]">
-                Streaming EmbeddingGemma 2 GGUF to disk...
-              </span>
-            ) : nativeSenses.status === 'ready' ? (
-              <button
-                type="button"
-                onClick={() => void miNativeSenses.unload()}
-                className="px-2.5 py-1 rounded-md bg-white border border-[#8f3636]/35 text-[#8f3636] hover:bg-[#faecea] font-sketch-mono text-[9.5px] cursor-pointer"
-              >
-                Unload Sidecar
-              </button>
-            ) : nativeSenses.allFilesOnDisk ? (
-              <button
-                type="button"
-                disabled={!nativeSenses.isNativePlatform || nativeSenses.status === 'loading'}
-                onClick={() => void miNativeSenses.load()}
-                className="px-2.5 py-1 rounded-md bg-[#5a2f52] text-[#f8f7f3] hover:bg-[#242329] disabled:opacity-45 font-sketch-mono text-[9.5px] inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Zap className="w-3 h-3" />
-                <span>{nativeSenses.status === 'loading' ? 'Starting...' : 'Load Sidecar'}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={!nativeSenses.isNativePlatform}
-                onClick={() => void miNativeSenses.downloadFiles()}
-                className="px-2.5 py-1 rounded-md bg-[#242329] text-[#f8f7f3] hover:bg-[#5a2f52] disabled:opacity-40 font-sketch-mono text-[9.5px] inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Download className="w-3 h-3" />
-                <span>Download Senses (~{NATIVE_SENSES_APPROX_TOTAL_MB} MB)</span>
-              </button>
+            {/* Live Download Progress (LiteRT) */}
+            {nativeSenses.status === 'downloading' && (
+              <div className="space-y-1">
+                <div className="h-1.5 w-full rounded-full bg-[#e4e1d8] overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[#313466] transition-all duration-200"
+                    style={{ width: `${Math.max(3, nativeSenses.progressPercent)}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between font-sketch-mono text-[8.5px] text-[#313466] tabular-nums">
+                  <span className="truncate">
+                    {nativeSenses.activeFile || 'Downloading .litertlm...'}
+                  </span>
+                  <span className="shrink-0">
+                    {formatGgufProgress(nativeSenses.downloadedBytes, nativeSenses.totalBytes).label}
+                  </span>
+                </div>
+              </div>
             )}
-          </div>
 
-          {nativeSenses.status === 'ready' && (
-            <div className="font-sketch-mono text-[9px] text-[#5a2f52] tabular-nums">
-              Ears {nativeSenses.earsLatencyMs > 0 ? `${nativeSenses.earsLatencyMs}ms` : 'ready'} ·
-              Eyes {nativeSenses.eyesLatencyMs > 0 ? `${nativeSenses.eyesLatencyMs}ms` : 'ready'}
+            {nativeSenses.lastError && (
+              <div className="font-sketch-mono text-[9px] text-[#8f3636] break-words">
+                {nativeSenses.lastError}
+              </div>
+            )}
+
+            {/* LiteRT Controls */}
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {nativeSenses.status === 'downloading' ? (
+                  <span className="font-sketch-mono text-[9.5px] text-[#313466]">
+                    Streaming .litertlm bundle to disk...
+                  </span>
+                ) : nativeSenses.status === 'ready' && nativeSenses.activeEngine === 'litert' ? (
+                  <button
+                    type="button"
+                    onClick={() => void miNativeSenses.unload()}
+                    className="px-2.5 py-1 rounded-md bg-white border border-[#8f3636]/35 text-[#8f3636] hover:bg-[#faecea] font-sketch-mono text-[9.5px] cursor-pointer"
+                  >
+                    Unload LiteRT
+                  </button>
+                ) : nativeSenses.liteRtDiskFiles.length > 0 ? (
+                  <button
+                    type="button"
+                    disabled={!nativeSenses.isNativePlatform || nativeSenses.status === 'loading'}
+                    onClick={() => void miNativeSenses.load('litert')}
+                    data-testid="slot2-load-litert-btn"
+                    className="px-2.5 py-1 rounded-md bg-[#313466] text-[#f8f7f3] hover:bg-[#242329] disabled:opacity-45 font-sketch-mono text-[9.5px] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Zap className="w-3 h-3" />
+                    <span>
+                      {nativeSenses.status === 'loading'
+                        ? 'Loading LiteRT...'
+                        : nativeSenses.activeEngine === 'llamacpp'
+                          ? 'Switch to LiteRT'
+                          : 'Load LiteRT'}
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!nativeSenses.isNativePlatform}
+                    onClick={() => void miNativeSenses.downloadLiteRtModel()}
+                    data-testid="slot2-download-litert-btn"
+                    className="px-2.5 py-1 rounded-md bg-[#242329] text-[#f8f7f3] hover:bg-[#313466] disabled:opacity-40 font-sketch-mono text-[9.5px] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>Download LiteRT (~{LITERT_SENSES_CATALOG.approxSizeMb} MB)</span>
+                  </button>
+                )}
+
+                {!nativeSenses.liteRtCatalogOnDisk && nativeSenses.liteRtDiskFiles.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={!nativeSenses.isNativePlatform || nativeSenses.status === 'downloading'}
+                    onClick={() => void miNativeSenses.downloadLiteRtModel()}
+                    className="px-2 py-1 rounded-md bg-[#f8f7f3] border border-[#242329]/22 text-[#242329] hover:bg-[#ebe7dc] disabled:opacity-40 font-sketch-mono text-[9px] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-2.5 h-2.5" />
+                    <span>Official 388 MB</span>
+                  </button>
+                )}
+              </div>
+
+              {nativeSenses.status === 'ready' && (
+                <div className="font-sketch-mono text-[9px] text-[#313466] tabular-nums">
+                  Ears {nativeSenses.earsLatencyMs > 0 ? `${nativeSenses.earsLatencyMs}ms` : 'ready'}{' '}
+                  · Eyes{' '}
+                  {nativeSenses.eyesLatencyMs > 0 ? `${nativeSenses.eyesLatencyMs}ms` : 'ready'}
+                </div>
+              )}
             </div>
-          )}
-        </div>
+
+            <div className="font-sketch-mono text-[8.5px] text-[#6c6a74]">
+              Tip: Import Qualcomm-compiled .litertlm bundles in Settings → Files for direct NPU
+              acceleration. Starting LiteRT automatically stops llama.cpp Slot 2.
+            </div>
+          </div>
+        ) : (
+          /* =================== MODE B: LLAMA.CPP CPU FALLBACK (18082) =================== */
+          <div data-testid="slot2-llamacpp-panel" className="space-y-2">
+            {/* Two GGUF Files Status Chips */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-sketch-mono text-[9px]">
+              {NATIVE_SENSES_FILES.map((spec) => {
+                const disk = nativeSenses.diskFiles.find((f) => f.filename === spec.filename);
+                const present = Boolean(disk?.present);
+                return (
+                  <div
+                    key={spec.id}
+                    className="px-2 py-1.5 rounded-md bg-[#f8f7f3] border border-[#242329]/14 flex items-center justify-between gap-1.5"
+                  >
+                    <span className="truncate text-[#242329] font-medium" title={spec.filename}>
+                      {spec.filename}
+                    </span>
+                    <span
+                      className={`shrink-0 tabular-nums ${
+                        present ? 'text-[#265c3e] font-semibold' : 'text-[#6c6a74]'
+                      }`}
+                    >
+                      {present && disk ? formatGgufSize(disk.sizeBytes) : `~${spec.approxSizeMb} MB`}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Live Download Progress (llama.cpp) */}
+            {nativeSenses.status === 'downloading' && (
+              <div className="space-y-1">
+                <div className="h-1.5 w-full rounded-full bg-[#e4e1d8] overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[#5a2f52] transition-all duration-200"
+                    style={{ width: `${Math.max(3, nativeSenses.progressPercent)}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between font-sketch-mono text-[8.5px] text-[#5a2f52] tabular-nums">
+                  <span className="truncate">
+                    {nativeSenses.activeFile || 'Downloading GGUF...'}
+                  </span>
+                  <span className="shrink-0">
+                    {formatGgufProgress(nativeSenses.downloadedBytes, nativeSenses.totalBytes).label}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {nativeSenses.lastError && (
+              <div className="font-sketch-mono text-[9px] text-[#8f3636] break-words">
+                {nativeSenses.lastError}
+              </div>
+            )}
+
+            {/* llama.cpp Fallback Controls + Live Latency Readout */}
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {nativeSenses.status === 'downloading' ? (
+                  <span className="font-sketch-mono text-[9.5px] text-[#5a2f52]">
+                    Streaming EmbeddingGemma 2 GGUF to disk...
+                  </span>
+                ) : nativeSenses.status === 'ready' && nativeSenses.activeEngine === 'llamacpp' ? (
+                  <button
+                    type="button"
+                    onClick={() => void miNativeSenses.unload()}
+                    className="px-2.5 py-1 rounded-md bg-white border border-[#8f3636]/35 text-[#8f3636] hover:bg-[#faecea] font-sketch-mono text-[9.5px] cursor-pointer"
+                  >
+                    Unload Sidecar
+                  </button>
+                ) : nativeSenses.allFilesOnDisk ? (
+                  <button
+                    type="button"
+                    disabled={!nativeSenses.isNativePlatform || nativeSenses.status === 'loading'}
+                    onClick={() => void miNativeSenses.load('llamacpp')}
+                    data-testid="slot2-load-llamacpp-btn"
+                    className="px-2.5 py-1 rounded-md bg-[#5a2f52] text-[#f8f7f3] hover:bg-[#242329] disabled:opacity-45 font-sketch-mono text-[9.5px] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Zap className="w-3 h-3" />
+                    <span>
+                      {nativeSenses.status === 'loading'
+                        ? 'Starting...'
+                        : nativeSenses.activeEngine === 'litert'
+                          ? 'Switch to llama.cpp'
+                          : 'Load Sidecar'}
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!nativeSenses.isNativePlatform}
+                    onClick={() => void miNativeSenses.downloadFiles()}
+                    data-testid="slot2-download-llamacpp-btn"
+                    className="px-2.5 py-1 rounded-md bg-[#242329] text-[#f8f7f3] hover:bg-[#5a2f52] disabled:opacity-40 font-sketch-mono text-[9.5px] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>Download CPU Fallback (~{NATIVE_SENSES_APPROX_TOTAL_MB} MB)</span>
+                  </button>
+                )}
+              </div>
+
+              {nativeSenses.status === 'ready' && (
+                <div className="font-sketch-mono text-[9px] text-[#5a2f52] tabular-nums">
+                  Ears {nativeSenses.earsLatencyMs > 0 ? `${nativeSenses.earsLatencyMs}ms` : 'ready'}{' '}
+                  · Eyes{' '}
+                  {nativeSenses.eyesLatencyMs > 0 ? `${nativeSenses.eyesLatencyMs}ms` : 'ready'}
+                </div>
+              )}
+            </div>
+
+            <div className="font-sketch-mono text-[8.5px] text-[#6c6a74]">
+              CPU fallback runs llama-server on 127.0.0.1:{nativeSenses.port} (--parallel 2) and
+              automatically unloads LiteRT so RAM is never doubled.
+            </div>
+          </div>
+        )}
 
         {/* Continuous Live Eyes On / Pause Toggle (Default: On) */}
         <div className="pt-2 border-t border-[#242329]/12 flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="font-sketch-mono text-[10px] font-medium text-[#242329]">
-              Live Eyes (Continuous 2.5s Vision Loop)
+              Live Eyes (Adaptive 350ms / 1s Vision Loop)
             </div>
             <div className="font-sketch-mono text-[8.8px] text-[#6c6a74]">
               Streams 192×192 JPEG POV frames to Slot 2 for perception, recall &amp; Active Inference

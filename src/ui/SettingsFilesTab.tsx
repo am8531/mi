@@ -66,10 +66,27 @@ export function SettingsFilesTab() {
 
   const catalogLlmDiskFiles = nativeLlm.diskFiles.filter((f) => !f.isCustom);
   const customLlmDiskFiles = nativeLlm.customDiskFiles;
+  const presentLiteRtFiles = nativeSenses.liteRtDiskFiles;
   const presentNativeSensesFiles = nativeSenses.diskFiles.filter((f) => f.present && f.sizeBytes > 0);
+  const combinedSensesRows = [
+    ...presentLiteRtFiles.map((f) => ({
+      filename: f.filename,
+      displayName: f.displayName,
+      sizeBytes: f.sizeBytes,
+      isLoaded: f.isLoaded,
+      kindLabel: 'LiteRT',
+    })),
+    ...presentNativeSensesFiles.map((f) => ({
+      filename: f.filename,
+      displayName: f.displayName,
+      sizeBytes: f.sizeBytes,
+      isLoaded: f.isLoaded,
+      kindLabel: 'GGUF',
+    })),
+  ];
   const combinedNativeGgufBytes = nativeLlm.totalDiskBytes + nativeSenses.totalDiskBytes;
   const combinedNativeGgufCount =
-    catalogLlmDiskFiles.length + customLlmDiskFiles.length + presentNativeSensesFiles.length;
+    catalogLlmDiskFiles.length + customLlmDiskFiles.length + combinedSensesRows.length;
   const neuralWeightsMb = (cortex.totalHybridParams * 4) / (1024 * 1024);
 
   const handleRefreshScan = async () => {
@@ -164,7 +181,7 @@ export function SettingsFilesTab() {
             </div>
             <div className="min-w-0">
               <div className="text-sm font-medium text-[#242329] leading-tight">
-                Native GGUF Model Storage
+                Native Model Storage (.gguf &amp; .litertlm)
               </div>
               <div className="font-sketch-mono text-[9.5px] text-[#6c6a74]">
                 {combinedNativeGgufCount} {combinedNativeGgufCount === 1 ? 'file' : 'files'} ·{' '}
@@ -185,7 +202,7 @@ export function SettingsFilesTab() {
           </button>
         </div>
 
-        {/* Primary Streaming Transfer Actions: Import .gguf & Export All */}
+        {/* Primary Streaming Transfer Actions: Import .gguf / .litertlm & Export All */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <button
             type="button"
@@ -195,7 +212,7 @@ export function SettingsFilesTab() {
             className="py-2 px-3 rounded-lg bg-[#313466] text-[#f8f7f3] hover:bg-[#242329] disabled:opacity-45 font-sketch-mono text-[10.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5 shrink-0" />
-            <span>Import .gguf</span>
+            <span>Import .gguf / .litertlm</span>
           </button>
 
           <button
@@ -214,8 +231,9 @@ export function SettingsFilesTab() {
 
         {!nativeLlm.isNativePlatform && (
           <div className="px-2.5 py-1.5 rounded-lg bg-[#eef1fa] border border-[#313466]/25 font-sketch-mono text-[9.2px] text-[#313466]">
-            Android APK Native Engine Only — streaming .gguf import and backup to Downloads/MiModels
-            activate automatically when running inside the installed Android APK.
+            Android APK Native Engine Only — streaming .gguf / .litertlm import (including Qualcomm
+            NPU bundles) and backup to Downloads/MiModels activate automatically inside the Android
+            APK.
           </div>
         )}
 
@@ -265,13 +283,13 @@ export function SettingsFilesTab() {
             </div>
           </div>
           <div className="p-2 rounded-lg bg-[#faf6ef] border border-[#242329]/12">
-            <div className="text-[#6c6a74] text-[8.5px]">Senses GGUF</div>
+            <div className="text-[#6c6a74] text-[8.5px]">Senses Models</div>
             <div className="text-xs font-semibold text-[#5a2f52] tabular-nums">
-              {presentNativeSensesFiles.length} / 2
+              {combinedSensesRows.length}
             </div>
           </div>
           <div className="p-2 rounded-lg bg-[#faf6ef] border border-[#242329]/12">
-            <div className="text-[#6c6a74] text-[8.5px]">Total GGUF</div>
+            <div className="text-[#6c6a74] text-[8.5px]">Total Size</div>
             <div className="text-xs font-semibold text-[#313466] tabular-nums">
               {formatGgufSize(combinedNativeGgufBytes)}
             </div>
@@ -507,28 +525,29 @@ export function SettingsFilesTab() {
         )}
       </section>
 
-      {/* 4. Native Unified Senses Files (Slot 2 · EmbeddingGemma 2 GGUF) */}
+      {/* 4. Native Unified Senses Files (Slot 2 · .litertlm Hardware & .gguf Fallback) */}
       <section
         data-testid="files-native-senses-card"
         className="p-3.5 rounded-xl bg-white border border-[#242329]/22 space-y-2.5"
       >
         <div>
           <div className="text-xs font-semibold text-[#242329]">
-            Native Unified Senses (Slot 2 · EmbeddingGemma 2 GGUF)
+            Native Unified Senses (Slot 2 · .litertlm &amp; .gguf)
           </div>
           <div className="font-sketch-mono text-[9px] text-[#6c6a74]">
-            embeddinggemma-2-Q8_0.gguf + mmproj-embeddinggemma-2-Q8_0.gguf (Text + Vision ONLY)
+            EmbeddingGemma 2 .litertlm hardware bundles (NPU/GPU/CPU) &amp; .gguf + mmproj CPU
+            fallback files
           </div>
         </div>
 
-        {presentNativeSensesFiles.length === 0 ? (
+        {combinedSensesRows.length === 0 ? (
           <div className="p-2.5 rounded-lg bg-[#f8f7f3] border border-dashed border-[#242329]/18 font-sketch-mono text-[9.5px] text-[#6c6a74]">
-            No EmbeddingGemma 2 GGUF files on disk yet. Download in Settings → Mind or import backed
-            up .gguf files above.
+            No EmbeddingGemma 2 .litertlm or .gguf files on disk yet. Download in Settings → Mind
+            or import backed up .litertlm / .gguf files above.
           </div>
         ) : (
           <div className="space-y-2">
-            {presentNativeSensesFiles.map((file) => {
+            {combinedSensesRows.map((file) => {
               const isConfirming = confirmDeleteSensesGguf === file.filename;
               const isDeleting = deletingSensesGguf === file.filename;
               return (
@@ -543,9 +562,18 @@ export function SettingsFilesTab() {
                         <span className="font-sketch-mono text-[10.5px] font-semibold text-[#242329] truncate">
                           {file.displayName}
                         </span>
+                        <span
+                          className={`px-1.5 py-0.2 rounded border font-sketch-mono text-[8.2px] font-semibold ${
+                            file.kindLabel === 'LiteRT'
+                              ? 'bg-[#eef1fa] border-[#313466]/30 text-[#313466]'
+                              : 'bg-[#f6eef4] border-[#5a2f52]/30 text-[#5a2f52]'
+                          }`}
+                        >
+                          {file.kindLabel}
+                        </span>
                         {file.isLoaded && (
                           <span className="px-1.5 py-0.2 rounded bg-[#e8f4ec] border border-[#265c3e]/35 font-sketch-mono text-[8.5px] text-[#265c3e] font-semibold">
-                            Active · Slot 2
+                            {nativeSenses.activeAcceleratorBadge || 'Active · Slot 2'}
                           </span>
                         )}
                       </div>

@@ -33,6 +33,15 @@ import {
   computePacketsPerSec,
   smoothWaveformLevel,
 } from './neuralWaveformMath';
+import {
+  extractBase64FromDataUrl,
+  formatLiteRtModelDisplayName,
+  formatSlot2AcceleratorBadge,
+  isLiteRtModelFilename,
+  isSupportedNativeModelFilename,
+  LITERT_SENSES_CATALOG,
+  parseLiteRtEmbeddingVector,
+} from './miLiteRtSensesBridge';
 
 test('NATIVE_SENSES_FILES contains both EmbeddingGemma 2 GGUF & Vision mmproj files with exact byte floors (290 MB & 520 MB)', () => {
   assert.equal(NATIVE_SENSES_REPO, 'ggml-org/embeddinggemma-2-GGUF');
@@ -290,4 +299,91 @@ test('computeLuma16x16DiffRatio and shouldSkipStaticLiveEyesFrame skip static fr
   assert.ok(movedDiff > 0.05);
   assert.equal(shouldSkipStaticLiveEyesFrame(movedDiff, 400), false);
 });
+
+test('LITERT_SENSES_CATALOG points to official ungated EmbeddingGemma 2 440M .litertlm with 360 MB floor', () => {
+  assert.equal(
+    LITERT_SENSES_CATALOG.url,
+    'https://huggingface.co/litert-community/embeddinggemma-2-text-vision-440m-litert-lm/resolve/main/embeddinggemma-2-text-vision-440m.litertlm',
+  );
+  assert.equal(LITERT_SENSES_CATALOG.filename, 'embeddinggemma-2-text-vision-440m.litertlm');
+  assert.equal(LITERT_SENSES_CATALOG.minValidBytes, 360_000_000);
+  assert.equal(LITERT_SENSES_CATALOG.approxSizeMb, 388);
+
+  // Verify byte floor catches truncated .litertlm downloads and accepts full ~388 MB file
+  assert.equal(verifyDownloadedFileBytes(120_000_000, LITERT_SENSES_CATALOG.minValidBytes).ok, false);
+  assert.equal(verifyDownloadedFileBytes(388_000_000, LITERT_SENSES_CATALOG.minValidBytes).ok, true);
+});
+
+test('isLiteRtModelFilename and isSupportedNativeModelFilename accept .litertlm/.gguf case-insensitively and block traversal', () => {
+  assert.equal(isLiteRtModelFilename('embeddinggemma-2-text-vision-440m.litertlm'), true);
+  assert.equal(
+    isLiteRtModelFilename('embeddinggemma-2-text-vision-440m_Qualcomm_SM8750.LITERTLM'),
+    true,
+  );
+  assert.equal(isLiteRtModelFilename('LFM3-1.7B-Q4_K_M.gguf'), false);
+  assert.equal(isLiteRtModelFilename('../evil.litertlm'), false);
+  assert.equal(isLiteRtModelFilename('sub/model.litertlm'), false);
+
+  assert.equal(isSupportedNativeModelFilename('LFM3-1.7B-Q4_K_M.gguf'), true);
+  assert.equal(isSupportedNativeModelFilename('embeddinggemma-2-text-vision-440m.litertlm'), true);
+  assert.equal(isSupportedNativeModelFilename('model.litertlm.part'), false);
+  assert.equal(isSupportedNativeModelFilename('notes.txt'), false);
+
+  assert.match(
+    formatLiteRtModelDisplayName('embeddinggemma-2-text-vision-440m_Qualcomm_SM8750.litertlm'),
+    /Qualcomm NPU/i,
+  );
+});
+
+test('formatSlot2AcceleratorBadge, extractBase64FromDataUrl, and parseLiteRtEmbeddingVector handle LiteRT & llama.cpp outputs', () => {
+  assert.equal(
+    formatSlot2AcceleratorBadge({ activeEngine: 'litert', activeBackend: 'NPU', latencyMs: 12 }),
+    'LiteRT · NPU · 12ms',
+  );
+  assert.equal(
+    formatSlot2AcceleratorBadge({ activeEngine: 'litert', activeBackend: 'GPU', latencyMs: 18 }),
+    'LiteRT · GPU · 18ms',
+  );
+  assert.equal(
+    formatSlot2AcceleratorBadge({ activeEngine: 'llamacpp', activeBackend: 'CPU', latencyMs: 45 }),
+    'llama.cpp · CPU · 45ms',
+  );
+  assert.equal(
+    formatSlot2AcceleratorBadge({ activeEngine: null, activeBackend: null, latencyMs: 0 }),
+    null,
+  );
+
+  assert.equal(extractBase64FromDataUrl('data:image/jpeg;base64,QUJDMTIz'), 'QUJDMTIz');
+  assert.equal(extractBase64FromDataUrl('QUJDMTIz'), 'QUJDMTIz');
+
+  const raw = new Array(768).fill(0);
+  raw[0] = 6;
+  raw[1] = 8;
+  const vec = parseLiteRtEmbeddingVector(raw, 768);
+  assert.ok(vec);
+  assert.equal(vec.length, 768);
+  assert.ok(Math.abs(vec[0] - 0.6) < 1e-5);
+  assert.ok(Math.abs(vec[1] - 0.8) < 1e-5);
+  assert.equal(parseLiteRtEmbeddingVector([0, 0, 0], 768), null);
+});
+
+test('miNativeSenses switches engineMode & preferredBackend cleanly on Web/Node without crashing', () => {
+  miNativeSenses.setEngineMode('llamacpp');
+  assert.equal(miNativeSenses.getSnapshot().engineMode, 'llamacpp');
+  miNativeSenses.setEngineMode('litert');
+  assert.equal(miNativeSenses.getSnapshot().engineMode, 'litert');
+
+  miNativeSenses.setPreferredBackend('npu');
+  assert.equal(miNativeSenses.getSnapshot().preferredBackend, 'npu');
+  miNativeSenses.setPreferredBackend('auto');
+  assert.equal(miNativeSenses.getSnapshot().preferredBackend, 'auto');
+
+  miNativeSenses.selectLiteRtFile('embeddinggemma-2-text-vision-440m_Qualcomm_SM8750.litertlm');
+  assert.equal(
+    miNativeSenses.getSnapshot().selectedLiteRtFilename,
+    'embeddinggemma-2-text-vision-440m_Qualcomm_SM8750.litertlm',
+  );
+  miNativeSenses.selectLiteRtFile(LITERT_SENSES_CATALOG.filename);
+});
+
 

@@ -1,15 +1,19 @@
 /**
- * Native Android Upstream `llama.cpp` Unified Multimodal Senses (`miNativeSenses.ts`)
- * -----------------------------------------------------------------------------------
- * Runs `ggml-org/embeddinggemma-2-GGUF` (Text + Vision `mmproj` ONLY — zero audio!)
- * natively outside Android WebView on loopback `127.0.0.1:18082` (`--parallel 2`) via `MiLlamaServer`:
- *   - `embeddinggemma-2-Q8_0.gguf` (~310 MB)
- *   - `mmproj-embeddinggemma-2-Q8_0.gguf` (~109 MB)
+ * Native Android Hybrid Hardware-Accelerated Unified Multimodal Senses (`miNativeSenses.ts`)
+ * ------------------------------------------------------------------------------------------
+ * Unified Slot 2 Router supporting BOTH:
+ *   1. **LiteRT Hardware (Recommended · Auto NPU -> GPU -> CPU)**:
+ *      Google AI Edge `UniversalEmbedder` (`com.google.mediapipe:tasks-retrieval`) running
+ *      `embeddinggemma-2-text-vision-440m.litertlm` (~388 MB) OR any offline-imported
+ *      `.litertlm` bundle (e.g., Qualcomm-compiled `*_Qualcomm_*.litertlm`) via `MiLiteRtSenses`.
+ *   2. **llama.cpp CPU Fallback (Slot 2 · 127.0.0.1:18082)**:
+ *      `ggml-org/embeddinggemma-2-GGUF` (`embeddinggemma-2-Q8_0.gguf` + `mmproj-embeddinggemma-2-Q8_0.gguf`)
+ *      via `MiLlamaServer` (`--parallel 2`).
  *
- * Ears (`embedText`) and Eyes (`embedImage`) run on completely independent lanes (zero shared mutex)
- * so ~30ms text embeddings never stall behind an ongoing 192x192 vision frame!
- * Inside Web Preview (`!Capacitor.isNativePlatform()`), stays cleanly inert while Mi's built-in
- * 9.48M local JS cortex provides instant embeddings & telemetry.
+ * Mutual exclusion guarantees RAM is never doubled: starting LiteRT stops `llama-server` Slot 2,
+ * and starting `llama-server` Slot 2 unloads LiteRT. Both backends output identical 768-dim
+ * L2-normalized vectors for Mi's adaptive 350ms Mind's Eye loop, Teach Mi, Episodic Diary recall,
+ * and Active Inference Surprise meter.
  */
 
 import { useSyncExternalStore } from 'react';
@@ -24,6 +28,21 @@ import {
   parseOpenAiEmbeddingResponse,
 } from './miLlamaServerBridge';
 import {
+  extractBase64FromDataUrl,
+  formatLiteRtModelDisplayName,
+  formatSlot2AcceleratorBadge,
+  isLiteRtModelFilename,
+  LITERT_SENSES_CATALOG,
+  MiLiteRtSenses,
+  normalizeActiveBackend,
+  normalizeLiteRtPreferredBackend,
+  normalizeSlot2EngineMode,
+  parseLiteRtEmbeddingVector,
+  type LiteRtPreferredBackend,
+  type Slot2ActiveBackend,
+  type Slot2EngineMode,
+} from './miLiteRtSensesBridge';
+import {
   buildHfGgufUrl,
   formatGgufSize,
   NATIVE_MODELS_SUBDIR,
@@ -31,10 +50,21 @@ import {
 } from './miNativeLlm';
 import { computePacketsPerSec } from './neuralWaveformMath';
 import {
+  formatUnifiedTextForPurpose,
   scoreUnifiedImageAgainstLabels,
   UNIFIED_EMBED_DIM,
   type UnifiedTextPurpose,
 } from './unifiedSensesUtils';
+
+export {
+  LITERT_SENSES_CATALOG,
+  formatLiteRtModelDisplayName,
+  formatSlot2AcceleratorBadge,
+  isLiteRtModelFilename,
+  type LiteRtPreferredBackend,
+  type Slot2ActiveBackend,
+  type Slot2EngineMode,
+};
 
 export const NATIVE_SENSES_REPO = 'ggml-org/embeddinggemma-2-GGUF';
 export const NATIVE_SENSES_ENCODER_ID = 'ggml-org/embeddinggemma-2-GGUF';
@@ -49,6 +79,11 @@ export const LIVE_EYES_ACTIVITY_WINDOW_MS = 12_000;
 export const LIVE_EYES_INTERVAL_MS = LIVE_EYES_ACTIVE_INTERVAL_MS;
 
 const LIVE_EYES_STORAGE_KEY = 'mi_native_live_eyes_v1';
+const SLOT2_ENGINE_STORAGE_KEY = 'mi_slot2_engine_mode_v1';
+const SLOT2_BACKEND_STORAGE_KEY = 'mi_slot2_litert_backend_v1';
+const SLOT2_LITERT_FILE_STORAGE_KEY = 'mi_slot2_litert_file_v1';
+
+const CUSTOM_LITERT_MIN_VALID_BYTES = 10 * 1024 * 1024; // 10 MB sanity floor for custom .litertlm bundles
 
 /**
  * Computes the next chained `setTimeout` delay for Mi's Live Eyes loop.
@@ -156,7 +191,7 @@ export interface DownloadByteVerificationResult {
 
 /**
  * Pure atomic-download verification helper shared by Slot 1 (Brain LLM) and Slot 2 (Senses).
- * Rejects empty, truncated, or contentLength-mismatched `.part` files before renaming to `.gguf`.
+ * Rejects empty, truncated, or contentLength-mismatched `.part` files before renaming to final model file.
  */
 export function verifyDownloadedFileBytes(
   actualBytes: number,
@@ -207,6 +242,15 @@ export interface NativeSensesDiskFile {
   isLoaded: boolean;
 }
 
+export interface LiteRtDiskFile {
+  filename: string;
+  displayName: string;
+  sizeBytes: number;
+  uri: string;
+  isOfficialCatalog: boolean;
+  isLoaded: boolean;
+}
+
 export interface NativeSensesLaneTelemetry {
   earsLatencyMs: number;
   earsPacketsPerSec: number;
@@ -222,6 +266,16 @@ export interface NativeSensesSnapshot {
   isNativePlatform: boolean;
   port: number;
   status: NativeSensesStatus;
+  engineMode: Slot2EngineMode;
+  preferredBackend: LiteRtPreferredBackend;
+  activeEngine: Slot2EngineMode | null;
+  activeBackend: Slot2ActiveBackend | null;
+  activeModelName: string | null;
+  activeAcceleratorBadge: string | null;
+  selectedLiteRtFilename: string;
+  liteRtDiskFiles: LiteRtDiskFile[];
+  liteRtCatalogOnDisk: boolean;
+  downloadingEngine: Slot2EngineMode | null;
   liveEyesEnabled: boolean;
   visionInFlight: boolean;
   activeFile: string;
@@ -269,7 +323,7 @@ export function computeCombinedSensesProgress(params: {
 }
 
 /**
- * Encodes an RGBA frame (e.g. `224x224`) into a lightweight `192x192` JPEG data URL (`quality: 0.65`)
+ * Encodes an RGBA frame (e.g. `224x224`) into a lightweight `192x192` JPEG data URL (`quality: 0.68`)
  * using pre-allocated offscreen canvases (zero per-frame canvas allocations).
  * Must always be called asynchronously outside `requestAnimationFrame`.
  */
@@ -344,6 +398,37 @@ function loadLiveEyesPref(): boolean {
   }
 }
 
+function loadEngineModePref(): Slot2EngineMode {
+  try {
+    if (typeof localStorage === 'undefined') return 'litert';
+    return normalizeSlot2EngineMode(localStorage.getItem(SLOT2_ENGINE_STORAGE_KEY));
+  } catch {
+    return 'litert';
+  }
+}
+
+function loadPreferredBackendPref(): LiteRtPreferredBackend {
+  try {
+    if (typeof localStorage === 'undefined') return 'auto';
+    return normalizeLiteRtPreferredBackend(localStorage.getItem(SLOT2_BACKEND_STORAGE_KEY));
+  } catch {
+    return 'auto';
+  }
+}
+
+function loadSelectedLiteRtFilePref(): string {
+  try {
+    if (typeof localStorage === 'undefined') return LITERT_SENSES_CATALOG.filename;
+    const saved = localStorage.getItem(SLOT2_LITERT_FILE_STORAGE_KEY);
+    if (saved && isLiteRtModelFilename(saved)) {
+      return saved;
+    }
+    return LITERT_SENSES_CATALOG.filename;
+  } catch {
+    return LITERT_SENSES_CATALOG.filename;
+  }
+}
+
 class MiNativeSensesManager {
   private readonly isNative: boolean;
   private readonly port = LLAMA_EMBED_PORT;
@@ -352,12 +437,21 @@ class MiNativeSensesManager {
   private readonly threads = 4;
 
   private status: NativeSensesStatus = 'not_downloaded';
+  private engineMode: Slot2EngineMode = loadEngineModePref();
+  private preferredBackend: LiteRtPreferredBackend = loadPreferredBackendPref();
+  private activeEngine: Slot2EngineMode | null = null;
+  private activeBackend: Slot2ActiveBackend | null = null;
+  private activeModelName: string | null = null;
+  private selectedLiteRtFilename: string = loadSelectedLiteRtFilePref();
+  private liteRtDiskFiles: LiteRtDiskFile[] = [];
+  private downloadingEngine: Slot2EngineMode | null = null;
+
   private liveEyesEnabled: boolean = loadLiveEyesPref();
   private visionInFlight = false;
   private llmBusy = false;
   private activeFile = '';
   private downloadedBytes = 0;
-  private totalBytes = NATIVE_SENSES_APPROX_TOTAL_MB * 1024 * 1024;
+  private totalBytes = LITERT_SENSES_CATALOG.approxSizeMb * 1024 * 1024;
   private progressPercent = 0;
   private diskFiles: NativeSensesDiskFile[];
   private lastLatencyMs = 0;
@@ -435,13 +529,49 @@ class MiNativeSensesManager {
     };
   }
 
+  private recomputeIdleStatus(): void {
+    if (this.status === 'downloading' || this.status === 'loading' || this.status === 'ready') {
+      return;
+    }
+    if (this.engineMode === 'litert') {
+      const hasSelectedLiteRt = this.liteRtDiskFiles.some(
+        (f) => f.filename.toLowerCase() === this.selectedLiteRtFilename.toLowerCase(),
+      );
+      const hasAnyLiteRt = this.liteRtDiskFiles.length > 0;
+      this.status = hasSelectedLiteRt || hasAnyLiteRt ? 'on_disk' : 'not_downloaded';
+    } else {
+      const allGgufPresent = this.diskFiles.every((f) => f.present);
+      this.status = allGgufPresent ? 'on_disk' : 'not_downloaded';
+    }
+  }
+
   private emit(): void {
-    const totalDiskBytes = this.diskFiles.reduce((acc, f) => acc + f.sizeBytes, 0);
+    const ggufDiskBytes = this.diskFiles.reduce((acc, f) => acc + f.sizeBytes, 0);
+    const liteRtDiskBytes = this.liteRtDiskFiles.reduce((acc, f) => acc + f.sizeBytes, 0);
+    const totalDiskBytes = ggufDiskBytes + liteRtDiskBytes;
     const allFilesOnDisk = this.diskFiles.every((f) => f.present);
+    const liteRtCatalogOnDisk = this.liteRtDiskFiles.some((f) => f.isOfficialCatalog);
+    const displayLatencyMs = this.eyesLatencyMs || this.earsLatencyMs || this.lastLatencyMs || null;
+    const activeAcceleratorBadge = formatSlot2AcceleratorBadge({
+      activeEngine: this.activeEngine,
+      activeBackend: this.activeBackend,
+      latencyMs: displayLatencyMs,
+    });
+
     this.snapshotCache = {
       isNativePlatform: this.isNative,
       port: this.port,
       status: this.status,
+      engineMode: this.engineMode,
+      preferredBackend: this.preferredBackend,
+      activeEngine: this.activeEngine,
+      activeBackend: this.activeBackend,
+      activeModelName: this.activeModelName,
+      activeAcceleratorBadge,
+      selectedLiteRtFilename: this.selectedLiteRtFilename,
+      liteRtDiskFiles: this.liteRtDiskFiles.map((f) => ({ ...f })),
+      liteRtCatalogOnDisk,
+      downloadingEngine: this.downloadingEngine,
       liveEyesEnabled: this.liveEyesEnabled,
       visionInFlight: this.visionInFlight,
       activeFile: this.activeFile,
@@ -470,11 +600,63 @@ class MiNativeSensesManager {
   }
 
   public isReady(): boolean {
-    return this.isNative && this.status === 'ready';
+    return this.isNative && this.status === 'ready' && this.activeEngine !== null;
   }
 
   public isBusy(): boolean {
     return this.busy || this.status === 'downloading' || this.status === 'loading';
+  }
+
+  public getEngineMode(): Slot2EngineMode {
+    return this.engineMode;
+  }
+
+  public setEngineMode(mode: Slot2EngineMode): void {
+    const normalized = normalizeSlot2EngineMode(mode);
+    if (this.engineMode === normalized) return;
+    this.engineMode = normalized;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(SLOT2_ENGINE_STORAGE_KEY, normalized);
+      }
+    } catch {
+      // ignore storage error
+    }
+    this.recomputeIdleStatus();
+    this.emit();
+  }
+
+  public getPreferredBackend(): LiteRtPreferredBackend {
+    return this.preferredBackend;
+  }
+
+  public setPreferredBackend(backend: LiteRtPreferredBackend): void {
+    const normalized = normalizeLiteRtPreferredBackend(backend);
+    if (this.preferredBackend === normalized) return;
+    this.preferredBackend = normalized;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(SLOT2_BACKEND_STORAGE_KEY, normalized);
+      }
+    } catch {
+      // ignore storage error
+    }
+    this.emit();
+  }
+
+  public selectLiteRtFile(filename: string): void {
+    if (!isLiteRtModelFilename(filename)) return;
+    if (this.selectedLiteRtFilename === filename) return;
+    this.selectedLiteRtFilename = filename;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(SLOT2_LITERT_FILE_STORAGE_KEY, filename);
+      }
+    } catch {
+      // ignore storage error
+    }
+    this.recomputeIdleStatus();
+    this.emit();
   }
 
   public isLiveEyesEnabled(): boolean {
@@ -495,7 +677,7 @@ class MiNativeSensesManager {
       'info',
       'EYES',
       enabled
-        ? '[EYES] Continuous Live Eyes loop resumed (2.5s cadence, 192x192 JPEG).'
+        ? '[EYES] Continuous Live Eyes loop resumed (adaptive 350ms active / 1000ms idle, 192x192 JPEG).'
         : '[EYES] Continuous Live Eyes loop paused (manual Glance Now still available).',
     );
     this.emit();
@@ -518,7 +700,7 @@ class MiNativeSensesManager {
   }
 
   /**
-   * Records a completed Ears or Eyes embedding pulse (either native 18082 or local JS fallback)
+   * Records a completed Ears or Eyes embedding pulse (LiteRT, llama.cpp 18082, or local JS fallback)
    * without triggering React re-renders — read at 60 FPS by Brain Flow waveform canvas!
    */
   public recordLanePulse(lane: 'ears' | 'eyes', latencyMs: number): void {
@@ -590,8 +772,9 @@ class MiNativeSensesManager {
   }
 
   /**
-   * Scans `Directory.Data/models/` for BOTH `embeddinggemma-2-Q8_0.gguf` and `mmproj-embeddinggemma-2-Q8_0.gguf`.
-   * Called lazily on Settings -> Files or user action — never on Settings open!
+   * Scans `Directory.Data/models/` for:
+   *   1. All `.litertlm` bundles (official catalog + offline-imported Qualcomm/custom bundles)
+   *   2. Both `llama.cpp` GGUF files (`embeddinggemma-2-Q8_0.gguf` & `mmproj-embeddinggemma-2-Q8_0.gguf`)
    */
   public async scanDiskFiles(): Promise<NativeSensesDiskFile[]> {
     if (!this.isNative) {
@@ -602,7 +785,8 @@ class MiNativeSensesManager {
 
     await this.ensureModelsDirectory();
 
-    const updated: NativeSensesDiskFile[] = [];
+    // 1. Scan llama.cpp GGUF fallback files
+    const updatedGguf: NativeSensesDiskFile[] = [];
     for (const spec of NATIVE_SENSES_FILES) {
       let sizeBytes = 0;
       let uri = '';
@@ -618,38 +802,245 @@ class MiNativeSensesManager {
       } catch {
         present = false;
       }
-      updated.push({
+      updatedGguf.push({
         id: spec.id,
         filename: spec.filename,
         displayName: spec.displayName,
         sizeBytes,
         uri,
         present,
-        isLoaded: this.status === 'ready' && present,
+        isLoaded: this.status === 'ready' && this.activeEngine === 'llamacpp' && present,
       });
     }
 
-    this.diskFiles = updated;
-    this.scannedAt = Date.now();
+    // 2. Scan all `.litertlm` bundles in models/ (official catalog + imported Qualcomm/custom bundles)
+    const discoveredLiteRt: LiteRtDiskFile[] = [];
+    try {
+      const listing = await Filesystem.readdir({
+        path: NATIVE_MODELS_SUBDIR,
+        directory: Directory.Data,
+      });
+      const files = listing.files ?? [];
+      for (const entry of files) {
+        const name = typeof entry === 'string' ? entry : entry.name;
+        if (!name || !isLiteRtModelFilename(name)) continue;
+        try {
+          const st = await Filesystem.stat({
+            path: `${NATIVE_MODELS_SUBDIR}/${name}`,
+            directory: Directory.Data,
+          });
+          const sizeBytes = Number(st.size) || 0;
+          const isOfficialCatalog =
+            name.toLowerCase() === LITERT_SENSES_CATALOG.filename.toLowerCase();
+          const minFloor = isOfficialCatalog
+            ? LITERT_SENSES_CATALOG.minValidBytes
+            : CUSTOM_LITERT_MIN_VALID_BYTES;
+          if (sizeBytes < minFloor) continue;
 
-    if (this.status !== 'downloading' && this.status !== 'loading' && this.status !== 'ready') {
-      const allPresent = updated.every((f) => f.present);
-      this.status = allPresent ? 'on_disk' : 'not_downloaded';
-      if (allPresent) {
-        const total = updated.reduce((a, f) => a + f.sizeBytes, 0);
-        this.downloadedBytes = total;
-        this.totalBytes = total;
-        this.progressPercent = 100;
+          const uri = st.uri || (await this.getFileUri(name));
+          discoveredLiteRt.push({
+            filename: name,
+            displayName: formatLiteRtModelDisplayName(name),
+            sizeBytes,
+            uri,
+            isOfficialCatalog,
+            isLoaded:
+              this.status === 'ready' &&
+              this.activeEngine === 'litert' &&
+              this.activeModelName?.toLowerCase() === name.toLowerCase(),
+          });
+        } catch {
+          // ignore transient stat error
+        }
       }
+    } catch {
+      // Directory read failed — keep empty list
     }
 
+    discoveredLiteRt.sort((a, b) => {
+      if (a.isOfficialCatalog !== b.isOfficialCatalog) {
+        return a.isOfficialCatalog ? -1 : 1;
+      }
+      return a.filename.localeCompare(b.filename);
+    });
+
+    this.diskFiles = updatedGguf;
+    this.liteRtDiskFiles = discoveredLiteRt;
+
+    // If selected .litertlm isn't on disk yet but an imported bundle IS on disk, select it automatically
+    if (
+      discoveredLiteRt.length > 0 &&
+      !discoveredLiteRt.some(
+        (f) => f.filename.toLowerCase() === this.selectedLiteRtFilename.toLowerCase(),
+      )
+    ) {
+      this.selectedLiteRtFilename = discoveredLiteRt[0].filename;
+    }
+
+    this.scannedAt = Date.now();
+    this.recomputeIdleStatus();
     this.emit();
-    return updated;
+    return updatedGguf;
   }
 
   /**
-   * Downloads BOTH `embeddinggemma-2-Q8_0.gguf` (~310 MB) and `mmproj-embeddinggemma-2-Q8_0.gguf` (~109 MB)
-   * directly to disk via `@capacitor/file-transfer` with combined progress throttled at >= 250ms.
+   * Downloads the official ungated EmbeddingGemma 2 Text+Vision 440M `.litertlm` bundle (~388 MB)
+   * using atomic `.part` download + byte-size verification (`minBytes: 360_000_000`) before renaming.
+   */
+  public async downloadLiteRtModel(): Promise<boolean> {
+    if (!this.isNative) {
+      this.log('warn', 'UNIFIED', 'LiteRT .litertlm download is available inside the Android APK build.');
+      return false;
+    }
+    if (this.busy) {
+      this.log('warn', 'UNIFIED', 'Slot 2 operation already in progress.');
+      return false;
+    }
+
+    this.busy = true;
+    this.downloadingEngine = 'litert';
+    this.engineMode = 'litert';
+    this.status = 'downloading';
+    this.lastError = null;
+    this.downloadedBytes = 0;
+    this.totalBytes = LITERT_SENSES_CATALOG.approxSizeMb * 1024 * 1024;
+    this.progressPercent = 0;
+    this.activeFile = LITERT_SENSES_CATALOG.filename;
+    this.emit();
+
+    this.log(
+      'info',
+      'UNIFIED',
+      `[LITERT SENSES] Downloading ${LITERT_SENSES_CATALOG.displayName} (atomic .part)...`,
+    );
+
+    const url = LITERT_SENSES_CATALOG.url;
+    const finalRelPath = `${NATIVE_MODELS_SUBDIR}/${LITERT_SENSES_CATALOG.filename}`;
+    const partFilename = `${LITERT_SENSES_CATALOG.filename}.part`;
+    const partRelPath = `${NATIVE_MODELS_SUBDIR}/${partFilename}`;
+
+    try {
+      await this.ensureModelsDirectory();
+      try {
+        await Filesystem.deleteFile({ path: partRelPath, directory: Directory.Data });
+      } catch {
+        // ignore if no stale .part exists
+      }
+
+      const partUri = await this.getFileUri(partFilename);
+      let expectedContentLength = 0;
+      let lastEmitAt = 0;
+      let progressHandle: PluginListenerHandle | null = null;
+
+      try {
+        progressHandle = await FileTransfer.addListener('progress', (ev: ProgressStatus) => {
+          if (ev.type !== 'download') return;
+          if (ev.url && ev.url !== url) return;
+          const now = Date.now();
+          const down = Math.max(0, Number(ev.bytes) || 0);
+          const reportedLen = Number(ev.contentLength) || 0;
+          if (reportedLen > 0) {
+            expectedContentLength = Math.max(expectedContentLength, reportedLen);
+          }
+          const total = Math.max(
+            down,
+            reportedLen || LITERT_SENSES_CATALOG.approxSizeMb * 1024 * 1024,
+          );
+          const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((down / total) * 100))) : 0;
+          this.downloadedBytes = down;
+          this.totalBytes = total;
+          this.progressPercent = pct;
+
+          if (now - lastEmitAt >= PROGRESS_EMIT_INTERVAL_MS || pct >= 100) {
+            lastEmitAt = now;
+            this.emit();
+          }
+        });
+
+        await FileTransfer.downloadFile({
+          url,
+          path: partUri,
+          progress: true,
+          connectTimeout: 30_000,
+          readTimeout: 0,
+        });
+      } catch (dlErr) {
+        try {
+          await Filesystem.deleteFile({ path: partRelPath, directory: Directory.Data });
+        } catch {
+          // ignore cleanup failure
+        }
+        throw dlErr;
+      } finally {
+        if (progressHandle) {
+          try {
+            await progressHandle.remove();
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      const stat = await Filesystem.stat({
+        path: partRelPath,
+        directory: Directory.Data,
+      });
+      const finalSize = Number(stat.size) || 0;
+      const check = verifyDownloadedFileBytes(
+        finalSize,
+        LITERT_SENSES_CATALOG.minValidBytes,
+        expectedContentLength,
+      );
+      if (!check.ok) {
+        try {
+          await Filesystem.deleteFile({ path: partRelPath, directory: Directory.Data });
+        } catch {
+          // ignore
+        }
+        throw new Error(`${LITERT_SENSES_CATALOG.filename}: ${check.reason}`);
+      }
+
+      try {
+        await Filesystem.deleteFile({ path: finalRelPath, directory: Directory.Data });
+      } catch {
+        // ignore if final target didn't exist
+      }
+      await Filesystem.rename({
+        from: partRelPath,
+        to: finalRelPath,
+        directory: Directory.Data,
+        toDirectory: Directory.Data,
+      });
+
+      this.selectLiteRtFile(LITERT_SENSES_CATALOG.filename);
+      this.activeFile = '';
+      this.status = 'on_disk';
+      this.progressPercent = 100;
+      this.lastError = null;
+      this.log(
+        'ok',
+        'UNIFIED',
+        `[LITERT SENSES] Verified & saved ${LITERT_SENSES_CATALOG.filename} (${formatGgufSize(finalSize)}).`,
+      );
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.status = 'error';
+      this.lastError = msg;
+      this.activeFile = '';
+      this.log('error', 'UNIFIED', `[LITERT SENSES] Download failed: ${msg}`);
+      return false;
+    } finally {
+      this.busy = false;
+      this.downloadingEngine = null;
+      await this.scanDiskFiles();
+      this.emit();
+    }
+  }
+
+  /**
+   * Downloads BOTH `llama.cpp` fallback files (`embeddinggemma-2-Q8_0.gguf` + `mmproj-embeddinggemma-2-Q8_0.gguf`)
+   * directly to disk via `@capacitor/file-transfer` using atomic `.part` files + byte verification.
    */
   public async downloadFiles(): Promise<boolean> {
     if (!this.isNative) {
@@ -662,6 +1053,8 @@ class MiNativeSensesManager {
     }
 
     this.busy = true;
+    this.downloadingEngine = 'llamacpp';
+    this.engineMode = 'llamacpp';
     this.status = 'downloading';
     this.lastError = null;
     this.downloadedBytes = 0;
@@ -673,7 +1066,7 @@ class MiNativeSensesManager {
     this.log(
       'info',
       'UNIFIED',
-      `[NATIVE SENSES] Downloading EmbeddingGemma 2 (Text + Vision mmproj · ~${NATIVE_SENSES_APPROX_TOTAL_MB} MB, atomic .part)...`,
+      `[NATIVE SENSES] Downloading llama.cpp CPU fallback (EmbeddingGemma 2 GGUF + Vision mmproj · ~${NATIVE_SENSES_APPROX_TOTAL_MB} MB, atomic .part)...`,
     );
 
     let completedBytesBeforeCurrent = 0;
@@ -822,22 +1215,44 @@ class MiNativeSensesManager {
       return false;
     } finally {
       this.busy = false;
+      this.downloadingEngine = null;
       await this.scanDiskFiles();
       this.emit();
     }
   }
 
   /**
-   * Starts the native EmbeddingGemma 2 sidecar on `127.0.0.1:18082` (`slot: 'embed'`,
-   * `ctxSize: 8192`, `batchSize: 2048`, `threads: 4`, `embeddings: true`, `--parallel 2`, `mmprojPath`).
+   * Loads Slot 2 using the selected engine (`'litert'` hardware UniversalEmbedder or `'llamacpp'` CPU fallback).
+   * Enforces strict mutual exclusion:
+   *   - Starting LiteRT automatically stops `llama-server` Slot 2 (`18082`).
+   *   - Starting `llama.cpp` Slot 2 automatically unloads LiteRT.
    */
-  public async load(): Promise<boolean> {
+  public async load(
+    explicitMode?: Slot2EngineMode,
+    explicitLiteRtFilename?: string,
+  ): Promise<boolean> {
     if (!this.isNative) {
-      this.log('warn', 'UNIFIED', 'Native EmbeddingGemma 2 sidecar is Android APK only.');
+      this.log('warn', 'UNIFIED', 'Native Slot 2 Senses engine is Android APK only.');
       return false;
     }
     if (this.busy) return false;
-    if (this.status === 'ready') return true;
+
+    const targetMode: Slot2EngineMode = explicitMode ?? this.engineMode;
+    if (explicitMode && explicitMode !== this.engineMode) {
+      this.setEngineMode(explicitMode);
+    }
+    if (explicitLiteRtFilename && isLiteRtModelFilename(explicitLiteRtFilename)) {
+      this.selectLiteRtFile(explicitLiteRtFilename);
+    }
+
+    if (
+      this.status === 'ready' &&
+      this.activeEngine === targetMode &&
+      (targetMode === 'llamacpp' ||
+        this.activeModelName?.toLowerCase() === this.selectedLiteRtFilename.toLowerCase())
+    ) {
+      return true;
+    }
 
     this.busy = true;
     this.status = 'loading';
@@ -845,9 +1260,82 @@ class MiNativeSensesManager {
     this.emit();
 
     try {
-      const files = await this.scanDiskFiles();
-      const modelFile = files.find((f) => f.id === 'model');
-      const mmprojFile = files.find((f) => f.id === 'mmproj');
+      await this.scanDiskFiles();
+
+      if (targetMode === 'litert') {
+        // Mutual exclusion: always stop llama-server Slot 2 (18082) before loading LiteRT so RAM is never doubled
+        try {
+          await MiLlamaServer.stopServer({ slot: 'embed' });
+        } catch {
+          // ignore if not running
+        }
+
+        const targetFile =
+          this.liteRtDiskFiles.find(
+            (f) => f.filename.toLowerCase() === this.selectedLiteRtFilename.toLowerCase(),
+          ) ?? this.liteRtDiskFiles[0];
+
+        if (!targetFile) {
+          throw new Error(
+            'Download or import an EmbeddingGemma 2 .litertlm bundle first.',
+          );
+        }
+
+        this.selectedLiteRtFilename = targetFile.filename;
+        const t0 = performance.now();
+        this.log(
+          'info',
+          'UNIFIED',
+          `[LITERT SENSES] Loading ${targetFile.filename} via MediaPipe UniversalEmbedder (preferred: ${this.preferredBackend.toUpperCase()})...`,
+        );
+
+        const loaded = await MiLiteRtSenses.loadModel({
+          modelPath: stripFileUriScheme(targetFile.uri),
+          preferredBackend: this.preferredBackend,
+        });
+
+        if (!loaded.ok) {
+          throw new Error('MiLiteRtSenses.loadModel returned ok=false');
+        }
+
+        const resolvedBackend = normalizeActiveBackend(loaded.backend) ?? 'CPU';
+        this.labelEmbedCache.clear();
+        this.loggedFirstEyesOk = false;
+        this.activeEngine = 'litert';
+        this.activeBackend = resolvedBackend;
+        this.activeModelName = targetFile.filename;
+        this.status = 'ready';
+        this.lastError = null;
+        this.diskFiles = this.diskFiles.map((f) => ({ ...f, isLoaded: false }));
+        this.liteRtDiskFiles = this.liteRtDiskFiles.map((f) => ({
+          ...f,
+          isLoaded: f.filename.toLowerCase() === targetFile.filename.toLowerCase(),
+        }));
+
+        const loadSec = ((loaded.loadMs || performance.now() - t0) / 1000).toFixed(1);
+        const badge = formatSlot2AcceleratorBadge({
+          activeEngine: 'litert',
+          activeBackend: resolvedBackend,
+        });
+        this.log(
+          'ok',
+          'UNIFIED',
+          `[LITERT SENSES] Active Slot 2: ${badge} (${targetFile.filename} · ${loaded.dim || UNIFIED_EMBED_DIM}d Text + Vision · ready in ${loadSec}s).`,
+        );
+        this.statusChangeHooks.forEach((fn) => fn(true));
+        return true;
+      }
+
+      // targetMode === 'llamacpp'
+      // Mutual exclusion: always unload LiteRT UniversalEmbedder before launching llama-server Slot 2
+      try {
+        await MiLiteRtSenses.unloadModel();
+      } catch {
+        // ignore if not loaded
+      }
+
+      const modelFile = this.diskFiles.find((f) => f.id === 'model');
+      const mmprojFile = this.diskFiles.find((f) => f.id === 'mmproj');
 
       if (!modelFile?.present || !mmprojFile?.present) {
         throw new Error('Download or import both EmbeddingGemma 2 GGUF & mmproj files first.');
@@ -857,7 +1345,7 @@ class MiNativeSensesManager {
       this.log(
         'info',
         'UNIFIED',
-        `[NATIVE SENSES] Launching upstream llama-server (EmbeddingGemma 2 + Vision mmproj · --parallel 2) on 127.0.0.1:${this.port}...`,
+        `[NATIVE SENSES] Launching llama.cpp CPU fallback (EmbeddingGemma 2 + Vision mmproj · --parallel 2) on 127.0.0.1:${this.port}...`,
       );
 
       const started = await MiLlamaServer.startServer({
@@ -877,23 +1365,30 @@ class MiNativeSensesManager {
 
       this.labelEmbedCache.clear();
       this.loggedFirstEyesOk = false;
+      this.activeEngine = 'llamacpp';
+      this.activeBackend = 'CPU';
+      this.activeModelName = modelFile.filename;
       this.status = 'ready';
       this.lastError = null;
       this.diskFiles = this.diskFiles.map((f) => ({ ...f, isLoaded: f.present }));
+      this.liteRtDiskFiles = this.liteRtDiskFiles.map((f) => ({ ...f, isLoaded: false }));
 
       const elapsedSec = ((performance.now() - t0) / 1000).toFixed(1);
       this.log(
         'ok',
         'UNIFIED',
-        `[NATIVE SENSES] EmbeddingGemma 2 (768d Text + Vision · --parallel 2) active on 127.0.0.1:${started.port} in ${elapsedSec}s.`,
+        `[NATIVE SENSES] Active Slot 2: llama.cpp · CPU (768d Text + Vision · 127.0.0.1:${started.port} · ready in ${elapsedSec}s).`,
       );
       this.statusChangeHooks.forEach((fn) => fn(true));
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.status = this.diskFiles.every((f) => f.present) ? 'on_disk' : 'error';
+      this.activeEngine = null;
+      this.activeBackend = null;
+      this.activeModelName = null;
       this.lastError = msg;
-      this.log('error', 'UNIFIED', `[NATIVE SENSES] Failed to start sidecar: ${msg}`);
+      this.status = 'error';
+      this.log('error', 'UNIFIED', `[SLOT 2] Failed to start ${targetMode}: ${msg}`);
       return false;
     } finally {
       this.busy = false;
@@ -904,18 +1399,35 @@ class MiNativeSensesManager {
   public async unload(): Promise<void> {
     if (!this.isNative) return;
     const wasReady = this.status === 'ready';
+    const prevEngine = this.activeEngine;
+    try {
+      await MiLiteRtSenses.unloadModel();
+    } catch {
+      // ignore if not loaded
+    }
     try {
       await MiLlamaServer.stopServer({ slot: 'embed' });
     } catch {
       // ignore if already stopped
     }
+    this.activeEngine = null;
+    this.activeBackend = null;
+    this.activeModelName = null;
     this.labelEmbedCache.clear();
     this.loggedFirstEyesOk = false;
     this.visionInFlight = false;
     this.diskFiles = this.diskFiles.map((f) => ({ ...f, isLoaded: false }));
-    this.status = this.diskFiles.every((f) => f.present) ? 'on_disk' : 'not_downloaded';
+    this.liteRtDiskFiles = this.liteRtDiskFiles.map((f) => ({ ...f, isLoaded: false }));
+    this.status = 'not_downloaded';
+    this.recomputeIdleStatus();
     if (wasReady) {
-      this.log('info', 'UNIFIED', '[NATIVE SENSES] Stopped EmbeddingGemma 2 sidecar.');
+      this.log(
+        'info',
+        'UNIFIED',
+        prevEngine === 'litert'
+          ? '[LITERT SENSES] Unloaded LiteRT UniversalEmbedder.'
+          : '[NATIVE SENSES] Stopped llama.cpp EmbeddingGemma 2 sidecar.',
+      );
       this.statusChangeHooks.forEach((fn) => fn(false));
     }
     this.emit();
@@ -923,7 +1435,11 @@ class MiNativeSensesManager {
 
   public async deleteDiskFile(filename: string): Promise<boolean> {
     if (!this.isNative || !filename) return false;
-    if (this.status === 'ready') {
+    if (
+      this.status === 'ready' &&
+      (this.activeEngine === 'llamacpp' ||
+        this.activeModelName?.toLowerCase() === filename.toLowerCase())
+    ) {
       await this.unload();
     }
     try {
@@ -931,12 +1447,12 @@ class MiNativeSensesManager {
         path: `${NATIVE_MODELS_SUBDIR}/${filename}`,
         directory: Directory.Data,
       });
-      this.log('info', 'CACHE', `[NATIVE SENSES] Deleted ${filename} from device storage.`);
+      this.log('info', 'CACHE', `[SLOT 2] Deleted ${filename} from device storage.`);
       await this.scanDiskFiles();
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.log('warn', 'CACHE', `[NATIVE SENSES] Failed to delete ${filename}: ${msg}`);
+      this.log('warn', 'CACHE', `[SLOT 2] Failed to delete ${filename}: ${msg}`);
       await this.scanDiskFiles();
       return false;
     }
@@ -957,28 +1473,56 @@ class MiNativeSensesManager {
         // ignore missing file
       }
     }
+    for (const liteFile of this.liteRtDiskFiles) {
+      try {
+        await Filesystem.deleteFile({
+          path: `${NATIVE_MODELS_SUBDIR}/${liteFile.filename}`,
+          directory: Directory.Data,
+        });
+      } catch {
+        // ignore missing file
+      }
+    }
     this.status = 'not_downloaded';
     this.downloadedBytes = 0;
     this.progressPercent = 0;
     this.lastError = null;
-    this.log('info', 'CACHE', '[NATIVE SENSES] Deleted EmbeddingGemma 2 GGUF + mmproj files.');
+    this.log('info', 'CACHE', '[SLOT 2] Deleted all Slot 2 Senses model files (.litertlm + .gguf).');
     await this.scanDiskFiles();
     return true;
   }
 
   public async getServerLogs(): Promise<string[]> {
     if (!this.isNative) return [];
+    const lines: string[] = [];
+    try {
+      const liteSt = await MiLiteRtSenses.getStatus();
+      if (liteSt.loaded) {
+        lines.push(
+          `[MiLiteRtSenses] ACTIVE (${liteSt.backend || 'CPU'}) model=${liteSt.modelName || 'unknown'}`,
+        );
+      } else if (liteSt.lastError) {
+        lines.push(`[MiLiteRtSenses] lastError=${liteSt.lastError}`);
+      }
+    } catch {
+      // ignore
+    }
     try {
       const st = await MiLlamaServer.getStatus({ slot: 'embed' });
-      return Array.isArray(st.logs) ? st.logs : [];
+      if (Array.isArray(st.logs)) {
+        lines.push(...st.logs);
+      }
     } catch {
-      return [];
+      // ignore
     }
+    return lines;
   }
 
   /**
-   * Generates a 768-dim L2-normalized text embedding via native `127.0.0.1:18082/v1/embeddings`
-   * formatted with exact EmbeddingGemma 2 task prefixes. Completely independent of Eyes lane!
+   * Generates a 768-dim L2-normalized text embedding via whichever Slot 2 engine is loaded:
+   *   - LiteRT UniversalEmbedder (`NPU -> GPU -> CPU`)
+   *   - llama.cpp CPU fallback (`127.0.0.1:18082/v1/embeddings`)
+   * Always formats with exact EmbeddingGemma 2 task prefixes.
    */
   public async embedText(
     text: string,
@@ -987,6 +1531,28 @@ class MiNativeSensesManager {
   ): Promise<{ vector: Float32Array; latencyMs: number } | null> {
     if (!this.isReady()) return null;
     const t0 = performance.now();
+
+    if (this.activeEngine === 'litert') {
+      try {
+        const formatted = formatUnifiedTextForPurpose(text, purpose, title);
+        const resp = await MiLiteRtSenses.embedText({ text: formatted });
+        const vec = parseLiteRtEmbeddingVector(resp.embedding, UNIFIED_EMBED_DIM);
+        if (!vec) return null;
+        const resolvedBackend = normalizeActiveBackend(resp.backend);
+        if (resolvedBackend) {
+          this.activeBackend = resolvedBackend;
+        }
+        const latencyMs = Math.max(1, Math.round(resp.latencyMs || performance.now() - t0));
+        this.lastLatencyMs = latencyMs;
+        this.recordLanePulse('ears', latencyMs);
+        return { vector: vec, latencyMs };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.log('warn', 'EARS', `[EARS] LiteRT text embedding error: ${msg}`);
+        return null;
+      }
+    }
+
     try {
       const payload = buildEmbeddingTextRequestBody(text, purpose, title);
       const resp = await MiLlamaServer.httpRequest({
@@ -1018,9 +1584,9 @@ class MiNativeSensesManager {
   }
 
   /**
-   * Generates a 768-dim L2-normalized visual embedding via native `127.0.0.1:18082/v1/embeddings`
-   * sending a lightweight `192x192` JPEG (`quality: 0.65`) inside `{ input: [{ content: [{ type: "image_url", ... }] }] }`
-   * with ZERO text prefix. Completely independent of Ears lane!
+   * Generates a 768-dim L2-normalized visual embedding from a lightweight `192x192` JPEG
+   * via whichever Slot 2 engine is loaded (LiteRT UniversalEmbedder OR llama.cpp `18082`).
+   * Keeps ZERO text prefix on image inputs.
    */
   public async embedImage(
     rgba224: Uint8ClampedArray,
@@ -1038,6 +1604,45 @@ class MiNativeSensesManager {
     if (!jpegUrl) return null;
 
     const t0 = performance.now();
+
+    if (this.activeEngine === 'litert') {
+      try {
+        const base64Jpeg = extractBase64FromDataUrl(jpegUrl);
+        const resp = await MiLiteRtSenses.embedImage({ base64Jpeg });
+        const vec = parseLiteRtEmbeddingVector(resp.embedding, UNIFIED_EMBED_DIM);
+        if (!vec) {
+          this.log('warn', 'EYES', '[EYES] LiteRT returned empty or non-768d image embedding.');
+          return null;
+        }
+        const resolvedBackend = normalizeActiveBackend(resp.backend);
+        if (resolvedBackend) {
+          this.activeBackend = resolvedBackend;
+        }
+        const latencyMs = Math.max(1, Math.round(resp.latencyMs || performance.now() - t0));
+        this.lastLatencyMs = latencyMs;
+        this.recordLanePulse('eyes', latencyMs);
+        if (!this.loggedFirstEyesOk) {
+          this.loggedFirstEyesOk = true;
+          const badge = formatSlot2AcceleratorBadge({
+            activeEngine: 'litert',
+            activeBackend: this.activeBackend,
+            latencyMs,
+          });
+          this.log(
+            'ok',
+            'EYES',
+            `[EYES] ${badge} active (dim=${vec.length} · ${LIVE_EYES_CAPTURE_SIZE}x${LIVE_EYES_CAPTURE_SIZE} JPEG).`,
+          );
+          this.emit();
+        }
+        return { vector: vec, latencyMs };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.log('error', 'EYES', `[EYES] LiteRT image embedding error: ${msg}`);
+        return null;
+      }
+    }
+
     try {
       const payload = buildEmbeddingImageRequestBody(jpegUrl);
       const resp = await MiLlamaServer.httpRequest({
@@ -1069,11 +1674,17 @@ class MiNativeSensesManager {
       this.recordLanePulse('eyes', latencyMs);
       if (!this.loggedFirstEyesOk) {
         this.loggedFirstEyesOk = true;
+        const badge = formatSlot2AcceleratorBadge({
+          activeEngine: 'llamacpp',
+          activeBackend: 'CPU',
+          latencyMs,
+        });
         this.log(
           'ok',
           'EYES',
-          `[EYES] Native EmbeddingGemma 2 multimodal vision active (dim=${vec.length} · ${LIVE_EYES_CAPTURE_SIZE}x${LIVE_EYES_CAPTURE_SIZE} JPEG · ${latencyMs}ms).`,
+          `[EYES] ${badge} active (dim=${vec.length} · ${LIVE_EYES_CAPTURE_SIZE}x${LIVE_EYES_CAPTURE_SIZE} JPEG).`,
         );
+        this.emit();
       }
       return { vector: vec, latencyMs };
     } catch (err) {

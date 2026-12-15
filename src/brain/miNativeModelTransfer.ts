@@ -1,10 +1,10 @@
 /**
- * Native Streaming GGUF Export / Import Manager (`miNativeModelTransfer.ts`)
+ * Native Streaming Model Export / Import Manager (`miNativeModelTransfer.ts`)
  * --------------------------------------------------------------------------
  * Coordinates zero-WebView-RAM streaming backup/restore via `MiLlamaServerPlugin.java`:
  *   - `exportModel(fileName)` -> `Download/MiModels/<fileName>` (MediaStore.Downloads, API 29+)
- *   - `exportAllModels()`     -> copies every `.gguf` in `filesDir/models/` to `Download/MiModels/`
- *   - `importModels()`        -> Android `ACTION_OPEN_DOCUMENT` multi-select `.gguf` picker
+ *   - `exportAllModels()`     -> copies every `.gguf` & `.litertlm` in `filesDir/models/` to `Download/MiModels/`
+ *   - `importModels()`        -> Android `ACTION_OPEN_DOCUMENT` multi-select `.gguf` / `.litertlm` picker
  *
  * Emits throttled live transfer progress (`Copying LFM3-1.7B-Q4_K_M.gguf · 420 / 1050 MB`)
  * and automatically refreshes BOTH `miNativeLlm` and `miNativeSenses` on completion.
@@ -134,7 +134,7 @@ class MiNativeModelTransferManager {
 
   public async exportModel(fileName: string): Promise<boolean> {
     if (!this.isNative) {
-      this.error = 'GGUF export is available inside the Android APK build.';
+      this.error = 'Model export is available inside the Android APK build.';
       this.emit();
       return false;
     }
@@ -182,7 +182,7 @@ class MiNativeModelTransferManager {
 
   public async exportAllModels(): Promise<boolean> {
     if (!this.isNative) {
-      this.error = 'GGUF export is available inside the Android APK build.';
+      this.error = 'Model export is available inside the Android APK build.';
       this.emit();
       return false;
     }
@@ -206,7 +206,7 @@ class MiNativeModelTransferManager {
       const msg =
         count > 0
           ? `Exported ${count} ${count === 1 ? 'model' : 'models'} (${formatGgufSize(totalBytes)}) to Downloads/MiModels.`
-          : 'No downloaded .gguf files found to export.';
+          : 'No downloaded .gguf or .litertlm files found to export.';
       this.statusMessage = msg;
       this.log('ok', `[TRANSFER] ${msg}`);
       return count > 0;
@@ -235,7 +235,7 @@ class MiNativeModelTransferManager {
 
   public async importModels(): Promise<boolean> {
     if (!this.isNative) {
-      this.error = 'GGUF import is available inside the Android APK build.';
+      this.error = 'Model import is available inside the Android APK build.';
       this.emit();
       return false;
     }
@@ -243,7 +243,7 @@ class MiNativeModelTransferManager {
 
     this.busy = true;
     this.mode = 'import';
-    this.fileName = 'Selecting .gguf files...';
+    this.fileName = 'Selecting .gguf / .litertlm files...';
     this.bytesCopied = 0;
     this.totalBytes = 0;
     this.percent = 0;
@@ -267,7 +267,7 @@ class MiNativeModelTransferManager {
         const names = imported.map((i) => i.fileName).join(', ');
         const msg =
           skipped.length > 0
-            ? `Imported ${imported.length} .gguf (${names}); skipped ${skipped.length} non-GGUF.`
+            ? `Imported ${imported.length} model(s) (${names}); skipped ${skipped.length} unsupported file(s).`
             : `Imported ${imported.length} ${imported.length === 1 ? 'model' : 'models'}: ${names}.`;
         this.statusMessage = msg;
         this.log('ok', `[TRANSFER] ${msg}`);
@@ -275,7 +275,7 @@ class MiNativeModelTransferManager {
       }
 
       if (skipped.length > 0) {
-        this.error = `Skipped ${skipped.length} non-.gguf file(s). Please select .gguf model files.`;
+        this.error = `Skipped ${skipped.length} unsupported file(s). Please select .gguf or .litertlm model files.`;
       }
       return false;
     } catch (err) {
