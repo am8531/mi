@@ -3,7 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 const MEDIAPIPE_RETRIEVAL_DEP = 'implementation("com.google.mediapipe:tasks-retrieval:latest.release")';
-const LITERTLM_ANDROID_DEP = 'implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.1")';
+const LITERTLM_ANDROID_DEP = 'implementation("com.google.ai.edge.litertlm:litertlm-android:0.9.0-alpha02")';
 
 /**
  * Patches `MainActivity.java` so Capacitor registers `MiLlamaServerPlugin.class`,
@@ -78,7 +78,7 @@ export function ensureMinSdkVersionInAppBuildGradle(gradleContent, minSdk = 28) 
 
 /**
  * Injects both `com.google.mediapipe:tasks-retrieval:latest.release` and
- * `com.google.ai.edge.litertlm:litertlm-android:0.20.1` into `android/app/build.gradle`'s
+ * `com.google.ai.edge.litertlm:litertlm-android:0.9.0-alpha02` into `android/app/build.gradle`'s
  * `dependencies { ... }` block, bumps any hardcoded minSdk/minSdkVersion to >= 28,
  * and ensures jniLibs `pickFirsts` (`libc++_shared.so` & `libLiteRt.so`) and
  * `useLegacyPackaging = true` are present.
@@ -101,6 +101,10 @@ export function patchAppBuildGradleForLiteRt(gradleContent) {
     return `${content}${sep}\ndependencies {\n    ${depLine}\n}\n`;
   };
 
+  next = next.replace(
+    /com\.google\.ai\.edge\.litertlm:litertlm-android:0\.20\.1/g,
+    'com.google.ai.edge.litertlm:litertlm-android:0.9.0-alpha02',
+  );
   next = injectDep(next, 'com.google.mediapipe:tasks-retrieval', MEDIAPIPE_RETRIEVAL_DEP);
   next = injectDep(next, 'com.google.ai.edge.litertlm:litertlm-android', LITERTLM_ANDROID_DEP);
 
