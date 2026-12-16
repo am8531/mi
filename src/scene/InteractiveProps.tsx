@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, type ReactNode } from 'react';
-import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
+import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { WorldProp } from '../types';
 import { worldStore, useWorldStore } from '../store/worldStore';
+import { useWorldEditStore, worldEditStore } from '../store/worldEditStore';
+import { EditSelectionIndicator } from './EditableWorldProp';
+import { shouldTreatPointerAsTap } from './worldEditMath';
 import { clampToIsland } from '../utils/navigation';
 import { PaperStandee } from './PaperStandee';
 import {
@@ -24,13 +27,9 @@ interface SinglePropProps {
   onTap: (prop: WorldProp) => void;
 }
 
-const _dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-const _rayHit = new THREE.Vector3();
-
 function DraggablePropWrapper({
   prop,
   onTap,
-  disableDrag = false,
   children,
 }: {
   prop: WorldProp;
@@ -38,25 +37,30 @@ function DraggablePropWrapper({
   disableDrag?: boolean;
   children: ReactNode;
 }) {
-  const { camera, gl } = useThree();
+  const editSnap = useWorldEditStore();
+  const editMode = editSnap.editMode;
+  const selectedEditId = editSnap.selectedId;
+  const dynMeta = editSnap.dynamicMeta[prop.id];
+
   const groupRef = useRef<THREE.Group>(null);
-  const draggingRef = useRef(false);
-  const movedDistRef = useRef(0);
-  const startPointerRef = useRef<[number, number]>([0, 0]);
-  const livePosRef = useRef<[number, number]>([prop.position[0], prop.position[2]]);
+  const startPointerRef = useRef<[number, number] | null>(null);
+
+  const posY = dynMeta?.y ?? 0;
+  const rotY = dynMeta?.rotY ?? 0;
+  const scale = dynMeta?.scale ?? 1;
+  const locked = dynMeta?.locked ?? false;
+  const isEditSelected = editMode && selectedEditId === prop.id;
 
   useEffect(() => {
-    if (!draggingRef.current) {
-      livePosRef.current = [prop.position[0], prop.position[2]];
-      if (groupRef.current) {
-        groupRef.current.position.set(prop.position[0], 0, prop.position[2]);
-        registerPropObjectBounds(prop.id, groupRef.current, { minRadius: 0.38, maxRadius: 0.85 });
-        if (prop.kind === 'ball') {
-          registerPropObjectBounds('ball', groupRef.current, { minRadius: 0.42, maxRadius: 0.65 });
-        }
+    if (groupRef.current) {
+      groupRef.current.userData.editablePropId = prop.id;
+      groupRef.current.updateWorldMatrix(true, true);
+      registerPropObjectBounds(prop.id, groupRef.current, { minRadius: 0.38, maxRadius: 0.85 });
+      if (prop.kind === 'ball') {
+        registerPropObjectBounds('ball', groupRef.current, { minRadius: 0.42, maxRadius: 0.65 });
       }
     }
-  }, [prop.id, prop.kind, prop.position]);
+  }, [prop.id, prop.kind, prop.position, posY, rotY, scale]);
 
   useEffect(() => {
     return () => {
@@ -67,86 +71,59 @@ function DraggablePropWrapper({
     };
   }, [prop.id, prop.kind]);
 
+  // Accident-proof normal play: when Edit Mode is OFF, tapping a prop NEVER drags or moves it;
+  // only clean taps (< 8px movement) invoke onTap. When Edit Mode is ON, WorldEditSceneController
+  // handles selection and smooth plane dragging.
   const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {
-    if (worldStore.getState().drawMode || disableDrag) return;
+    if (worldEditStore.isEditMode()) return;
+    if (worldStore.getState().drawMode) return;
     e.stopPropagation();
-    draggingRef.current = true;
-    movedDistRef.current = 0;
     startPointerRef.current = [e.clientX, e.clientY];
-    worldStore.setDraggingProp(true);
-    document.body.style.cursor = 'grabbing';
+  };
 
-    const raycaster = new THREE.Raycaster();
-    const ndc = new THREE.Vector2();
-    const rect = gl.domElement.getBoundingClientRect();
-
-    const onWindowMove = (ev: PointerEvent) => {
-      if (!draggingRef.current) return;
-      movedDistRef.current = Math.hypot(
-        ev.clientX - startPointerRef.current[0],
-        ev.clientY - startPointerRef.current[1],
-      );
-      if (movedDistRef.current < 6) return;
-      ndc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
-      ndc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera(ndc, camera);
-      if (raycaster.ray.intersectPlane(_dragPlane, _rayHit)) {
-        const clamped = clampToIsland(_rayHit.x, _rayHit.z, 8.6);
-        livePosRef.current = [clamped.x, clamped.z];
-        if (groupRef.current) {
-          groupRef.current.position.set(clamped.x, 0.08, clamped.z);
-        }
-      }
-    };
-
-    const onWindowUp = () => {
-      window.removeEventListener('pointermove', onWindowMove);
-      window.removeEventListener('pointerup', onWindowUp);
-      if (!draggingRef.current) return;
-      draggingRef.current = false;
-      worldStore.setDraggingProp(false);
-      document.body.style.cursor = 'auto';
-
-      if (movedDistRef.current >= 8) {
-        if (groupRef.current) {
-          groupRef.current.position.y = 0;
-        }
-        worldStore.movePropPosition(
-          prop.id,
-          livePosRef.current[0],
-          livePosRef.current[1],
-        );
-        worldStore.recordPhysicalEvent(`[user moved ${prop.name} across the paper floor]`);
-      } else {
-        onTap(prop);
-      }
-    };
-
-    window.addEventListener('pointermove', onWindowMove);
-    window.addEventListener('pointerup', onWindowUp);
+  const handlePointerUp = (e: ThreeEvent<PointerEvent>) => {
+    if (worldEditStore.isEditMode()) {
+      startPointerRef.current = null;
+      return;
+    }
+    const start = startPointerRef.current;
+    startPointerRef.current = null;
+    if (!start || worldStore.getState().drawMode) return;
+    if (shouldTreatPointerAsTap(e.clientX - start[0], e.clientY - start[1])) {
+      e.stopPropagation();
+      onTap(prop);
+    }
   };
 
   return (
     <group
       ref={groupRef}
-      position={[prop.position[0], 0, prop.position[2]]}
+      userData={{ editablePropId: prop.id }}
+      position={[prop.position[0], posY, prop.position[2]]}
+      rotation={[0, rotY, 0]}
+      scale={[scale, scale, scale]}
       onPointerOver={(e) => {
-        if (worldStore.getState().drawMode) return;
+        if (worldStore.getState().drawMode || worldEditStore.isEditMode()) return;
         e.stopPropagation();
-        if (!draggingRef.current) {
-          document.body.style.cursor = 'grab';
-          worldStore.setHoveredLabel(`${prop.name} · tap · drag to move`);
-        }
+        document.body.style.cursor = 'pointer';
+        worldStore.setHoveredLabel(`${prop.name} · tap`);
       }}
       onPointerOut={() => {
-        if (!draggingRef.current) {
-          document.body.style.cursor = 'auto';
-          worldStore.setHoveredLabel(null);
-        }
+        if (worldEditStore.isEditMode()) return;
+        document.body.style.cursor = 'auto';
+        worldStore.setHoveredLabel(null);
       }}
       onPointerDown={handlePointerDown}
+      onPointerUp={handlePointerUp}
     >
       {children}
+      {isEditSelected && (
+        <EditSelectionIndicator
+          radius={0.62 / Math.max(0.35, scale)}
+          locked={locked}
+          heightY={posY / Math.max(0.35, scale)}
+        />
+      )}
     </group>
   );
 }
@@ -542,7 +519,7 @@ function BouncyBallProp({ prop, selected, onTap }: SinglePropProps) {
         v.z *= 0.86;
       }
 
-      const clamped = clampToIsland(p.x, p.z, 7.6);
+      const clamped = clampToIsland(p.x, p.z);
       if (clamped.x !== p.x || clamped.z !== p.z) {
         p.x = clamped.x;
         p.z = clamped.z;

@@ -3,6 +3,8 @@ import { ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { DrawOperation } from '../types';
 import { worldStore, useWorldStore, type CanvasBridge } from '../store/worldStore';
+import { worldEditStore } from '../store/worldEditStore';
+import { miConfigRef } from '../config/miTuneConfig';
 import {
   buildOperationPaths,
   drawInkStroke,
@@ -298,6 +300,7 @@ export function EaselProp() {
   ];
 
   const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {
+    if (worldEditStore.isEditMode()) return;
     if (!drawMode || activeCanvas !== 'easel' || !e.uv) return;
     e.stopPropagation();
     soundEngine.unlock();
@@ -445,16 +448,19 @@ export function EaselProp() {
           onPointerUp={finishStroke}
           onPointerLeave={finishStroke}
           onPointerOver={(e) => {
-            if (worldStore.getState().drawMode) return;
+            if (worldStore.getState().drawMode || worldEditStore.isEditMode()) return;
             e.stopPropagation();
             document.body.style.cursor = 'pointer';
             worldStore.setHoveredLabel('easel · tap to inspect');
           }}
           onPointerOut={() => {
+            if (worldEditStore.isEditMode()) return;
             document.body.style.cursor = 'auto';
             worldStore.setHoveredLabel(null);
           }}
           onClick={(e) => {
+            if (worldEditStore.isEditMode()) return;
+            if (!miConfigRef.current.camera.tapToFocusEnabled) return;
             if (!drawMode && e.delta <= 6) {
               e.stopPropagation();
               const st = worldStore.getState();
@@ -465,7 +471,8 @@ export function EaselProp() {
                 worldStore.setActiveCanvas('easel');
                 worldStore.focusLandmark('easel', { inspected: true });
                 worldStore.setCameraFocus('easel');
-                worldStore.anim.lookTarget = [-3.85, 1.55, -2.1];
+                const pos = worldEditStore.getEffectiveLandmarkXZ('easel');
+                worldStore.anim.lookTarget = [pos.x, 1.55, pos.z];
               }
             }
           }}

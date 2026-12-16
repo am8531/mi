@@ -56,6 +56,7 @@ import {
   pickTouchReactionLine,
 } from '../ai/miLocalSpeech';
 import { miActiveInference } from './miActiveInference';
+import { miConfigRef } from '../config/miTuneConfig';
 
 export interface BrainUiSnapshot {
   bootstrapping: boolean;
@@ -103,7 +104,9 @@ interface TouchEventRecord {
   detail?: string;
 }
 
-const ISLAND_RADIUS = 8.4;
+function getLiveClearingRadius(): number {
+  return Math.max(6.0, miConfigRef.current.world.clearingRadius);
+}
 
 const FAVORITE_TOY_POOL: BuiltInPropKind[] = [
   'ball',
@@ -127,7 +130,7 @@ function normAngleCos(
   const dx = targetX - miX;
   const dz = targetZ - miZ;
   const dist = Math.hypot(dx, dz);
-  const normDist = clamp(dist / (ISLAND_RADIUS * 1.6), 0, 1);
+  const normDist = clamp(dist / (getLiveClearingRadius() * 1.6), 0, 1);
   if (dist < 0.01) return [0, 1];
   const targetAngle = Math.atan2(dx, dz);
   return [normDist, Math.cos(targetAngle - facingAngle)];
@@ -271,6 +274,15 @@ class MiBrainRuntime {
       this.lastRewardNote = `ears sensed ${pulse.dominantSentiment}`;
       this.emitUiSnapshot();
     }
+  }
+
+  /** Direct live Valence / Arousal nudger for the Brain & Active Inference Control Center */
+  public nudgeAffective(valenceDelta: number, arousalDelta: number): void {
+    const a4 = this.brain.affective4D;
+    a4.valence = clamp(a4.valence + valenceDelta, -1, 1);
+    a4.arousal = clamp(a4.arousal + arousalDelta, 0.05, 0.98);
+    this.lastRewardNote = `mood nudged (${valenceDelta >= 0 ? '+' : ''}${valenceDelta.toFixed(2)}V / ${arousalDelta >= 0 ? '+' : ''}${arousalDelta.toFixed(2)}A)`;
+    this.emitUiSnapshot();
   }
 
   public async start(): Promise<void> {
@@ -666,7 +678,11 @@ class MiBrainRuntime {
   // ============================================================================
   public recordTouchGesture(
     kind: TouchGestureKind,
-    options?: { worldPos?: [number, number, number] },
+    options?: {
+      worldPos?: [number, number, number];
+      allowSpeech?: boolean;
+      leanDir?: number;
+    },
   ): void {
     const now = Date.now();
     this.lastUserInteractionMs = now;
@@ -684,69 +700,42 @@ class MiBrainRuntime {
     const withinRecentAction =
       this.lastActionSnapshot !== null && now - this.lastActionSnapshot.at <= 12_000;
 
-    if (kind === 'head_pat') {
-      // Gentle slow head strokes melt shyness, loneliness & sulkiness into tender warmth!
-      this.brain.drives.loneliness = clamp(this.brain.drives.loneliness - 0.18, 0.02, 0.98);
-      this.brain.drives.shyness = clamp(this.brain.drives.shyness - 0.09, 0.04, 0.96);
+    // 1. STRICT CARESS / PET PIPELINE (head_pat, cheek_rub, body_hold) -> ALWAYS warm/affectionate, NEVER angry/pouty
+    if (kind === 'head_pat' || kind === 'cheek_rub' || kind === 'body_hold') {
+      // Clear any lingering poke irritation immediately
+      this.touchSignals.rapid_poke = 0;
+      this.touchSignals.head_tap = 0;
+      this.startledTimerSec = 0;
+      this.brain.drives.loneliness = clamp(this.brain.drives.loneliness - 0.16, 0.02, 0.98);
+      this.brain.drives.shyness = clamp(this.brain.drives.shyness - 0.08, 0.04, 0.96);
       this.brain.drives.attachment = clamp(this.brain.drives.attachment + 0.07, 0.05, 0.99);
       this.brain.drives.patience = clamp(this.brain.drives.patience + 0.14, 0.05, 0.99);
-      this.brain.drives.playfulness = clamp(this.brain.drives.playfulness + 0.05, 0.05, 0.98);
-      this.sulkyTimerSec = Math.max(0, this.sulkyTimerSec - 12);
+      this.brain.drives.playfulness = clamp(this.brain.drives.playfulness + 0.04, 0.05, 0.98);
+      this.sulkyTimerSec = Math.max(0, this.sulkyTimerSec - 14);
       if (this.sulkyTimerSec <= 0.5) this.sulkyFloorTapRefusalReady = false;
 
-      worldStore.setMood('happy');
-      worldStore.triggerHeartBurst();
-      const line = pickTouchReactionLine('head_pat', this.dominantEmotion, this.attitudeStance, wasLonelyOrSulky);
-      if (line) worldStore.setSpeech(line, line, 4500, 'user');
+      const emotionHint: 'shy' | 'sleepy' | null =
+        this.brain.drives.energy < 0.35
+          ? 'sleepy'
+          : this.brain.drives.shyness > 0.58
+            ? 'shy'
+            : null;
+
+      worldStore.triggerMiCaress({
+        allowSpeech: options?.allowSpeech,
+        leanDir: options?.leanDir,
+        emotionHint,
+      });
 
       this.applyLiveReward(
-        withinRecentAction ? 0.9 : 0.6,
+        withinRecentAction ? 0.85 : 0.58,
         withinRecentAction ? this.lastActionSnapshot!.action : 'emote_affection',
-        wasLonelyOrSulky ? 'gentle pat melted mood (+tender)' : 'gentle head pat (+trust)',
+        wasLonelyOrSulky ? 'gentle caress melted mood (+tender)' : 'gentle caress (+trust)',
       );
-      this.onSocialExperienceHook?.('head pat', 0.85, 0.9);
+      this.onSocialExperienceHook?.('caress', 0.85, 0.9);
       if (!this.isRunnerBusy?.()) {
-        this.scheduleImmediateSalientDecision(380);
+        this.scheduleImmediateSalientDecision(420);
       }
-      return;
-    }
-
-    if (kind === 'cheek_rub') {
-      this.brain.drives.loneliness = clamp(this.brain.drives.loneliness - 0.14, 0.02, 0.98);
-      this.brain.drives.attachment = clamp(this.brain.drives.attachment + 0.06, 0.05, 0.99);
-      if (this.brain.drives.shyness > 0.6) {
-        // Shy Mi gets delightfully flustered when you rub her cheek!
-        this.brain.affective4D.arousal = clamp(this.brain.affective4D.arousal + 0.25, 0.05, 1);
-      }
-      worldStore.setMood('happy');
-      worldStore.triggerHeartBurst();
-      worldStore.triggerGesture('tilt');
-      const line = pickTouchReactionLine('cheek_rub', this.dominantEmotion, this.attitudeStance, wasLonelyOrSulky);
-      if (line) worldStore.setSpeech(line, line, 4500, 'user');
-      this.applyLiveReward(
-        withinRecentAction ? 0.8 : 0.52,
-        withinRecentAction ? this.lastActionSnapshot!.action : 'emote_affection',
-        'soft cheek rub (+trust)',
-      );
-      return;
-    }
-
-    if (kind === 'body_hold') {
-      this.brain.drives.loneliness = clamp(this.brain.drives.loneliness - 0.26, 0.02, 0.98);
-      this.brain.drives.shyness = clamp(this.brain.drives.shyness - 0.12, 0.04, 0.96);
-      this.brain.drives.attachment = clamp(this.brain.drives.attachment + 0.1, 0.05, 0.99);
-      this.brain.drives.patience = clamp(this.brain.drives.patience + 0.18, 0.05, 0.99);
-      this.sulkyTimerSec = 0;
-      this.sulkyFloorTapRefusalReady = false;
-      worldStore.setMood('happy');
-      worldStore.triggerHeartBurst();
-      const line = pickTouchReactionLine('body_hold', this.dominantEmotion, this.attitudeStance, wasLonelyOrSulky) ?? '...warm.';
-      worldStore.setSpeech(line, line, 4500, 'user');
-      this.applyLiveReward(
-        withinRecentAction ? 0.95 : 0.7,
-        withinRecentAction ? this.lastActionSnapshot!.action : 'emote_affection',
-        'comforting hold (+tender)',
-      );
       return;
     }
 
@@ -769,38 +758,40 @@ class MiBrainRuntime {
       return;
     }
 
-    if (kind === 'rapid_poke') {
-      this.brain.drives.patience = clamp(this.brain.drives.patience - 0.3, 0.05, 0.98);
-      this.brain.drives.overstimulation = clamp(this.brain.drives.overstimulation + 0.28, 0.02, 0.98);
-      this.sulkyTimerSec = 22;
-      this.sulkyFloorTapRefusalReady = true;
-      worldStore.setMood('annoyed');
-      worldStore.triggerGesture('shrug');
-      soundEngine.playVoiceBlip('annoyed', 110);
-      const line = pickTouchReactionLine('rapid_poke', 'sulky', 'sulky');
-      if (line) worldStore.setSpeech(line, line, 4500);
-      this.applyLiveReward(-0.78, 'emote_pout', 'rapid poking -> sulky attitude');
-      this.onSocialExperienceHook?.('rapid poke', -0.75, 0.85);
-      this.scheduleImmediateSalientDecision(240);
-      return;
-    }
+    // 2. STRICT POKE PIPELINE (head_tap, rapid_poke) -> ALWAYS startled/pouty/annoyed, STRICTLY NO HEARTS
+    if (kind === 'rapid_poke' || kind === 'head_tap') {
+      this.touchSignals.head_pat = 0;
+      this.touchSignals.cheek_rub = 0;
+      this.touchSignals.body_hold = 0;
 
-    if (kind === 'head_tap') {
-      // Quick taps startle shy Mi!
-      if (this.brain.drives.shyness > 0.62 && this.brain.drives.trust < 0.6) {
-        this.startledTimerSec = 4.0;
-        this.brain.drives.overstimulation = clamp(this.brain.drives.overstimulation + 0.14, 0.02, 0.98);
-        worldStore.setMood('surprised');
-        worldStore.triggerGesture('hop');
-        const line = pickTouchReactionLine('head_tap', 'startled', 'avoidant');
-        if (line) worldStore.setSpeech(line, line, 3600);
-        this.emitUiSnapshot();
-        return;
+      const isRapid = kind === 'rapid_poke';
+      this.brain.drives.patience = clamp(
+        this.brain.drives.patience - (isRapid ? 0.3 : 0.14),
+        0.05,
+        0.98,
+      );
+      this.brain.drives.overstimulation = clamp(
+        this.brain.drives.overstimulation + (isRapid ? 0.28 : 0.14),
+        0.02,
+        0.98,
+      );
+      this.startledTimerSec = isRapid ? 1.2 : 2.2;
+      if (isRapid) {
+        this.sulkyTimerSec = 22;
+        this.sulkyFloorTapRefusalReady = true;
       }
-      worldStore.petPip();
-      if (withinRecentAction) {
-        this.applyLiveReward(0.45, this.lastActionSnapshot!.action, 'gentle tap after action');
+
+      worldStore.triggerMiPoke();
+      this.applyLiveReward(
+        isRapid ? -0.78 : -0.32,
+        'emote_pout',
+        isRapid ? 'rapid poking -> pouty/annoyed' : 'quick poke -> startled/pouty',
+      );
+      this.onSocialExperienceHook?.('poke', isRapid ? -0.75 : -0.35, 0.8);
+      if (isRapid) {
+        this.scheduleImmediateSalientDecision(240);
       }
+      this.emitUiSnapshot();
       return;
     }
 
@@ -983,9 +974,10 @@ class MiBrainRuntime {
     const facing = anim.facingAngle;
 
     // 1. Proprioception & Ground Awareness [0..29]
-    s[0] = clamp(miX / ISLAND_RADIUS, -1, 1);
-    s[1] = clamp(miZ / ISLAND_RADIUS, -1, 1);
-    s[2] = clamp(Math.hypot(miX, miZ) / ISLAND_RADIUS, 0, 1);
+    const liveRadius = getLiveClearingRadius();
+    s[0] = clamp(miX / liveRadius, -1, 1);
+    s[1] = clamp(miZ / liveRadius, -1, 1);
+    s[2] = clamp(Math.hypot(miX, miZ) / liveRadius, 0, 1);
     s[3] = clamp(anim.velocity[0] / 3.0, -1, 1);
     s[4] = clamp(anim.velocity[1] / 3.0, -1, 1);
     s[5] = Math.sin(facing);
@@ -1248,32 +1240,36 @@ class MiBrainRuntime {
     }
     this.brain.decayCooldowns(dtSec);
 
-    // 4. Evolve internal drives smoothly
+    // 4. Evolve internal drives smoothly (honoring live moodDriftSpeed & moodBaselineLock)
+    const brainTune = miConfigRef.current.brain;
+    const driftDt = brainTune.moodBaselineLock ? 0 : dtSec * brainTune.moodDriftSpeed;
     const d = this.brain.drives;
     const isLateNight = hour >= 22.0 || hour < 5.5;
-    if (worldStore.anim.isNapping) {
-      d.energy = clamp(d.energy + dtSec * 0.018, 0.05, 0.96);
-      if (!isLateNight && d.energy > 0.72) {
-        worldStore.anim.isNapping = false;
+    if (driftDt > 0) {
+      if (worldStore.anim.isNapping) {
+        d.energy = clamp(d.energy + driftDt * 0.018, 0.05, 0.96);
+        if (!isLateNight && d.energy > 0.72) {
+          worldStore.anim.isNapping = false;
+        }
+      } else {
+        const energyDrift = isLateNight ? -0.0085 : 0.0016;
+        d.energy = clamp(d.energy + driftDt * energyDrift, 0.08, 0.96);
       }
-    } else {
-      const energyDrift = isLateNight ? -0.0085 : 0.0016;
-      d.energy = clamp(d.energy + dtSec * energyDrift, 0.08, 0.96);
-    }
 
-    const quietSec = (now - this.lastUserInteractionMs) / 1000;
-    d.loneliness = clamp(
-      d.loneliness + dtSec * (quietSec > 24 ? 0.0045 : -0.006),
-      0.04,
-      0.95,
-    );
-    d.curiosity = clamp(
-      d.curiosity + dtSec * (0.003 * Math.sin(now * 0.00023) + (st.props.length > 1 ? 0.001 : 0)),
-      0.15,
-      0.95,
-    );
-    d.patience = clamp(d.patience + dtSec * 0.009, 0.08, 0.96);
-    d.overstimulation = clamp(d.overstimulation - dtSec * 0.025, 0.04, 0.96);
+      const quietSec = (now - this.lastUserInteractionMs) / 1000;
+      d.loneliness = clamp(
+        d.loneliness + driftDt * (quietSec > 24 ? 0.0045 : -0.006),
+        0.04,
+        0.95,
+      );
+      d.curiosity = clamp(
+        d.curiosity + driftDt * (0.003 * Math.sin(now * 0.00023) + (st.props.length > 1 ? 0.001 : 0)),
+        0.15,
+        0.95,
+      );
+      d.patience = clamp(d.patience + driftDt * 0.009, 0.08, 0.96);
+      d.overstimulation = clamp(d.overstimulation - driftDt * 0.025, 0.04, 0.96);
+    }
 
     // Implicit passive reward if user kept Mi's world choice for >18s
     if (
@@ -1317,12 +1313,14 @@ class MiBrainRuntime {
 
     // 6. Step 4D Affective Core & Resolve 18 Emotions + Attitude Stance
     const ctx = this.buildEmotionSensoryContext();
-    this.brain.affective4D = stepAffectiveCore4D(
-      this.brain.affective4D,
-      this.brain.drives,
-      ctx,
-      dtSec,
-    );
+    if (!brainTune.moodBaselineLock) {
+      this.brain.affective4D = stepAffectiveCore4D(
+        this.brain.affective4D,
+        this.brain.drives,
+        ctx,
+        dtSec * brainTune.moodDriftSpeed,
+      );
+    }
     const resolved = resolveEmotionState(
       this.brain.affective4D,
       this.brain.drives,
@@ -1377,15 +1375,20 @@ class MiBrainRuntime {
       }
     }
 
-    // 7. Action Policy Tick (every 5.5–11.5s or immediately on salient touch/draw/attitude cue)
+    // 7. Action Policy Tick (scaled by live idlePauseMin/Max & wanderFrequency)
     if (
       st.settings.neuralAutonomyEnabled &&
       now >= this.nextActionAtMs &&
       !st.isThinking &&
       !this.isRunnerBusy?.()
     ) {
-      const baseGap = worldStore.anim.isNapping ? 14_000 : 6_200 + Math.random() * 5_200;
-      this.nextActionAtMs = now + baseGap;
+      const minMs = brainTune.idlePauseMinSec * 1000;
+      const maxMs = Math.max(minMs + 500, brainTune.idlePauseMaxSec * 1000);
+      const rawGap = worldStore.anim.isNapping
+        ? Math.max(12_000, maxMs)
+        : minMs + Math.random() * (maxMs - minMs);
+      const scaledGap = Math.max(2_000, rawGap / Math.max(0.25, brainTune.wanderFrequency));
+      this.nextActionAtMs = now + scaledGap;
       this.triggerNeuralAction(out.actionProbs);
     }
   }
@@ -1504,21 +1507,24 @@ class MiBrainRuntime {
       mood: CompanionMood,
       _chance = 0.3,
     ): CompanionResponse['steps'] => {
-      // True Yumi Quietness: idle wandering, butterfly watching, and prop inspection
-      // happen 100% SILENTLY. At most one rare 2–6 word lowercase whisper every 60–120s
-      // (or when Active Inference Surprise genuinely spikes >= 48%).
+      const bTune = miConfigRef.current.brain;
+      if (!bTune.unpromptedWhispersEnabled) {
+        return [];
+      }
       const now = Date.now();
       const sinceWhisperMs = now - this.lastAutonomousWhisperAtMs;
       const surprisePct = miActiveInference.getSnapshot().currentSurprisePct;
-      const highSurprise = surprisePct >= 48 && sinceWhisperMs >= 30_000;
-      const rareCooldownDue = sinceWhisperMs >= this.nextWhisperIntervalMs;
+      const cooldownMs = Math.max(15_000, bTune.whisperCooldownSec * 1000);
+      const highSurprise =
+        surprisePct >= Math.max(30, bTune.surpriseThresholdPct) && sinceWhisperMs >= Math.min(30_000, cooldownMs);
+      const rareCooldownDue = sinceWhisperMs >= cooldownMs;
 
       if (!rareCooldownDue && !highSurprise) {
         return [];
       }
 
       this.lastAutonomousWhisperAtMs = now;
-      this.nextWhisperIntervalMs = 60_000 + Math.floor(Math.random() * 60_000);
+      this.nextWhisperIntervalMs = cooldownMs + Math.floor(Math.random() * Math.round(cooldownMs * 0.35));
 
       const raw = pickAttitudeActionMurmur(action, emo, att, 1.0);
       const cleaned = (raw ?? '')

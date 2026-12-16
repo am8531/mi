@@ -10,6 +10,8 @@
  */
 
 import { worldStore } from '../store/worldStore';
+import { worldEditStore } from '../store/worldEditStore';
+import { miConfigRef } from '../config/miTuneConfig';
 import { LANDMARKS } from '../utils/navigation';
 import { formatClockHour, getCircadianPhase } from '../utils/circadian';
 import { getCachedPropBounds } from '../scene/propBoundsRegistry';
@@ -570,9 +572,17 @@ export class MiWorldModel {
       createdAt: now,
       updatedAt: now,
     };
+    const dedupThreshold = miConfigRef.current.memory.dedupSimilarityThreshold;
     this.taughtMemories = [
       record,
-      ...this.taughtMemories.filter((m) => m.text.toLowerCase() !== clean.toLowerCase()),
+      ...this.taughtMemories.filter((m) => {
+        if (m.text.toLowerCase() === clean.toLowerCase()) return false;
+        if (m.kind !== 'fact') return true;
+        const raw = m.embedding1024 ?? m.embedding768;
+        if (!raw || raw.length === 0) return true;
+        const mVec = adaptEmbeddingDimension(raw, EARS_EMBED_DIM);
+        return dotVec(vec, mVec) < dedupThreshold;
+      }),
     ].slice(0, 80);
     this.recordEvent(`Learned fact: "${clean.slice(0, 60)}"`, 'teaching');
     this.persistMemories();
@@ -625,11 +635,15 @@ export class MiWorldModel {
 
   public retrieveRelevantMemories(
     queryVec: Float32Array,
-    topK = 4,
+    topK?: number,
     minSim = 0.16,
   ): Array<{ memory: StoredWorldMemory; similarity: number }> {
+    const memTune = miConfigRef.current.memory;
+    const effectiveTopK = topK ?? memTune.topKRecall;
+    const recencyWeight = memTune.recencyVsSemantic;
+    const now = Date.now();
     const qAdapted = adaptEmbeddingDimension(queryVec, EARS_EMBED_DIM);
-    const scored: Array<{ memory: StoredWorldMemory; similarity: number }> = [];
+    const scored: Array<{ memory: StoredWorldMemory; similarity: number; rankScore: number }> = [];
     for (const mem of this.taughtMemories) {
       const raw = mem.embedding1024 ?? mem.embedding768;
       const mVec =
@@ -638,11 +652,14 @@ export class MiWorldModel {
           : computeFallbackTextEmbedding(`${mem.label} ${mem.text}`);
       const sim = dotVec(qAdapted, mVec);
       if (sim >= minSim) {
-        scored.push({ memory: mem, similarity: sim });
+        const ageHours = Math.max(0, (now - (mem.updatedAt || mem.createdAt || now)) / 3_600_000);
+        const recencyScore = Math.exp(-ageHours / 48);
+        const rankScore = sim * (1 - recencyWeight * 0.45) + recencyScore * (recencyWeight * 0.45);
+        scored.push({ memory: mem, similarity: sim, rankScore });
       }
     }
-    scored.sort((a, b) => b.similarity - a.similarity);
-    return scored.slice(0, topK);
+    scored.sort((a, b) => b.rankScore - a.rankScore);
+    return scored.slice(0, effectiveTopK).map(({ memory, similarity }) => ({ memory, similarity }));
   }
 
   /**
@@ -744,6 +761,9 @@ export class MiWorldModel {
     const objects: WorldObjectPerception[] = [];
 
     for (const def of STATIC_WORLD_OBJECTS) {
+      if (worldEditStore.isBuiltInId(def.id) && worldEditStore.getEffectiveLandmarkXZ(def.id).hidden) {
+        continue;
+      }
       let resolvedPos: [number, number, number] = def.position;
       let liveState = 'resting quietly';
 

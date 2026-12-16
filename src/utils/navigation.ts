@@ -1,4 +1,6 @@
 import type { WorldProp } from '../types';
+import { miConfigRef } from '../config/miTuneConfig';
+import { computeWalkableRadius } from '../scene/worldSpaceMath';
 
 export interface Vec2 {
   x: number;
@@ -14,6 +16,73 @@ export interface CircleCollider {
 
 export const ISLAND_RADIUS = 11.2;
 export const WALKABLE_RADIUS = 9.8;
+
+type LandmarkResolver = (id: string) => { x: number; z: number; hidden: boolean } | null;
+type DraggingIdGetter = () => string | null;
+
+let dynamicLandmarkResolver: LandmarkResolver | null = null;
+let dynamicDraggingIdGetter: DraggingIdGetter | null = null;
+
+export function registerWorldEditNavigationHooks(
+  resolveLandmark: LandmarkResolver,
+  getDraggingId: DraggingIdGetter,
+): void {
+  dynamicLandmarkResolver = resolveLandmark;
+  dynamicDraggingIdGetter = getDraggingId;
+}
+
+function colliderIdToBuiltInId(colliderId: string): string | null {
+  switch (colliderId) {
+    case 'bench':
+    case 'carousel':
+    case 'garden':
+    case 'easel':
+    case 'mailbox':
+    case 'tree':
+    case 'puddle':
+    case 'books':
+      return colliderId;
+    case 'lamp':
+      return 'streetlamp';
+    case 'pot':
+      return 'sprout';
+    default:
+      return null;
+  }
+}
+
+export function getEffectiveStaticColliders(): CircleCollider[] {
+  const draggingId = dynamicDraggingIdGetter ? dynamicDraggingIdGetter() : null;
+  const out: CircleCollider[] = [];
+  for (const col of STATIC_COLLIDERS) {
+    const builtInId = colliderIdToBuiltInId(col.id);
+    if (builtInId && draggingId === builtInId) continue;
+    if (builtInId && dynamicLandmarkResolver) {
+      const resolved = dynamicLandmarkResolver(builtInId);
+      if (resolved) {
+        if (resolved.hidden) continue;
+        out.push({ id: col.id, x: resolved.x, z: resolved.z, radius: col.radius });
+        continue;
+      }
+    }
+    out.push(col);
+  }
+  return out;
+}
+
+function getEffectiveLandmarkAnchor(
+  builtInId: string,
+  fallbackCenter: Vec2,
+  frontOffset: Vec2,
+): { center: Vec2; front: Vec2 } {
+  const resolved = dynamicLandmarkResolver ? dynamicLandmarkResolver(builtInId) : null;
+  const cx = resolved ? resolved.x : fallbackCenter.x;
+  const cz = resolved ? resolved.z : fallbackCenter.z;
+  return {
+    center: { x: cx, z: cz },
+    front: clampToIsland(cx + frontOffset.x, cz + frontOffset.z),
+  };
+}
 
 // Landmark anchors matching SketchbookWorld.tsx
 export const LANDMARKS = {
@@ -58,10 +127,15 @@ export const STATIC_COLLIDERS: CircleCollider[] = [
   { id: 'rock_3', x: 6.9, z: 3.1, radius: 1.1 },
 ];
 
-export function clampToIsland(x: number, z: number, maxR = WALKABLE_RADIUS): Vec2 {
+export function getLiveWalkableRadius(): number {
+  return computeWalkableRadius(miConfigRef.current.world.clearingRadius);
+}
+
+export function clampToIsland(x: number, z: number, maxR?: number): Vec2 {
+  const liveMax = maxR ?? getLiveWalkableRadius();
   const dist = Math.hypot(x, z);
-  if (dist <= maxR || dist === 0) return { x, z };
-  const scale = maxR / dist;
+  if (dist <= liveMax || dist === 0) return { x, z };
+  const scale = liveMax / dist;
   return { x: x * scale, z: z * scale };
 }
 
@@ -91,10 +165,12 @@ export function computeAvoidanceStep(
   let dirX = dx / dist;
   let dirZ = dz / dist;
 
-  // Build combined colliders (static landmarks + larger solid props)
-  const colliders: CircleCollider[] = [...STATIC_COLLIDERS];
+  // Build combined colliders (dynamic/effective static landmarks + larger solid props)
+  const draggingId = dynamicDraggingIdGetter ? dynamicDraggingIdGetter() : null;
+  const activeStaticColliders = getEffectiveStaticColliders();
+  const colliders: CircleCollider[] = [...activeStaticColliders];
   for (const p of props) {
-    if (p.id === ignoreColliderId) continue;
+    if (p.id === ignoreColliderId || p.id === draggingId) continue;
     const r = p.kind === 'music_box' || p.kind === 'standee' ? 0.65 : 0.35;
     colliders.push({ id: p.id, x: p.position[0], z: p.position[2], radius: r });
   }
@@ -134,7 +210,7 @@ export function computeAvoidanceStep(
   // Hard push-out if inside any static collider (except ignored target like bench)
   let fx = rawNext.x;
   let fz = rawNext.z;
-  for (const col of STATIC_COLLIDERS) {
+  for (const col of activeStaticColliders) {
     if (col.id === ignoreColliderId) continue;
     const rx = fx - col.x;
     const rz = fz - col.z;
@@ -174,72 +250,82 @@ export function resolveMoveTarget(
     };
   }
   if (key === 'easel' || key === 'easel_canvas') {
+    const a = getEffectiveLandmarkAnchor('easel', LANDMARKS.easelCenter, { x: 0.75, z: 0.55 });
     return {
-      dest: { ...LANDMARKS.easelFront },
-      lookAt: [LANDMARKS.easelCenter.x, 1.35, LANDMARKS.easelCenter.z],
+      dest: a.front,
+      lookAt: [a.center.x, 1.35, a.center.z],
       sitOnBench: false,
     };
   }
   if (key === 'bench') {
+    const a = getEffectiveLandmarkAnchor('bench', { x: 4.75, z: -3.9 }, { x: -0.2, z: 0.35 });
     return {
-      dest: { ...LANDMARKS.benchSeat },
+      dest: a.front,
       lookAt: [0, 0.8, 1.0],
       sitOnBench: true,
     };
   }
   if (key === 'mailbox' || key === 'postbox' || key === 'letters') {
+    const a = getEffectiveLandmarkAnchor('mailbox', LANDMARKS.mailbox, { x: -0.9, z: -0.1 });
     return {
-      dest: { ...LANDMARKS.mailboxFront },
-      lookAt: [LANDMARKS.mailbox.x, 1.05, LANDMARKS.mailbox.z],
+      dest: a.front,
+      lookAt: [a.center.x, 1.05, a.center.z],
       sitOnBench: false,
     };
   }
   if (key === 'tree' || key === 'wind_chime' || key === 'chime') {
+    const a = getEffectiveLandmarkAnchor('tree', LANDMARKS.tree, { x: 0.7, z: 1.15 });
     return {
-      dest: { ...LANDMARKS.treeFront },
-      lookAt: [LANDMARKS.tree.x, 2.0, LANDMARKS.tree.z],
+      dest: a.front,
+      lookAt: [a.center.x, 2.0, a.center.z],
       sitOnBench: false,
     };
   }
   if (key === 'lamp' || key === 'streetlamp' || key === 'lantern') {
+    const a = getEffectiveLandmarkAnchor('streetlamp', LANDMARKS.lamp, { x: -0.4, z: 1.0 });
     return {
-      dest: { ...LANDMARKS.lampFront },
-      lookAt: [LANDMARKS.lamp.x, 2.3, LANDMARKS.lamp.z],
+      dest: a.front,
+      lookAt: [a.center.x, 2.3, a.center.z],
       sitOnBench: false,
     };
   }
   if (key === 'puddle' || key === 'boat' || key === 'paper_boat') {
+    const a = getEffectiveLandmarkAnchor('puddle', LANDMARKS.puddle, { x: 1.0, z: -0.3 });
     return {
-      dest: { ...LANDMARKS.puddleFront },
-      lookAt: [LANDMARKS.puddle.x, 0.12, LANDMARKS.puddle.z],
+      dest: a.front,
+      lookAt: [a.center.x, 0.12, a.center.z],
       sitOnBench: false,
     };
   }
   if (key === 'sprout' || key === 'plant' || key === 'pot') {
+    const a = getEffectiveLandmarkAnchor('sprout', LANDMARKS.sprout, { x: 0.65, z: 0.75 });
     return {
-      dest: { ...LANDMARKS.sproutFront },
-      lookAt: [LANDMARKS.sprout.x, 0.45, LANDMARKS.sprout.z],
+      dest: a.front,
+      lookAt: [a.center.x, 0.45, a.center.z],
       sitOnBench: false,
     };
   }
   if (key === 'books' || key === 'notebooks' || key === 'storybooks') {
+    const a = getEffectiveLandmarkAnchor('books', LANDMARKS.books, { x: -0.8, z: -0.3 });
     return {
-      dest: { ...LANDMARKS.booksFront },
-      lookAt: [LANDMARKS.books.x, 0.35, LANDMARKS.books.z],
+      dest: a.front,
+      lookAt: [a.center.x, 0.35, a.center.z],
       sitOnBench: false,
     };
   }
   if (key === 'carousel' || key === 'music_box_carousel') {
+    const a = getEffectiveLandmarkAnchor('carousel', LANDMARKS.carousel, { x: -0.6, z: 0.8 });
     return {
-      dest: { ...LANDMARKS.carouselFront },
-      lookAt: [LANDMARKS.carousel.x, 0.65, LANDMARKS.carousel.z],
+      dest: a.front,
+      lookAt: [a.center.x, 0.65, a.center.z],
       sitOnBench: false,
     };
   }
   if (key === 'garden' || key === 'flowers' || key === 'flower_patch') {
+    const a = getEffectiveLandmarkAnchor('garden', LANDMARKS.garden, { x: 0.9, z: 0 });
     return {
-      dest: { ...LANDMARKS.gardenFront },
-      lookAt: [LANDMARKS.garden.x, 0.25, LANDMARKS.garden.z],
+      dest: a.front,
+      lookAt: [a.center.x, 0.25, a.center.z],
       sitOnBench: false,
     };
   }
@@ -323,8 +409,8 @@ export function pickPropDropPosition(
   }
 
   const angle = ((props.length * 137.5) * Math.PI) / 180;
-  const radius = 3.2 + (props.length % 3) * 0.9;
-  const clamped = clampToIsland(Math.cos(angle) * radius, Math.sin(angle) * radius, 7.5);
+  const radius = Math.min(getLiveWalkableRadius() - 0.8, 3.2 + (props.length % 3) * 0.9);
+  const clamped = clampToIsland(Math.cos(angle) * radius, Math.sin(angle) * radius);
   return [clamped.x, 0, clamped.z];
 }
 

@@ -4,6 +4,8 @@ import { OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { useWorldStore, worldStore } from '../store/worldStore';
+import { worldEditStore } from '../store/worldEditStore';
+import { miConfigRef } from '../config/miTuneConfig';
 import {
   CAMERA_MIN_GROUND_Y,
   CAMERA_UI_SAFE_Y_OFFSET,
@@ -17,6 +19,7 @@ import {
   stepDampedSpring3D,
 } from './cameraFocusMath';
 import { getCachedPropBounds } from './propBoundsRegistry';
+import { computeCameraFar, computeOrbitMaxDistance } from './worldSpaceMath';
 import type { FocusTargetInfo } from '../types';
 
 // Pre-allocated scratch vectors & spring states outside useFrame (zero per-frame GC!)
@@ -63,6 +66,14 @@ export function CameraRig() {
     velocity: 0,
   });
 
+  // Apply configured default camera mode once on mount if non-default
+  useEffect(() => {
+    const defMode = miConfigRef.current.camera.defaultMode;
+    if (defMode && defMode !== 'auto') {
+      worldStore.setCameraFocus(defMode);
+    }
+  }, []);
+
   // Immediately clear orbit pause whenever user switches focus mode, draw target, or enables auto-follow
   useEffect(() => {
     userOverrideUntil.current = 0;
@@ -77,8 +88,33 @@ export function CameraRig() {
     const nowPerf = performance.now();
     const nowPerfSec = nowPerf / 1000;
     const anim = worldStore.anim;
+    const camCfg = miConfigRef.current.camera;
     const isPortrait = size.width / Math.max(size.height, 1) < 0.85;
-    const baseFov = Math.max(38, Math.min(58, settingsCameraFov || 46));
+    const baseFov = THREE.MathUtils.clamp(camCfg.baseFov || settingsCameraFov || 46, 32, 65);
+    const portraitFov = THREE.MathUtils.clamp(camCfg.portraitFov || 36, 26, 48);
+    const extraVertOffset = (camCfg.verticalOffset ?? 0.14) - CAMERA_UI_SAFE_Y_OFFSET;
+
+    // Live-sync OrbitControls feel & caress orbit lock from mutable refs (zero allocations)
+    controls.enabled = !drawMode && !isDraggingProp && !anim.caressOrbitLocked;
+    if (anim.caressOrbitLocked && isUserInteracting.current) {
+      isUserInteracting.current = false;
+      worldStore.setUserOrbitingCamera(false);
+    }
+    const clearingRadius = miConfigRef.current.world.clearingRadius;
+    controls.rotateSpeed = camCfg.orbitSensitivity;
+    controls.zoomSpeed = camCfg.pinchZoomSpeed;
+    controls.minDistance = camCfg.minZoomDist;
+    controls.maxDistance = Math.max(
+      camCfg.minZoomDist + 1.0,
+      computeOrbitMaxDistance(clearingRadius, camCfg.maxZoomDist),
+    );
+    if (camera instanceof THREE.PerspectiveCamera) {
+      const desiredFar = computeCameraFar(clearingRadius);
+      if (Math.abs(camera.far - desiredFar) > 0.5) {
+        camera.far = desiredFar;
+        camera.updateProjectionMatrix();
+      }
+    }
 
     // If user tapped a new 3D prop, release any lingering orbit override right away
     if (anim.focusUpdatedAt !== prevFocusUpdatedAtRef.current) {
@@ -111,6 +147,14 @@ export function CameraRig() {
     anim.cameraProximity = camDistToMi;
 
     camera.getWorldDirection(_camForward);
+    // Keep worldEditStore updated with live camera pose so "+ Add Prop" spawns in front of camera
+    worldEditStore.cameraWorldPos[0] = camera.position.x;
+    worldEditStore.cameraWorldPos[1] = camera.position.y;
+    worldEditStore.cameraWorldPos[2] = camera.position.z;
+    worldEditStore.cameraWorldForward[0] = _camForward.x;
+    worldEditStore.cameraWorldForward[1] = _camForward.y;
+    worldEditStore.cameraWorldForward[2] = _camForward.z;
+
     _toMi
       .set(
         anim.position[0] - camera.position.x,
@@ -132,8 +176,12 @@ export function CameraRig() {
 
     let targetFov = baseFov;
     let shouldDriveCamera = false;
+    const isEditMode = worldEditStore.isEditMode();
 
-    if (drawMode) {
+    if (isEditMode) {
+      // Full manual orbit control while World Edit Mode is active
+      shouldDriveCamera = false;
+    } else if (drawMode) {
       shouldDriveCamera = true;
       if (activeCanvas === 'floor') {
         _desiredTarget.set(0, 0.08, 2.35);
@@ -141,12 +189,13 @@ export function CameraRig() {
         targetFov = baseFov;
       } else {
         // Perpendicular front view of the wooden easel at [-3.85, 0, -2.1], rotationY = 0.52
-        _desiredTarget.set(-3.76, 1.56 + CAMERA_UI_SAFE_Y_OFFSET * 0.4, -1.96);
+        const ePos = worldEditStore.getEffectiveLandmarkXZ('easel');
+        _desiredTarget.set(ePos.x + 0.09, 1.56 + CAMERA_UI_SAFE_Y_OFFSET * 0.4, ePos.z + 0.14);
         const dist = isPortrait ? 3.55 : 2.95;
         _desiredPos.set(
-          -3.76 + Math.sin(0.52) * dist,
+          ePos.x + 0.09 + Math.sin(0.52) * dist,
           1.72,
-          -1.96 + Math.cos(0.52) * dist,
+          ePos.z + 0.14 + Math.cos(0.52) * dist,
         );
         targetFov = 42;
       }
@@ -157,19 +206,20 @@ export function CameraRig() {
       targetFov = baseFov;
     } else if (cameraFocus === 'easel') {
       shouldDriveCamera = !isUserInteracting.current && nowPerfSec >= userOverrideUntil.current;
-      _desiredTarget.set(-3.76, 1.52 + CAMERA_UI_SAFE_Y_OFFSET * 0.6, -1.96);
+      const ePos = worldEditStore.getEffectiveLandmarkXZ('easel');
+      _desiredTarget.set(ePos.x + 0.09, 1.52 + CAMERA_UI_SAFE_Y_OFFSET * 0.6, ePos.z + 0.14);
       const dist = isPortrait ? 3.65 : 3.05;
       _desiredPos.set(
-        -3.76 + Math.sin(0.52) * dist,
+        ePos.x + 0.09 + Math.sin(0.52) * dist,
         1.7,
-        -1.96 + Math.cos(0.52) * dist,
+        ePos.z + 0.14 + Math.cos(0.52) * dist,
       );
       targetFov = 40;
     } else if (!isUserInteracting.current && nowPerfSec >= userOverrideUntil.current) {
       shouldDriveCamera = true;
 
       if (cameraFocus === 'mi') {
-        targetFov = computeMiPortraitFrame(
+        computeMiPortraitFrame(
           anim.position,
           anim.facingAngle,
           nowSec,
@@ -177,6 +227,7 @@ export function CameraRig() {
           _desiredPos,
           _desiredTarget,
         );
+        targetFov = portraitFov;
       } else if (cameraFocus === 'focus') {
         const rawTarget = anim.focusTarget ?? FOCUS_LANDMARK_SPECS.carousel;
         const cached = getCachedPropBounds(rawTarget.id);
@@ -208,6 +259,7 @@ export function CameraRig() {
           baseFov,
           _desiredPos,
           _desiredTarget,
+          clearingRadius,
         );
       } else {
         // `auto` Smart Director: two-shot when Mi walks to / inspects a prop or user focused a prop,
@@ -266,27 +318,35 @@ export function CameraRig() {
     }
 
     if (shouldDriveCamera) {
-      // Critically-damped second-order springs for silky, zero-jitter camera motion
-      const posStiffness = drawMode ? 34 : cameraFocus === 'mi' ? 22 : 20;
-      const targetStiffness = drawMode ? 40 : 28;
-      stepDampedSpring3D(camera.position, _posVel, _desiredPos, posStiffness, 1.0, dt);
-      stepDampedSpring3D(controls.target, _targetVel, _desiredTarget, targetStiffness, 1.0, dt);
+      if (Math.abs(extraVertOffset) > 0.001) {
+        _desiredTarget.y += extraVertOffset;
+      }
+      // Critically-damped second-order springs driven by live tuning parameters
+      const stiffnessBase = camCfg.springStiffness;
+      const dampingRatio = camCfg.springDamping;
+      const posStiffness = drawMode ? Math.max(34, stiffnessBase) : cameraFocus === 'mi' ? stiffnessBase * 1.1 : stiffnessBase;
+      const targetStiffness = drawMode ? Math.max(40, stiffnessBase * 1.4) : stiffnessBase * 1.35;
+      stepDampedSpring3D(camera.position, _posVel, _desiredPos, posStiffness, dampingRatio, dt);
+      stepDampedSpring3D(controls.target, _targetVel, _desiredTarget, targetStiffness, dampingRatio, dt);
       clampCameraGroundClearance(camera.position);
 
       if (camera instanceof THREE.PerspectiveCamera) {
-        const nextFov = stepDampedSpring1D(fovSpringRef.current, targetFov, 24, 1.0, dt);
+        const nextFov = stepDampedSpring1D(fovSpringRef.current, targetFov, 24, dampingRatio, dt);
         if (Math.abs(camera.fov - nextFov) > 0.005) {
           camera.fov = nextFov;
           camera.updateProjectionMatrix();
         }
       }
     } else {
-      // While user orbits manually, keep spring velocity zeroed so handover is seamless
+      // While user orbits manually or edits world, keep spring velocity zeroed so handover is seamless
       _posVel.set(0, 0, 0);
       _targetVel.set(0, 0, 0);
       if (camera instanceof THREE.PerspectiveCamera) {
-        fovSpringRef.current.value = camera.fov;
-        fovSpringRef.current.velocity = 0;
+        const nextFov = stepDampedSpring1D(fovSpringRef.current, baseFov, 18, 1.0, dt);
+        if (Math.abs(camera.fov - nextFov) > 0.005) {
+          camera.fov = nextFov;
+          camera.updateProjectionMatrix();
+        }
       }
       if (camera.position.y < CAMERA_MIN_GROUND_Y) {
         camera.position.y = CAMERA_MIN_GROUND_Y;

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { miConfigRef } from '../config/miTuneConfig';
 import type {
   BrushSize,
   BuiltInPropKind,
@@ -57,7 +58,6 @@ import {
 import {
   getLandmarkReaction,
   getMovePropReaction,
-  getPetReaction,
   getPropReaction,
   getSpawnPropReaction,
   getStudioActionReaction,
@@ -65,6 +65,12 @@ import {
   type PipReaction,
   type StudioActionKey,
 } from '../data/pipDialogue';
+import {
+  MI_CARESS_SPEECH_COOLDOWN_MS,
+  selectMiCaressReaction,
+  selectMiPokeReaction,
+  type MiInteractionType,
+} from '../scene/miTouchGesture';
 import {
   deduplicateMemoryList,
   upsertDeduplicatedMemory,
@@ -159,6 +165,7 @@ export interface WorldStoreState {
   treeShakeSeq: number;
   petPipSeq: number;
   heartBurstSeq: number;
+  lastTouchInteraction: MiInteractionType;
   birdbathSplashSeq: number;
   windChimeSeq: number;
   butterflyScatterSeq: number;
@@ -211,6 +218,9 @@ class WorldStore {
   private lastButterflyPerchNoteAt = 0;
   private petStreak = 0;
   private lastPetAt = 0;
+  private pokeCursor = 0;
+  private caressCursor = 0;
+  private lastCaressSpeechAt = 0;
   private groundPokeCount = 0;
   private lastGroundPokeAt = 0;
   public onUserWorldAction:
@@ -319,6 +329,17 @@ class WorldStore {
     headGazeOrigin: [0, 1.0, -0.6],
     activeGazeWorldTarget: [0, 0.72, 1.8],
     hasActiveGazeWorldTarget: false,
+    caressOrbitLocked: false,
+    pokeReactionUntil: 0,
+    pokeReactionSeq: 0,
+    pokeEmoteKind: 'exclaim',
+    pokeEmotionKind: 'pouty',
+    suppressHeartsUntil: 0,
+    caressLeanUntil: 0,
+    caressLeanDir: 1,
+    caressSquishSeq: 0,
+    caressEmotionUntil: 0,
+    caressEmotionKind: 'happy',
   };
 
   private speechQueue: SpeechQueueState = createSpeechQueueState(Date.now());
@@ -405,6 +426,7 @@ class WorldStore {
       lastLocalRouteFeedback: null,
       doodleTeachPrompt: null,
       heartBurstSeq: 0,
+      lastTouchInteraction: 'none',
       birdbathSplashSeq: 0,
       windChimeSeq: 0,
       butterflyScatterSeq: 0,
@@ -603,6 +625,7 @@ class WorldStore {
       this.isChatBusy ||
       this.state.isThinking ||
       this.isUserOrbitingCamera ||
+      this.anim.caressOrbitLocked ||
       this.state.isDraggingProp ||
       this.state.drawMode ||
       this.state.activeDrawer === 'settings'
@@ -845,15 +868,17 @@ class WorldStore {
       return;
     }
 
-    // Crisp letter-by-letter typewriter (~28-38ms/char, ~220ms pause on '.' / '...') synced to voice blips
+    // Crisp letter-by-letter typewriter synced to voice blips & live Deep Control settings
     let idx = 1;
     let letterStep = 0;
+    const configuredCharMs = miConfigRef.current.bodyAudio.typewriterMsPerChar;
+    const effectiveHideDelay = Math.round(miConfigRef.current.bodyAudio.speechAutoFadeSec * 1000);
     const baseCharMs =
       reaction.mood === 'sad' || reaction.mood === 'sleepy'
-        ? 38
+        ? Math.round(configuredCharMs * 1.18)
         : reaction.mood === 'annoyed' || reaction.mood === 'smug'
-          ? 28
-          : 32;
+          ? Math.max(15, Math.round(configuredCharMs * 0.88))
+          : configuredCharMs;
 
     this.anim.isTypingSpeech = true;
     this.anim.speechChar = full.charAt(0);
@@ -900,7 +925,7 @@ class WorldStore {
           this.anim.isTypingSpeech = false;
           this.anim.speechChar = '';
           this.setState({ speechVisible: false });
-        }, hideDelay);
+        }, effectiveHideDelay);
         return;
       }
 
@@ -1003,7 +1028,7 @@ class WorldStore {
   }
 
   public commandWalkTo(x: number, z: number, sitOnBench = false): void {
-    const clamped = clampToIsland(x, z, 8.8);
+    const clamped = clampToIsland(x, z);
     this.anim.isSitting = sitOnBench;
     this.anim.isSittingOnGround = false;
     this.anim.isCrouching = false;
@@ -1038,7 +1063,7 @@ class WorldStore {
   public pokeGround(x: number, z: number): void {
     const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (nowPerf - this.lastTripleTapAt < 650) return;
-    const clamped = clampToIsland(x, z, 8.8);
+    const clamped = clampToIsland(x, z);
     const now = Date.now();
     if (now - this.lastGroundPokeAt > 8000) {
       this.groundPokeCount = 0;
@@ -1058,34 +1083,54 @@ class WorldStore {
     });
   }
 
-  public petPip(): void {
+  /**
+   * Strictly separated POKE pipeline (quick tap — startled / annoyed):
+   * - Expression: `surprised` / `pouty` / `annoyed` (NEVER happy / sleepy)
+   * - Particles & Emote: STRICTLY NO HEARTS! Suppresses any heart burst & shows `!` or `💢`
+   * - Physics & Audio: Crisp flinch / hop-back spring impulse + sharper startled/annoyed blip
+   * - Speech & Brain Event: Poke-only short lines + explicit `[user poked Mi]` event
+   */
+  public triggerMiPoke(): void {
     const now = Date.now();
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : now;
     if (now - this.lastPetAt > 7000) {
       this.petStreak = 0;
     }
     this.lastPetAt = now;
     this.petStreak += 1;
 
-    const nextSeq = this.state.petPipSeq + 1;
-    const reaction = getPetReaction({
-      streak: this.petStreak,
-      wearHat: this.state.settings.wearHat,
-      timeOfDay: this.state.settings.timeOfDay,
-      weather: this.state.settings.weather,
-      isSitting: this.anim.isSitting,
-    });
+    const reaction = selectMiPokeReaction(this.petStreak, this.pokeCursor++);
 
-    // Look straight back at the user with a curious or deadpan head tilt when poked
+    // Strictly suppress any heart burst & clear any active caress lean/emotion
+    this.anim.suppressHeartsUntil = nowPerf + 2200;
+    this.anim.caressLeanUntil = 0;
+    this.anim.caressEmotionUntil = 0;
+
+    // Crisp startled/annoyed flinch impulse & ink shock emote (! or anger)
+    this.anim.pokeReactionSeq += 1;
+    this.anim.pokeReactionUntil = nowPerf + 1850;
+    this.anim.pokeEmoteKind = reaction.emoteGlyph;
+    this.anim.pokeEmotionKind = reaction.rigEmotion;
+    this.anim.startledUntil = nowPerf + (this.petStreak >= 2 ? 420 : 650);
+    this.anim.hopTriggerSeq += 1;
+    this.anim.hopTriggerStrength = this.petStreak >= 2 ? 0.85 : 0.68;
+
+    // Look straight back at the user with a startled/annoyed glance
     this.anim.lookTarget = null;
     this.anim.gazeQueue = [
-      { target: null, holdSec: 1.8, tilt: (this.petStreak % 2 === 0 ? -1 : 1) * 0.1 },
+      { target: null, holdSec: 1.8, tilt: (this.petStreak % 2 === 0 ? -1 : 1) * 0.14 },
     ];
 
+    soundEngine.playVoiceBlip(reaction.mood, this.petStreak >= 2 ? 114 : 108);
+
+    this.markUserInteraction();
     this.setState({
-      petPipSeq: nextSeq,
+      petPipSeq: this.state.petPipSeq + 1,
+      mood: reaction.mood,
+      lastTouchInteraction: 'poke',
       lastActivityAt: now,
     });
-    this.speakReaction(reaction);
+    this.setSpeech(reaction.text, reaction.text, 3400, 'user');
     this.recordPhysicalEvent(
       this.petStreak > 1
         ? `[user poked Mi (${this.petStreak}x in a row)]`
@@ -1093,7 +1138,68 @@ class WorldStore {
     );
   }
 
+  /**
+   * Strictly separated CARESS / PET pipeline (deliberate stroke/rub — warm / affectionate):
+   * - Expression: `happy`, `shy`, or `sleepy` (NEVER angry / pouty)
+   * - Particles & Emote: Soft floating sketchbook hearts (`♡`) rising above her head
+   * - Physics & Audio: Gentle cozy head-lean / soft squish into the stroke + soft warm voice blip
+   * - Speech & Brain Event: Warm affection lines (`>= 3.5s` cooldown) + explicit `[user caressed Mi]`
+   */
+  public triggerMiCaress(opts?: {
+    allowSpeech?: boolean;
+    leanDir?: number;
+    emotionHint?: 'shy' | 'sleepy' | null;
+  }): void {
+    const now = Date.now();
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : now;
+
+    // Clear any lingering poke/startle state so caress is 100% warm
+    this.anim.pokeReactionUntil = 0;
+    this.anim.startledUntil = 0;
+    this.anim.suppressHeartsUntil = 0;
+    this.petStreak = 0;
+
+    const reaction = selectMiCaressReaction(this.caressCursor, opts?.emotionHint ?? null);
+
+    // Stay cozy under the user's hand instead of walking away mid-caress
+    this.markUserInteraction();
+    this.anim.isMoving = false;
+    this.anim.targetPosition[0] = this.anim.position[0];
+    this.anim.targetPosition[2] = this.anim.position[2];
+
+    // Gentle cozy head-lean & soft squish into the stroke
+    this.anim.caressLeanUntil = nowPerf + 900;
+    this.anim.caressLeanDir = opts?.leanDir && opts.leanDir < 0 ? -1 : 1;
+    this.anim.caressSquishSeq += 1;
+    this.anim.caressEmotionUntil = nowPerf + 2400;
+    this.anim.caressEmotionKind = reaction.rigEmotion;
+
+    soundEngine.playVoiceBlip('happy', 96);
+
+    this.setState({
+      heartBurstSeq: this.state.heartBurstSeq + 1,
+      mood: reaction.mood,
+      lastTouchInteraction: 'caress',
+      lastActivityAt: now,
+    });
+
+    const allowSpeech = opts?.allowSpeech !== false;
+    if (allowSpeech && now - this.lastCaressSpeechAt >= MI_CARESS_SPEECH_COOLDOWN_MS) {
+      this.lastCaressSpeechAt = now;
+      this.caressCursor += 1;
+      this.setSpeech(reaction.text, reaction.text, 4000, 'user');
+      this.recordPhysicalEvent('[user caressed Mi]');
+    }
+  }
+
+  /** Legacy alias kept for quick-action poke callers — routes strictly to `triggerMiPoke()` */
+  public petPip(): void {
+    this.triggerMiPoke();
+  }
+
   public triggerHeartBurst(): void {
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowPerf < this.anim.suppressHeartsUntil) return;
     this.setState({ heartBurstSeq: this.state.heartBurstSeq + 1 });
   }
 
@@ -1359,7 +1465,7 @@ class WorldStore {
     z: number,
     source: 'user' | 'companion' = 'user',
   ): void {
-    const clamped = clampToIsland(x, z, 8.6);
+    const clamped = clampToIsland(x, z);
     const prop = this.state.props.find((p) => p.id === propId);
     const nextProps = this.state.props.map((p) =>
       p.id === propId
@@ -1612,6 +1718,53 @@ class WorldStore {
       p.id === propId ? { ...p, ...patch, lastInteractedAt: Date.now() } : p,
     );
     this.setState({ props: nextProps }, true);
+  }
+
+  public addProp(opts: {
+    kind: BuiltInPropKind;
+    name: string;
+    color?: string;
+    position: [number, number, number];
+  }): WorldProp {
+    const prop: WorldProp = {
+      id: `prop_${opts.kind}_${Date.now().toString(36).slice(-4)}_${Math.random().toString(36).slice(2, 5)}`,
+      kind: opts.kind,
+      name: opts.name.trim().slice(0, 40) || opts.kind.replace(/_/g, ' '),
+      position: [opts.position[0], opts.position[1], opts.position[2]],
+      rotationY: 0,
+      colorBloom: 1,
+      active: false,
+      accentColor: opts.color || '#e9e5dc',
+      createdAt: Date.now(),
+    };
+    const nextProps = [...this.state.props.slice(-23), prop];
+    this.setState({ props: nextProps, selectedPropId: prop.id, lastActivityAt: Date.now() }, true);
+    soundEngine.playPaperPop();
+    return prop;
+  }
+
+  public moveProp(propId: string, pos: [number, number, number]): void {
+    const nextProps = this.state.props.map((p) =>
+      p.id === propId
+        ? {
+            ...p,
+            position: [pos[0], pos[1], pos[2]] as [number, number, number],
+            lastInteractedAt: Date.now(),
+          }
+        : p,
+    );
+    this.setState({ props: nextProps, lastActivityAt: Date.now() }, true);
+  }
+
+  public replaceAllProps(nextProps: WorldProp[]): void {
+    this.setState(
+      {
+        props: nextProps,
+        selectedPropId: null,
+        lastActivityAt: Date.now(),
+      },
+      true,
+    );
   }
 
   public removeProp(propId: string): void {
@@ -2435,7 +2588,7 @@ class WorldStore {
       // Drop playfully near Mi (sometimes right above for a bonk!)
       const angle = Math.random() * Math.PI * 2;
       const radius = Math.random() < 0.38 ? 0.14 : 0.78 + Math.random() * 0.55;
-      const clamped = clampToIsland(mx + Math.cos(angle) * radius, mz + Math.sin(angle) * radius, 6.4);
+      const clamped = clampToIsland(mx + Math.cos(angle) * radius, mz + Math.sin(angle) * radius);
       x = clamped.x;
       z = clamped.z;
     } else {

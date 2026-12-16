@@ -348,14 +348,17 @@ export function computeWideClearingFrame(
   baseFov: number,
   outCamPos: Vec3Like,
   outLookAt: Vec3Like,
+  clearingRadius = 13.0,
 ): number {
+  const safeR = Math.max(6.0, Math.min(30.0, Number.isFinite(clearingRadius) ? clearingRadius : 13.0));
+  const scale = safeR / 10.5;
   outLookAt.x = 0;
   outLookAt.y = 0.62 + CAMERA_UI_SAFE_Y_OFFSET;
   outLookAt.z = -0.55;
 
   outCamPos.x = 0;
-  outCamPos.y = isPortrait ? 5.65 : 4.75;
-  outCamPos.z = isPortrait ? 13.8 : 11.4;
+  outCamPos.y = (isPortrait ? 5.65 : 4.75) * Math.max(0.8, Math.pow(scale, 0.86));
+  outCamPos.z = (isPortrait ? 13.8 : 11.4) * Math.max(0.8, Math.pow(scale, 0.92));
   clampCameraGroundClearance(outCamPos);
 
   return Math.max(46, Math.min(54, baseFov + 2));

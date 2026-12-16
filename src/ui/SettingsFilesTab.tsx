@@ -66,6 +66,7 @@ export function SettingsFilesTab() {
 
   const catalogLlmDiskFiles = nativeLlm.diskFiles.filter((f) => !f.isCustom);
   const customLlmDiskFiles = nativeLlm.customDiskFiles;
+  const liteRtLlmDiskFiles = nativeLlm.liteRtDiskFiles;
   const presentLiteRtFiles = nativeSenses.liteRtDiskFiles;
   const presentNativeSensesFiles = nativeSenses.diskFiles.filter((f) => f.present && f.sizeBytes > 0);
   const combinedSensesRows = [
@@ -86,7 +87,10 @@ export function SettingsFilesTab() {
   ];
   const combinedNativeGgufBytes = nativeLlm.totalDiskBytes + nativeSenses.totalDiskBytes;
   const combinedNativeGgufCount =
-    catalogLlmDiskFiles.length + customLlmDiskFiles.length + combinedSensesRows.length;
+    catalogLlmDiskFiles.length +
+    customLlmDiskFiles.length +
+    liteRtLlmDiskFiles.length +
+    combinedSensesRows.length;
   const neuralWeightsMb = (cortex.totalHybridParams * 4) / (1024 * 1024);
 
   const handleRefreshScan = async () => {
@@ -279,7 +283,7 @@ export function SettingsFilesTab() {
           <div className="p-2 rounded-lg bg-[#faf6ef] border border-[#242329]/12">
             <div className="text-[#6c6a74] text-[8.5px]">Brain LLMs</div>
             <div className="text-xs font-semibold text-[#242329] tabular-nums">
-              {catalogLlmDiskFiles.length + customLlmDiskFiles.length}
+              {catalogLlmDiskFiles.length + customLlmDiskFiles.length + liteRtLlmDiskFiles.length}
             </div>
           </div>
           <div className="p-2 rounded-lg bg-[#faf6ef] border border-[#242329]/12">
@@ -498,6 +502,133 @@ export function SettingsFilesTab() {
                     <div className="p-2 rounded bg-[#faecea] border border-[#8f3636]/35 flex items-center justify-between gap-2 font-sketch-mono text-[9px]">
                       <span className="text-[#8f3636]">
                         Delete custom model {file.filename}?
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isDeleting}
+                          onClick={() => void handleConfirmDeleteGguf(file.filename)}
+                          className="px-2 py-0.5 rounded bg-[#8f3636] text-white cursor-pointer"
+                        >
+                          {isDeleting ? 'Deleting...' : 'Confirm'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteGguf(null)}
+                          className="px-2 py-0.5 rounded bg-white border border-[#242329]/25 text-[#242329] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* 3b. Experimental LiteRT-LM Brain LLMs (Slot 1 · .litertlm GPU/CPU) */}
+      <section
+        data-testid="files-litert-llm-card"
+        className="p-3.5 rounded-xl bg-white border border-[#242329]/22 space-y-2.5"
+      >
+        <div>
+          <div className="text-xs font-semibold text-[#242329]">
+            LiteRT-LM Brain LLMs (Slot 1 · .litertlm)
+          </div>
+          <div className="font-sketch-mono text-[9px] text-[#6c6a74]">
+            Gemma 3 1B IT &amp; custom .litertlm Brain LLM files (GPU OpenCL / CPU) stored in
+            models/
+          </div>
+        </div>
+
+        {liteRtLlmDiskFiles.length === 0 ? (
+          <div className="p-2.5 rounded-lg bg-[#f8f7f3] border border-dashed border-[#242329]/18 font-sketch-mono text-[9.5px] text-[#6c6a74]">
+            No Slot 1 .litertlm Brain LLM files on disk yet. Download Gemma 3 1B IT in Settings →
+            Mind (LiteRT-LM GPU mode) or tap Import .gguf / .litertlm above.
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {liteRtLlmDiskFiles.map((file) => {
+              const isConfirming = confirmDeleteGguf === file.filename;
+              const isDeleting = deletingGguf === file.filename;
+              const isLoading = nativeLlm.busyCustomFilename === file.filename;
+              return (
+                <div
+                  key={file.filename}
+                  data-testid={`files-litert-llm-row-${file.filename}`}
+                  className="p-2.5 rounded-lg bg-[#f8f7f3] border border-[#242329]/14 space-y-2"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-sketch-mono text-[10.5px] font-semibold text-[#242329] truncate">
+                          {file.displayName}
+                        </span>
+                        <span className="px-1.5 py-0.2 rounded border bg-[#eef1fa] border-[#313466]/30 font-sketch-mono text-[8.2px] text-[#313466] font-semibold">
+                          LiteRT-LM
+                        </span>
+                        {file.isLoaded && (
+                          <span className="px-1.5 py-0.2 rounded bg-[#e8f4ec] border border-[#265c3e]/35 font-sketch-mono text-[8.5px] text-[#265c3e] font-semibold">
+                            {nativeLlm.activeSlot1Badge || 'Active · Slot 1'}
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-sketch-mono text-[9px] text-[#6c6a74] truncate tabular-nums">
+                        {file.filename} · {formatGgufSize(file.sizeBytes)}
+                      </div>
+                    </div>
+
+                    {!isConfirming && (
+                      <div className="flex items-center gap-1 flex-wrap justify-end shrink-0">
+                        {file.isLoaded ? (
+                          <button
+                            type="button"
+                            onClick={() => void miNativeLlm.unloadModel()}
+                            className="px-2 py-1 rounded-md bg-white border border-[#8f3636]/35 font-sketch-mono text-[9px] text-[#8f3636] cursor-pointer"
+                          >
+                            Unload
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={!nativeLlm.isNativePlatform || isLoading || transfer.busy}
+                            onClick={() => void miNativeLlm.loadLiteRtModel(file.filename)}
+                            className="px-2 py-1 rounded-md bg-[#313466] text-[#f8f7f3] disabled:opacity-45 font-sketch-mono text-[9px] inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Zap className="w-2.5 h-2.5" />
+                            <span>{isLoading ? 'Loading...' : 'Load'}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={!nativeLlm.isNativePlatform || transfer.busy}
+                          onClick={() => void miNativeModelTransfer.exportModel(file.filename)}
+                          className="px-2 py-1 rounded-md bg-white hover:bg-[#ebe7dc] disabled:opacity-45 border border-[#242329]/25 font-sketch-mono text-[9px] text-[#313466] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>Export</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isDeleting || transfer.busy}
+                          onClick={() => setConfirmDeleteGguf(file.filename)}
+                          aria-label={`Delete ${file.filename}`}
+                          className="px-2 py-1 rounded-md bg-white hover:bg-[#faecea] disabled:opacity-45 border border-[#8f3636]/35 font-sketch-mono text-[9px] text-[#8f3636] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {isConfirming && (
+                    <div className="p-2 rounded bg-[#faecea] border border-[#8f3636]/35 flex items-center justify-between gap-2 font-sketch-mono text-[9px]">
+                      <span className="text-[#8f3636]">
+                        Delete LiteRT-LM file {file.filename}?
                       </span>
                       <div className="flex items-center gap-1 shrink-0">
                         <button

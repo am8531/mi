@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { ThreeEvent, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import type { TouchZone, WalkSpeedOption } from '../types';
+import type { WalkSpeedOption } from '../types';
 import type { MiEmotionId } from '../brain/miEmotions';
 import { MiCharacterRig } from '../components/MiCharacterModel';
 import { worldStore, useWorldStore } from '../store/worldStore';
+import { worldEditStore, useWorldEditStore } from '../store/worldEditStore';
+import { miConfigRef } from '../config/miTuneConfig';
 import { LANDMARKS, clampToIsland, computeAvoidanceStep } from '../utils/navigation';
 import { soundEngine } from '../audio/soundEngine';
 import { miBrainRuntime } from '../brain/miBrainRuntime';
@@ -74,10 +76,26 @@ import {
   type LocalHeadLookResult,
 } from './gazeAndFocusMath';
 import { getCachedPropBounds } from './propBoundsRegistry';
+import {
+  createMiTouchMachineState,
+  onMiPointerDown,
+  onMiPointerMove,
+  onMiPointerUpOrCancel,
+  type MiTouchMoveOutcome,
+} from './miTouchGesture';
 
 const _vecA = new THREE.Vector3();
 const _gazeWorldTuple: [number, number, number] = [0, 0, 0];
 const _proj = new THREE.Vector3();
+const _miScreenProj = new THREE.Vector3();
+const _miScreenProjTop = new THREE.Vector3();
+const _touchMoveOut: MiTouchMoveOutcome = {
+  phase: 'idle',
+  lockOrbit: false,
+  emitCaressParticle: false,
+  emitCaressSpeech: false,
+  leanDir: 1,
+};
 const _camFwd = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 const _upVec = new THREE.Vector3(0, 1, 0);
@@ -157,7 +175,6 @@ export function ChibiCharacter() {
   const mood = useWorldStore((s) => s.mood);
   const drawMode = useWorldStore((s) => s.drawMode);
   const isThinking = useWorldStore((s) => s.isThinking);
-  const petPipSeq = useWorldStore((s) => s.petPipSeq);
   const heartBurstSeq = useWorldStore((s) => s.heartBurstSeq);
   const { camera, gl, scene, size } = useThree();
 
@@ -232,18 +249,20 @@ export function ChibiCharacter() {
     };
   }, [miRig, eyeRenderTarget]);
 
+  const editMode = useWorldEditStore().editMode;
+
   // Keep Mi's touch hitboxes raycastable by R3F while completely invisible (0 pixels, 0 depth writes)
-  // Disabled automatically in drawMode so sketching near Mi's feet is never blocked
+  // Disabled automatically in drawMode or Edit Mode so sketching or editing near Mi is never blocked
   useEffect(() => {
     for (let i = 0; i < miRig.hitboxes.length; i++) {
       const mat = miRig.hitboxes[i].material as THREE.MeshBasicMaterial;
-      mat.visible = !drawMode;
+      mat.visible = !drawMode && !editMode;
       mat.transparent = true;
       mat.opacity = 0;
       mat.depthWrite = false;
       mat.colorWrite = false;
     }
-  }, [miRig, drawMode]);
+  }, [miRig, drawMode, editMode]);
 
   const rootRef = useRef<THREE.Group>(null);
   const petHeartsRef = useRef<THREE.Group>(null);
@@ -272,18 +291,12 @@ export function ChibiCharacter() {
   }, [rainLineMat]);
 
   const petBurstStartRef = useRef(-10);
-  const prevHeartSeqRef = useRef(Math.max(petPipSeq, heartBurstSeq));
-  const prevTapPopSeqRef = useRef(petPipSeq);
+  const prevHeartSeqRef = useRef(heartBurstSeq);
+  const prevPokeSeqRef = useRef(worldStore.anim.pokeReactionSeq);
+  const prevCaressSquishSeqRef = useRef(worldStore.anim.caressSquishSeq);
   const moodCloudScaleRef = useRef(mood === 'sad' ? 1 : 0);
   const sitLiftRef = useRef(0);
-  const holdTimerRef = useRef<number | null>(null);
-  const activePointerRef = useRef<{
-    zone: TouchZone;
-    startX: number;
-    startY: number;
-    dragged: boolean;
-    holdFired: boolean;
-  } | null>(null);
+  const touchMachineRef = useRef(createMiTouchMachineState());
   const tapHistoryRef = useRef<number[]>([]);
 
   // 6 FPS line-boil sprite frames for sketchy hearts & gloomy raincloud
@@ -364,9 +377,6 @@ export function ChibiCharacter() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
-      if (holdTimerRef.current !== null) {
-        clearTimeout(holdTimerRef.current);
-      }
     };
   }, []);
 
@@ -406,61 +416,106 @@ export function ChibiCharacter() {
     return 'body';
   };
 
-  const clearHoldTimer = () => {
-    if (holdTimerRef.current !== null) {
-      clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
-    }
+  // Zero-allocation screen-space check: is the pointer still on/near Mi's head or body?
+  const isScreenPointNearMi = (clientX: number, clientY: number): boolean => {
+    const rect = gl.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const pos = worldStore.anim.position;
+    _miScreenProj.set(pos[0], pos[1] + 0.06, pos[2]).project(camera);
+    _miScreenProjTop.set(pos[0], pos[1] + 1.88, pos[2]).project(camera);
+    if (_miScreenProj.z >= 1 || _miScreenProj.z <= -1) return false;
+
+    const feetX = rect.left + ((_miScreenProj.x + 1) * 0.5) * rect.width;
+    const feetY = rect.top + ((-_miScreenProj.y + 1) * 0.5) * rect.height;
+    const topX = rect.left + ((_miScreenProjTop.x + 1) * 0.5) * rect.width;
+    const topY = rect.top + ((-_miScreenProjTop.y + 1) * 0.5) * rect.height;
+
+    const miHeightPx = Math.max(110, Math.abs(feetY - topY));
+    const cx = (feetX + topX) * 0.5;
+    const cy = (feetY + topY) * 0.5;
+    const halfW = Math.max(96, miHeightPx * 0.58);
+    const halfH = Math.max(118, miHeightPx * 0.74);
+
+    return Math.abs(clientX - cx) <= halfW && Math.abs(clientY - cy) <= halfH;
   };
 
-  const triggerTouchTap = (effectiveZone: TouchZone) => {
-    const now = performance.now();
-    tapHistoryRef.current = tapHistoryRef.current.filter((ts) => now - ts < 2000);
-    tapHistoryRef.current.push(now);
-
-    if (tapHistoryRef.current.length >= 3) {
-      tapHistoryRef.current = [];
-      miRig.triggerPop(0.14);
-      miBrainRuntime.recordTouchGesture('rapid_poke');
-      return;
-    }
-
-    if (effectiveZone === 'beret') {
-      miRig.triggerPop(0.095);
-      miBrainRuntime.recordTouchGesture('beret_tap');
-    } else if (effectiveZone === 'hand') {
-      miRig.triggerPop(0.08);
-      miBrainRuntime.recordTouchGesture('hand_touch');
-    } else if (effectiveZone === 'cheek') {
-      miRig.triggerPop(0.09);
-      miBrainRuntime.recordTouchGesture('cheek_rub');
-    } else {
-      miRig.triggerPop(-0.095);
-      miBrainRuntime.recordTouchGesture('head_tap');
-    }
-  };
-
-  // Fallback window pointerup so if Mi walks slightly out from under the cursor mid-click,
-  // a pointerdown that began on Mi still finishes cleanly as a poke and suppresses any floor click.
+  // Single authoritative mutually exclusive touch controller (pending_mi -> caressing OR poke)
   useEffect(() => {
-    const onWindowPointerUp = (ev: PointerEvent) => {
-      const ptr = activePointerRef.current;
-      if (!ptr) return;
-      clearHoldTimer();
-      activePointerRef.current = null;
-      worldStore.lastCharacterPointerAt = performance.now();
-      if (ptr.dragged || ptr.holdFired) return;
-      const dist = Math.hypot(ev.clientX - ptr.startX, ev.clientY - ptr.startY);
-      if (dist <= 22) {
-        triggerTouchTap(ptr.zone);
+    const onWindowPointerMove = (ev: PointerEvent) => {
+      const machine = touchMachineRef.current;
+      if (machine.phase === 'idle' || machine.phase === 'orbiting') return;
+      if (worldStore.getState().drawMode || worldEditStore.isEditMode()) {
+        onMiPointerUpOrCancel(machine, performance.now(), true);
+        worldStore.anim.caressOrbitLocked = false;
+        return;
+      }
+
+      const now = performance.now();
+      const nearMi = isScreenPointNearMi(ev.clientX, ev.clientY);
+      const outcome = onMiPointerMove(
+        machine,
+        now,
+        ev.clientX,
+        ev.clientY,
+        nearMi,
+        _touchMoveOut,
+      );
+
+      worldStore.anim.caressOrbitLocked = outcome.lockOrbit;
+      if (outcome.lockOrbit) {
+        worldStore.lastCharacterPointerAt = now;
+      }
+      if (outcome.emitCaressParticle) {
+        miBrainRuntime.recordTouchGesture('head_pat', {
+          allowSpeech: outcome.emitCaressSpeech,
+          leanDir: outcome.leanDir,
+        });
       }
     };
+
+    const finishGesture = (isCancel: boolean) => {
+      const machine = touchMachineRef.current;
+      if (machine.phase === 'idle') return;
+      const now = performance.now();
+      const rel = onMiPointerUpOrCancel(machine, now, isCancel);
+      worldStore.anim.caressOrbitLocked = false;
+      worldStore.lastCharacterPointerAt = now;
+
+      if (rel.action === 'beret_tap') {
+        miRig.triggerPop(0.095);
+        miBrainRuntime.recordTouchGesture('beret_tap');
+        return;
+      }
+
+      if (rel.action === 'poke') {
+        tapHistoryRef.current = tapHistoryRef.current.filter((ts) => now - ts < 2000);
+        tapHistoryRef.current.push(now);
+        const isRapid = tapHistoryRef.current.length >= 3;
+        if (isRapid) {
+          tapHistoryRef.current = [];
+        }
+        miRig.triggerPop(isRapid ? 0.14 : 0.11);
+        miBrainRuntime.recordTouchGesture(isRapid ? 'rapid_poke' : 'head_tap');
+      }
+      // If `rel.action === 'caress_end'` or `'none'`: end cleanly and NEVER trigger poke!
+    };
+
+    const onWindowPointerUp = () => finishGesture(false);
+    const onWindowPointerCancel = () => finishGesture(true);
+
+    window.addEventListener('pointermove', onWindowPointerMove);
     window.addEventListener('pointerup', onWindowPointerUp);
-    return () => window.removeEventListener('pointerup', onWindowPointerUp);
-  }, [miRig]);
+    window.addEventListener('pointercancel', onWindowPointerCancel);
+    return () => {
+      worldStore.anim.caressOrbitLocked = false;
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('pointercancel', onWindowPointerCancel);
+    };
+  }, [miRig, camera, gl]);
 
   const handleRigPointerOver = (e: ThreeEvent<PointerEvent>) => {
-    if (worldStore.getState().drawMode) return;
+    if (worldStore.getState().drawMode || worldEditStore.isEditMode()) return;
     e.stopPropagation();
     const rigZone = resolveHitboxZone(e);
     if (!rigZone) return;
@@ -474,85 +529,41 @@ export function ChibiCharacter() {
   };
 
   const handleRigPointerDown = (e: ThreeEvent<PointerEvent>) => {
-    if (worldStore.getState().drawMode) return;
+    if (worldStore.getState().drawMode || worldEditStore.isEditMode()) return;
     e.stopPropagation();
-    worldStore.lastCharacterPointerAt = performance.now();
+    const now = performance.now();
+    worldStore.lastCharacterPointerAt = now;
     soundEngine.unlock();
-    clearHoldTimer();
     const rigZone = resolveHitboxZone(e) ?? 'body';
     const zone = mapRigZoneToTouchZone(rigZone);
-    activePointerRef.current = {
-      zone,
-      startX: e.clientX,
-      startY: e.clientY,
-      dragged: false,
-      holdFired: false,
-    };
-    if (zone === 'body' || zone === 'head' || zone === 'cheek') {
-      holdTimerRef.current = window.setTimeout(() => {
-        holdTimerRef.current = null;
-        if (activePointerRef.current && !activePointerRef.current.dragged) {
-          activePointerRef.current.holdFired = true;
-          worldStore.lastCharacterPointerAt = performance.now();
-          miRig.triggerPop(0.08);
-          miBrainRuntime.recordTouchGesture('body_hold');
-        }
-      }, 520);
-    }
+    const touchZone = zone === 'floor' ? 'body' : zone;
+    // Enter `'pending_mi'` — NEVER fire poke, caress, hearts, or speech on pointerdown!
+    onMiPointerDown(touchMachineRef.current, now, e.clientX, e.clientY, touchZone);
   };
 
   const handleRigPointerMove = (e: ThreeEvent<PointerEvent>) => {
-    if (worldStore.getState().drawMode) return;
-    const ptr = activePointerRef.current;
-    if (!ptr) {
-      // Update hover tooltip as pointer moves across Mi's head, face, beret, hands, and body
-      const rigZone = resolveHitboxZone(e);
-      if (rigZone) {
-        document.body.style.cursor = 'pointer';
-        worldStore.setHoveredLabel(getRigZoneHoverLabel(rigZone));
-      }
-      return;
-    }
-    if (ptr.dragged) return;
-    const dist = Math.hypot(e.clientX - ptr.startX, e.clientY - ptr.startY);
-    if (dist > 22) {
-      ptr.dragged = true;
-      worldStore.lastCharacterPointerAt = performance.now();
-      clearHoldTimer();
-      const targetZone = ptr.zone;
-      if (targetZone === 'head') {
-        miRig.triggerPop(-0.1);
-        miBrainRuntime.recordTouchGesture('head_pat');
-      } else if (targetZone === 'cheek') {
-        miRig.triggerPop(0.085);
-        miBrainRuntime.recordTouchGesture('cheek_rub');
-      } else if (targetZone === 'hand') {
-        miRig.triggerPop(0.075);
-        miBrainRuntime.recordTouchGesture('hand_touch');
-      }
+    if (worldStore.getState().drawMode || worldEditStore.isEditMode()) return;
+    if (touchMachineRef.current.phase !== 'idle') return;
+    // Update hover tooltip only when idle (active touch/caress moves are tracked on window)
+    const rigZone = resolveHitboxZone(e);
+    if (rigZone) {
+      document.body.style.cursor = 'pointer';
+      worldStore.setHoveredLabel(getRigZoneHoverLabel(rigZone));
     }
   };
 
   const handleRigPointerUp = (e: ThreeEvent<PointerEvent>) => {
-    clearHoldTimer();
-    const ptr = activePointerRef.current;
-    activePointerRef.current = null;
-    if (!ptr) return;
-    e.stopPropagation();
-    worldStore.lastCharacterPointerAt = performance.now();
-    if (ptr.dragged || ptr.holdFired) return;
-    triggerTouchTap(ptr.zone);
+    if (worldEditStore.isEditMode()) return;
+    if (touchMachineRef.current.phase !== 'idle') {
+      e.stopPropagation();
+      worldStore.lastCharacterPointerAt = performance.now();
+    }
   };
 
   const handleRigClick = (e: ThreeEvent<MouseEvent>) => {
-    if (worldStore.getState().drawMode) return;
+    if (worldStore.getState().drawMode || worldEditStore.isEditMode()) return;
     e.stopPropagation();
     worldStore.lastCharacterPointerAt = performance.now();
-  };
-
-  const handleRigPointerCancel = () => {
-    clearHoldTimer();
-    activePointerRef.current = null;
   };
 
   useFrame((state, rawDelta) => {
@@ -565,9 +576,11 @@ export function ChibiCharacter() {
     const expr = anim.neuralExpr;
     const domEmotion = (anim.dominantEmotion || 'curious') as MiEmotionId;
 
+    const tune = miConfigRef.current;
     const prevX = anim.position[0];
     const prevZ = anim.position[2];
-    const baseWalkSpeed = WALK_SPEED_VALUES[storeState.settings.walkSpeed] ?? 1.65;
+    const baseWalkSpeed =
+      (WALK_SPEED_VALUES[storeState.settings.walkSpeed] ?? 1.65) * tune.bodyAudio.walkSpeedScale;
     const strideCadence = safeNum(rig.walkStrideCadence, 1, 0.65, 1.45);
     const hesitation = safeNum(rig.walkHesitation, 0, 0, 1);
     const hesWave = 0.5 + 0.5 * Math.sin(t * 1.15 + Math.sin(t * 0.43) * 2.1);
@@ -579,7 +592,7 @@ export function ChibiCharacter() {
     let keyInputX = 0;
     let keyInputZ = 0;
     const keys = keysPressedRef.current;
-    if (!storeState.drawMode && keys.size > 0) {
+    if (!storeState.drawMode && !worldEditStore.isEditMode() && keys.size > 0) {
       if (keys.has('KeyW') || keys.has('ArrowUp')) keyInputZ += 1;
       if (keys.has('KeyS') || keys.has('ArrowDown')) keyInputZ -= 1;
       if (keys.has('KeyD') || keys.has('ArrowRight')) keyInputX += 1;
@@ -602,7 +615,6 @@ export function ChibiCharacter() {
       const clamped = clampToIsland(
         anim.position[0] + (dx / len) * walkSpeed * dt,
         anim.position[2] + (dz / len) * walkSpeed * dt,
-        8.6,
       );
       anim.position[0] = clamped.x;
       anim.position[2] = clamped.z;
@@ -691,10 +703,15 @@ export function ChibiCharacter() {
       miRig.triggerHop(anim.hopTriggerStrength || 1.0);
     }
 
-    // Gentle squash-and-stretch micro-pop on head pats (no levitation)
-    if (petPipSeq !== prevTapPopSeqRef.current) {
-      prevTapPopSeqRef.current = petPipSeq;
-      miRig.triggerPop(0.08);
+    // Strictly separated poke flinch vs. gentle caress squish impulses
+    if (anim.pokeReactionSeq !== prevPokeSeqRef.current) {
+      prevPokeSeqRef.current = anim.pokeReactionSeq;
+      petBurstStartRef.current = -10;
+      miRig.triggerPop(0.11);
+    }
+    if (anim.caressSquishSeq !== prevCaressSquishSeqRef.current) {
+      prevCaressSquishSeqRef.current = anim.caressSquishSeq;
+      miRig.triggerPop(-0.07);
     }
 
     if (anim.gestureStartedAt !== prevGestureStartRef.current) {
@@ -785,7 +802,11 @@ export function ChibiCharacter() {
       immediateGaze = true;
     } else if (!walkingNow && anim.butterflyFocusPos) {
       rawLookPoint = anim.butterflyFocusPos;
-    } else if ((anim.isTypingSpeech || storeState.isThinking) && !anim.isDrawing) {
+    } else if (
+      tune.senses.lookAtUserWhileChatting &&
+      (anim.isTypingSpeech || storeState.isThinking) &&
+      !anim.isDrawing
+    ) {
       // Pinpoint 3D world eye contact directly with the user's camera when speaking
       _gazeWorldTuple[0] = camera.position.x;
       _gazeWorldTuple[1] = Math.max(0.85, camera.position.y);
@@ -841,11 +862,12 @@ export function ChibiCharacter() {
       }
     }
 
+    const hysteresisScale = 2.2 / Math.max(0.5, tune.senses.gazeLockHysteresisSec);
     const stabilizedGaze = stepGazeHysteresis(
       gazeHysteresisRef.current,
       rawLookPoint,
       rawWaypointTilt,
-      dt,
+      dt * hysteresisScale,
       immediateGaze || walkingNow,
     );
     const activeLookPoint = stabilizedGaze.target;
@@ -896,11 +918,12 @@ export function ChibiCharacter() {
       rootRef.current.worldToLocal(_localTarget);
       computeLocalHeadLookAngles(_localTarget, miRig.headPivot.position, _localLookOut);
 
-      // Body follow-through whenever |rawYaw| > 0.42 rad (~24°) or during active interaction
+      // Body follow-through whenever |rawYaw| exceeds live bodyFollowThroughDeg or during active interaction
+      const bodyFollowRad = (tune.bodyAudio.bodyFollowThroughDeg * Math.PI) / 180;
       if (
         !walkingNow &&
         !benchSeatedNow &&
-        (_localLookOut.shouldTurnBody ||
+        (Math.abs(_localLookOut.rawYaw) > bodyFollowRad ||
           anim.isTypingSpeech ||
           anim.isDrawing ||
           anim.isWindingCarousel)
@@ -1022,13 +1045,18 @@ export function ChibiCharacter() {
                 ? 0.18 + sampleAperiodicWave(t, 4.4) * 0.045
                 : 0;
 
+    const nowPerfMs = performance.now();
+    const caressLeanRemMs = Math.max(0, anim.caressLeanUntil - nowPerfMs);
+    const caressLeanRoll =
+      caressLeanRemMs > 0
+        ? anim.caressLeanDir * 0.16 * Math.min(1, caressLeanRemMs / 280)
+        : 0;
     const microLean = sampleMicroShift(t, 1.4);
     const targetHeadRoll = THREE.MathUtils.clamp(
-      moodTilt + gestureTilt + waypointTilt + microLean * 0.035 + rigHeadRoll,
+      moodTilt + gestureTilt + waypointTilt + caressLeanRoll + microLean * 0.035 + rigHeadRoll,
       -0.45,
       0.45,
     );
-    const nowPerfMs = performance.now();
     const hasPitchOverride =
       anim.headPitchOverride !== null && nowPerfMs < anim.headPitchOverrideUntil;
     if (anim.headPitchOverride !== null && !hasPitchOverride) {
@@ -1131,6 +1159,9 @@ export function ChibiCharacter() {
         ? 'letter'
         : anim.heldProp;
     const isBonkedNow = nowPerfMs < anim.bonkedUntil;
+    const isPokeReactionNow = nowPerfMs < anim.pokeReactionUntil;
+    const isCaressReactionNow = !isPokeReactionNow && nowPerfMs < anim.caressEmotionUntil;
+    const isHeartsSuppressed = isPokeReactionNow || nowPerfMs < anim.suppressHeartsUntil;
     const isStartledNow = nowPerfMs < anim.startledUntil;
     const isSpeechOpenNow = storeState.speechVisible || anim.isTypingSpeech;
     const isQuestionEmoteNow = !isSpeechOpenNow && nowPerfMs < anim.questionEmoteUntil;
@@ -1142,29 +1173,44 @@ export function ChibiCharacter() {
 
     const wantStormCloud =
       storeState.settings.showEmoteGlyphs &&
+      !isPokeReactionNow &&
+      !isCaressReactionNow &&
       (liveEmotion === 'sad' || (!manualOverride && mood === 'sad'));
 
     const emoteOverride = isBonkedNow
       ? 'bonked'
-      : isStartledNow
-        ? 'exclaim'
-        : isQuestionEmoteNow
-          ? 'question'
-          : wantStormCloud
-            ? 'none'
-            : storeState.carouselSpinning
-              ? 'pink_hearts'
-              : undefined;
+      : isPokeReactionNow
+        ? anim.pokeEmoteKind
+        : isCaressReactionNow
+          ? 'heart'
+          : isStartledNow
+            ? 'exclaim'
+            : isQuestionEmoteNow
+              ? 'question'
+              : wantStormCloud
+                ? 'none'
+                : storeState.carouselSpinning && !isHeartsSuppressed
+                  ? 'pink_hearts'
+                  : undefined;
 
     const emoteTriggerSeq =
       anim.hopTriggerSeq +
       anim.questionEmoteSeq +
-      petPipSeq +
+      anim.pokeReactionSeq +
+      anim.caressSquishSeq +
       heartBurstSeq +
       Math.floor(anim.gestureStartedAt / 100);
 
     miRig.update(dt, {
-      emotion: isBonkedNow ? 'annoyed' : isStartledNow ? 'startled' : liveEmotion,
+      emotion: isBonkedNow
+        ? 'annoyed'
+        : isPokeReactionNow
+          ? anim.pokeEmotionKind
+          : isCaressReactionNow
+            ? anim.caressEmotionKind
+            : isStartledNow
+              ? 'startled'
+              : liveEmotion,
       isWalking: walkingNow,
       walkSpeed: horizSpeed,
       isHurrying: isHurryingNow,
@@ -1190,6 +1236,7 @@ export function ChibiCharacter() {
       showEmoteGlyphs: storeState.settings.showEmoteGlyphs,
       outfitTheme: storeState.settings.outfitTheme,
       hairColorHex: mapHairColorToHex(storeState.settings.hairColor),
+      outlineThickness: tune.world.inkOutlineThickness,
       nightFactor: computeNightFactor(anim.ambientLightLevel),
 
       headYawOffset: targetHeadYaw,
@@ -1210,13 +1257,16 @@ export function ChibiCharacter() {
         (anim.isCrouching ? 0.14 : anim.isNapping ? 0.12 : 0),
       torsoSlump: safeNum(rig.torsoSlump, 0, -0.12, 0.25),
       shoulderAngleAway: safeNum(rig.shoulderAngleAway, 0, -0.55, 0.55),
-      walkBounceAmp: safeNum(rig.walkBounceAmp, 1, 0.45, 1.75),
+      walkBounceAmp: safeNum(rig.walkBounceAmp, 1, 0.45, 1.75) * tune.bodyAudio.stepBounceScale,
       walkStrideCadence: strideCadence,
       handHeightOffset: safeNum(rig.handHeightOffset, 0, -0.16, 0.2) + shrugAmount * 0.12,
       handSpread: safeNum(rig.handSpread, 0, -0.2, 0.26) + shrugAmount * 0.14,
       handAsymmetry: safeNum(rig.handAsymmetry, 0, -1, 1),
       cloakSwayAmp: safeNum(rig.cloakSwayAmp, 1, 0.4, 1.8),
       breathSpeed: safeNum(rig.breathSpeed, 1, 0.55, 1.65),
+      headTurnSpeed: tune.bodyAudio.headTurnSpeed,
+      maxCloakTiltDeg: tune.bodyAudio.maxCloakTiltDeg,
+      blinkIntervalSec: tune.bodyAudio.blinkIntervalSec,
     });
 
     // Keep contact shadow flush on the floor at y=0.005 even during bench sit
@@ -1313,17 +1363,30 @@ export function ChibiCharacter() {
     const showGlyphs = storeState.settings.showEmoteGlyphs;
     const singleEmoteSlotBusy = miRig.isEmoteActive() || storeState.isThinking;
 
-    const activeHeartSeq = Math.max(petPipSeq, heartBurstSeq);
-    if (activeHeartSeq !== prevHeartSeqRef.current) {
-      prevHeartSeqRef.current = activeHeartSeq;
-      petBurstStartRef.current = t;
+    // Floating hearts respond ONLY to `heartBurstSeq` (caress/affection) and NEVER to pokes.
+    if (heartBurstSeq !== prevHeartSeqRef.current) {
+      prevHeartSeqRef.current = heartBurstSeq;
+      if (!isHeartsSuppressed) {
+        petBurstStartRef.current = t;
+      }
+    }
+    if (isHeartsSuppressed) {
+      petBurstStartRef.current = -10;
     }
     if (petHeartsRef.current) {
       const elapsed = t - petBurstStartRef.current;
-      // Single active emote slot: never collide secondary heart sprites on top of Mi's emote glyph
       const showMusicHearts =
-        !singleEmoteSlotBusy && showGlyphs && musicPlayingNow && !storeState.carouselSpinning;
-      const showBurstHearts = !singleEmoteSlotBusy && showGlyphs && elapsed >= 0 && elapsed < 2.0;
+        !isHeartsSuppressed &&
+        !singleEmoteSlotBusy &&
+        showGlyphs &&
+        musicPlayingNow &&
+        !storeState.carouselSpinning;
+      const showBurstHearts =
+        !isHeartsSuppressed &&
+        !storeState.isThinking &&
+        showGlyphs &&
+        elapsed >= 0 &&
+        elapsed < 2.0;
       if (showMusicHearts) {
         petHeartsRef.current.visible = true;
         petHeartsRef.current.children.forEach((child, idx) => {
@@ -1457,20 +1520,19 @@ export function ChibiCharacter() {
     const isSceneHidden = typeof document !== 'undefined' && document.hidden;
     const isSettingsOpen = storeState.activeDrawer === 'settings';
     const isOnnxBusy = onnxSenses.isAnyModelBusy();
-    const isLlmBusy = miNativeSenses.isLlmBusy();
+    const isLlmBusy = tune.senses.pauseLiveEyesDuringReply && miNativeSenses.isLlmBusy();
     const visionInFlight = miNativeSenses.isVisionInFlight();
     const isNativeEyesReady = miNativeSenses.isReady();
-    const isLiveEyesOn = isNativeEyesReady && miNativeSenses.isLiveEyesEnabled();
+    const liveEyesPrefOn = tune.senses.liveEyesEnabled && miNativeSenses.isLiveEyesEnabled();
+    const isLiveEyesOn = isNativeEyesReady && liveEyesPrefOn;
     const visionStreamOpen = !isSceneHidden && !isSettingsOpen && miFirstPersonVision.isVisionStreamNeeded();
 
-    // Adaptive activity signal: 350ms active when walking/turning, camera moving,
-    // user chatted/interacted within 12s, or Mind's Eye HUD open; relaxes to 1000ms idle.
     const isCameraRecentlyMoving = nowMs - anim.cameraMovingAt < 1200;
     const isUserRecentlyActive = Date.now() - storeState.lastActivityAt < LIVE_EYES_ACTIVITY_WINDOW_MS;
     const isLiveEyesActive =
       isMovingNow || headTurning || isCameraRecentlyMoving || isUserRecentlyActive || visionStreamOpen;
 
-    // Priority Yielding: skip capture while Slot 1 LLM is busy or tab/app is hidden.
+    // Priority Yielding: skip capture while Slot 1 LLM is busy (when enabled) or tab/app is hidden.
     const canDispatchEmbed =
       !isSceneHidden &&
       !isSettingsOpen &&
@@ -1487,8 +1549,9 @@ export function ChibiCharacter() {
       nowMs >= scheduledArrivalGlanceAtRef.current;
     const duePeriodicClip = canDispatchEmbed && isLiveEyesOn;
 
-    const streamIntervalMs = isLiveEyesActive ? 350 : 1000;
-    const liveEyesPrefOn = miNativeSenses.isLiveEyesEnabled();
+    const streamIntervalMs = isLiveEyesActive
+      ? tune.senses.activeScanIntervalMs
+      : tune.senses.idleScanIntervalMs;
     const needsInitialPreviewFrame = visionStreamOpen && !miFirstPersonVision.getLatestFrameRgba();
     const dueStreamFrame =
       visionStreamOpen &&
@@ -1666,16 +1729,32 @@ export function ChibiCharacter() {
         );
         const msSinceLastEmbed = nowMs - lastEmbeddedAtMsRef.current;
 
-        if (!dueManual && shouldSkipStaticLiveEyesFrame(diffRatio, msSinceLastEmbed)) {
+        const skipThreshold = tune.senses.staticSkipSensitivityPct / 100;
+        const shouldSkipStatic =
+          !dueManual &&
+          (skipThreshold > 0
+            ? diffRatio < skipThreshold && msSinceLastEmbed < 2500
+            : shouldSkipStaticLiveEyesFrame(diffRatio, msSinceLastEmbed));
+
+        const computeTunedDelay = (activeFlag: boolean, latencyMs: number) => {
+          const base = activeFlag
+            ? tune.senses.activeScanIntervalMs
+            : tune.senses.idleScanIntervalMs;
+          const dutyFloor = Math.round(latencyMs * tune.senses.dutyCycleMultiplier);
+          return Math.max(
+            base,
+            dutyFloor,
+            computeAdaptiveLiveEyesDelayMs(activeFlag, latencyMs) * 0.5,
+          );
+        };
+
+        if (shouldSkipStatic) {
           // Static frame: skip redundant Slot 2 embed while scheduling next adaptive check cleanly
           liveEyesReadyForNextRef.current = false;
           if (liveEyesCooldownTimerRef.current !== null) {
             clearTimeout(liveEyesCooldownTimerRef.current);
           }
-          const skipDelay = computeAdaptiveLiveEyesDelayMs(
-            isLiveEyesActive,
-            lastEmbedLatencyMsRef.current,
-          );
+          const skipDelay = computeTunedDelay(isLiveEyesActive, lastEmbedLatencyMsRef.current);
           liveEyesCooldownTimerRef.current = window.setTimeout(() => {
             liveEyesCooldownTimerRef.current = null;
             liveEyesReadyForNextRef.current = true;
@@ -1695,7 +1774,7 @@ export function ChibiCharacter() {
           }
 
           // Dispatch JPEG encoding + HTTP POST asynchronously OUTSIDE requestAnimationFrame,
-          // and chain the next adaptive setTimeout inside finally {} with 3x latency duty floor.
+          // and chain the next adaptive setTimeout inside finally {} with configurable duty floor.
           window.setTimeout(() => {
             const embedStartMs = performance.now();
             void miCortexRuntime
@@ -1713,7 +1792,7 @@ export function ChibiCharacter() {
                   performance.now() - curAnim.cameraMovingAt < 1200 ||
                   Date.now() - curState.lastActivityAt < LIVE_EYES_ACTIVITY_WINDOW_MS ||
                   miFirstPersonVision.isVisionStreamNeeded();
-                const nextDelayMs = computeAdaptiveLiveEyesDelayMs(activeNow, embedLatencyMs);
+                const nextDelayMs = computeTunedDelay(activeNow, embedLatencyMs);
                 liveEyesCooldownTimerRef.current = window.setTimeout(() => {
                   liveEyesCooldownTimerRef.current = null;
                   liveEyesReadyForNextRef.current = true;
@@ -1731,7 +1810,6 @@ export function ChibiCharacter() {
       ref={rootRef}
       name="mi_character_root"
       position={[0, 0, -0.6]}
-      onPointerCancel={handleRigPointerCancel}
     >
       {/* MiCharacterRig mounted directly in the Three.js scene with hitbox raycasting */}
       <primitive
@@ -1748,7 +1826,7 @@ export function ChibiCharacter() {
       <mesh
         name="mi_click_catcher"
         position={[0, 0.76, 0]}
-        visible={!drawMode}
+        visible={!drawMode && !editMode}
         onPointerOver={handleRigPointerOver}
         onPointerOut={handleRigPointerOut}
         onPointerDown={handleRigPointerDown}

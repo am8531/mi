@@ -491,4 +491,16 @@ export interface CompanionAnimationState {
   headGazeOrigin: [number, number, number];
   activeGazeWorldTarget: [number, number, number];
   hasActiveGazeWorldTarget: boolean;
+  // Mutually exclusive poke vs. caress animation & orbit-lock flags (read at 60 FPS)
+  caressOrbitLocked: boolean;
+  pokeReactionUntil: number;
+  pokeReactionSeq: number;
+  pokeEmoteKind: 'exclaim' | 'anger';
+  pokeEmotionKind: 'surprised' | 'pouty' | 'annoyed';
+  suppressHeartsUntil: number;
+  caressLeanUntil: number;
+  caressLeanDir: number;
+  caressSquishSeq: number;
+  caressEmotionUntil: number;
+  caressEmotionKind: 'happy' | 'shy' | 'sleepy';
 }

@@ -1,0 +1,547 @@
+import { Star } from 'lucide-react';
+import { miTuneStore, useMiTuneConfig } from '../../config/miTuneConfig';
+import { miBrainRuntime, useBrainSnapshot } from '../../brain/miBrainRuntime';
+import { EXPERT_META } from '../../brain/miNeuralBrain';
+import {
+  miDistillationStore,
+  useDistillationSnapshot,
+} from '../../brain/miDistillationStore';
+import { worldStore, useWorldStore } from '../../store/worldStore';
+import type { DialogueStyleOption, MischiefLevel } from '../../types';
+import {
+  CategoryHeader,
+  SectionCard,
+  TuneSegmented,
+  TuneSlider,
+  TuneToggle,
+} from './ControlPrimitives';
+
+export function BrainInferenceTab() {
+  const tune = useMiTuneConfig();
+  const b = tune.brain;
+  const brainSnap = useBrainSnapshot();
+  const settings = useWorldStore((s) => s.settings);
+  const distillation = useDistillationSnapshot();
+
+  const moe = brainSnap.moeConfig;
+  const isManualGate = moe.gateMode === 'manual';
+
+  return (
+    <div className="space-y-3.5">
+      <CategoryHeader
+        title="Brain & Active Inference"
+        subtitle="Surprise dynamics, 6 MoE traits, affective mood & speech parameters"
+        resetTestId="reset-category-brain"
+        onReset={() => miTuneStore.resetCategory('brain')}
+      />
+
+      {/* Active Inference & Autonomy */}
+      <SectionCard
+        title="Active Inference & Curiosity"
+        subtitle="Prediction error surprise thresholds and spontaneous wandering cadence"
+      >
+        <div className="grid grid-cols-2 gap-3">
+          <TuneSlider
+            id="tune-surprise-threshold"
+            testId="slider-surprise-threshold"
+            label="Surprise Threshold"
+            value={b.surpriseThresholdPct}
+            valueText={`${b.surpriseThresholdPct}%`}
+            min={15}
+            max={85}
+            step={1}
+            onChange={(v) => miTuneStore.updateParam('brain', 'surpriseThresholdPct', v)}
+          />
+          <TuneSlider
+            id="tune-familiarity-rate"
+            label="Familiarity Rate"
+            value={b.familiarityRate}
+            valueText={b.familiarityRate.toFixed(2)}
+            min={0.1}
+            max={0.7}
+            step={0.02}
+            onChange={(v) => miTuneStore.updateParam('brain', 'familiarityRate', v)}
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <TuneSlider
+            id="tune-error-decay"
+            label="Error Decay Speed"
+            value={b.errorDecaySpeed}
+            valueText={`${b.errorDecaySpeed.toFixed(2)}×`}
+            min={0.3}
+            max={2.5}
+            step={0.05}
+            onChange={(v) => miTuneStore.updateParam('brain', 'errorDecaySpeed', v)}
+          />
+          <TuneSlider
+            id="tune-curiosity-gain"
+            label="Curiosity Drive Gain"
+            value={b.curiosityGain}
+            valueText={`${b.curiosityGain.toFixed(2)}×`}
+            min={0.2}
+            max={2.2}
+            step={0.05}
+            onChange={(v) => miTuneStore.updateParam('brain', 'curiosityGain', v)}
+          />
+        </div>
+
+        <TuneSlider
+          id="tune-wander-freq"
+          label="Wandering Frequency"
+          value={b.wanderFrequency}
+          valueText={`${b.wanderFrequency.toFixed(2)}×`}
+          min={0.2}
+          max={2.5}
+          step={0.05}
+          onChange={(v) => miTuneStore.updateParam('brain', 'wanderFrequency', v)}
+        />
+
+        <div className="grid grid-cols-2 gap-3">
+          <TuneSlider
+            id="tune-idle-min"
+            label="Min Idle Pause"
+            value={b.idlePauseMinSec}
+            valueText={`${Math.round(b.idlePauseMinSec)}s`}
+            min={2}
+            max={24}
+            step={1}
+            onChange={(v) => miTuneStore.updateParam('brain', 'idlePauseMinSec', v)}
+          />
+          <TuneSlider
+            id="tune-idle-max"
+            label="Max Idle Pause"
+            value={b.idlePauseMaxSec}
+            valueText={`${Math.round(b.idlePauseMaxSec)}s`}
+            min={3}
+            max={30}
+            step={1}
+            onChange={(v) => miTuneStore.updateParam('brain', 'idlePauseMaxSec', v)}
+          />
+        </div>
+      </SectionCard>
+
+      {/* 6 MoE Personality Traits & OU Noise */}
+      <SectionCard
+        title="Mixture-of-Experts (6 Traits) & OU Noise"
+        subtitle="Live neural trait gating, Solo/Mute overrides & stochastic drift"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-sketch-mono text-[11px] text-[#4a4854]">
+            Expert Gate Mode
+          </span>
+          <div className="inline-flex rounded-lg border border-[#242329]/25 overflow-hidden">
+            {(['auto', 'manual'] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => miBrainRuntime.updateMoEConfig({ gateMode: mode })}
+                className={`px-2.5 py-1 text-[11px] font-sketch-mono cursor-pointer ${
+                  moe.gateMode === mode
+                    ? 'bg-[#27315A] text-[#FAF8F3]'
+                    : 'bg-[#FAF8F3] text-[#242329] hover:bg-[#e5e2da]'
+                }`}
+              >
+                {mode === 'auto' ? 'Auto Gate' : 'Manual'}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          {EXPERT_META.map((exp) => {
+            const liveWeight = brainSnap.expertWeights[exp.index] ?? 0;
+            const manualVal = moe.manualExpertWeights[exp.index] ?? liveWeight;
+            const isSolo = moe.soloExpert === exp.index;
+            const isMuted = moe.mutedExperts[exp.index] ?? false;
+            return (
+              <div key={exp.id} className="space-y-0.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-sketch-mono text-[10.5px] text-[#242329] flex items-center gap-1.5 truncate">
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: exp.color }}
+                    />
+                    <span className="truncate">{exp.shortName}</span>
+                    <span className="text-[#6c6a74] tabular-nums">
+                      {Math.round(liveWeight * 100)}%
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => miBrainRuntime.toggleExpertSolo(exp.index)}
+                      className={`px-1.5 py-0.5 rounded text-[9.5px] font-sketch-mono border cursor-pointer ${
+                        isSolo
+                          ? 'bg-[#27315A] text-white border-[#27315A]'
+                          : 'bg-[#FAF8F3] text-[#4a4854] border-[#242329]/20'
+                      }`}
+                    >
+                      S
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => miBrainRuntime.toggleExpertMute(exp.index)}
+                      className={`px-1.5 py-0.5 rounded text-[9.5px] font-sketch-mono border cursor-pointer ${
+                        isMuted
+                          ? 'bg-[#962f26] text-white border-[#962f26]'
+                          : 'bg-[#FAF8F3] text-[#4a4854] border-[#242329]/20'
+                      }`}
+                    >
+                      M
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  aria-label={`${exp.shortName} weight`}
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={isManualGate ? manualVal : liveWeight}
+                  onChange={(e) =>
+                    miBrainRuntime.setManualExpertWeight(
+                      exp.index,
+                      Number(e.target.value),
+                    )
+                  }
+                  className="w-full accent-[#27315A] cursor-pointer"
+                />
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="grid grid-cols-3 gap-2 pt-1 border-t border-[#242329]/10">
+          <TuneSlider
+            id="tune-ou-amp"
+            label="OU Noise"
+            value={moe.ouAmplitude}
+            valueText={moe.ouAmplitude.toFixed(2)}
+            min={0}
+            max={1}
+            step={0.02}
+            onChange={(v) => miBrainRuntime.updateMoEConfig({ ouAmplitude: v })}
+          />
+          <TuneSlider
+            id="tune-ou-drift"
+            label="OU Drift"
+            value={moe.ouDriftSpeed}
+            valueText={`${moe.ouDriftSpeed.toFixed(1)}×`}
+            min={0.2}
+            max={2.5}
+            step={0.1}
+            onChange={(v) => miBrainRuntime.updateMoEConfig({ ouDriftSpeed: v })}
+          />
+          <TuneSlider
+            id="tune-gate-temp"
+            label="Gate Temp"
+            value={moe.gateTemperature}
+            valueText={moe.gateTemperature.toFixed(2)}
+            min={0.3}
+            max={2.5}
+            step={0.05}
+            onChange={(v) => miBrainRuntime.updateMoEConfig({ gateTemperature: v })}
+          />
+        </div>
+      </SectionCard>
+
+      {/* Affective Mood & Live Nudgers */}
+      <SectionCard
+        title="Affective Dynamics & Live Mood Nudge"
+        subtitle="Mood drift rate, baseline lock, and instant valence/arousal nudges"
+      >
+        <TuneSlider
+          id="tune-mood-drift"
+          label="Mood Drift Speed"
+          value={b.moodDriftSpeed}
+          valueText={`${b.moodDriftSpeed.toFixed(2)}×`}
+          min={0.2}
+          max={2.5}
+          step={0.05}
+          onChange={(v) => miTuneStore.updateParam('brain', 'moodDriftSpeed', v)}
+        />
+
+        <TuneToggle
+          label="Mood Baseline Lock"
+          subtitle="Hold current valence & arousal steady without natural drift"
+          checked={b.moodBaselineLock}
+          onToggle={() =>
+            miTuneStore.updateParam('brain', 'moodBaselineLock', !b.moodBaselineLock)
+          }
+        />
+
+        <div className="grid grid-cols-2 gap-2 pt-1">
+          <div className="p-2 rounded-lg bg-[#FAF8F3] border border-[#242329]/15 space-y-1.5">
+            <div className="flex justify-between font-sketch-mono text-[10.5px]">
+              <span className="text-[#4a4854]">Valence</span>
+              <span className="font-semibold text-[#27315A] tabular-nums">
+                {brainSnap.affective4D.valence >= 0 ? '+' : ''}
+                {brainSnap.affective4D.valence.toFixed(2)}
+              </span>
+            </div>
+            <div className="flex gap-1">
+              <button
+                type="button"
+                data-testid="nudge-valence-down"
+                onClick={() => miBrainRuntime.nudgeAffective(-0.2, 0)}
+                className="flex-1 py-1 rounded bg-white border border-[#242329]/20 font-sketch-mono text-[10.5px] hover:bg-[#e5e2da] cursor-pointer"
+              >
+                -0.2
+              </button>
+              <button
+                type="button"
+                data-testid="nudge-valence-up"
+                onClick={() => miBrainRuntime.nudgeAffective(0.2, 0)}
+                className="flex-1 py-1 rounded bg-white border border-[#242329]/20 font-sketch-mono text-[10.5px] hover:bg-[#e5e2da] cursor-pointer"
+              >
+                +0.2
+              </button>
+            </div>
+          </div>
+
+          <div className="p-2 rounded-lg bg-[#FAF8F3] border border-[#242329]/15 space-y-1.5">
+            <div className="flex justify-between font-sketch-mono text-[10.5px]">
+              <span className="text-[#4a4854]">Arousal</span>
+              <span className="font-semibold text-[#27315A] tabular-nums">
+                {brainSnap.affective4D.arousal >= 0 ? '+' : ''}
+                {brainSnap.affective4D.arousal.toFixed(2)}
+              </span>
+            </div>
+            <div className="flex gap-1">
+              <button
+                type="button"
+                data-testid="nudge-arousal-down"
+                onClick={() => miBrainRuntime.nudgeAffective(0, -0.2)}
+                className="flex-1 py-1 rounded bg-white border border-[#242329]/20 font-sketch-mono text-[10.5px] hover:bg-[#e5e2da] cursor-pointer"
+              >
+                -0.2
+              </button>
+              <button
+                type="button"
+                data-testid="nudge-arousal-up"
+                onClick={() => miBrainRuntime.nudgeAffective(0, 0.2)}
+                className="flex-1 py-1 rounded bg-white border border-[#242329]/20 font-sketch-mono text-[10.5px] hover:bg-[#e5e2da] cursor-pointer"
+              >
+                +0.2
+              </button>
+            </div>
+          </div>
+        </div>
+      </SectionCard>
+
+      {/* Whispers, LLM Sampling & Personality */}
+      <SectionCard
+        title="Whispers, LLM Sampling & Persona"
+        subtitle="Spontaneous remarks, temperature, mischief & gold turn recording"
+      >
+        <TuneToggle
+          label="Unprompted Whispers"
+          subtitle="Allow Mi to speak spontaneous thoughts while exploring"
+          checked={b.unpromptedWhispersEnabled}
+          onToggle={() =>
+            miTuneStore.updateParam(
+              'brain',
+              'unpromptedWhispersEnabled',
+              !b.unpromptedWhispersEnabled,
+            )
+          }
+        />
+
+        <div className="grid grid-cols-2 gap-3">
+          <TuneSlider
+            id="tune-whisper-cd"
+            label="Whisper Cooldown"
+            value={b.whisperCooldownSec}
+            valueText={`${b.whisperCooldownSec}s`}
+            min={15}
+            max={240}
+            step={5}
+            onChange={(v) => miTuneStore.updateParam('brain', 'whisperCooldownSec', v)}
+          />
+          <TuneSlider
+            id="tune-max-words"
+            label="Reply Word Bias"
+            value={b.responseMaxWordsBias}
+            valueText={`~${b.responseMaxWordsBias}w`}
+            min={6}
+            max={60}
+            step={2}
+            onChange={(v) => miTuneStore.updateParam('brain', 'responseMaxWordsBias', v)}
+          />
+        </div>
+
+        <div className="grid grid-cols-3 gap-2">
+          <TuneSlider
+            id="tune-llm-temp"
+            label="Temp"
+            value={b.llmTemperature}
+            valueText={b.llmTemperature.toFixed(2)}
+            min={0.1}
+            max={1.4}
+            step={0.02}
+            onChange={(v) => miTuneStore.updateParam('brain', 'llmTemperature', v)}
+          />
+          <TuneSlider
+            id="tune-llm-topp"
+            label="Top-P"
+            value={b.llmTopP}
+            valueText={b.llmTopP.toFixed(2)}
+            min={0.4}
+            max={1.0}
+            step={0.02}
+            onChange={(v) => miTuneStore.updateParam('brain', 'llmTopP', v)}
+          />
+          <TuneSlider
+            id="tune-llm-tokens"
+            label="Max Tok"
+            value={b.llmMaxTokens}
+            valueText={`${b.llmMaxTokens}`}
+            min={48}
+            max={512}
+            step={8}
+            onChange={(v) => miTuneStore.updateParam('brain', 'llmMaxTokens', v)}
+          />
+        </div>
+
+        <TuneSegmented
+          label="Rule-Bending Mischief"
+          subtitle="How often Mi bends unspoken rules in drawn games"
+          value={settings.mischiefLevel}
+          options={
+            [
+              { value: 'polite', label: 'Polite' },
+              { value: 'playful', label: 'Playful' },
+              { value: 'chaotic', label: 'Chaotic' },
+            ] as ReadonlyArray<{ value: MischiefLevel; label: string }>
+          }
+          onChange={(next) => worldStore.updateSettings({ mischiefLevel: next })}
+        />
+
+        <TuneSegmented
+          label="Dialogue Rhythm"
+          subtitle="Control Mi's speech bubble length"
+          value={settings.dialogueStyle}
+          options={
+            [
+              { value: 'terse', label: 'Terse' },
+              { value: 'normal', label: 'Normal' },
+              { value: 'expressive', label: 'Expressive' },
+            ] as ReadonlyArray<{ value: DialogueStyleOption; label: string }>
+          }
+          onChange={(next) => worldStore.updateSettings({ dialogueStyle: next })}
+        />
+
+        <div>
+          <label
+            htmlFor="custom-persona-note"
+            className="block text-xs font-medium text-[#242329] mb-1"
+          >
+            Custom Persona Note
+          </label>
+          <textarea
+            id="custom-persona-note"
+            rows={2}
+            maxLength={240}
+            value={settings.customPersonaNote}
+            onChange={(e) =>
+              worldStore.updateSettings({ customPersonaNote: e.target.value })
+            }
+            placeholder="e.g. loves apricot tea, teases gently about wobbly circles..."
+            className="w-full px-3 py-2 text-xs font-sketch-mono rounded-lg bg-[#FAF8F3] border border-[#242329]/25 focus:outline-none focus:border-[#27315A] resize-none"
+          />
+        </div>
+
+        {/* Record Gold Turns */}
+        <div
+          data-testid="distillation-mode-card"
+          className="pt-2 border-t border-[#242329]/10 space-y-2"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[#242329] flex items-center gap-1.5">
+                <Star className="w-3.5 h-3.5 text-[#B8863B] fill-[#B8863B]" />
+                <span>Record Gold Turns (★)</span>
+              </div>
+              <div className="font-sketch-mono text-[10px] text-[#6c6a74]">
+                Save prompt + JSON turns · export JSONL in Engines → Files
+              </div>
+            </div>
+            <span
+              data-testid="mind-distillation-count"
+              className="px-2 py-0.5 rounded-full bg-[#FAF8F3] border border-[#27315A]/18 font-sketch-mono text-[10px] font-semibold text-[#27315A] tabular-nums shrink-0"
+            >
+              {distillation.savedCount} saved
+            </span>
+          </div>
+          <div
+            role="group"
+            aria-label="Record Gold Turns capture mode"
+            className="grid grid-cols-2 gap-1.5"
+          >
+            <button
+              type="button"
+              data-testid="distillation-mode-starred"
+              aria-pressed={distillation.mode === 'starred_only'}
+              onClick={() => miDistillationStore.setMode('starred_only')}
+              className={`px-2 py-1.5 rounded-lg border font-sketch-mono text-[10px] font-medium cursor-pointer transition-colors ${
+                distillation.mode === 'starred_only'
+                  ? 'bg-[#27315A] text-[#FAF8F3] border-[#27315A]'
+                  : 'bg-[#FAF8F3] text-[#242329] border-[#242329]/20 hover:bg-[#ebe7dc]'
+              }`}
+            >
+              Starred Only (Default)
+            </button>
+            <button
+              type="button"
+              data-testid="distillation-mode-auto"
+              aria-pressed={distillation.mode === 'auto_cloud'}
+              onClick={() => miDistillationStore.setMode('auto_cloud')}
+              className={`px-2 py-1.5 rounded-lg border font-sketch-mono text-[10px] font-medium cursor-pointer transition-colors ${
+                distillation.mode === 'auto_cloud'
+                  ? 'bg-[#27315A] text-[#FAF8F3] border-[#27315A]'
+                  : 'bg-[#FAF8F3] text-[#242329] border-[#242329]/20 hover:bg-[#ebe7dc]'
+              }`}
+            >
+              Auto-Save Cloud Turns
+            </button>
+          </div>
+        </div>
+
+        <div className="pt-2 border-t border-[#242329]/10 space-y-2.5">
+          <TuneToggle
+            label="Cursor Eye & Head Tracking"
+            subtitle="Mi watches your pointer gently when idle"
+            checked={settings.cursorTracking}
+            onToggle={() =>
+              worldStore.updateSettings({ cursorTracking: !settings.cursorTracking })
+            }
+          />
+          <TuneToggle
+            label="Thought/Mood Bubbles"
+            subtitle="Floating comic glyphs (?, !, hearts, thinking clouds)"
+            checked={settings.showEmoteGlyphs}
+            testId="toggle-emote-glyphs"
+            onToggle={() =>
+              worldStore.updateSettings({
+                showEmoteGlyphs: !settings.showEmoteGlyphs,
+              })
+            }
+          />
+          <TuneToggle
+            label="Instant Offline Command Reflex"
+            subtitle="Handle lamp, toy, sky & hat commands offline without cloud calls"
+            checked={settings.localFastActions}
+            testId="toggle-local-fast-actions"
+            onToggle={() =>
+              worldStore.updateSettings({
+                localFastActions: !settings.localFastActions,
+              })
+            }
+          />
+        </div>
+      </SectionCard>
+    </div>
+  );
+}

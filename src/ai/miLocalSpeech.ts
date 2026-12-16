@@ -241,75 +241,49 @@ export function pickAttitudeActionMurmur(
  */
 export function pickTouchReactionLine(
   kind: TouchGestureKind,
-  emotion: MiEmotionId,
-  attitude: MiAttitudeStance,
+  _emotion: MiEmotionId,
+  _attitude: MiAttitudeStance,
   meltedFromLonelyOrSulky = false,
 ): string | null {
   if (meltedFromLonelyOrSulky) {
-    if (kind === 'body_hold' || kind === 'head_pat') {
+    if (kind === 'body_hold' || kind === 'head_pat' || kind === 'cheek_rub') {
       return pickRotating('melt_warm', [
-        '...oh. okay. better now.',
-        '...mm. was waiting for that.',
-        '...fine. that’s warm.',
+        '...warm.',
+        '...nice.',
+        '...stay.',
       ]);
     }
   }
 
   switch (kind) {
     case 'head_pat':
-      if (attitude === 'avoidant') {
-        return pickRotating('pat_shy', [
-          '...slow like that is nice.',
-          '...shoulders relaxed a bit.',
-        ]);
-      }
-      if (attitude === 'warm_attached') {
-        return pickRotating('pat_warm', [
-          '...mm. keep going.',
-          '...warm like sunlight.',
-          '...still here.',
-        ]);
-      }
-      return pickRotating('pat_gen', ['...that feels nice.', '...warm.', '...mm.']);
-
     case 'cheek_rub':
-      if (attitude === 'avoidant' || emotion === 'bashful_flustered') {
-        return pickRotating('cheek_shy', [
-          '...wait. my cheeks.',
-          '...a little close.',
-        ]);
-      }
-      return pickRotating('cheek_gen', ['...squishy.', '...tickles a bit.']);
-
     case 'body_hold':
-      if (attitude === 'seeking_closeness') {
-        return pickRotating('hold_lonely', [
-          '...oh. missed this.',
-          '...don’t let go yet.',
-        ]);
-      }
-      return pickRotating('hold_gen', ['...warm.', '...safe and quiet.']);
+      return pickRotating('caress_warm', [
+        '...warm.',
+        '...nice.',
+        '...mm.',
+        '...stay.',
+      ]);
 
     case 'hand_touch':
-      if (attitude === 'avoidant') {
-        return pickRotating('hand_shy', ['...gentle.', '...okay.']);
-      }
-      if (attitude === 'playful') {
-        return pickRotating('hand_play', ['...soft puff.', '...boop.']);
-      }
       return pickRotating('hand_gen', ['...tiny hand.', '...hi.']);
 
     case 'head_tap':
-      if (attitude === 'avoidant') {
-        return pickRotating('tap_shy', ['...oh. just you.', '...hey.']);
-      }
-      return null;
+      return pickRotating('poke_tap', [
+        '...hey.',
+        "...don't poke.",
+        '...what?',
+        '...ow.',
+        '...stop that.',
+      ]);
 
     case 'rapid_poke':
       return pickRotating('poke_sulk', [
-        '...hey. stop poking so fast.',
-        '...hmph. not a drum.',
-        '...okay, now i’m sulking.',
+        "...don't poke.",
+        '...stop that.',
+        '...hey.',
+        '...ow.',
       ]);
 
     default:

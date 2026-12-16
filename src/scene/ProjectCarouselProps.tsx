@@ -11,6 +11,8 @@ import {
 import { sampleCircadianVisuals } from '../utils/circadian';
 import { LANDMARKS } from '../utils/navigation';
 import { useWorldStore, worldStore } from '../store/worldStore';
+import { worldEditStore } from '../store/worldEditStore';
+import { miConfigRef } from '../config/miTuneConfig';
 import { soundEngine } from '../audio/soundEngine';
 import { stepPhysicsBlocks, type BlockStepEvents } from './yumiSpringRig';
 import { registerPropObjectBounds, unregisterPropObjectBounds } from './propBoundsRegistry';
@@ -18,7 +20,7 @@ import { resolveEffectiveCircadianHour, resolveLanternGlowFactor } from './gazeA
 
 function setPropHover(active: boolean, label?: string) {
   if (typeof document === 'undefined') return;
-  if (active && worldStore.getState().drawMode) return;
+  if (active && (worldStore.getState().drawMode || worldEditStore.isEditMode())) return;
   document.body.style.cursor = active ? 'pointer' : 'auto';
   worldStore.setHoveredLabel(active && label ? label : null);
 }
@@ -83,10 +85,11 @@ export function WindUpCarouselMusicBox() {
     }
 
     if (rotorRef.current) {
+      const spinMult = miConfigRef.current.world.carouselSpinSpeed;
       const speed = carouselSpinning
-        ? 0.35 + carouselEnergy * 1.95
+        ? (0.35 + carouselEnergy * 1.95) * spinMult
         : carouselWinding
-          ? 0.28
+          ? 0.28 * spinMult
           : 0;
       spinAngleRef.current += dt * speed;
       rotorRef.current.rotation.y = spinAngleRef.current;
@@ -101,6 +104,7 @@ export function WindUpCarouselMusicBox() {
   });
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
+    if (worldEditStore.isEditMode()) return;
     if (worldStore.getState().drawMode || e.delta > 6) return;
     e.stopPropagation();
     soundEngine.unlock();
@@ -343,15 +347,16 @@ export function OctagonalLanternGazebo() {
           ? 1.0
           : Math.max(lanternBoosted ? 0.95 : 0.22, baseGlow * 1.15);
 
+    const glowBoost = miConfigRef.current.world.streetlampGlowIntensity;
     for (let i = 0; i < lanternMatsRef.current.length; i++) {
       const m = lanternMatsRef.current[i];
       if (m) {
-        m.emissiveIntensity = glow > 0.01 ? glow * (0.95 + Math.sin(t * 2.1 + i) * 0.08) : 0;
+        m.emissiveIntensity = glow > 0.01 ? glow * glowBoost * (0.95 + Math.sin(t * 2.1 + i) * 0.08) : 0;
         m.color.set(glow > 0.2 ? '#fff4d8' : '#e6e4de');
       }
     }
     if (lightRef.current) {
-      lightRef.current.intensity = glow * (v.isNight ? 3.0 : 1.35);
+      lightRef.current.intensity = glow * glowBoost * (v.isNight ? 3.0 : 1.35);
     }
     if (swayGroupRef.current) {
       swayGroupRef.current.rotation.z = Math.sin(t * 1.1) * 0.012;
@@ -524,9 +529,9 @@ export function PerchingOrigamiButterflies() {
   );
 
   const statesRef = useRef<ButterflyState[]>([]);
-  // Ensure pool matches up to 10 butterflies without recreating existing ones
-  if (statesRef.current.length < 10) {
-    for (let i = statesRef.current.length; i < 10; i++) {
+  // Ensure pool matches up to 12 butterflies without recreating existing ones
+  if (statesRef.current.length < 12) {
+    for (let i = statesRef.current.length; i < 12; i++) {
       const start = STATIC_PERCHES[i % STATIC_PERCHES.length];
       const next = STATIC_PERCHES[(i + 3) % STATIC_PERCHES.length];
       statesRef.current.push({
@@ -561,12 +566,33 @@ export function PerchingOrigamiButterflies() {
       bf.to.set(anchor[0], anchor[1] + 0.03, anchor[2]);
     } else {
       bf.perchKind = 'world';
-      const p = STATIC_PERCHES[Math.floor(Math.random() * STATIC_PERCHES.length)];
-      bf.to.set(
-        p[0] + (Math.random() - 0.5) * 0.35,
-        p[1] + Math.random() * 0.22,
-        p[2] + (Math.random() - 0.5) * 0.35,
-      );
+      const clearingR = Math.max(6.0, miConfigRef.current.world.clearingRadius);
+      // 45% chance to drift freely through the wider meadow air, 55% chance to perch on a live landmark
+      if (Math.random() < 0.45) {
+        const angle = Math.random() * Math.PI * 2;
+        const dist = 1.8 + Math.random() * Math.max(2.0, clearingR * 0.72 - 1.8);
+        bf.to.set(
+          Math.cos(angle) * dist,
+          0.95 + Math.random() * 1.35,
+          Math.sin(angle) * dist,
+        );
+      } else {
+        const liveLandmarks: { id: 'bench' | 'easel' | 'mailbox' | 'blocks' | 'carousel' | 'tree'; y: number }[] = [
+          { id: 'bench', y: 1.12 },
+          { id: 'easel', y: 2.02 },
+          { id: 'mailbox', y: 1.38 },
+          { id: 'blocks', y: 0.62 },
+          { id: 'carousel', y: 1.35 },
+          { id: 'tree', y: 1.85 },
+        ];
+        const pick = liveLandmarks[Math.floor(Math.random() * liveLandmarks.length)];
+        const pos = worldEditStore.getEffectiveLandmarkXZ(pick.id);
+        bf.to.set(
+          pos.x + (Math.random() - 0.5) * 0.45,
+          pick.y + Math.random() * 0.25,
+          pos.z + (Math.random() - 0.5) * 0.45,
+        );
+      }
     }
   };
 
@@ -574,7 +600,10 @@ export function PerchingOrigamiButterflies() {
     const dt = Math.min(rawDelta, 0.08);
     const t = clock.getElapsedTime();
     const anim = worldStore.anim;
-    const activeCount = Math.min(10, Math.max(3, butterflyCount));
+    const tuneWorld = miConfigRef.current.world;
+    const speedScale = tuneWorld.butterflySpeed;
+    const tunedCount = Math.round(tuneWorld.butterflyCount);
+    const activeCount = Math.min(12, Math.max(0, tunedCount === 5 ? butterflyCount : tunedCount));
 
     if (butterflyBurstSeq !== prevBurstSeqRef.current) {
       prevBurstSeqRef.current = butterflyBurstSeq;
@@ -589,7 +618,7 @@ export function PerchingOrigamiButterflies() {
     let foundFocus = false;
     const [miX, , miZ] = anim.position;
 
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 12; i++) {
       const grp = groupRefs.current[i];
       if (!grp) continue;
       if (i >= activeCount) {
@@ -631,7 +660,7 @@ export function PerchingOrigamiButterflies() {
           pickNextPerch(bf);
         }
       } else {
-        bf.progress += dt / bf.duration;
+        bf.progress += (dt * speedScale) / bf.duration;
         if (bf.progress >= 1) {
           bf.pos.copy(bf.to);
           bf.perchTimer = bf.perchKind !== 'world' ? 3.8 + Math.random() * 2.8 : 1.6 + Math.random() * 2.6;
@@ -643,7 +672,7 @@ export function PerchingOrigamiButterflies() {
           const u = bf.progress;
           const ease = u * u * (3 - 2 * u);
           const arcY = Math.sin(u * Math.PI) * 0.85;
-          const flutterX = Math.sin(t * 3.8 + bf.phase) * 0.14 * Math.sin(u * Math.PI);
+          const flutterX = Math.sin(t * 3.8 * speedScale + bf.phase) * 0.14 * Math.sin(u * Math.PI);
           const prevX = bf.pos.x;
           const prevZ = bf.pos.z;
           bf.pos.set(
@@ -673,7 +702,7 @@ export function PerchingOrigamiButterflies() {
         foundFocus = true;
       }
 
-      const flapSpeed = isPerched ? 3.2 : 16.5;
+      const flapSpeed = (isPerched ? 3.2 : 16.5) * speedScale;
       const flapAmp = isPerched ? 0.35 : 0.88;
       const flap = Math.sin(t * flapSpeed + bf.phase) * flapAmp + (isPerched ? 0.45 : 0.12);
       const lw = leftWingRefs.current[i];
@@ -709,6 +738,7 @@ export function PerchingOrigamiButterflies() {
   });
 
   const handleButterflyClick = (colorHex: string, e: ThreeEvent<MouseEvent>) => {
+    if (worldEditStore.isEditMode()) return;
     if (worldStore.getState().drawMode || e.delta > 6) return;
     e.stopPropagation();
     soundEngine.unlock();
@@ -875,6 +905,7 @@ export function FlowerGardenPatch() {
   });
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
+    if (worldEditStore.isEditMode()) return;
     if (worldStore.getState().drawMode || e.delta > 6) return;
     e.stopPropagation();
     soundEngine.unlock();
@@ -1053,6 +1084,7 @@ export function StackablePhysicsBlocks() {
           }}
           visible={false}
           onClick={(e) => {
+            if (worldEditStore.isEditMode()) return;
             if (worldStore.getState().drawMode || e.delta > 6) return;
             e.stopPropagation();
             const b = worldStore.physicsBlocks[idx];
@@ -1159,6 +1191,7 @@ export function PortableWarmLantern() {
       name="portable_warm_lantern"
       position={[2.98, 0, -2.95]}
       onClick={(e) => {
+        if (worldEditStore.isEditMode()) return;
         if (worldStore.getState().drawMode || e.delta > 6) return;
         e.stopPropagation();
         worldStore.togglePortableLantern('toggle_carry');

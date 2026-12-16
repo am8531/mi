@@ -7,6 +7,7 @@ import type {
   RoutingTier,
 } from '../types';
 import { worldStore } from '../store/worldStore';
+import { miConfigRef } from '../config/miTuneConfig';
 import {
   canvasNormToWorld,
   clampToIsland,
@@ -2655,7 +2656,7 @@ class ActionRunner {
         destX = tx + Math.sin(awayAngle) * 0.75;
         destZ = tz + Math.cos(awayAngle) * 0.75;
       }
-      const clampedDest = clampToIsland(destX, destZ, 8.2);
+      const clampedDest = clampToIsland(destX, destZ);
 
       worldStore.anim.targetPosition = [clampedDest.x, 0, clampedDest.z];
       worldStore.anim.lookTarget = [tx, Math.max(0.12, ty), tz];
@@ -2813,12 +2814,13 @@ class ActionRunner {
       worldStore.triggerHeartBurst();
     }
     worldStore.maybeTriggerPoutTurnAway(mood, text);
+    const configuredCharMs = miConfigRef.current.bodyAudio.typewriterMsPerChar;
     const baseCharMs =
       mood === 'sad' || mood === 'sleepy'
-        ? 38
+        ? Math.round(configuredCharMs * 1.18)
         : mood === 'smug' || mood === 'annoyed'
-          ? 28
-          : 32;
+          ? Math.max(15, Math.round(configuredCharMs * 0.88))
+          : configuredCharMs;
 
     const ellipsisSplit = splitLeadingEllipsisBeat(text);
     let shown = '';
@@ -2856,8 +2858,9 @@ class ActionRunner {
             : baseCharMs;
       await sleep(pause, signal);
     }
-    // Always auto-fade cleanly 4.5s after finishing typing
-    worldStore.setSpeech(text, text, 4500, priority);
+    // Auto-fade cleanly using live speechAutoFadeSec
+    const autoFadeMs = Math.round(miConfigRef.current.bodyAudio.speechAutoFadeSec * 1000);
+    worldStore.setSpeech(text, text, autoFadeMs, priority);
     await sleep(360, signal);
   }
 }

@@ -9,11 +9,12 @@ import {
   ensureLargeHeapInManifest,
   ensureMinSdkVersionInAppBuildGradle,
   ensureMinSdkVersionInVariables,
+  ensureOpenClNativeLibsInManifest,
   patchAppBuildGradleForLiteRt,
   patchMainActivityForMiLlamaServer,
 } from './patch-android-plugins.mjs';
 
-test('patchMainActivityForMiLlamaServer injects BOTH MiLlamaServerPlugin and MiLiteRtSensesPlugin BEFORE super.onCreate on default Capacitor MainActivity', () => {
+test('patchMainActivityForMiLlamaServer injects ALL THREE plugins BEFORE super.onCreate on default Capacitor MainActivity', () => {
   const defaultMainActivity = `package com.am8531.mi;
 
 import com.getcapacitor.BridgeActivity;
@@ -25,15 +26,17 @@ public class MainActivity extends BridgeActivity {}
   assert.equal(patched.includes('import android.os.Bundle;'), true);
   assert.equal(patched.includes('registerPlugin(MiLlamaServerPlugin.class);'), true);
   assert.equal(patched.includes('registerPlugin(MiLiteRtSensesPlugin.class);'), true);
+  assert.equal(patched.includes('registerPlugin(MiLiteRtLlmPlugin.class);'), true);
   const superIdx = patched.indexOf('super.onCreate(savedInstanceState);');
   assert.ok(patched.indexOf('registerPlugin(MiLlamaServerPlugin.class);') < superIdx);
   assert.ok(patched.indexOf('registerPlugin(MiLiteRtSensesPlugin.class);') < superIdx);
+  assert.ok(patched.indexOf('registerPlugin(MiLiteRtLlmPlugin.class);') < superIdx);
 
   // Idempotent on second run
   assert.equal(patchMainActivityForMiLlamaServer(patched), patched);
 });
 
-test('patchMainActivityForMiLlamaServer injects missing MiLiteRtSensesPlugin BEFORE existing super.onCreate', () => {
+test('patchMainActivityForMiLlamaServer injects missing MiLiteRtSensesPlugin and MiLiteRtLlmPlugin BEFORE existing super.onCreate', () => {
   const existingOnCreate = `package com.am8531.mi;
 
 import android.os.Bundle;
@@ -51,12 +54,20 @@ public class MainActivity extends BridgeActivity {
   const patched = patchMainActivityForMiLlamaServer(existingOnCreate);
   const llamaIdx = patched.indexOf('registerPlugin(MiLlamaServerPlugin.class);');
   const liteRtIdx = patched.indexOf('registerPlugin(MiLiteRtSensesPlugin.class);');
+  const liteRtLlmIdx = patched.indexOf('registerPlugin(MiLiteRtLlmPlugin.class);');
   const superIdx = patched.indexOf('super.onCreate(savedInstanceState);');
-  assert.ok(llamaIdx > 0 && liteRtIdx > 0 && superIdx > llamaIdx && superIdx > liteRtIdx);
+  assert.ok(
+    llamaIdx > 0 &&
+      liteRtIdx > 0 &&
+      liteRtLlmIdx > 0 &&
+      superIdx > llamaIdx &&
+      superIdx > liteRtIdx &&
+      superIdx > liteRtLlmIdx,
+  );
   assert.equal(patchMainActivityForMiLlamaServer(patched), patched);
 });
 
-test('patchAppBuildGradleForLiteRt injects MediaPipe tasks-retrieval dependency, bumps hardcoded minSdk to 28, and preserves jniLibs packaging idempotently', () => {
+test('patchAppBuildGradleForLiteRt injects BOTH MediaPipe tasks-retrieval and LiteRT-LM 0.20.1, bumps minSdk to 28, and preserves jniLibs pickFirsts idempotently', () => {
   const baseGradle = `apply plugin: 'com.android.application'
 
 android {
@@ -79,7 +90,12 @@ dependencies {
     patched.includes('implementation("com.google.mediapipe:tasks-retrieval:latest.release")'),
     true,
   );
+  assert.equal(
+    patched.includes('implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.1")'),
+    true,
+  );
   assert.equal(patched.includes('pickFirsts.add("**/libc++_shared.so")'), true);
+  assert.equal(patched.includes('pickFirsts.add("**/libLiteRt.so")'), true);
   assert.equal(patched.includes('useLegacyPackaging = true'), true);
   assert.equal(patchAppBuildGradleForLiteRt(patched), patched);
 });
@@ -142,13 +158,59 @@ test('MiLiteRtSensesPlugin.java uses exact typed MediaPipe Tasks Retrieval impor
   assert.equal(javaSrc.includes('java.lang.reflect'), false);
 });
 
-test('applyAndroidPatches copies both Java plugins and patches Android files end-to-end', () => {
+test('MiLiteRtLlmPlugin.java uses pure-Java LiteRT-LM 0.20.1 API, 2-arg EngineConfig, AutoCloseable safety, and all 5 PluginMethods', () => {
+  const javaSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'native/android/MiLiteRtLlmPlugin.java'),
+    'utf8',
+  );
+  const requiredSnippets = [
+    '@CapacitorPlugin(name = "MiLiteRtLlm")',
+    'import com.google.ai.edge.litertlm.Backend;',
+    'import com.google.ai.edge.litertlm.Conversation;',
+    'import com.google.ai.edge.litertlm.Engine;',
+    'import com.google.ai.edge.litertlm.EngineConfig;',
+    'import com.google.ai.edge.litertlm.Message;',
+    'new Backend.GPU()',
+    'new Backend.CPU()',
+    'new EngineConfig(absPath, backend)',
+    'boolean initialized = false;',
+    'public void loadModel(PluginCall call)',
+    'public void generate(PluginCall call)',
+    'public void resetConversation(PluginCall call)',
+    'public void unloadModel(PluginCall call)',
+    'public void getStatus(PluginCall call)',
+    'handleOnDestroy()',
+  ];
+  for (const snippet of requiredSnippets) {
+    assert.equal(
+      javaSrc.includes(snippet),
+      true,
+      `Expected MiLiteRtLlmPlugin.java to include: ${snippet}`,
+    );
+  }
+  assert.equal(javaSrc.includes('java.lang.reflect'), false);
+});
+
+test('MiLlamaServerPlugin.java supports downloadModel with optional Bearer authToken and atomic .part verification', () => {
+  const javaSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'native/android/MiLlamaServerPlugin.java'),
+    'utf8',
+  );
+  assert.equal(javaSrc.includes('public void downloadModel(PluginCall call)'), true);
+  assert.equal(javaSrc.includes('call.getString("authToken"'), true);
+  assert.equal(javaSrc.includes('"Authorization", "Bearer " + authToken'), true);
+  assert.equal(javaSrc.includes('.part'), true);
+});
+
+test('applyAndroidPatches copies all three Java plugins and patches Android files end-to-end', () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mi-android-patch-'));
   try {
     const realLlamaSrc = path.resolve(process.cwd(), 'native/android/MiLlamaServerPlugin.java');
     const realLiteRtSrc = path.resolve(process.cwd(), 'native/android/MiLiteRtSensesPlugin.java');
+    const realLiteRtLlmSrc = path.resolve(process.cwd(), 'native/android/MiLiteRtLlmPlugin.java');
     assert.equal(fs.existsSync(realLlamaSrc), true);
     assert.equal(fs.existsSync(realLiteRtSrc), true);
+    assert.equal(fs.existsSync(realLiteRtLlmSrc), true);
 
     fs.mkdirSync(path.join(tmpRoot, 'native', 'android'), { recursive: true });
     fs.copyFileSync(
@@ -158,6 +220,10 @@ test('applyAndroidPatches copies both Java plugins and patches Android files end
     fs.copyFileSync(
       realLiteRtSrc,
       path.join(tmpRoot, 'native', 'android', 'MiLiteRtSensesPlugin.java'),
+    );
+    fs.copyFileSync(
+      realLiteRtLlmSrc,
+      path.join(tmpRoot, 'native', 'android', 'MiLiteRtLlmPlugin.java'),
     );
 
     const pkgDir = path.join(tmpRoot, 'android', 'app', 'src', 'main', 'java', 'com', 'am8531', 'mi');
@@ -192,6 +258,7 @@ test('applyAndroidPatches copies both Java plugins and patches Android files end
     assert.deepEqual(first, {
       pluginCopied: true,
       liteRtPluginCopied: true,
+      liteRtLlmPluginCopied: true,
       mainActivityPatched: true,
       appBuildGradlePatched: true,
       variablesGradlePatched: true,
@@ -200,12 +267,21 @@ test('applyAndroidPatches copies both Java plugins and patches Android files end
     });
     assert.equal(fs.existsSync(path.join(pkgDir, 'MiLlamaServerPlugin.java')), true);
     assert.equal(fs.existsSync(path.join(pkgDir, 'MiLiteRtSensesPlugin.java')), true);
+    assert.equal(fs.existsSync(path.join(pkgDir, 'MiLiteRtLlmPlugin.java')), true);
+
+    const manifestAfter = fs.readFileSync(
+      path.join(tmpRoot, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'),
+      'utf8',
+    );
+    assert.equal(manifestAfter.includes('android:name="libOpenCL.so"'), true);
+    assert.equal(manifestAfter.includes('android:name="libvndksupport.so"'), true);
 
     // Second run is a clean no-op
     const second = applyAndroidPatches(tmpRoot);
     assert.deepEqual(second, {
       pluginCopied: false,
       liteRtPluginCopied: false,
+      liteRtLlmPluginCopied: false,
       mainActivityPatched: false,
       appBuildGradlePatched: false,
       variablesGradlePatched: false,
@@ -217,11 +293,22 @@ test('applyAndroidPatches copies both Java plugins and patches Android files end
   }
 });
 
-test('ensureLargeHeapInManifest adds android:largeHeap once', () => {
+test('ensureLargeHeapInManifest and ensureOpenClNativeLibsInManifest add largeHeap and OpenCL native libs once', () => {
   const manifest = `<manifest>\n    <application\n        android:allowBackup="true">\n    </application>\n</manifest>`;
   const patched = ensureLargeHeapInManifest(manifest);
   assert.equal(patched.includes('android:largeHeap="true"'), true);
+  assert.equal(
+    patched.includes('<uses-native-library android:name="libOpenCL.so" android:required="false" />'),
+    true,
+  );
+  assert.equal(
+    patched.includes(
+      '<uses-native-library android:name="libvndksupport.so" android:required="false" />',
+    ),
+    true,
+  );
   assert.equal(ensureLargeHeapInManifest(patched), patched);
+  assert.equal(ensureOpenClNativeLibsInManifest(patched), patched);
 });
 
 test('ensureGradleHeapSize updates or appends org.gradle.jvmargs', () => {

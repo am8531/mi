@@ -1,4 +1,5 @@
 import type { CompanionMood, VoicePitchOption } from '../types.ts';
+import { miConfigRef } from '../config/miTuneConfig';
 
 export interface VoiceBlipParams {
   freqHz: number;
@@ -171,7 +172,10 @@ class MiVoiceBlipsEngine {
   }
 
   public playVoiceBlip(mood: CompanionMood, charCode: number): void {
-    if (!this.enabled || this.muted || this.masterVolume <= 0.001) return;
+    const ba = miConfigRef.current.bodyAudio;
+    const effectiveMaster = ba.muted || this.muted ? 0 : this.masterVolume * ba.masterVolume;
+    const effectiveVoiceVol = effectiveMaster * ba.voiceBlipsVolume;
+    if (!this.enabled || effectiveVoiceVol <= 0.001) return;
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (nowMs - this.lastBlipAt < 52) return;
     this.lastBlipAt = nowMs;
@@ -180,21 +184,29 @@ class MiVoiceBlipsEngine {
     if (!ctx) return;
 
     const p = computeVoiceBlipParams(mood, charCode, this.voicePitch);
+    // Apply live pitch register, variance, and low-pass warmth overrides from Deep Control Center
+    const baseRatio = ba.baseVoicePitchHz / 470;
+    const jitterRatio = ba.pitchVarianceHz / 22;
+    const defaultJitter = (((Math.abs(charCode) % 11) - 5) / 5) * 22;
+    const extraJitter = defaultJitter * (jitterRatio - 1);
+    const liveFreq = Math.max(220, Math.min(920, p.freqHz * baseRatio + extraJitter));
+    const endRatio = p.endFreqHz / Math.max(1, p.freqHz);
+    const liveEndFreq = Math.max(200, Math.min(960, liveFreq * endRatio));
+
     const t = ctx.currentTime;
     const osc = ctx.createOscillator();
     const filter = ctx.createBiquadFilter();
     const gain = ctx.createGain();
 
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(p.freqHz, t);
-    osc.frequency.exponentialRampToValueAtTime(p.endFreqHz, t + p.durationSec);
+    osc.frequency.setValueAtTime(liveFreq, t);
+    osc.frequency.exponentialRampToValueAtTime(liveEndFreq, t + p.durationSec);
 
-    // 850Hz low-pass keeps every vocal blip warm, airy, and paper-soft
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(850, t);
+    filter.frequency.setValueAtTime(Math.max(450, Math.min(1600, ba.lowPassWarmthHz)), t);
     filter.Q.setValueAtTime(0.5, t);
 
-    const peak = Math.max(0.0005, Math.min(0.045, p.gain) * this.masterVolume);
+    const peak = Math.max(0.0005, Math.min(0.055, p.gain) * effectiveVoiceVol);
     gain.gain.setValueAtTime(0.0001, t);
     gain.gain.linearRampToValueAtTime(peak, t + 0.006);
     gain.gain.exponentialRampToValueAtTime(0.0001, t + p.durationSec);
@@ -207,7 +219,9 @@ class MiVoiceBlipsEngine {
   }
 
   public playKeyClick(charCode = 65): void {
-    if (!this.enabled || this.muted || this.masterVolume <= 0.001) return;
+    const ba = miConfigRef.current.bodyAudio;
+    const effectiveMaster = ba.muted || this.muted ? 0 : this.masterVolume * ba.masterVolume;
+    if (!this.enabled || effectiveMaster <= 0.001) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
 
@@ -220,7 +234,7 @@ class MiVoiceBlipsEngine {
     osc.frequency.setValueAtTime(p.freqHz, t);
     osc.frequency.exponentialRampToValueAtTime(p.endFreqHz, t + p.durationSec);
 
-    const peak = Math.max(0.0004, p.gain * this.masterVolume);
+    const peak = Math.max(0.0004, p.gain * effectiveMaster);
     gain.gain.setValueAtTime(0.0001, t);
     gain.gain.linearRampToValueAtTime(peak, t + 0.002);
     gain.gain.exponentialRampToValueAtTime(0.0001, t + p.durationSec);

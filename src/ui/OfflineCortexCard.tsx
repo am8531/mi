@@ -7,8 +7,10 @@ import {
   Download,
   Ear,
   Eye,
+  EyeOff,
   Grid3X3,
   HardDrive,
+  KeyRound,
   Layers,
   MessageSquare,
   PenTool,
@@ -25,9 +27,11 @@ import { useWorldStore, worldStore } from '../store/worldStore';
 import {
   formatGgufProgress,
   formatGgufSize,
+  LITERT_LLM_CATALOG,
   miNativeLlm,
   NATIVE_GGUF_MODELS,
   useNativeLlmSnapshot,
+  type LiteRtLlmPreferredBackend,
   type NativeGgufModelState,
   type NativeLlmDiagnosticResult,
 } from '../brain/miNativeLlm';
@@ -90,6 +94,15 @@ function formatSlot1Badge(
     tone: 'bg-[#f4f2ec] text-[#5e5c66] border-[#242329]/20',
   };
 }
+
+const LITERT_LLM_BACKEND_OPTIONS: ReadonlyArray<{
+  id: LiteRtLlmPreferredBackend;
+  label: string;
+}> = [
+  { id: 'gpu', label: 'GPU (Adreno)' },
+  { id: 'auto', label: 'Auto (GPU → CPU)' },
+  { id: 'cpu', label: 'CPU' },
+];
 
 const LITERT_BACKEND_OPTIONS: ReadonlyArray<{
   id: LiteRtPreferredBackend;
@@ -175,6 +188,7 @@ export function OfflineCortexCard({
   const [copiedLog, setCopiedLog] = useState(false);
   const [testingLlm, setTestingLlm] = useState(false);
   const [llmTestResult, setLlmTestResult] = useState<NativeLlmDiagnosticResult | null>(null);
+  const [showHfToken, setShowHfToken] = useState(false);
 
   const handleTestNativeLlm = async () => {
     if (testingLlm) return;
@@ -288,16 +302,26 @@ export function OfflineCortexCard({
                 Slot 1 · Native Brain LLM
               </div>
               <div className="font-sketch-mono text-[9px] text-[#6c6a74]">
-                127.0.0.1:{nativeLlm.port} · n_ctx={nativeLlm.nCtx} · {nativeLlm.nThreads} threads ·
-                JSON Schema Cognitive Packet
+                {nativeLlm.slot1EngineMode === 'litertlm'
+                  ? 'Experimental LiteRT-LM 0.20.1 · GPU (OpenCL) / CPU · 4K Context'
+                  : `127.0.0.1:${nativeLlm.port} · n_ctx=${nativeLlm.nCtx} · ${nativeLlm.nThreads} threads · JSON Schema Cognitive Packet`}
               </div>
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+            {nativeLlm.activeSlot1Badge && (
+              <span
+                data-testid="slot1-accelerator-badge"
+                className="px-1.5 py-0.5 rounded bg-[#e8f4ec] border border-[#265c3e]/35 font-sketch-mono text-[8.5px] font-semibold text-[#265c3e] shrink-0 tabular-nums"
+              >
+                {nativeLlm.activeSlot1Badge}
+              </span>
+            )}
             {nativeLlm.activeModelLabel && (
               <span
                 data-testid="slot1-active-pill"
-                className="px-1.5 py-0.5 rounded bg-[#e8f4ec] border border-[#265c3e]/35 font-sketch-mono text-[8.5px] font-semibold text-[#265c3e] shrink-0"
+                className="px-1.5 py-0.5 rounded bg-[#eef1fa] border border-[#313466]/30 font-sketch-mono text-[8.5px] font-semibold text-[#313466] shrink-0 max-w-[180px] truncate"
+                title={nativeLlm.activeModelLabel}
               >
                 {nativeLlm.activeModelLabel}
                 {nativeLlm.lastTokensPerSec ? ` · ${nativeLlm.lastTokensPerSec.toFixed(1)} t/s` : ''}
@@ -314,6 +338,79 @@ export function OfflineCortexCard({
               <span>{testingLlm ? 'Testing...' : 'Test LLM'}</span>
             </button>
           </div>
+        </div>
+
+        {/* Slot 1 Engine Mode Switcher: llama.cpp CPU (Default) vs LiteRT-LM GPU (Experimental) */}
+        <div
+          role="radiogroup"
+          aria-label="Slot 1 Engine Mode"
+          className="grid grid-cols-1 sm:grid-cols-2 gap-1.5"
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={nativeLlm.slot1EngineMode === 'llamacpp'}
+            data-testid="slot1-mode-llamacpp"
+            onClick={() => miNativeLlm.setSlot1EngineMode('llamacpp')}
+            className={`px-2.5 py-1.5 rounded-md border text-left cursor-pointer ${
+              nativeLlm.slot1EngineMode === 'llamacpp'
+                ? 'bg-[#242329] border-[#242329] text-[#f8f7f3]'
+                : 'bg-[#f8f7f3] border-[#242329]/20 text-[#242329] hover:bg-[#efede6]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1 font-sketch-mono text-[9.5px] font-semibold">
+              <span>llama.cpp CPU</span>
+              <span
+                className={`text-[8px] px-1 py-0.2 rounded ${
+                  nativeLlm.slot1EngineMode === 'llamacpp'
+                    ? 'bg-white/20 text-[#f8f7f3]'
+                    : 'bg-[#242329] text-[#f8f7f3]'
+                }`}
+              >
+                GGUF · Default
+              </span>
+            </div>
+            <div
+              className={`font-sketch-mono text-[8.5px] ${
+                nativeLlm.slot1EngineMode === 'llamacpp' ? 'text-[#d8d6cf]' : 'text-[#6c6a74]'
+              }`}
+            >
+              Arm KleidiAI · 6 Catalog GGUFs + Custom Imports
+            </div>
+          </button>
+
+          <button
+            type="button"
+            role="radio"
+            aria-checked={nativeLlm.slot1EngineMode === 'litertlm'}
+            data-testid="slot1-mode-litertlm"
+            onClick={() => miNativeLlm.setSlot1EngineMode('litertlm')}
+            className={`px-2.5 py-1.5 rounded-md border text-left cursor-pointer ${
+              nativeLlm.slot1EngineMode === 'litertlm'
+                ? 'bg-[#313466] border-[#242329] text-[#f8f7f3]'
+                : 'bg-[#f8f7f3] border-[#242329]/20 text-[#242329] hover:bg-[#efede6]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1 font-sketch-mono text-[9.5px] font-semibold">
+              <span>LiteRT-LM GPU</span>
+              <span
+                className={`text-[8px] px-1 py-0.2 rounded ${
+                  nativeLlm.slot1EngineMode === 'litertlm'
+                    ? 'bg-white/20 text-[#f8f7f3]'
+                    : 'bg-[#313466] text-[#f8f7f3]'
+                }`}
+              >
+                Experimental
+              </span>
+            </div>
+            <div
+              className={`font-sketch-mono text-[8.5px] ${
+                nativeLlm.slot1EngineMode === 'litertlm' ? 'text-[#dce0f5]' : 'text-[#6c6a74]'
+              }`}
+            >
+              GPU / CPU · Gemma 3 1B .litertlm + Custom Imports
+            </div>
+          </button>
         </div>
 
         {/* 1-Tap Diagnostic Result Box */}
@@ -345,6 +442,321 @@ export function OfflineCortexCard({
           </div>
         )}
 
+        {nativeLlm.slot1EngineMode === 'litertlm' ? (
+          /* =================== SLOT 1 MODE B: LITERT-LM GPU / CPU (.litertlm) =================== */
+          <div data-testid="slot1-litertlm-panel" className="space-y-2.5">
+            {/* LiteRT-LM Backend Selector */}
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="font-sketch-mono text-[9px] text-[#5e5c66]">
+                LiteRT-LM Execution Backend
+              </span>
+              <div className="inline-flex items-center gap-1 bg-[#f8f7f3] p-0.5 rounded-md border border-[#242329]/15">
+                {LITERT_LLM_BACKEND_OPTIONS.map((opt) => {
+                  const selected = nativeLlm.liteRtPreferredBackend === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`slot1-litert-backend-${opt.id}`}
+                      onClick={() => miNativeLlm.setLiteRtPreferredBackend(opt.id)}
+                      className={`px-2 py-0.5 rounded font-sketch-mono text-[8.8px] font-medium cursor-pointer ${
+                        selected
+                          ? 'bg-[#313466] text-[#f8f7f3]'
+                          : 'text-[#5e5c66] hover:text-[#242329]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Optional Local Hugging Face Token for Gated Gemma Downloads */}
+            <div className="p-2 rounded-lg bg-[#f8f7f3] border border-[#242329]/14 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="slot1-hf-token-input"
+                  className="font-sketch-mono text-[9px] font-semibold text-[#242329] inline-flex items-center gap-1"
+                >
+                  <KeyRound className="w-3 h-3 text-[#313466]" />
+                  <span>Optional Hugging Face Token (for gated Gemma downloads)</span>
+                </label>
+                {nativeLlm.hfToken && (
+                  <button
+                    type="button"
+                    data-testid="slot1-hf-token-clear"
+                    onClick={() => miNativeLlm.setHfToken('')}
+                    className="font-sketch-mono text-[8.5px] text-[#8f3636] hover:underline cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  id="slot1-hf-token-input"
+                  data-testid="slot1-hf-token-input"
+                  type={showHfToken ? 'text' : 'password'}
+                  value={nativeLlm.hfToken}
+                  onChange={(e) => miNativeLlm.setHfToken(e.target.value)}
+                  placeholder="hf_... (stored locally on device only)"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="flex-1 min-w-0 px-2 py-1 rounded-md bg-white border border-[#242329]/22 font-sketch-mono text-[9.5px] text-[#242329] placeholder:text-[#8d8b96] focus:outline-none focus:border-[#313466]"
+                />
+                <button
+                  type="button"
+                  aria-label={showHfToken ? 'Hide Hugging Face token' : 'Show Hugging Face token'}
+                  onClick={() => setShowHfToken((prev) => !prev)}
+                  className="px-2 py-1 rounded-md bg-white border border-[#242329]/22 text-[#5e5c66] hover:text-[#242329] cursor-pointer"
+                >
+                  {showHfToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+              <div className="font-sketch-mono text-[8.3px] text-[#6c6a74] leading-snug">
+                Accept the Gemma license on huggingface.co to download directly, or import any
+                offline .litertlm file in Settings → Files without a token.
+              </div>
+            </div>
+
+            {/* Official Gemma 3 1B GPU Catalog Entry */}
+            <div className="space-y-2">
+              {LITERT_LLM_CATALOG.map((entry) => {
+                const diskEntry =
+                  nativeLlm.liteRtDiskFiles.find(
+                    (f) => f.filename.toLowerCase() === entry.filename.toLowerCase(),
+                  ) ?? null;
+                const isDownloading = nativeLlm.liteRtDownloadingFilename === entry.filename;
+                const isLoading =
+                  nativeLlm.busyCustomFilename?.toLowerCase() === entry.filename.toLowerCase();
+                const isActive =
+                  nativeLlm.activeEngine === 'litertlm' &&
+                  nativeLlm.activeCustomFilename?.toLowerCase() === entry.filename.toLowerCase();
+                const otherBusy =
+                  nativeLlm.busyModelKey !== null ||
+                  (nativeLlm.busyCustomFilename !== null && !isLoading) ||
+                  (nativeLlm.liteRtDownloadingFilename !== null && !isDownloading);
+
+                return (
+                  <div
+                    key={entry.id}
+                    data-testid={`slot1-litert-row-${entry.id}`}
+                    className={`p-2 rounded-lg border space-y-1.5 ${
+                      isActive
+                        ? 'bg-[#f3f9f5] border-[#265c3e]/40'
+                        : 'bg-[#f8f7f3] border-[#242329]/14'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-sketch-mono text-[10.5px] font-semibold text-[#242329] leading-snug">
+                          {entry.displayName}
+                        </div>
+                        <div className="font-sketch-mono text-[8.8px] text-[#313466]">
+                          {entry.badge}
+                        </div>
+                        <div className="font-sketch-mono text-[8.3px] text-[#6c6a74] truncate">
+                          {entry.filename}
+                        </div>
+                      </div>
+                      <span
+                        className={`px-1.5 py-0.5 rounded border font-sketch-mono text-[8.5px] font-medium shrink-0 ${
+                          !nativeLlm.isNativePlatform
+                            ? 'bg-[#f4f2ec] text-[#5e5c66] border-[#242329]/20'
+                            : isActive
+                              ? 'bg-[#e8f4ec] text-[#265c3e] border-[#265c3e]/35'
+                              : isDownloading
+                                ? 'bg-[#eef1fa] text-[#313466] border-[#313466]/30'
+                                : diskEntry
+                                  ? 'bg-[#e8f0fa] text-[#264b7a] border-[#264b7a]/30'
+                                  : 'bg-[#f4f2ec] text-[#5e5c66] border-[#242329]/20'
+                        }`}
+                      >
+                        {!nativeLlm.isNativePlatform
+                          ? 'Android APK Only'
+                          : isActive
+                            ? nativeLlm.activeSlot1Badge || 'Active · LiteRT-LM'
+                            : isLoading
+                              ? 'Initializing...'
+                              : isDownloading
+                                ? `Downloading ${Math.min(99, nativeLlm.liteRtDownloadPercent)}%`
+                                : diskEntry
+                                  ? `On Disk · ${formatGgufSize(diskEntry.sizeBytes)}`
+                                  : 'Not Downloaded'}
+                      </span>
+                    </div>
+
+                    {isDownloading && (
+                      <div className="space-y-1">
+                        <div className="h-1.5 w-full rounded-full bg-[#e4e1d8] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[#313466] transition-all duration-200"
+                            style={{ width: `${Math.max(3, nativeLlm.liteRtDownloadPercent)}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between font-sketch-mono text-[8.5px] text-[#313466] tabular-nums">
+                          <span>
+                            {
+                              formatGgufProgress(
+                                nativeLlm.liteRtDownloadedBytes,
+                                nativeLlm.liteRtTotalBytes,
+                              ).label
+                            }
+                          </span>
+                          <span>{nativeLlm.liteRtDownloadPercent}%</span>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {isDownloading ? (
+                        <span className="font-sketch-mono text-[9.5px] text-[#313466]">
+                          Streaming .litertlm to private models/ folder...
+                        </span>
+                      ) : isActive ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void miNativeLlm.unloadModel()}
+                            className="px-2.5 py-1 rounded-md bg-white border border-[#8f3636]/35 text-[#8f3636] hover:bg-[#faecea] font-sketch-mono text-[9.5px] cursor-pointer"
+                          >
+                            Unload LiteRT-LM
+                          </button>
+                          <button
+                            type="button"
+                            disabled={testingLlm}
+                            onClick={() => void handleTestNativeLlm()}
+                            className="px-2.5 py-1 rounded-md bg-[#eef1fa] border border-[#313466]/35 text-[#313466] hover:bg-[#e1e6f7] disabled:opacity-50 font-sketch-mono text-[9.5px] inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Zap className="w-3 h-3" />
+                            <span>{testingLlm ? 'Testing...' : 'Test LLM'}</span>
+                          </button>
+                        </>
+                      ) : diskEntry ? (
+                        <button
+                          type="button"
+                          disabled={!nativeLlm.isNativePlatform || otherBusy || isLoading}
+                          onClick={() => void miNativeLlm.loadLiteRtModel(entry.filename)}
+                          data-testid={`slot1-load-litert-${entry.id}`}
+                          className="px-2.5 py-1 rounded-md bg-[#313466] text-[#f8f7f3] hover:bg-[#242329] disabled:opacity-45 font-sketch-mono text-[9.5px] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Zap className="w-3 h-3" />
+                          <span>{isLoading ? 'Loading LiteRT-LM...' : 'Load LiteRT-LM'}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={!nativeLlm.isNativePlatform || otherBusy}
+                          onClick={() => void miNativeLlm.downloadLiteRtModel(entry)}
+                          data-testid={`slot1-download-litert-${entry.id}`}
+                          className="px-2.5 py-1 rounded-md bg-[#242329] text-[#f8f7f3] hover:bg-[#313466] disabled:opacity-40 font-sketch-mono text-[9.5px] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>Download .litertlm (~{entry.approxSizeMb} MB)</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {nativeLlm.lastError && (
+              <div className="font-sketch-mono text-[9px] text-[#8f3636] break-words">
+                {nativeLlm.lastError}
+              </div>
+            )}
+
+            {/* Custom / Offline-Imported .litertlm LLM Files on Disk (excluding embeddinggemma*) */}
+            <div
+              data-testid="native-custom-litertlm-section"
+              className="pt-2 border-t border-[#242329]/12 space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-sketch-mono text-[9.5px] font-semibold text-[#242329] uppercase tracking-wide">
+                  Detected .litertlm LLMs in models/ (Slot 1)
+                </span>
+                {onOpenFilesTab && (
+                  <button
+                    type="button"
+                    onClick={onOpenFilesTab}
+                    className="font-sketch-mono text-[9px] text-[#313466] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Upload className="w-2.5 h-2.5" />
+                    <span>Import .litertlm in Files</span>
+                  </button>
+                )}
+              </div>
+
+              {nativeLlm.liteRtDiskFiles.length === 0 ? (
+                <div className="px-2 py-1.5 rounded-md bg-[#f8f7f3] border border-dashed border-[#242329]/18 font-sketch-mono text-[9px] text-[#6c6a74]">
+                  No .litertlm LLM files on disk yet (embeddinggemma* bundles stay on Slot 2).
+                  Download Gemma 3 1B above or import any .litertlm LLM via Settings → Files.
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {nativeLlm.liteRtDiskFiles.map((file) => {
+                    const isLoaded = file.isLoaded;
+                    const isLoading =
+                      nativeLlm.busyCustomFilename?.toLowerCase() === file.filename.toLowerCase();
+                    const otherBusy =
+                      nativeLlm.busyModelKey !== null ||
+                      (nativeLlm.busyCustomFilename !== null && !isLoading) ||
+                      nativeLlm.liteRtDownloadingFilename !== null;
+                    return (
+                      <div
+                        key={file.filename}
+                        data-testid={`custom-litertlm-mind-row-${file.filename}`}
+                        className={`p-2 rounded-lg border flex items-center justify-between gap-2 ${
+                          isLoaded
+                            ? 'bg-[#f3f9f5] border-[#265c3e]/40'
+                            : 'bg-[#f8f7f3] border-[#242329]/14'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-sketch-mono text-[10px] font-semibold text-[#242329] truncate">
+                            {file.displayName}
+                          </div>
+                          <div className="font-sketch-mono text-[8.5px] text-[#6c6a74] truncate tabular-nums">
+                            {file.filename} · {formatGgufSize(file.sizeBytes)}
+                          </div>
+                        </div>
+                        <div className="shrink-0">
+                          {isLoaded ? (
+                            <button
+                              type="button"
+                              onClick={() => void miNativeLlm.unloadModel()}
+                              className="px-2 py-1 rounded-md bg-white border border-[#8f3636]/35 text-[#8f3636] hover:bg-[#faecea] font-sketch-mono text-[9px] cursor-pointer"
+                            >
+                              Unload
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={!nativeLlm.isNativePlatform || otherBusy || isLoading}
+                              onClick={() => void miNativeLlm.loadLiteRtModel(file.filename)}
+                              className="px-2 py-1 rounded-md bg-[#313466] text-[#f8f7f3] hover:bg-[#242329] disabled:opacity-45 font-sketch-mono text-[9px] cursor-pointer"
+                            >
+                              {isLoading ? 'Loading...' : 'Load LiteRT-LM'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="font-sketch-mono text-[8.5px] text-[#6c6a74]">
+              Mutual exclusion: starting LiteRT-LM automatically stops llama.cpp Slot 1 (18081) so
+              device RAM is never doubled.
+            </div>
+          </div>
+        ) : (
+          /* =================== SLOT 1 MODE A: LLAMA.CPP CPU (GGUF · DEFAULT) =================== */
+          <div data-testid="slot1-llamacpp-panel" className="space-y-2.5">
         {/* Catalog LLM Models */}
         <div className="space-y-2">
           {NATIVE_GGUF_MODELS.map((spec) => {
@@ -545,6 +957,8 @@ export function OfflineCortexCard({
             </div>
           )}
         </div>
+          </div>
+        )}
       </div>
 
       {/* =================================================================== */}

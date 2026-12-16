@@ -6,13 +6,22 @@ import {
   resolveMoveTarget,
   canvasNormToWorld,
   pickPropDropPosition,
-  WALKABLE_RADIUS,
+  getLiveWalkableRadius,
 } from './navigation';
+import { miTuneStore } from '../config/miTuneConfig';
 import type { WorldProp } from '../types';
 
-test('clampToIsland keeps coordinates strictly within walkable island radius', () => {
-  const far = clampToIsland(25, -25);
-  assert.ok(Math.hypot(far.x, far.z) <= WALKABLE_RADIUS + 0.001);
+test('clampToIsland keeps coordinates strictly within live clearingRadius - 0.8 boundary', () => {
+  miTuneStore.resetAll();
+  const far = clampToIsland(40, -40);
+  assert.ok(Math.hypot(far.x, far.z) <= getLiveWalkableRadius() + 0.001);
+  assert.ok(Math.hypot(far.x, far.z) > 11.5); // Spacious default 13m -> 12.2m walkable
+
+  miTuneStore.updateParam('world', 'clearingRadius', 28.0);
+  const vastFar = clampToIsland(40, 0);
+  assert.ok(Math.abs(vastFar.x - 27.2) < 0.01);
+  miTuneStore.resetAll();
+
   const inside = clampToIsland(1.5, -2.0);
   assert.equal(inside.x, 1.5);
   assert.equal(inside.z, -2.0);

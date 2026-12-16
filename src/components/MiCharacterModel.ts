@@ -157,6 +157,11 @@ export interface MiRigInput {
   handAsymmetry?: number;
   cloakSwayAmp?: number;
   breathSpeed?: number;
+
+  // Live runtime motion tuning scalars (ZERO mesh/geometry changes)
+  headTurnSpeed?: number;
+  maxCloakTiltDeg?: number;
+  blinkIntervalSec?: number;
 }
 
 export interface MiPalette {
@@ -2063,7 +2068,8 @@ export class MiCharacterRig {
     const finalScaleXZ = scaleBase * popXZ * (1.0 - (breath + walkStepSquash) * 0.45);
     this.bodyGroup.scale.set(finalScaleXZ, finalScaleY, finalScaleXZ);
     this.bodyGroup.position.y = -0.04 * this.smoothSitBlend + walkHop;
-    this.bodyGroup.rotation.z = walkWaddle + idleSway;
+    const maxTiltRad = (clamp(input.maxCloakTiltDeg ?? 7.5, 4.0, 12.0) * Math.PI) / 180;
+    this.bodyGroup.rotation.z = clamp(walkWaddle + idleSway, -maxTiltRad, maxTiltRad);
     this.bodyGroup.rotation.x = leanFwd;
 
     // Show & gently swing cute dangling legs while sitting on the bench!
@@ -2081,7 +2087,8 @@ export class MiCharacterRig {
     const targetHeadRoll = clamp(input.headTiltRollZ ?? 0, -0.28, 0.28);
     const targetShoulderYaw = clamp(input.shoulderAngleAway ?? 0, -0.32, 0.32);
 
-    const headLerp = 1.0 - Math.exp(-10.5 * dt);
+    const headSpeed = clamp(input.headTurnSpeed ?? 10.5, 3.5, 20.0);
+    const headLerp = 1.0 - Math.exp(-headSpeed * dt);
     const bodyLerp = 1.0 - Math.exp(-4.8 * dt);
     this.smoothHeadYaw = lerp(this.smoothHeadYaw, targetHeadYaw, headLerp);
     this.smoothHeadPitch = lerp(this.smoothHeadPitch, targetHeadPitch, headLerp);
@@ -2254,12 +2261,13 @@ export class MiCharacterRig {
 
     // Fast comic blink
     const blinkRate = clamp(input.blinkRateScale ?? 1.0, 0.3, 2.2);
+    const baseBlinkInterval = clamp(input.blinkIntervalSec ?? 3.8, 1.5, 8.0);
     this.blinkTimer -= dt * blinkRate;
     if (this.blinkTimer <= 0) {
       this.blinkClosed = 1;
       if (this.blinkTimer <= -0.095) {
         this.blinkClosed = 0;
-        this.blinkTimer = 2.5 + Math.random() * 3.0;
+        this.blinkTimer = baseBlinkInterval * (0.65 + Math.random() * 0.7);
       }
     }
 

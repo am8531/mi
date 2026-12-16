@@ -9,6 +9,7 @@ import { NotebookModal } from './ui/NotebookModal';
 import { SettingsModal } from './ui/SettingsModal';
 import { InputDock } from './ui/InputDock';
 import { MiBrainObservatory } from './components/MiBrainObservatory';
+import { WorldEditOverlay } from './components/WorldEditOverlay';
 import { idleController } from './ai/idleController';
 import { miBrainRuntime } from './brain/miBrainRuntime';
 import { miCortexRuntime } from './brain/miCortexRuntime';
@@ -17,6 +18,7 @@ import { miPresence } from './brain/miPresence';
 import { soundEngine } from './audio/soundEngine';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { useWorldStore, worldStore } from './store/worldStore';
+import { useWorldEditStore, worldEditStore } from './store/worldEditStore';
 
 interface CapacitorAppPluginLike {
   addListener?: (
@@ -32,6 +34,7 @@ function hasAnyOpenOverlay(): boolean {
     st.zenMode ||
     st.activeDrawer !== 'none' ||
     st.drawMode ||
+    worldEditStore.isEditMode() ||
     miFirstPersonVision.getSnapshot().inspectorOpen
   );
 }
@@ -44,6 +47,10 @@ function closeTopOpenOverlay(): boolean {
   }
   if (st.activeDrawer !== 'none') {
     worldStore.setActiveDrawer('none');
+    return true;
+  }
+  if (worldEditStore.isEditMode()) {
+    worldEditStore.setEditMode(false);
     return true;
   }
   if (st.drawMode) {
@@ -70,11 +77,14 @@ export default function App() {
   const ambientMusic = useWorldStore((s) => s.settings.ambientMusic);
   const mailboxOpen = useWorldStore((s) => s.mailboxOpen);
   const zenMode = useWorldStore((s) => s.zenMode);
+  const lastTouchInteraction = useWorldStore((s) => s.lastTouchInteraction);
+  const heartBurstSeq = useWorldStore((s) => s.heartBurstSeq);
+  const editMode = useWorldEditStore().editMode;
   const inspectorOpen = useFirstPersonVision().inspectorOpen;
   const isOnline = useOnlineStatus();
   const hasOverlayGuardRef = useRef(false);
 
-  const anyOverlayOpen = zenMode || activeDrawer !== 'none' || drawMode || inspectorOpen;
+  const anyOverlayOpen = zenMode || activeDrawer !== 'none' || drawMode || editMode || inspectorOpen;
 
   // Push a lightweight history guard state whenever an overlay opens so Android Back / browser Back
   // closes Settings, Draw, Notes, Pocket, or Inside Mi's Head before exiting the APK.
@@ -207,7 +217,10 @@ export default function App() {
       data-ambient-music={ambientMusic ? 'on' : 'off'}
       data-mailbox-open={mailboxOpen ? 'on' : 'off'}
       data-zen={zenMode ? 'on' : 'off'}
+      data-edit-mode={editMode ? 'on' : 'off'}
       data-online={isOnline ? 'on' : 'off'}
+      data-last-touch={lastTouchInteraction}
+      data-heart-seq={heartBurstSeq}
     >
       {/* Full-viewport 3D floating sketchbook world */}
       <SketchbookWorld />
@@ -218,7 +231,7 @@ export default function App() {
       )}
 
       {/* Non-intrusive Offline Banner when network is disconnected */}
-      {!isOnline && (
+      {!isOnline && !editMode && (
         <div
           role="status"
           data-testid="offline-banner"
@@ -234,14 +247,15 @@ export default function App() {
       {/* Minimalist tactile editorial UI overlays (hidden cleanly in Zen / Photo Mode) */}
       {!zenMode ? (
         <>
-          <SpeechBubble />
+          {!editMode && <SpeechBubble />}
           <UserSubtitle />
-          {!drawMode && <MiBrainObservatory />}
-          <DrawToolbar />
-          <GiftDrawer />
-          <NotebookModal />
+          <WorldEditOverlay />
+          {!drawMode && !editMode && <MiBrainObservatory />}
+          {!editMode && <DrawToolbar />}
+          {!editMode && <GiftDrawer />}
+          {!editMode && <NotebookModal />}
           <SettingsModal />
-          <InputDock />
+          {!editMode && <InputDock />}
         </>
       ) : (
         <button

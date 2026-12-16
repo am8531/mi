@@ -6,6 +6,15 @@ import {
   parseChatCompletionsResponse,
 } from './miLlamaServerBridge';
 import {
+  buildLiteRtPromptFromMessages,
+  formatLiteRtLlmLabel,
+  formatSlot1AcceleratorBadge,
+  isLiteRtLlmFilename,
+  LITERT_LLM_CATALOG,
+  normalizeLiteRtLlmBackend,
+  normalizeSlot1EngineMode,
+} from './miLiteRtLlmBridge';
+import {
   buildHfGgufUrl,
   formatGgufProgress,
   formatGgufSize,
@@ -151,4 +160,98 @@ test('miNativeLlm stays safely inert in non-native Web/Node environment with 204
   const diag = await miNativeLlm.runDiagnosticTest();
   assert.equal(diag.ok, false);
   assert.match(diag.error ?? '', /Web Preview/i);
+});
+
+test('LiteRT-LM Slot 1 catalog, filename filter, badge formatter, and prompt serializer work cleanly', () => {
+  assert.equal(LITERT_LLM_CATALOG.length, 1);
+  const gemma = LITERT_LLM_CATALOG[0];
+  assert.equal(
+    gemma.url,
+    'https://huggingface.co/litert-community/Gemma3-1B-IT/resolve/main/Gemma3-1B-IT_multi-prefill-seq_q4_ekv4096.litertlm',
+  );
+  assert.equal(gemma.filename, 'Gemma3-1B-IT_multi-prefill-seq_q4_ekv4096.litertlm');
+  assert.equal(gemma.minBytes, 520_000_000);
+  assert.equal(gemma.requiresHfToken, true);
+
+  // Accepts LLM .litertlm bundles and rejects embedding models, GGUFs, and traversal paths
+  assert.equal(isLiteRtLlmFilename(gemma.filename), true);
+  assert.equal(isLiteRtLlmFilename('Qwen2.5-1.5B-Instruct.litertlm'), true);
+  assert.equal(isLiteRtLlmFilename('embeddinggemma-300m.litertlm'), false);
+  assert.equal(isLiteRtLlmFilename('my-embed-v2.litertlm'), false);
+  assert.equal(isLiteRtLlmFilename('mmproj-f16.litertlm'), false);
+  assert.equal(isLiteRtLlmFilename('gemma-3-1b-it-Q4_K_M.gguf'), false);
+  assert.equal(isLiteRtLlmFilename('../escape.litertlm'), false);
+
+  assert.equal(formatLiteRtLlmLabel(gemma.filename), 'Gemma 3 1B LiteRT');
+  assert.equal(formatLiteRtLlmLabel('Custom-Model.litertlm'), 'Custom-Model');
+
+  assert.equal(normalizeSlot1EngineMode('litertlm'), 'litertlm');
+  assert.equal(normalizeSlot1EngineMode('llamacpp'), 'llamacpp');
+  assert.equal(normalizeSlot1EngineMode('anything-else'), 'llamacpp');
+
+  assert.equal(normalizeLiteRtLlmBackend('gpu'), 'gpu');
+  assert.equal(normalizeLiteRtLlmBackend('auto'), 'auto');
+  assert.equal(normalizeLiteRtLlmBackend('cpu'), 'cpu');
+  assert.equal(normalizeLiteRtLlmBackend('invalid'), 'gpu');
+
+  assert.equal(
+    formatSlot1AcceleratorBadge({
+      activeEngine: 'litertlm',
+      activeBackend: 'GPU',
+      latencyMs: 120.4,
+    }),
+    'LiteRT-LM · GPU · 120ms',
+  );
+  assert.equal(
+    formatSlot1AcceleratorBadge({
+      activeEngine: 'litertlm',
+      activeBackend: 'CPU',
+      latencyMs: null,
+    }),
+    'LiteRT-LM · CPU',
+  );
+  assert.equal(
+    formatSlot1AcceleratorBadge({
+      activeEngine: 'llamacpp',
+      activeBackend: 'CPU',
+    }),
+    'llama.cpp · CPU',
+  );
+  assert.equal(
+    formatSlot1AcceleratorBadge({
+      activeEngine: null,
+      activeBackend: null,
+    }),
+    null,
+  );
+
+  const prompt = buildLiteRtPromptFromMessages([
+    { role: 'system', content: 'You are Mi.' },
+    { role: 'user', content: 'Hi Mi!' },
+  ]);
+  assert.match(prompt, /\[SYSTEM\]\nYou are Mi\./);
+  assert.match(prompt, /\[USER\]\nHi Mi!/);
+  assert.match(prompt, /"th","m","a","t","mem","r"/);
+});
+
+test('miNativeLlm Slot 1 engine mode, LiteRT backend preference, and local HF token transitions work cleanly', () => {
+  const initial = miNativeLlm.getSnapshot();
+  assert.equal(initial.slot1EngineMode, 'llamacpp');
+  assert.equal(initial.liteRtPreferredBackend, 'gpu');
+
+  miNativeLlm.setSlot1EngineMode('litertlm');
+  miNativeLlm.setLiteRtPreferredBackend('auto');
+  miNativeLlm.setHfToken('  hf_test_token_123  ');
+
+  const updated = miNativeLlm.getSnapshot();
+  assert.equal(updated.slot1EngineMode, 'litertlm');
+  assert.equal(updated.liteRtPreferredBackend, 'auto');
+  assert.equal(updated.hfToken, 'hf_test_token_123');
+
+  // Reset back to defaults so tests stay clean
+  miNativeLlm.setSlot1EngineMode('llamacpp');
+  miNativeLlm.setLiteRtPreferredBackend('gpu');
+  miNativeLlm.setHfToken('');
+  assert.equal(miNativeLlm.getSnapshot().slot1EngineMode, 'llamacpp');
+  assert.equal(miNativeLlm.getSnapshot().hfToken, '');
 });

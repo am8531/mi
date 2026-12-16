@@ -83,12 +83,18 @@ test('computePropFocusFrame frames tapped landmark at inspection angle with FOV 
   assert.ok(cam.y >= CAMERA_MIN_GROUND_Y);
 });
 
-test('computeWideClearingFrame pulls back cleanly above ground plane', () => {
+test('computeWideClearingFrame pulls back cleanly above ground plane and scales with clearingRadius', () => {
   const cam = { x: 0, y: 0, z: 0 };
   const look = { x: 0, y: 0, z: 0 };
-  computeWideClearingFrame(false, 46, cam, look);
+  computeWideClearingFrame(false, 46, cam, look, 13.0);
   assert.ok(cam.z >= 10);
   assert.ok(cam.y >= 4);
+
+  const camVast = { x: 0, y: 0, z: 0 };
+  const lookVast = { x: 0, y: 0, z: 0 };
+  computeWideClearingFrame(false, 46, camVast, lookVast, 28.0);
+  assert.ok(camVast.z > cam.z + 8);
+  assert.ok(camVast.y > cam.y + 3);
 });
 
 test('camera mode cycle, vignette opacity, and fog density helpers match spec', () => {

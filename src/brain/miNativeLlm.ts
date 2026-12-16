@@ -30,9 +30,42 @@ import {
   LLAMA_LLM_PORT,
   MiLlamaServer,
   parseChatCompletionsResponse,
+  type ModelTransferProgressEvent,
 } from './miLlamaServerBridge';
+import {
+  buildLiteRtPromptFromMessages,
+  formatLiteRtLlmLabel,
+  formatSlot1AcceleratorBadge,
+  isLiteRtLlmFilename,
+  LITERT_LLM_CATALOG,
+  MiLiteRtLlm,
+  normalizeLiteRtLlmBackend,
+  normalizeSlot1ActiveBackend,
+  normalizeSlot1EngineMode,
+  PRIMARY_LITERT_LLM_ENTRY,
+  type LiteRtLlmCatalogEntry,
+  type LiteRtLlmPreferredBackend,
+  type Slot1ActiveBackend,
+  type Slot1EngineMode,
+} from './miLiteRtLlmBridge';
 import { miNativeSenses, verifyDownloadedFileBytes } from './miNativeSenses';
 import { estimateTokenCount, type VoiceChatMessage } from './voicePromptAndParser';
+
+export {
+  buildLiteRtPromptFromMessages,
+  formatLiteRtLlmLabel,
+  formatSlot1AcceleratorBadge,
+  isLiteRtLlmFilename,
+  LITERT_LLM_CATALOG,
+  normalizeLiteRtLlmBackend,
+  normalizeSlot1ActiveBackend,
+  normalizeSlot1EngineMode,
+  PRIMARY_LITERT_LLM_ENTRY,
+  type LiteRtLlmCatalogEntry,
+  type LiteRtLlmPreferredBackend,
+  type Slot1ActiveBackend,
+  type Slot1EngineMode,
+};
 
 export type NativeGgufModelKey =
   | 'lfm3_1_7b'
@@ -176,13 +209,35 @@ export interface NativeDiskGgufFile {
   isLoaded: boolean;
 }
 
+export interface NativeDiskLiteRtLlmFile {
+  filename: string;
+  catalogId: string | null;
+  isOfficialCatalog: boolean;
+  displayName: string;
+  sizeBytes: number;
+  uri: string;
+  isLoaded: boolean;
+}
+
 export interface NativeLlmSnapshot {
   isNativePlatform: boolean;
   platform: string;
   port: number;
+  slot1EngineMode: Slot1EngineMode;
+  activeEngine: Slot1EngineMode | null;
+  activeBackend: Slot1ActiveBackend | null;
+  activeSlot1Badge: string | null;
+  liteRtPreferredBackend: LiteRtLlmPreferredBackend;
+  hfToken: string;
   models: Record<NativeGgufModelKey, NativeGgufModelState>;
   diskFiles: NativeDiskGgufFile[];
   customDiskFiles: NativeDiskGgufFile[];
+  liteRtDiskFiles: NativeDiskLiteRtLlmFile[];
+  liteRtCatalogOnDisk: boolean;
+  liteRtDownloadingFilename: string | null;
+  liteRtDownloadedBytes: number;
+  liteRtTotalBytes: number;
+  liteRtDownloadPercent: number;
   totalDiskBytes: number;
   activeModelKey: NativeGgufModelKey | null;
   activeCustomFilename: string | null;
@@ -206,7 +261,7 @@ export interface NativeCognitiveGenerationResult {
   latencyMs: number;
   promptMs: number | null;
   tokensPerSec: number | null;
-  modelKey: NativeGgufModelKey | 'custom';
+  modelKey: NativeGgufModelKey | 'custom' | 'litertlm';
   modelLabel: string;
   badgeLabel: string;
   attemptUsed: 1 | 2;
@@ -225,10 +280,11 @@ export interface NativeLlmDiagnosticResult {
 }
 
 /**
- * Formats a compact model badge name for Quiet Log (e.g., `LFM3-1.7B`, `LFM2.5-1.2B`, `LFM2.5-2.6B`).
+ * Formats a compact model badge name for Quiet Log (e.g., `LFM3-1.7B`, `LFM2.5-1.2B`, `Gemma 3 1B LiteRT`).
  */
 export function formatNativeModelBadgeName(modelLabel: string | null | undefined): string {
   const clean = (modelLabel ?? '')
+    .replace(/\s*·\s*(?:LiteRT-LM|llama\.cpp)[\s\S]*$/i, '')
     .replace(/\s+Native$/i, '')
     .replace(/\s*\(Q\d[^)]*\)/gi, '')
     .trim();
@@ -243,6 +299,32 @@ type NativeLogSink = (
 ) => void;
 
 const MIN_VALID_GGUF_BYTES = 10 * 1024 * 1024; // 10 MB sanity floor against truncated HTML/error files
+const MIN_VALID_CUSTOM_LITERT_BYTES = 10 * 1024 * 1024;
+const SLOT1_ENGINE_MODE_STORAGE_KEY = 'mi_slot1_engine_mode_v1';
+const SLOT1_LITERT_BACKEND_STORAGE_KEY = 'mi_slot1_litert_backend_v1';
+const SLOT1_HF_TOKEN_STORAGE_KEY = 'mi_slot1_hf_token_v1';
+
+function readLocalPref(key: string): string | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalPref(key: string, value: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (value) {
+      window.localStorage.setItem(key, value);
+    } else {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore private-mode storage errors
+  }
+}
 
 /** Builds the canonical direct Hugging Face `.gguf` download URL. */
 export function buildHfGgufUrl(repo: string, filename: string): string {
@@ -341,8 +423,20 @@ class MiNativeLlmManager {
   private readonly nCtx = 2048;
   private readonly nThreads: number;
 
+  private slot1EngineMode: Slot1EngineMode = 'llamacpp';
+  private activeEngine: Slot1EngineMode | null = null;
+  private activeBackend: Slot1ActiveBackend | null = null;
+  private liteRtPreferredBackend: LiteRtLlmPreferredBackend = 'gpu';
+  private hfToken = '';
+
   private models: Record<NativeGgufModelKey, NativeGgufModelState>;
   private diskFiles: NativeDiskGgufFile[] = [];
+  private liteRtDiskFiles: NativeDiskLiteRtLlmFile[] = [];
+  private liteRtDownloadingFilename: string | null = null;
+  private liteRtDownloadedBytes = 0;
+  private liteRtTotalBytes = 0;
+  private liteRtDownloadPercent = 0;
+
   private activeModelKey: NativeGgufModelKey | null = null;
   private activeCustomFilename: string | null = null;
   private busyModelKey: NativeGgufModelKey | null = null;
@@ -370,6 +464,11 @@ class MiNativeLlmManager {
     this.isNative = native;
     this.platformName = platform;
     this.nThreads = getRecommendedNativeThreads();
+    this.slot1EngineMode = normalizeSlot1EngineMode(readLocalPref(SLOT1_ENGINE_MODE_STORAGE_KEY));
+    this.liteRtPreferredBackend = normalizeLiteRtLlmBackend(
+      readLocalPref(SLOT1_LITERT_BACKEND_STORAGE_KEY),
+    );
+    this.hfToken = readLocalPref(SLOT1_HF_TOKEN_STORAGE_KEY) ?? '';
 
     const map = {} as Record<NativeGgufModelKey, NativeGgufModelState>;
     for (const spec of NATIVE_GGUF_MODELS) {
@@ -380,6 +479,30 @@ class MiNativeLlmManager {
     if (this.isNative) {
       this.installLifecycleHooks();
     }
+  }
+
+  public setSlot1EngineMode(mode: Slot1EngineMode): void {
+    const normalized = normalizeSlot1EngineMode(mode);
+    if (this.slot1EngineMode === normalized) return;
+    this.slot1EngineMode = normalized;
+    writeLocalPref(SLOT1_ENGINE_MODE_STORAGE_KEY, normalized);
+    this.emit();
+  }
+
+  public setLiteRtPreferredBackend(backend: LiteRtLlmPreferredBackend): void {
+    const normalized = normalizeLiteRtLlmBackend(backend);
+    if (this.liteRtPreferredBackend === normalized) return;
+    this.liteRtPreferredBackend = normalized;
+    writeLocalPref(SLOT1_LITERT_BACKEND_STORAGE_KEY, normalized);
+    this.emit();
+  }
+
+  public setHfToken(token: string): void {
+    const clean = token.trim();
+    if (this.hfToken === clean) return;
+    this.hfToken = clean;
+    writeLocalPref(SLOT1_HF_TOKEN_STORAGE_KEY, clean);
+    this.emit();
   }
 
   public setLogSink(sink: NativeLogSink): void {
@@ -408,20 +531,50 @@ class MiNativeLlmManager {
     }
     const diskCopy = this.diskFiles.map((f) => ({ ...f }));
     const customDiskFiles = diskCopy.filter((f) => f.isCustom);
-    const totalDiskBytes = diskCopy.reduce((acc, f) => acc + f.sizeBytes, 0);
-    const activeModelLabel = this.activeModelKey
+    const liteRtCopy = this.liteRtDiskFiles.map((f) => ({ ...f }));
+    const liteRtCatalogOnDisk = liteRtCopy.some((f) => f.isOfficialCatalog);
+    const totalDiskBytes =
+      diskCopy.reduce((acc, f) => acc + f.sizeBytes, 0) +
+      liteRtCopy.reduce((acc, f) => acc + f.sizeBytes, 0);
+
+    const activeSlot1Badge = formatSlot1AcceleratorBadge({
+      activeEngine: this.activeEngine,
+      activeBackend: this.activeBackend,
+      latencyMs: this.lastLatencyMs,
+    });
+
+    const baseModelLabel = this.activeModelKey
       ? this.models[this.activeModelKey].spec.shortLabel
       : this.activeCustomFilename
-        ? `${formatCustomGgufLabel(this.activeCustomFilename)} Native`
+        ? this.activeEngine === 'litertlm'
+          ? formatLiteRtLlmLabel(this.activeCustomFilename)
+          : `${formatCustomGgufLabel(this.activeCustomFilename)} Native`
         : null;
+
+    const activeModelLabel =
+      baseModelLabel && activeSlot1Badge
+        ? `${baseModelLabel} · ${activeSlot1Badge}`
+        : baseModelLabel;
 
     this.snapshotCache = {
       isNativePlatform: this.isNative,
       platform: this.platformName,
       port: this.port,
+      slot1EngineMode: this.slot1EngineMode,
+      activeEngine: this.activeEngine,
+      activeBackend: this.activeBackend,
+      activeSlot1Badge,
+      liteRtPreferredBackend: this.liteRtPreferredBackend,
+      hfToken: this.hfToken,
       models: modelsCopy,
       diskFiles: diskCopy,
       customDiskFiles,
+      liteRtDiskFiles: liteRtCopy,
+      liteRtCatalogOnDisk,
+      liteRtDownloadingFilename: this.liteRtDownloadingFilename,
+      liteRtDownloadedBytes: this.liteRtDownloadedBytes,
+      liteRtTotalBytes: this.liteRtTotalBytes,
+      liteRtDownloadPercent: this.liteRtDownloadPercent,
       totalDiskBytes,
       activeModelKey: this.activeModelKey,
       activeCustomFilename: this.activeCustomFilename,
@@ -452,12 +605,20 @@ class MiNativeLlmManager {
   }
 
   public isBusy(): boolean {
-    return this.busyModelKey !== null || this.busyCustomFilename !== null;
+    return (
+      this.busyModelKey !== null ||
+      this.busyCustomFilename !== null ||
+      this.liteRtDownloadingFilename !== null
+    );
   }
 
   public getActiveModelLabel(): string | null {
     if (this.activeModelKey) return this.models[this.activeModelKey].spec.shortLabel;
-    if (this.activeCustomFilename) return `${formatCustomGgufLabel(this.activeCustomFilename)} Native`;
+    if (this.activeCustomFilename) {
+      return this.activeEngine === 'litertlm'
+        ? formatLiteRtLlmLabel(this.activeCustomFilename)
+        : `${formatCustomGgufLabel(this.activeCustomFilename)} Native`;
+    }
     return null;
   }
 
@@ -495,12 +656,14 @@ class MiNativeLlmManager {
   }
 
   /**
-   * Scans `Directory.Data/models/` for Brain LLM `.gguf` files (both catalog & user-imported custom GGUFs,
-   * excluding EmbeddingGemma 2 / mmproj senses files). Called lazily on Settings -> Files or user actions.
+   * Scans `Directory.Data/models/` for BOTH Brain LLM `.gguf` files (catalog & custom,
+   * excluding EmbeddingGemma 2 / mmproj senses files) AND `.litertlm` LLM files
+   * (catalog Gemma 3 1B GPU & any custom `.litertlm` LLM, excluding `embeddinggemma*`).
    */
   public async scanDiskModels(): Promise<NativeDiskGgufFile[]> {
     if (!this.isNative) {
       this.diskFiles = [];
+      this.liteRtDiskFiles = [];
       this.scannedAt = Date.now();
       this.emit();
       return [];
@@ -509,6 +672,7 @@ class MiNativeLlmManager {
     await this.ensureModelsDirectory();
 
     const found: NativeDiskGgufFile[] = [];
+    const foundLiteRt: NativeDiskLiteRtLlmFile[] = [];
     const byLowerName = new Map<string, NativeDiskGgufFile>();
 
     try {
@@ -519,59 +683,111 @@ class MiNativeLlmManager {
 
       for (const entry of listing.files) {
         const name = typeof entry === 'string' ? entry : entry.name;
-        if (!name || !name.toLowerCase().endsWith('.gguf')) continue;
-        if (classifyGgufFilename(name) === 'catalog_senses') continue;
+        if (!name) continue;
+        const lower = name.toLowerCase();
 
-        let sizeBytes = typeof entry === 'string' ? 0 : Number(entry.size) || 0;
-        let uri = typeof entry === 'string' ? '' : entry.uri || '';
+        if (lower.endsWith('.gguf')) {
+          if (classifyGgufFilename(name) === 'catalog_senses') continue;
 
-        if (!uri || sizeBytes <= 0) {
-          try {
-            const st = await Filesystem.stat({
-              path: `${NATIVE_MODELS_SUBDIR}/${name}`,
-              directory: Directory.Data,
-            });
-            sizeBytes = Number(st.size) || sizeBytes;
-            uri = st.uri || uri;
-          } catch {
-            // Keep partial stat
+          let sizeBytes = typeof entry === 'string' ? 0 : Number(entry.size) || 0;
+          let uri = typeof entry === 'string' ? '' : entry.uri || '';
+
+          if (!uri || sizeBytes <= 0) {
+            try {
+              const st = await Filesystem.stat({
+                path: `${NATIVE_MODELS_SUBDIR}/${name}`,
+                directory: Directory.Data,
+              });
+              sizeBytes = Number(st.size) || sizeBytes;
+              uri = st.uri || uri;
+            } catch {
+              // Keep partial stat
+            }
           }
-        }
-        if (!uri) {
-          try {
-            uri = await this.getModelFileUri(name);
-          } catch {
-            uri = `${NATIVE_MODELS_SUBDIR}/${name}`;
+          if (!uri) {
+            try {
+              uri = await this.getModelFileUri(name);
+            } catch {
+              uri = `${NATIVE_MODELS_SUBDIR}/${name}`;
+            }
           }
-        }
 
-        const matchedSpec =
-          NATIVE_GGUF_MODELS.find((m) => m.filename.toLowerCase() === name.toLowerCase()) ?? null;
-        const isCustom = matchedSpec === null;
-        const record: NativeDiskGgufFile = {
-          filename: name,
-          modelKey: matchedSpec?.id ?? null,
-          isCustom,
-          displayName: matchedSpec?.displayName ?? formatCustomGgufLabel(name),
-          sizeBytes,
-          uri,
-          isLoaded: matchedSpec
-            ? this.activeModelKey === matchedSpec.id
-            : this.activeCustomFilename === name,
-        };
-        found.push(record);
-        byLowerName.set(name.toLowerCase(), record);
+          const matchedSpec =
+            NATIVE_GGUF_MODELS.find((m) => m.filename.toLowerCase() === lower) ?? null;
+          const isCustom = matchedSpec === null;
+          const record: NativeDiskGgufFile = {
+            filename: name,
+            modelKey: matchedSpec?.id ?? null,
+            isCustom,
+            displayName: matchedSpec?.displayName ?? formatCustomGgufLabel(name),
+            sizeBytes,
+            uri,
+            isLoaded:
+              this.activeEngine === 'llamacpp' &&
+              (matchedSpec
+                ? this.activeModelKey === matchedSpec.id
+                : this.activeCustomFilename === name),
+          };
+          found.push(record);
+          byLowerName.set(lower, record);
+        } else if (isLiteRtLlmFilename(name)) {
+          let sizeBytes = typeof entry === 'string' ? 0 : Number(entry.size) || 0;
+          let uri = typeof entry === 'string' ? '' : entry.uri || '';
+          if (!uri || sizeBytes <= 0) {
+            try {
+              const st = await Filesystem.stat({
+                path: `${NATIVE_MODELS_SUBDIR}/${name}`,
+                directory: Directory.Data,
+              });
+              sizeBytes = Number(st.size) || sizeBytes;
+              uri = st.uri || uri;
+            } catch {
+              // Keep partial stat
+            }
+          }
+          if (!uri) {
+            try {
+              uri = await this.getModelFileUri(name);
+            } catch {
+              uri = `${NATIVE_MODELS_SUBDIR}/${name}`;
+            }
+          }
+
+          const catalogMatch =
+            LITERT_LLM_CATALOG.find((c) => c.filename.toLowerCase() === lower) ?? null;
+          const minFloor = catalogMatch ? catalogMatch.minBytes : MIN_VALID_CUSTOM_LITERT_BYTES;
+          if (sizeBytes < minFloor) continue;
+
+          foundLiteRt.push({
+            filename: name,
+            catalogId: catalogMatch?.id ?? null,
+            isOfficialCatalog: catalogMatch !== null,
+            displayName: catalogMatch?.displayName ?? formatLiteRtLlmLabel(name),
+            sizeBytes,
+            uri,
+            isLoaded:
+              this.activeEngine === 'litertlm' &&
+              this.activeCustomFilename?.toLowerCase() === lower,
+          });
+        }
       }
     } catch (err) {
       this.log(
         'warn',
         'CACHE',
-        `Native GGUF scan skipped: ${err instanceof Error ? err.message : String(err)}`,
+        `Native model scan skipped: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
 
     found.sort((a, b) => b.sizeBytes - a.sizeBytes);
+    foundLiteRt.sort((a, b) => {
+      if (a.isOfficialCatalog !== b.isOfficialCatalog) {
+        return a.isOfficialCatalog ? -1 : 1;
+      }
+      return b.sizeBytes - a.sizeBytes;
+    });
     this.diskFiles = found;
+    this.liteRtDiskFiles = foundLiteRt;
     this.scannedAt = Date.now();
 
     for (const spec of NATIVE_GGUF_MODELS) {
@@ -585,11 +801,12 @@ class MiNativeLlmManager {
         st.totalBytes = disk.sizeBytes;
         st.downloadedBytes = disk.sizeBytes;
         st.progressPercent = 100;
-        st.status = this.activeModelKey === spec.id ? 'ready' : 'on_disk';
+        st.status =
+          this.activeEngine === 'llamacpp' && this.activeModelKey === spec.id ? 'ready' : 'on_disk';
       } else {
         st.diskSizeBytes = disk?.sizeBytes ?? 0;
         st.diskUri = disk?.uri ?? null;
-        if (this.activeModelKey !== spec.id) {
+        if (!(this.activeEngine === 'llamacpp' && this.activeModelKey === spec.id)) {
           st.status = 'not_downloaded';
           st.downloadedBytes = 0;
           st.progressPercent = 0;
@@ -785,8 +1002,14 @@ class MiNativeLlmManager {
         throw new Error(`Model file ${spec.filename} is not on disk. Download or import it first.`);
       }
 
-      if (this.activeModelKey || this.activeCustomFilename) {
+      if (this.activeModelKey || this.activeCustomFilename || this.activeEngine) {
         await this.unloadModelInternal();
+      } else {
+        try {
+          await MiLiteRtLlm.unloadModel();
+        } catch {
+          // ignore if LiteRT-LM was not active
+        }
       }
 
       st.status = 'loading';
@@ -816,6 +1039,8 @@ class MiNativeLlmManager {
         throw new Error('MiLlamaServer.startServer returned ok=false');
       }
 
+      this.activeEngine = 'llamacpp';
+      this.activeBackend = 'CPU';
       this.activeModelKey = modelKey;
       this.activeCustomFilename = null;
       st.status = 'ready';
@@ -836,6 +1061,8 @@ class MiNativeLlmManager {
       st.error = msg;
       this.lastError = msg;
       this.activeModelKey = null;
+      this.activeEngine = null;
+      this.activeBackend = null;
       this.log('error', 'LLM', `[NATIVE LLM] Failed to start ${spec.displayName}: ${msg}`);
       return false;
     } finally {
@@ -857,7 +1084,7 @@ class MiNativeLlmManager {
       this.log('warn', 'LLM', 'Another native model operation is already in progress.');
       return false;
     }
-    if (this.activeCustomFilename === filename && !this.activeModelKey) {
+    if (this.activeEngine === 'llamacpp' && this.activeCustomFilename === filename && !this.activeModelKey) {
       return true;
     }
 
@@ -872,7 +1099,7 @@ class MiNativeLlmManager {
         throw new Error(`Custom GGUF file ${filename} not found or incomplete on disk.`);
       }
 
-      if (this.activeModelKey || this.activeCustomFilename) {
+      if (this.activeModelKey || this.activeCustomFilename || this.activeEngine) {
         await this.unloadModelInternal();
       }
 
@@ -898,6 +1125,8 @@ class MiNativeLlmManager {
         throw new Error('MiLlamaServer.startServer returned ok=false');
       }
 
+      this.activeEngine = 'llamacpp';
+      this.activeBackend = 'CPU';
       this.activeModelKey = null;
       this.activeCustomFilename = filename;
 
@@ -912,7 +1141,206 @@ class MiNativeLlmManager {
       const msg = err instanceof Error ? err.message : String(err);
       this.lastError = msg;
       this.activeCustomFilename = null;
+      this.activeEngine = null;
+      this.activeBackend = null;
       this.log('error', 'LLM', `[NATIVE LLM] Failed to start custom model ${filename}: ${msg}`);
+      return false;
+    } finally {
+      this.busyCustomFilename = null;
+      this.syncDiskLoadedFlags();
+      this.emit();
+    }
+  }
+
+  /**
+   * Streams a `.litertlm` Slot 1 LLM bundle (e.g. Gemma 3 1B IT GPU/CPU) to `filesDir/models/`
+   * using native `MiLlamaServer.downloadModel` with optional Hugging Face Bearer auth header
+   * and atomic `.part` + `minBytes` verification.
+   */
+  public async downloadLiteRtModel(
+    entry: LiteRtLlmCatalogEntry = PRIMARY_LITERT_LLM_ENTRY,
+    explicitAuthToken?: string,
+  ): Promise<boolean> {
+    if (!this.isNative) {
+      this.log('warn', 'LLM', 'LiteRT-LM downloads are only available inside the Android APK.');
+      return false;
+    }
+    if (this.isBusy()) {
+      this.log('warn', 'LLM', 'Another native model operation is already in progress.');
+      return false;
+    }
+
+    const tokenToUse = (explicitAuthToken ?? this.hfToken).trim();
+    this.liteRtDownloadingFilename = entry.filename;
+    this.liteRtDownloadedBytes = 0;
+    this.liteRtTotalBytes = entry.approxSizeMb * 1024 * 1024;
+    this.liteRtDownloadPercent = 0;
+    this.lastError = null;
+    this.emit();
+
+    this.log(
+      'info',
+      'LLM',
+      `[LITERT-LM] Downloading ${entry.displayName} (${tokenToUse ? 'with HF token' : 'no token'})...`,
+    );
+
+    let progressHandle: PluginListenerHandle | null = null;
+    let lastEmitAt = 0;
+
+    try {
+      progressHandle = await MiLlamaServer.addListener(
+        'modelTransferProgress',
+        (ev: ModelTransferProgressEvent) => {
+          if (ev.mode !== 'download' || ev.fileName !== entry.filename) return;
+          const now = Date.now();
+          this.liteRtDownloadedBytes = Math.max(0, Number(ev.bytesCopied) || 0);
+          this.liteRtTotalBytes = Math.max(
+            this.liteRtDownloadedBytes,
+            Number(ev.totalBytes) || this.liteRtTotalBytes,
+          );
+          this.liteRtDownloadPercent = Math.max(
+            0,
+            Math.min(100, Math.round(Number(ev.percent) || 0)),
+          );
+          if (now - lastEmitAt >= PROGRESS_EMIT_INTERVAL_MS || this.liteRtDownloadPercent >= 100) {
+            lastEmitAt = now;
+            this.emit();
+          }
+        },
+      );
+
+      const res = await MiLlamaServer.downloadModel({
+        url: entry.url,
+        filename: entry.filename,
+        minBytes: entry.minBytes,
+        authToken: tokenToUse || undefined,
+      });
+
+      if (!res.ok) {
+        throw new Error('MiLlamaServer.downloadModel returned ok=false');
+      }
+
+      this.liteRtDownloadedBytes = res.sizeBytes;
+      this.liteRtTotalBytes = res.sizeBytes;
+      this.liteRtDownloadPercent = 100;
+      this.lastError = null;
+      this.log(
+        'ok',
+        'LLM',
+        `[LITERT-LM] Verified & saved ${entry.filename} (${formatGgufSize(res.sizeBytes)}) to device disk.`,
+      );
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.lastError = msg;
+      this.log('error', 'LLM', `[LITERT-LM] Download failed for ${entry.filename}: ${msg}`);
+      return false;
+    } finally {
+      if (progressHandle) {
+        try {
+          await progressHandle.remove();
+        } catch {
+          // ignore
+        }
+      }
+      this.liteRtDownloadingFilename = null;
+      await this.scanDiskModels();
+      this.emit();
+    }
+  }
+
+  /**
+   * Loads ANY `.litertlm` Brain LLM on Slot 1 via pure-Java `MiLiteRtLlmPlugin` (`GPU` / `Auto` / `CPU`).
+   * Automatically stops `llama-server` Slot 1 (`18081`) first so RAM is never doubled.
+   */
+  public async loadLiteRtModel(
+    filename: string = PRIMARY_LITERT_LLM_ENTRY.filename,
+    preferredBackend?: LiteRtLlmPreferredBackend,
+  ): Promise<boolean> {
+    if (!this.isNative) {
+      this.log('warn', 'LLM', 'LiteRT-LM Slot 1 is only available inside the Android APK.');
+      return false;
+    }
+    if (this.isBusy()) {
+      this.log('warn', 'LLM', 'Another native model operation is already in progress.');
+      return false;
+    }
+
+    const backendPref = preferredBackend
+      ? normalizeLiteRtLlmBackend(preferredBackend)
+      : this.liteRtPreferredBackend;
+
+    if (
+      this.activeEngine === 'litertlm' &&
+      this.activeCustomFilename?.toLowerCase() === filename.toLowerCase()
+    ) {
+      return true;
+    }
+
+    this.busyCustomFilename = filename;
+    this.lastError = null;
+    this.emit();
+
+    try {
+      await this.scanDiskModels();
+      const target = this.liteRtDiskFiles.find(
+        (f) => f.filename.toLowerCase() === filename.toLowerCase(),
+      );
+      if (!target) {
+        throw new Error(
+          `LiteRT-LM file ${filename} not found on disk. Download it or import via Settings → Files.`,
+        );
+      }
+
+      // Mutual exclusion: always unload previous llama-server Slot 1 or previous LiteRT-LM first
+      if (this.activeModelKey || this.activeCustomFilename || this.activeEngine) {
+        await this.unloadModelInternal();
+      } else {
+        try {
+          await MiLlamaServer.stopServer({ slot: 'llm' });
+        } catch {
+          // ignore if llama-server was not running
+        }
+      }
+
+      const posixPath = stripFileUriScheme(target.uri);
+      this.log(
+        'info',
+        'LLM',
+        `[LITERT-LM] Initializing ${target.filename} (preferredBackend=${backendPref.toUpperCase()})...`,
+      );
+
+      const loadedRes = await MiLiteRtLlm.loadModel({
+        modelPath: posixPath,
+        preferredBackend: backendPref,
+      });
+
+      if (!loadedRes.ok) {
+        throw new Error('MiLiteRtLlm.loadModel returned ok=false');
+      }
+
+      const resolvedBackend = normalizeSlot1ActiveBackend(loadedRes.backend) ?? 'GPU';
+      this.activeEngine = 'litertlm';
+      this.activeBackend = resolvedBackend;
+      this.activeModelKey = null;
+      this.activeCustomFilename = target.filename;
+      this.lastLatencyMs = 0;
+      this.lastTokensPerSec = null;
+      this.lastError = null;
+
+      this.log(
+        'ok',
+        'LLM',
+        `[LITERT-LM] ${formatLiteRtLlmLabel(target.filename)} ready on ${resolvedBackend} in ${(loadedRes.loadMs / 1000).toFixed(1)}s.`,
+      );
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.lastError = msg;
+      this.activeEngine = null;
+      this.activeBackend = null;
+      this.activeCustomFilename = null;
+      this.log('error', 'LLM', `[LITERT-LM] Failed to load ${filename}: ${msg}`);
       return false;
     } finally {
       this.busyCustomFilename = null;
@@ -924,12 +1352,20 @@ class MiNativeLlmManager {
   private async unloadModelInternal(): Promise<void> {
     const prevKey = this.activeModelKey;
     const prevCustom = this.activeCustomFilename;
+    const prevEngine = this.activeEngine;
     this.activeModelKey = null;
     this.activeCustomFilename = null;
+    this.activeEngine = null;
+    this.activeBackend = null;
     try {
       await MiLlamaServer.stopServer({ slot: 'llm' });
     } catch {
       // Ignore stop error if already dead
+    }
+    try {
+      await MiLiteRtLlm.unloadModel();
+    } catch {
+      // Ignore if LiteRT-LM plugin wasn't active
     }
     if (prevKey) {
       const st = this.models[prevKey];
@@ -937,7 +1373,13 @@ class MiNativeLlmManager {
       st.loadProgressPercent = 0;
       this.log('info', 'LLM', `[NATIVE LLM] Stopped ${st.spec.shortLabel} sidecar.`);
     } else if (prevCustom) {
-      this.log('info', 'LLM', `[NATIVE LLM] Stopped custom model ${prevCustom} sidecar.`);
+      this.log(
+        'info',
+        'LLM',
+        prevEngine === 'litertlm'
+          ? `[LITERT-LM] Unloaded ${prevCustom}.`
+          : `[NATIVE LLM] Stopped custom model ${prevCustom} sidecar.`,
+      );
     }
     this.syncDiskLoadedFlags();
   }
@@ -955,7 +1397,7 @@ class MiNativeLlmManager {
     );
     if (
       (matched && this.activeModelKey === matched.id) ||
-      this.activeCustomFilename === filename
+      this.activeCustomFilename?.toLowerCase() === filename.toLowerCase()
     ) {
       await this.unloadModelInternal();
     }
@@ -986,6 +1428,16 @@ class MiNativeLlmManager {
 
   public async getServerLogs(): Promise<string[]> {
     if (!this.isNative) return [];
+    if (this.activeEngine === 'litertlm') {
+      try {
+        const status = await MiLiteRtLlm.getStatus();
+        return [
+          `[LiteRT-LM] loaded=${status.loaded} backend=${status.backend ?? 'none'} model=${status.modelName ?? 'none'}${status.lastError ? ` error=${status.lastError}` : ''}`,
+        ];
+      } catch {
+        return [];
+      }
+    }
     try {
       const status = await MiLlamaServer.getStatus({ slot: 'llm' });
       return Array.isArray(status.logs) ? status.logs : [];
@@ -997,9 +1449,17 @@ class MiNativeLlmManager {
   private syncDiskLoadedFlags(): void {
     this.diskFiles = this.diskFiles.map((f) => ({
       ...f,
-      isLoaded: f.modelKey
-        ? f.modelKey === this.activeModelKey
-        : f.filename === this.activeCustomFilename,
+      isLoaded:
+        this.activeEngine === 'llamacpp' &&
+        (f.modelKey
+          ? f.modelKey === this.activeModelKey
+          : f.filename === this.activeCustomFilename),
+    }));
+    this.liteRtDiskFiles = this.liteRtDiskFiles.map((f) => ({
+      ...f,
+      isLoaded:
+        this.activeEngine === 'litertlm' &&
+        this.activeCustomFilename?.toLowerCase() === f.filename.toLowerCase(),
     }));
   }
 
@@ -1017,6 +1477,76 @@ class MiNativeLlmManager {
   ): Promise<NativeCognitiveGenerationResult | null> {
     if (!this.isReady()) {
       return null;
+    }
+
+    if (this.activeEngine === 'litertlm') {
+      const modelLabel = this.getActiveModelLabel() ?? 'LiteRT-LM';
+      const badgeLabel = formatNativeModelBadgeName(modelLabel);
+      const messages1 = buildCognitiveMessages(input, { retryMode: false });
+      const prompt = buildLiteRtPromptFromMessages(messages1);
+
+      miNativeSenses.setLlmBusy(true);
+      try {
+        const t0 = performance.now();
+        const genRes = await MiLiteRtLlm.generate({
+          prompt,
+          resetConversation: true,
+        });
+        const latencyMs = Math.max(1, Math.round(genRes.latencyMs || performance.now() - t0));
+        const rawText = String(genRes.text ?? '').trim();
+        const resolvedBackend =
+          normalizeSlot1ActiveBackend(genRes.backend) ?? this.activeBackend ?? 'GPU';
+        this.activeBackend = resolvedBackend;
+
+        const packet =
+          parseCognitiveJsonPacket(rawText) ??
+          buildPlainTextCognitivePacket(rawText, input.mood);
+        if (!packet) {
+          this.lastLatencyMs = latencyMs;
+          this.lastError = 'LiteRT-LM returned empty or unparseable response.';
+          this.log('warn', 'LLM', `[LITERT-LM] ${this.lastError} (${latencyMs}ms)`);
+          this.emit();
+          return null;
+        }
+
+        const tokenCount = Math.max(1, estimateTokenCount(rawText));
+        const tokensPerSec =
+          latencyMs > 0 ? Number(((tokenCount / latencyMs) * 1000).toFixed(1)) : null;
+
+        this.lastLatencyMs = latencyMs;
+        this.lastTokensPerSec = tokensPerSec;
+        this.lastError = null;
+        this.log(
+          'ok',
+          'LLM',
+          `[LITERT-LM] ${resolvedBackend} · ${latencyMs}ms · ~${tokensPerSec ?? '?'} tok/s · reply="${packet.reply.slice(0, 60)}"`,
+        );
+        this.emit();
+
+        return {
+          packet,
+          rawText,
+          compactAssistantJson: formatPacketToCompactJson(packet),
+          messages: messages1,
+          tokenCount,
+          latencyMs,
+          promptMs: null,
+          tokensPerSec,
+          modelKey: 'litertlm',
+          modelLabel,
+          badgeLabel,
+          attemptUsed: 1,
+          httpStatus: 200,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.lastError = msg;
+        this.log('warn', 'LLM', `[LITERT-LM] Generation error: ${msg}`);
+        this.emit();
+        return null;
+      } finally {
+        miNativeSenses.setLlmBusy(false);
+      }
     }
 
     const modelKey: NativeGgufModelKey | 'custom' = this.activeModelKey ?? 'custom';
@@ -1296,6 +1826,24 @@ class MiNativeLlmManager {
   ): Promise<{ text: string; model: string } | null> {
     if (!this.isReady()) return null;
     const modelLabel = this.getActiveModelLabel() ?? 'Native GGUF';
+
+    if (this.activeEngine === 'litertlm') {
+      miNativeSenses.setLlmBusy(true);
+      try {
+        const genRes = await MiLiteRtLlm.generate({
+          prompt: `[SYSTEM]\n${systemPrompt}\n\n[USER]\n${userPrompt}`,
+          resetConversation: true,
+        });
+        const cleaned = String(genRes.text ?? '').replace(/^["']|["']$/g, '').trim();
+        if (!cleaned) return null;
+        return { text: cleaned, model: modelLabel };
+      } catch {
+        return null;
+      } finally {
+        miNativeSenses.setLlmBusy(false);
+      }
+    }
+
     const payload = buildChatCompletionsRequestBody(
       [
         { role: 'system', content: systemPrompt },

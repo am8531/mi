@@ -298,47 +298,55 @@ export function getMeadowCourtyardTextures(): TexturePair {
 
   const rand = mulberry32(4201);
 
-  // Clean stark chalk-paper base
+  // Clean warm chalk-paper seamless tile base (rim edge is drawn by the outer ink ring)
   ctx.fillStyle = '#f8f7f3';
-  ctx.fillRect(0, 0, size, size);
-
-  // Very subtle radial paper tone near outer rim
-  const rimGrad = ctx.createRadialGradient(
-    size * 0.5,
-    size * 0.5,
-    size * 0.34,
-    size * 0.5,
-    size * 0.5,
-    size * 0.5,
-  );
-  rimGrad.addColorStop(0, 'rgba(248, 247, 243, 0)');
-  rimGrad.addColorStop(0.88, 'rgba(222, 219, 212, 0.25)');
-  rimGrad.addColorStop(1, 'rgba(205, 202, 195, 0.45)');
-  ctx.fillStyle = rimGrad;
   ctx.fillRect(0, 0, size, size);
 
   bctx.fillStyle = '#808080';
   bctx.fillRect(0, 0, size, size);
 
-  // Ultra-faint paper grain flecks
-  for (let i = 0; i < 1800; i++) {
+  // Subtle tileable paper fiber grain & tiny watercolor flecks
+  for (let i = 0; i < 2400; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    const r = 1 + rand() * 2.2;
+    const r = 1 + rand() * 2.4;
     ctx.fillStyle =
-      rand() > 0.5
-        ? 'rgba(130, 126, 120, 0.045)'
-        : 'rgba(255, 255, 252, 0.09)';
+      rand() > 0.48
+        ? 'rgba(130, 126, 120, 0.05)'
+        : 'rgba(255, 255, 252, 0.1)';
     ctx.fillRect(x, y, r, r);
+
+    const bShade = rand() > 0.5 ? '#878787' : '#797979';
+    bctx.fillStyle = bShade;
+    bctx.fillRect(x, y, r, r);
+  }
+
+  // Faint diagonal sketchbook tooth strokes
+  ctx.strokeStyle = 'rgba(138, 134, 126, 0.032)';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 160; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const len = 14 + rand() * 34;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + len, y + len * 0.18);
+    ctx.stroke();
   }
 
   const map = new THREE.CanvasTexture(colorCanvas);
   map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(2.36, 2.36);
   map.anisotropy = 4;
   map.needsUpdate = true;
 
   const bumpMap = new THREE.CanvasTexture(bumpCanvas);
   bumpMap.colorSpace = THREE.NoColorSpace;
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.repeat.set(2.36, 2.36);
   bumpMap.needsUpdate = true;
 
   cachedGroundPair = { map, bumpMap };

@@ -3,10 +3,12 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 const MEDIAPIPE_RETRIEVAL_DEP = 'implementation("com.google.mediapipe:tasks-retrieval:latest.release")';
+const LITERTLM_ANDROID_DEP = 'implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.1")';
 
 /**
- * Patches `MainActivity.java` so Capacitor registers both `MiLlamaServerPlugin.class`
- * and `MiLiteRtSensesPlugin.class` right BEFORE `super.onCreate(savedInstanceState);`.
+ * Patches `MainActivity.java` so Capacitor registers `MiLlamaServerPlugin.class`,
+ * `MiLiteRtSensesPlugin.class`, and `MiLiteRtLlmPlugin.class` right BEFORE
+ * `super.onCreate(savedInstanceState);`.
  * Idempotent: running multiple times produces the exact same output.
  */
 export function patchMainActivityForMiLlamaServer(javaContent) {
@@ -14,7 +16,8 @@ export function patchMainActivityForMiLlamaServer(javaContent) {
 
   const needsLlama = !next.includes('registerPlugin(MiLlamaServerPlugin.class)');
   const needsLiteRt = !next.includes('registerPlugin(MiLiteRtSensesPlugin.class)');
-  if (!needsLlama && !needsLiteRt) {
+  const needsLiteRtLlm = !next.includes('registerPlugin(MiLiteRtLlmPlugin.class)');
+  if (!needsLlama && !needsLiteRt && !needsLiteRtLlm) {
     return next;
   }
 
@@ -29,6 +32,7 @@ export function patchMainActivityForMiLlamaServer(javaContent) {
   const linesToInsert = [];
   if (needsLlama) linesToInsert.push('registerPlugin(MiLlamaServerPlugin.class);');
   if (needsLiteRt) linesToInsert.push('registerPlugin(MiLiteRtSensesPlugin.class);');
+  if (needsLiteRtLlm) linesToInsert.push('registerPlugin(MiLiteRtLlmPlugin.class);');
 
   // Case 1: MainActivity already overrides onCreate -> insert missing registerPlugin calls right BEFORE super.onCreate(...)
   if (/super\.onCreate\s*\(\s*savedInstanceState\s*\)\s*;/.test(next)) {
@@ -73,42 +77,49 @@ export function ensureMinSdkVersionInAppBuildGradle(gradleContent, minSdk = 28) 
 }
 
 /**
- * Injects `implementation("com.google.mediapipe:tasks-retrieval:latest.release")`
- * into `android/app/build.gradle`'s `dependencies { ... }` block, bumps any
- * hardcoded minSdk/minSdkVersion to >= 28, and ensures jniLibs `pickFirsts`
- * (`libc++_shared.so`) and `useLegacyPackaging = true` are present.
+ * Injects both `com.google.mediapipe:tasks-retrieval:latest.release` and
+ * `com.google.ai.edge.litertlm:litertlm-android:0.20.1` into `android/app/build.gradle`'s
+ * `dependencies { ... }` block, bumps any hardcoded minSdk/minSdkVersion to >= 28,
+ * and ensures jniLibs `pickFirsts` (`libc++_shared.so` & `libLiteRt.so`) and
+ * `useLegacyPackaging = true` are present.
  * Idempotent: running multiple times produces the exact same output.
  */
 export function patchAppBuildGradleForLiteRt(gradleContent) {
   let next = ensureMinSdkVersionInAppBuildGradle(gradleContent, 28);
 
-  if (!next.includes('com.google.mediapipe:tasks-retrieval')) {
+  const injectDep = (content, marker, depLine) => {
+    if (content.includes(marker)) return content;
     const topLevelDepsPattern = /(^dependencies\s*\{)/m;
     const anyDepsPattern = /(dependencies\s*\{)/;
-    if (topLevelDepsPattern.test(next)) {
-      next = next.replace(
-        topLevelDepsPattern,
-        `$1\n    ${MEDIAPIPE_RETRIEVAL_DEP}`,
-      );
-    } else if (anyDepsPattern.test(next)) {
-      next = next.replace(
-        anyDepsPattern,
-        `$1\n    ${MEDIAPIPE_RETRIEVAL_DEP}`,
-      );
-    } else {
-      const sep = next.endsWith('\n') || next.length === 0 ? '' : '\n';
-      next = `${next}${sep}\ndependencies {\n    ${MEDIAPIPE_RETRIEVAL_DEP}\n}\n`;
+    if (topLevelDepsPattern.test(content)) {
+      return content.replace(topLevelDepsPattern, `$1\n    ${depLine}`);
     }
-  }
+    if (anyDepsPattern.test(content)) {
+      return content.replace(anyDepsPattern, `$1\n    ${depLine}`);
+    }
+    const sep = content.endsWith('\n') || content.length === 0 ? '' : '\n';
+    return `${content}${sep}\ndependencies {\n    ${depLine}\n}\n`;
+  };
+
+  next = injectDep(next, 'com.google.mediapipe:tasks-retrieval', MEDIAPIPE_RETRIEVAL_DEP);
+  next = injectDep(next, 'com.google.ai.edge.litertlm:litertlm-android', LITERTLM_ANDROID_DEP);
 
   if (!next.includes('useLegacyPackaging')) {
     const sep = next.endsWith('\n') || next.length === 0 ? '' : '\n';
-    next = `${next}${sep}\nandroid {\n    packaging {\n        jniLibs {\n            pickFirsts.add("**/libc++_shared.so")\n            useLegacyPackaging = true\n        }\n    }\n}\n`;
-  } else if (!next.includes('libc++_shared.so')) {
-    next = next.replace(
-      /(jniLibs\s*\{)/,
-      `$1\n            pickFirsts.add("**/libc++_shared.so")`,
-    );
+    next = `${next}${sep}\nandroid {\n    packaging {\n        jniLibs {\n            pickFirsts.add("**/libc++_shared.so")\n            pickFirsts.add("**/libLiteRt.so")\n            useLegacyPackaging = true\n        }\n    }\n}\n`;
+  } else {
+    if (!next.includes('libc++_shared.so')) {
+      next = next.replace(
+        /(jniLibs\s*\{)/,
+        `$1\n            pickFirsts.add("**/libc++_shared.so")`,
+      );
+    }
+    if (!next.includes('libLiteRt.so')) {
+      next = next.replace(
+        /(jniLibs\s*\{)/,
+        `$1\n            pickFirsts.add("**/libLiteRt.so")`,
+      );
+    }
   }
 
   return next;
@@ -132,17 +143,43 @@ export function ensureMinSdkVersionInVariables(variablesGradle, minSdk = 28) {
 }
 
 /**
- * Adds `android:largeHeap="true"` to `<application ...>` in AndroidManifest.xml
- * so native GGUF/LiteRT engines + WebView + Three.js WebGL have ample memory headroom on Android.
+ * Adds `android:largeHeap="true"` and LiteRT-LM GPU OpenCL `<uses-native-library>`
+ * entries (`libOpenCL.so`, `libvndksupport.so`) to `<application ...>` in AndroidManifest.xml.
  */
 export function ensureLargeHeapInManifest(manifestXml) {
-  if (/android:largeHeap\s*=/.test(manifestXml)) {
-    return manifestXml;
+  let next = manifestXml;
+  if (!/android:largeHeap\s*=/.test(next)) {
+    next = next.replace(
+      /<application\b/,
+      '<application\n        android:largeHeap="true"',
+    );
   }
-  return manifestXml.replace(
-    /<application\b/,
-    '<application\n        android:largeHeap="true"',
-  );
+  return ensureOpenClNativeLibsInManifest(next);
+}
+
+/**
+ * Ensures LiteRT-LM GPU OpenCL `<uses-native-library>` entries exist inside `<application ...>`
+ * without duplicating them on repeated runs.
+ */
+export function ensureOpenClNativeLibsInManifest(manifestXml) {
+  let next = manifestXml;
+  const requiredLibs = ['libOpenCL.so', 'libvndksupport.so'];
+  const missingTags = [];
+  for (const lib of requiredLibs) {
+    if (!next.includes(`android:name="${lib}"`)) {
+      missingTags.push(`        <uses-native-library android:name="${lib}" android:required="false" />`);
+    }
+  }
+  if (missingTags.length === 0) {
+    return next;
+  }
+  if (/<\/application>/.test(next)) {
+    return next.replace(
+      /([ \t]*)<\/application>/,
+      (_, indent) => `${missingTags.join('\n')}\n${indent}</application>`,
+    );
+  }
+  return next;
 }
 
 /**
@@ -177,6 +214,7 @@ export function applyAndroidPatches(rootDir = process.cwd()) {
   const results = {
     pluginCopied: false,
     liteRtPluginCopied: false,
+    liteRtLlmPluginCopied: false,
     mainActivityPatched: false,
     appBuildGradlePatched: false,
     variablesGradlePatched: false,
@@ -196,7 +234,7 @@ export function applyAndroidPatches(rootDir = process.cwd()) {
     'mi',
   );
 
-  // 1. Copy MiLlamaServerPlugin.java & MiLiteRtSensesPlugin.java into android/app/src/main/java/com/am8531/mi/
+  // 1. Copy MiLlamaServerPlugin.java, MiLiteRtSensesPlugin.java & MiLiteRtLlmPlugin.java
   results.pluginCopied = copyNativeJavaPluginIfChanged(
     rootDir,
     androidJavaPkgDir,
@@ -207,8 +245,13 @@ export function applyAndroidPatches(rootDir = process.cwd()) {
     androidJavaPkgDir,
     'MiLiteRtSensesPlugin.java',
   );
+  results.liteRtLlmPluginCopied = copyNativeJavaPluginIfChanged(
+    rootDir,
+    androidJavaPkgDir,
+    'MiLiteRtLlmPlugin.java',
+  );
 
-  // 2. Patch MainActivity.java to register both plugins BEFORE super.onCreate
+  // 2. Patch MainActivity.java to register all plugins BEFORE super.onCreate
   const mainActivityPath = path.join(androidJavaPkgDir, 'MainActivity.java');
   if (fs.existsSync(mainActivityPath)) {
     const orig = fs.readFileSync(mainActivityPath, 'utf8');

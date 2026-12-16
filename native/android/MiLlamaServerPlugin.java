@@ -648,6 +648,154 @@ public class MiLlamaServerPlugin extends Plugin {
         });
     }
 
+    private static boolean shouldSendAuthHeader(URL targetUrl, String initialHost) {
+        if (targetUrl == null) return false;
+        String host = targetUrl.getHost();
+        if (host == null) return false;
+        String lower = host.toLowerCase(Locale.ROOT);
+        if (lower.equals("huggingface.co") || lower.endsWith(".huggingface.co")) {
+            return true;
+        }
+        return initialHost != null && lower.equals(initialHost.toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * Streams a `.gguf` or `.litertlm` model file directly to `filesDir/models/<filename>.part`
+     * using 1 MB chunks, optional Hugging Face `Authorization: Bearer <authToken>` header
+     * (preserving auth across HF redirects without leaking it to presigned CDN hosts),
+     * atomic byte-size verification (`minBytes`), and rename to `<filename>`.
+     */
+    @PluginMethod
+    public void downloadModel(PluginCall call) {
+        final String rawUrl = call.getString("url", "");
+        final String safeFileName = sanitizeModelFileName(call.getString("filename", ""));
+        final long minBytes = call.getData().optLong("minBytes", 0L);
+        final String rawAuthToken = call.getString("authToken", "");
+        final String authToken = rawAuthToken != null ? rawAuthToken.trim() : "";
+
+        if (rawUrl == null || (!rawUrl.startsWith("https://") && !rawUrl.startsWith("http://"))) {
+            call.reject("Valid http(s) download URL is required");
+            return;
+        }
+        if (safeFileName == null) {
+            call.reject("Valid .gguf or .litertlm filename is required");
+            return;
+        }
+
+        executor.execute(() -> {
+            File modelsDir = getModelsDir();
+            File partFile = new File(modelsDir, safeFileName + ".part");
+            File dstFile = new File(modelsDir, safeFileName);
+            HttpURLConnection conn = null;
+
+            try {
+                if (partFile.exists()) {
+                    partFile.delete();
+                }
+
+                URL currentUrl = new URL(rawUrl);
+                String initialHost = currentUrl.getHost();
+                int redirects = 0;
+                int status = -1;
+
+                while (redirects <= 8) {
+                    conn = (HttpURLConnection) currentUrl.openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(30_000);
+                    conn.setReadTimeout(120_000);
+                    conn.setRequestProperty("User-Agent", "MiAndroidApp/1.0");
+                    if (!authToken.isEmpty() && shouldSendAuthHeader(currentUrl, initialHost)) {
+                        conn.setRequestProperty("Authorization", "Bearer " + authToken);
+                    }
+
+                    status = conn.getResponseCode();
+                    if (status == HttpURLConnection.HTTP_MOVED_PERM
+                            || status == HttpURLConnection.HTTP_MOVED_TEMP
+                            || status == HttpURLConnection.HTTP_SEE_OTHER
+                            || status == 307
+                            || status == 308) {
+                        String location = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        conn = null;
+                        if (location == null || location.trim().isEmpty()) {
+                            throw new IOException("Redirect response missing Location header (HTTP " + status + ")");
+                        }
+                        currentUrl = new URL(currentUrl, location.trim());
+                        redirects++;
+                        continue;
+                    }
+                    break;
+                }
+
+                if (status == 401 || status == 403) {
+                    throw new IOException(
+                            "HTTP " + status + " Unauthorized — this gated model requires a valid Hugging Face token (hf_...) with Gemma license accepted."
+                    );
+                }
+                if (status < 200 || status >= 300) {
+                    throw new IOException("Download failed with HTTP " + status + " for " + safeFileName);
+                }
+
+                long contentLength = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                        ? conn.getContentLengthLong()
+                        : conn.getContentLength();
+                long expectedTotal = contentLength > 0L ? contentLength : Math.max(0L, minBytes);
+
+                long copied;
+                try (InputStream in = conn.getInputStream();
+                     OutputStream out = new FileOutputStream(partFile, false)) {
+                    copied = streamCopyWithProgress(in, out, "download", safeFileName, expectedTotal);
+                }
+
+                if (minBytes > 0L && copied < minBytes) {
+                    partFile.delete();
+                    throw new IOException(
+                            "Downloaded file too small (" + copied + " bytes < expected minimum " + minBytes + " bytes)."
+                    );
+                }
+                if (contentLength > 0L && copied < contentLength) {
+                    partFile.delete();
+                    throw new IOException(
+                            "Download truncated (" + copied + " / " + contentLength + " bytes)."
+                    );
+                }
+
+                if (dstFile.exists()) {
+                    dstFile.delete();
+                }
+                if (!partFile.renameTo(dstFile)) {
+                    try (InputStream in = new FileInputStream(partFile);
+                         OutputStream out = new FileOutputStream(dstFile, false)) {
+                        byte[] buf = new byte[STREAM_BUFFER_BYTES];
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            out.write(buf, 0, n);
+                        }
+                    } finally {
+                        partFile.delete();
+                    }
+                }
+
+                JSObject result = new JSObject();
+                result.put("ok", true);
+                result.put("fileName", safeFileName);
+                result.put("sizeBytes", copied);
+                result.put("path", dstFile.getAbsolutePath());
+                call.resolve(result);
+            } catch (Exception e) {
+                if (partFile.exists()) {
+                    partFile.delete();
+                }
+                call.reject("Download failed for " + safeFileName + ": " + e.getMessage(), e);
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        });
+    }
+
     /**
      * Streams a single `.gguf` or `.litertlm` from `filesDir/models/<fileName>` to `Download/MiModels/<fileName>`
      * via MediaStore.Downloads (API 29+, zero storage permissions, survives APK uninstalls).

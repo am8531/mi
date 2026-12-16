@@ -1,5 +1,6 @@
 import type { CompanionMood, VoicePitchOption } from '../types';
 import { miVoiceBlips } from './miVoiceBlips';
+import { miConfigRef } from '../config/miTuneConfig';
 
 /**
  * 100% Procedural Web Audio API Foley & Voice Synth Engine.
@@ -60,7 +61,9 @@ class SoundEngine {
   }
 
   private gainScale(): number {
-    return this.masterVolume;
+    const ba = miConfigRef.current.bodyAudio;
+    if (this.muted || ba.muted) return 0;
+    return this.masterVolume * ba.masterVolume;
   }
 
   private pitchMultiplier(): number {
@@ -97,7 +100,7 @@ class SoundEngine {
   }
 
   private getContext(): AudioContext | null {
-    if (this.muted) return null;
+    if (this.muted || miConfigRef.current.bodyAudio.muted) return null;
     if (!this.ctx) {
       this.unlock();
     }
@@ -197,7 +200,8 @@ class SoundEngine {
     const ctx = this.getContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const scale = this.gainScale();
+    const scale = this.gainScale() * miConfigRef.current.bodyAudio.footstepVolume;
+    if (scale <= 0.001) return;
 
     // Subtle muted felt thump
     const osc = ctx.createOscillator();
@@ -595,12 +599,14 @@ class SoundEngine {
       bell.type = 'sine';
       bell.frequency.setValueAtTime(freq * 3.005, now);
 
+      const boxGain = this.gainScale() * miConfigRef.current.bodyAudio.carouselMusicVolume;
+      if (boxGain <= 0.001) return;
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(0.052 * this.gainScale(), now + 0.008);
+      gain.gain.linearRampToValueAtTime(0.052 * boxGain, now + 0.008);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.15);
 
       bellGain.gain.setValueAtTime(0.0001, now);
-      bellGain.gain.linearRampToValueAtTime(0.011 * this.gainScale(), now + 0.005);
+      bellGain.gain.linearRampToValueAtTime(0.011 * boxGain, now + 0.005);
       bellGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
 
       osc.connect(gain);
@@ -751,9 +757,10 @@ class SoundEngine {
 
         const volBoost = isDownbeat ? 1.18 : 0.88;
         const fadeTail = 1.0 - windDown * 0.25;
+        const waltzGain = this.gainScale() * miConfigRef.current.bodyAudio.carouselMusicVolume;
         masterGain.gain.setValueAtTime(0.0001, now);
         masterGain.gain.linearRampToValueAtTime(
-          0.048 * volBoost * fadeTail * this.gainScale(),
+          Math.max(0.0001, 0.048 * volBoost * fadeTail * waltzGain),
           now + 0.008,
         );
         masterGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.05);
@@ -761,7 +768,7 @@ class SoundEngine {
         triGain.gain.setValueAtTime(0.22, now);
         chimeGain.gain.setValueAtTime(0.0001, now);
         chimeGain.gain.linearRampToValueAtTime(
-          0.012 * fadeTail * this.gainScale(),
+          Math.max(0.0001, 0.012 * fadeTail * waltzGain),
           now + 0.005,
         );
         chimeGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
@@ -869,7 +876,8 @@ class SoundEngine {
       filter.frequency.setValueAtTime(760, now);
       filter.frequency.exponentialRampToValueAtTime(260, now + 2.6);
 
-      const peak = amp * this.gainScale();
+      const peak = amp * this.gainScale() * miConfigRef.current.bodyAudio.ambientDroneVolume;
+      if (peak <= 0.0001) return;
       gain.gain.setValueAtTime(0.0001, now);
       gain.gain.linearRampToValueAtTime(peak, now + 0.055);
       gain.gain.exponentialRampToValueAtTime(peak * 0.34, now + 1.1);

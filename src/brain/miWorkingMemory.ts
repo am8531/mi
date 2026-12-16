@@ -4,6 +4,8 @@
  * and injected concisely into the per-turn `[Right now: ...]` dynamic header.
  */
 
+import { useSyncExternalStore } from 'react';
+
 export interface WorkingMemoryState {
   userName: string | null;
   activeGame: string | null;
@@ -201,9 +203,21 @@ export function formatWorkingMemoryForHeader(state: WorkingMemoryState): string 
 
 class MiWorkingMemoryStore {
   private state: WorkingMemoryState = createInitialWorkingMemory();
+  private listeners = new Set<() => void>();
+
+  public subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(): void {
+    this.listeners.forEach((fn) => fn());
+  }
 
   public getState(): WorkingMemoryState {
-    return { ...this.state };
+    return this.state;
   }
 
   public updateFromUserTurn(
@@ -211,7 +225,36 @@ class MiWorkingMemoryStore {
     options?: { userMoodHint?: string | null; activeGameHint?: string | null; nowMs?: number },
   ): WorkingMemoryState {
     this.state = updateWorkingMemoryFromTurn(this.state, userText, options);
-    return this.getState();
+    this.emit();
+    return this.state;
+  }
+
+  public patchState(
+    patch: Partial<
+      Pick<
+        WorkingMemoryState,
+        'userName' | 'activeGame' | 'recentTopic' | 'unresolvedPromise' | 'lastUserMood'
+      >
+    >,
+  ): void {
+    const clean = (v: string | null | undefined, maxLen: number): string | null | undefined => {
+      if (v === undefined) return undefined;
+      if (v === null) return null;
+      const trimmed = v.trim();
+      return trimmed ? trimmed.slice(0, maxLen) : null;
+    };
+    this.state = {
+      ...this.state,
+      ...(patch.userName !== undefined ? { userName: clean(patch.userName, 24) ?? null } : {}),
+      ...(patch.activeGame !== undefined ? { activeGame: clean(patch.activeGame, 28) ?? null } : {}),
+      ...(patch.recentTopic !== undefined ? { recentTopic: clean(patch.recentTopic, 40) ?? null } : {}),
+      ...(patch.unresolvedPromise !== undefined
+        ? { unresolvedPromise: clean(patch.unresolvedPromise, 36) ?? null }
+        : {}),
+      ...(patch.lastUserMood !== undefined ? { lastUserMood: clean(patch.lastUserMood, 20) ?? null } : {}),
+      updatedAt: Date.now(),
+    };
+    this.emit();
   }
 
   public setActiveGame(game: string | null): void {
@@ -220,6 +263,7 @@ class MiWorkingMemoryStore {
       activeGame: game ? game.trim().slice(0, 28) : null,
       updatedAt: Date.now(),
     };
+    this.emit();
   }
 
   public resolvePromise(): void {
@@ -229,6 +273,7 @@ class MiWorkingMemoryStore {
       unresolvedPromise: null,
       updatedAt: Date.now(),
     };
+    this.emit();
   }
 
   public formatForHeader(): string | null {
@@ -237,7 +282,16 @@ class MiWorkingMemoryStore {
 
   public reset(): void {
     this.state = createInitialWorkingMemory();
+    this.emit();
   }
 }
 
 export const miWorkingMemory = new MiWorkingMemoryStore();
+
+export function useWorkingMemory(): WorkingMemoryState {
+  return useSyncExternalStore(
+    (cb) => miWorkingMemory.subscribe(cb),
+    () => miWorkingMemory.getState(),
+    () => miWorkingMemory.getState(),
+  );
+}

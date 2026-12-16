@@ -19,6 +19,7 @@
  */
 
 import { useSyncExternalStore } from 'react';
+import { miConfigRef } from '../config/miTuneConfig';
 
 export const ACTIVE_INFERENCE_DB_NAME = 'mi_active_inference_db';
 export const ACTIVE_INFERENCE_STORE = 'mi_world_expectations';
@@ -639,19 +640,38 @@ export class MiActiveInferenceEngine {
         ? predictExpectedEmbedding(existing.vector, contextEmbed)
         : null;
 
+    const brainTune = miConfigRef.current.brain;
     const noiseFloor = sameEncoder && existing ? existing.noiseFloor : DEFAULT_NOISE_FLOOR;
     const metrics = computeSurpriseMetrics(observed, predicted, isUnseen, noiseFloor);
 
-    // Bayesian belief update
-    const nextVector =
-      sameEncoder && existing
-        ? updateExpectationVector(existing.vector, observed, Boolean(input.isUserTaught))
-        : new Float32Array(observed);
+    // Bayesian belief update scaled by live familiarityRate
+    let nextVector: Float32Array;
+    if (sameEncoder && existing) {
+      const alpha = input.isUserTaught
+        ? Math.min(0.82, Math.max(0.45, brainTune.familiarityRate * 1.45))
+        : brainTune.familiarityRate;
+      const blended = new Float32Array(observed.length);
+      let normSq = 0;
+      for (let i = 0; i < observed.length; i++) {
+        const v = (1 - alpha) * existing.vector[i] + alpha * observed[i];
+        blended[i] = v;
+        normSq += v * v;
+      }
+      const inv = normSq > 1e-8 ? 1 / Math.sqrt(normSq) : 1;
+      for (let i = 0; i < blended.length; i++) blended[i] *= inv;
+      nextVector = blended;
+    } else {
+      nextVector = new Float32Array(observed);
+    }
 
-    // Gentle adaptive noise floor: absorbs mild camera/angle jitter on familiar spots
+    // Adaptive noise floor decay scaled by live errorDecaySpeed
+    const decayBlend = Math.min(0.45, 0.15 * brainTune.errorDecaySpeed);
     const nextNoiseFloor =
-      sameEncoder && existing && metrics.rawError < 0.22
-        ? Math.max(0.05, Math.min(0.16, existing.noiseFloor * 0.85 + metrics.rawError * 0.15))
+      sameEncoder && existing && metrics.rawError < 0.24
+        ? Math.max(
+            0.04,
+            Math.min(0.18, existing.noiseFloor * (1 - decayBlend) + metrics.rawError * decayBlend),
+          )
         : noiseFloor;
 
     const prevLabel = existing?.lastLabel || '';
@@ -701,10 +721,11 @@ export class MiActiveInferenceEngine {
       this.history.splice(0, this.history.length - SURPRISE_HISTORY_LIMIT);
     }
 
+    const investigateThreshold = brainTune.surpriseThresholdPct;
     const cooldownUntil = this.targetCooldownUntil.get(target) ?? 0;
     const canInvestigate =
       !input.isUserTaught &&
-      metrics.surprisePct >= SURPRISE_INVESTIGATE_THRESHOLD &&
+      metrics.surprisePct >= investigateThreshold &&
       nowMs >= cooldownUntil;
 
     let shouldInvestigate = false;
@@ -726,13 +747,14 @@ export class MiActiveInferenceEngine {
       );
     }
 
-    // Curiosity drive delta: high surprise energizes curiosity; familiar scenes settle it gently
-    const curiosityDelta =
-      metrics.surprisePct >= 42
+    // Curiosity drive delta scaled by live curiosityGain
+    const rawCuriosityDelta =
+      metrics.surprisePct >= investigateThreshold
         ? Math.min(0.24, (metrics.surprisePct / 100) * 0.28)
         : metrics.surprisePct >= 20
           ? 0.04
           : -0.025;
+    const curiosityDelta = rawCuriosityDelta * brainTune.curiosityGain;
 
     this.emit();
 

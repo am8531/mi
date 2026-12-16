@@ -360,7 +360,7 @@ export function InputDock() {
             data-testid="quick-pat-btn"
             onClick={() => {
               soundEngine.unlock();
-              worldStore.petPip();
+              worldStore.triggerMiPoke();
             }}
             className="px-2.5 py-1 rounded-full frosted-paper-btn flex items-center gap-1 text-[11px] font-sketch-mono whitespace-nowrap cursor-pointer"
           >

@@ -63,11 +63,25 @@ export interface LlamaHttpRequestResult {
 }
 
 export interface ModelTransferProgressEvent {
-  mode: 'export' | 'import';
+  mode: 'export' | 'import' | 'download';
   fileName: string;
   bytesCopied: number;
   totalBytes: number;
   percent: number;
+}
+
+export interface DownloadModelOptions {
+  url: string;
+  filename: string;
+  minBytes?: number;
+  authToken?: string;
+}
+
+export interface DownloadModelResult {
+  ok: boolean;
+  fileName: string;
+  sizeBytes: number;
+  path: string;
 }
 
 export interface ExportModelResult {
@@ -110,6 +124,7 @@ export interface MiLlamaServerPlugin {
   stopServer(options: StopLlamaServerOptions): Promise<{ ok: boolean }>;
   getStatus(options: { slot: LlamaServerSlot }): Promise<LlamaServerStatusResult>;
   httpRequest(options: LlamaHttpRequestOptions): Promise<LlamaHttpRequestResult>;
+  downloadModel(options: DownloadModelOptions): Promise<DownloadModelResult>;
   exportModel(options: { fileName: string }): Promise<ExportModelResult>;
   exportAllModels(): Promise<ExportAllModelsResult>;
   exportTextFile(options: { fileName: string; content: string }): Promise<ExportTextFileResult>;

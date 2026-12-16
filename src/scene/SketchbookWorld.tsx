@@ -55,10 +55,26 @@ import {
   type FocusIndicatorResolved,
 } from './gazeAndFocusMath';
 import type { GardenWeather, TimeOfDay } from '../types';
+import { EditableWorldProp, WorldEditSceneController } from './EditableWorldProp';
+import { useWorldEditStore, worldEditStore } from '../store/worldEditStore';
+import { miConfigRef, useMiTuneConfig } from '../config/miTuneConfig';
+import {
+  DistantHorizonSilhouettes,
+  DynamicPerimeterFence,
+  LivingMeadowFoliage,
+} from './MeadowDetails';
+import {
+  computeAdaptiveFogDensity,
+  computeGroundUvRepeat,
+  computeShadowCameraFar,
+  computeShadowFrustumHalfSize,
+} from './worldSpaceMath';
+
+const NOOP_RAYCAST: THREE.Object3D['raycast'] = () => {};
 
 function setHoverCursor(active: boolean, label?: string) {
   if (typeof document === 'undefined') return;
-  if (active && worldStore.getState().drawMode) return;
+  if (active && (worldStore.getState().drawMode || worldEditStore.isEditMode())) return;
   document.body.style.cursor = active ? 'pointer' : 'auto';
   worldStore.setHoveredLabel(active && label ? label : null);
 }
@@ -227,6 +243,10 @@ function AtmosphereLighting({ shadowsEnabled }: { shadowsEnabled: boolean }) {
   const tmpRimCol = useMemo(() => new THREE.Color(), []);
   const tmpFogCol = useMemo(() => new THREE.Color(), []);
   const tmpBgCol = useMemo(() => new THREE.Color(), []);
+  const inkOutlineMat = useMemo(() => getInkOutlineMaterial(), []);
+  const tmpInkLight = useMemo(() => new THREE.Color('#787584'), []);
+  const tmpInkDark = useMemo(() => new THREE.Color('#141318'), []);
+  const lastShadowRadiusRef = useRef<number>(-1);
 
   useEffect(() => {
     scene.background = bgCol;
@@ -236,6 +256,7 @@ function AtmosphereLighting({ shadowsEnabled }: { shadowsEnabled: boolean }) {
     const dt = Math.min(rawDelta, 0.08);
     const alpha = isSoftwareWebGL() ? 0.65 : 1 - Math.exp(-6.5 * dt);
     const stSettings = worldStore.getState().settings;
+    const worldCfg = miConfigRef.current.world;
     const manualSunHeight = stSettings.sunHeight;
     const exposure = THREE.MathUtils.clamp(stSettings.exposure || 1.0, 0.85, 1.35);
     const skyBrightness = 0.88 + (exposure - 0.85) * 0.24;
@@ -245,7 +266,28 @@ function AtmosphereLighting({ shadowsEnabled }: { shadowsEnabled: boolean }) {
     );
     const v = sampleCircadianVisuals(effectiveHour);
 
+    // Apply Sky Preset tinting cleanly while preserving circadian daylight baseline
     tmpBgCol.set(v.skyColor).multiplyScalar(skyBrightness);
+    tmpFogCol.set(v.fogColor).multiplyScalar(skyBrightness);
+    let presetSunMult = 1.0;
+    let presetAmbientMult = 1.0;
+    if (worldCfg.skyPreset === 'overcast') {
+      tmpBgCol.lerp(tmpHemiGnd.set('#d9dde2'), 0.65);
+      tmpFogCol.lerp(tmpHemiGnd.set('#d5dae0'), 0.65);
+      presetSunMult = 0.72;
+      presetAmbientMult = 1.15;
+    } else if (worldCfg.skyPreset === 'night') {
+      tmpBgCol.set('#1c2033');
+      tmpFogCol.set('#1f2438');
+      presetSunMult = 0.45;
+      presetAmbientMult = 0.62;
+    } else if (worldCfg.skyPreset === 'dream') {
+      tmpBgCol.set('#f3eaf4');
+      tmpFogCol.set('#efe6f2');
+      presetSunMult = 0.92;
+      presetAmbientMult = 1.08;
+    }
+
     tmpBgCol.r = Math.min(1, tmpBgCol.r);
     tmpBgCol.g = Math.min(1, tmpBgCol.g);
     tmpBgCol.b = Math.min(1, tmpBgCol.b);
@@ -253,30 +295,57 @@ function AtmosphereLighting({ shadowsEnabled }: { shadowsEnabled: boolean }) {
       scene.background.lerp(tmpBgCol, alpha);
     }
 
+    // Live ink outline darkness tuning (zero GC)
+    const inkDarkT = THREE.MathUtils.clamp((worldCfg.inkOutlineDarkness - 0.2) / 0.8, 0, 1);
+    inkOutlineMat.color.copy(tmpInkLight).lerp(tmpInkDark, inkDarkT);
+
     if (sunRef.current) {
       tmpSunCol.set(v.sunColor);
+      if (worldCfg.skyPreset === 'night') tmpSunCol.set('#b9c9ff');
+      else if (worldCfg.skyPreset === 'dream') tmpSunCol.set('#ffe4f0');
       sunRef.current.color.lerp(tmpSunCol, alpha);
       sunRef.current.intensity = THREE.MathUtils.lerp(
         sunRef.current.intensity,
-        v.sunIntensity * exposure,
+        v.sunIntensity * exposure * worldCfg.directionalLightIntensity * presetSunMult,
         alpha,
       );
+      const sunDistScale = Math.max(1.0, worldCfg.clearingRadius / 13.0);
       const sunLightY =
-        manualSunHeight !== null
+        (manualSunHeight !== null
           ? 5.2 + manualSunHeight * 9.5
-          : Math.max(5.5, v.sunPos[1] * 3.1);
+          : Math.max(5.5, v.sunPos[1] * 3.1)) * sunDistScale;
       const sunLightX =
-        manualSunHeight !== null ? -5.0 + manualSunHeight * 6.0 : v.sunPos[0] * 1.4;
-      sunRef.current.position.set(sunLightX, sunLightY, 8.2);
+        (manualSunHeight !== null ? -5.0 + manualSunHeight * 6.0 : v.sunPos[0] * 1.4) * sunDistScale;
+      sunRef.current.position.set(sunLightX, sunLightY, 8.2 * sunDistScale);
+
+      // Dynamically resize orthographic shadow frustum ONLY when clearingRadius changes (zero per-frame projection rebuilds)
+      if (Math.abs(worldCfg.clearingRadius - lastShadowRadiusRef.current) > 0.1) {
+        lastShadowRadiusRef.current = worldCfg.clearingRadius;
+        const half = computeShadowFrustumHalfSize(worldCfg.clearingRadius);
+        const cam = sunRef.current.shadow.camera;
+        cam.left = -half;
+        cam.right = half;
+        cam.top = half;
+        cam.bottom = -half;
+        cam.far = computeShadowCameraFar(worldCfg.clearingRadius);
+        cam.updateProjectionMatrix();
+      }
     }
     if (hemiRef.current) {
       tmpHemiSky.set(v.hemiSky);
       tmpHemiGnd.set(v.hemiGround);
+      if (worldCfg.skyPreset === 'night') {
+        tmpHemiSky.set('#6474a8');
+        tmpHemiGnd.set('#272b3e');
+      } else if (worldCfg.skyPreset === 'dream') {
+        tmpHemiSky.set('#f9e7f5');
+        tmpHemiGnd.set('#dfd7ec');
+      }
       hemiRef.current.color.lerp(tmpHemiSky, alpha);
       hemiRef.current.groundColor.lerp(tmpHemiGnd, alpha);
       hemiRef.current.intensity = THREE.MathUtils.lerp(
         hemiRef.current.intensity,
-        v.hemiIntensity * exposure,
+        v.hemiIntensity * exposure * worldCfg.ambientLightIntensity * presetAmbientMult,
         alpha,
       );
     }
@@ -285,27 +354,29 @@ function AtmosphereLighting({ shadowsEnabled }: { shadowsEnabled: boolean }) {
       rimRef.current.color.lerp(tmpRimCol, alpha);
       rimRef.current.intensity = THREE.MathUtils.lerp(
         rimRef.current.intensity,
-        v.rimIntensity * exposure,
+        v.rimIntensity * exposure * worldCfg.directionalLightIntensity,
         alpha,
       );
     }
     if (scene.fog && scene.fog instanceof THREE.FogExp2) {
-      tmpFogCol.set(v.fogColor).multiplyScalar(skyBrightness);
       tmpFogCol.r = Math.min(1, tmpFogCol.r);
       tmpFogCol.g = Math.min(1, tmpFogCol.g);
       tmpFogCol.b = Math.min(1, tmpFogCol.b);
       scene.fog.color.lerp(tmpFogCol, alpha);
-      const targetDensity = resolveFogExp2Density({
-        isNight: v.isNight,
+      const baseDensity = resolveFogExp2Density({
+        isNight: v.isNight || worldCfg.skyPreset === 'night',
         weatherMode: stSettings.weather,
       });
-      scene.fog.density = THREE.MathUtils.lerp(scene.fog.density, targetDensity, alpha);
+      const rawDensity =
+        Math.abs(worldCfg.fogDensity - 0.021) > 0.0005 ? worldCfg.fogDensity : baseDensity;
+      const adaptiveDensity = computeAdaptiveFogDensity(rawDensity, worldCfg.clearingRadius);
+      scene.fog.density = THREE.MathUtils.lerp(scene.fog.density, adaptiveDensity, alpha);
     }
   });
 
   return (
     <>
-      <fogExp2 attach="fog" args={[initial.fogColor, 0.021]} />
+      <fogExp2 attach="fog" args={[initial.fogColor, 0.014]} />
       <hemisphereLight
         ref={hemiRef}
         args={[initial.hemiSky, initial.hemiGround, initial.hemiIntensity]}
@@ -317,12 +388,12 @@ function AtmosphereLighting({ shadowsEnabled }: { shadowsEnabled: boolean }) {
         color={initial.sunColor}
         castShadow={shadowsEnabled}
         shadow-mapSize={[1024, 1024]}
-        shadow-camera-left={-12}
-        shadow-camera-right={12}
-        shadow-camera-top={12}
-        shadow-camera-bottom={-12}
+        shadow-camera-left={-16}
+        shadow-camera-right={16}
+        shadow-camera-top={16}
+        shadow-camera-bottom={-16}
         shadow-camera-near={1}
-        shadow-camera-far={36}
+        shadow-camera-far={46}
         shadow-bias={-0.0005}
         shadow-normalBias={0.025}
       />
@@ -408,6 +479,7 @@ function SketchyInkSunAndMoon() {
         }}
         onPointerOut={() => setHoverCursor(false)}
         onClick={(e) => {
+          if (worldEditStore.isEditMode()) return;
           if (worldStore.getState().drawMode || e.delta > 6) return;
           e.stopPropagation();
           soundEngine.unlock();
@@ -456,6 +528,8 @@ function WalkRippleIndicator() {
   return (
     <mesh
       ref={meshRef}
+      raycast={NOOP_RAYCAST}
+      userData={{ isVisualHelper: true }}
       rotation={[-Math.PI / 2, 0, 0]}
       visible={false}
       renderOrder={4}
@@ -480,14 +554,30 @@ function WalkRippleIndicator() {
 function FloatingPaperIsland() {
   const islandTex = useMemo(() => getMeadowCourtyardTextures(), []);
   const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
+  const islandRootRef = useRef<THREE.Group>(null);
   const floorMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const underMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const tmpCol = useMemo(() => new THREE.Color(), []);
+  const tmpDreamCol = useMemo(() => new THREE.Color('#f7eef8'), []);
+  const lastUvRadiusRef = useRef<number>(-1);
 
   useFrame((_, rawDelta) => {
     const dt = Math.min(rawDelta, 0.08);
     const alpha = isSoftwareWebGL() ? 0.65 : 1 - Math.exp(-6.5 * dt);
     const stSettings = worldStore.getState().settings;
+    const worldCfg = miConfigRef.current.world;
+    if (islandRootRef.current) {
+      const targetScale = THREE.MathUtils.clamp(worldCfg.clearingRadius / ISLAND_RADIUS, 0.45, 3.0);
+      const cur = islandRootRef.current.scale.x;
+      const next = cur + (targetScale - cur) * Math.min(1, dt * 8);
+      islandRootRef.current.scale.set(next, 1, next);
+    }
+    if (Math.abs(worldCfg.clearingRadius - lastUvRadiusRef.current) > 0.2) {
+      lastUvRadiusRef.current = worldCfg.clearingRadius;
+      const uvRep = computeGroundUvRepeat(worldCfg.clearingRadius);
+      islandTex.map.repeat.set(uvRep, uvRep);
+      islandTex.bumpMap.repeat.set(uvRep, uvRep);
+    }
     const effectiveHour = resolveEffectiveCircadianHour(
       worldStore.anim.circadianHour,
       stSettings.sunHeight,
@@ -497,6 +587,8 @@ function FloatingPaperIsland() {
     const v = sampleCircadianVisuals(effectiveHour);
     if (floorMatRef.current) {
       tmpCol.set(v.paperTint).multiplyScalar(paperBrightness);
+      if (worldCfg.skyPreset === 'night') tmpCol.multiplyScalar(0.68);
+      else if (worldCfg.skyPreset === 'dream') tmpCol.lerp(tmpDreamCol, 0.25);
       tmpCol.r = Math.min(1, tmpCol.r);
       tmpCol.g = Math.min(1, tmpCol.g);
       tmpCol.b = Math.min(1, tmpCol.b);
@@ -509,6 +601,7 @@ function FloatingPaperIsland() {
   });
 
   const handleGroundClick = (e: ThreeEvent<MouseEvent>) => {
+    if (worldEditStore.isEditMode()) return;
     const st = worldStore.getState();
     if (st.drawMode || st.isDraggingProp) return;
     if (performance.now() - worldStore.lastCharacterPointerAt < 350) return;
@@ -529,7 +622,7 @@ function FloatingPaperIsland() {
   };
 
   return (
-    <group>
+    <group ref={islandRootRef}>
       {/* Crisp paper circular floor flush at y = 0 */}
       <mesh
         position={[0, 0.0, 0]}
@@ -542,7 +635,7 @@ function FloatingPaperIsland() {
       </mesh>
 
       {/* Crisp black-ink horizon rim ring right around the paper circle */}
-      <mesh position={[0, 0.008, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+      <mesh position={[0, 0.008, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
         <ringGeometry args={[ISLAND_RADIUS - 0.06, ISLAND_RADIUS + 0.04, 72]} />
         <meshBasicMaterial color={ESPRESSO_INK} toneMapped={false} />
       </mesh>
@@ -607,11 +700,15 @@ function MinimalistInkBench() {
       }}
       onPointerOut={() => setHoverCursor(false)}
       onClick={(e) => {
+        if (worldEditStore.isEditMode()) return;
         if (worldStore.getState().drawMode || e.delta > 6) return;
         e.stopPropagation();
         soundEngine.unlock();
-        worldStore.focusLandmark('bench', { inspected: true });
-        worldStore.commandWalkTo(LANDMARKS.benchSeat.x, LANDMARKS.benchSeat.z, true);
+        if (miConfigRef.current.camera.tapToFocusEnabled) {
+          worldStore.focusLandmark('bench', { inspected: true });
+        }
+        const bPos = worldEditStore.getEffectiveLandmarkXZ('bench');
+        worldStore.commandWalkTo(bPos.x, bPos.z, true);
       }}
     >
       <mesh position={[0, 0.012, 0]} rotation={[-Math.PI / 2, 0, 0]}>
@@ -764,6 +861,7 @@ function MinimalistInkMailbox() {
       }}
       onPointerOut={() => setHoverCursor(false)}
       onClick={(e) => {
+        if (worldEditStore.isEditMode()) return;
         if (worldStore.getState().drawMode || e.delta > 6) return;
         e.stopPropagation();
         soundEngine.unlock();
@@ -875,10 +973,12 @@ function StackedGrayBlocks() {
       }}
       onPointerOut={() => setHoverCursor(false)}
       onClick={(e) => {
+        if (worldEditStore.isEditMode()) return;
         if (worldStore.getState().drawMode || e.delta > 6) return;
         e.stopPropagation();
         soundEngine.unlock();
-        worldStore.boopToadstool(2.95, -2.15);
+        const pos = worldEditStore.getEffectiveLandmarkXZ('blocks');
+        worldStore.boopToadstool(pos.x, pos.z);
       }}
     >
       {blocks.map((b, i) => (
@@ -903,6 +1003,8 @@ function MinimalistStonesAndGrass() {
   const halftoneTex = useMemo(() => getHalftonePaperTexture(), []);
   const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
   const toonGrad = useMemo(() => getToonGradientMap(), []);
+  const stoneRefs = useRef<(THREE.Group | null)[]>([]);
+  const lastStoneRadiusRef = useRef<number>(-1);
 
   const stoneMat = useMemo(
     () =>
@@ -913,45 +1015,44 @@ function MinimalistStonesAndGrass() {
       }),
     [halftoneTex, toonGrad],
   );
-  const inkBladeMat = useMemo(
-    () => new THREE.MeshBasicMaterial({ color: ESPRESSO_INK, toneMapped: false }),
-    [],
-  );
 
   useEffect(() => {
     return () => {
       stoneMat.dispose();
-      inkBladeMat.dispose();
     };
-  }, [stoneMat, inkBladeMat]);
+  }, [stoneMat]);
 
-  const stones: { pos: [number, number, number]; scale: [number, number, number]; rot: number }[] = [
-    { pos: [-6.8, 0.36, -4.2], scale: [1.15, 0.68, 0.95], rot: 0.4 },
-    { pos: [-7.6, 0.3, 2.4], scale: [0.95, 0.58, 0.88], rot: 1.5 },
-    { pos: [6.9, 0.34, 3.1], scale: [1.05, 0.62, 0.92], rot: -0.7 },
-  ];
+  const stones = useMemo(
+    (): { pos: [number, number, number]; scale: [number, number, number]; rot: number }[] => [
+      { pos: [-6.8, 0.36, -4.2], scale: [1.15, 0.68, 0.95], rot: 0.4 },
+      { pos: [-7.6, 0.3, 2.4], scale: [0.95, 0.58, 0.88], rot: 1.5 },
+      { pos: [6.9, 0.34, 3.1], scale: [1.05, 0.62, 0.92], rot: -0.7 },
+    ],
+    [],
+  );
 
-  // Sparse tiny ink grass spike tufts scattered quietly across the white paper ground
-  const tufts: [number, number, number][] = [
-    [-2.4, -3.4, 0.2],
-    [-4.8, -0.4, 1.1],
-    [-3.6, 3.5, 0.6],
-    [1.8, -3.9, 2.1],
-    [4.4, -1.6, 0.8],
-    [5.2, 2.2, 1.7],
-    [-1.2, -5.2, 0.4],
-    [2.6, 4.6, 2.6],
-    [-5.8, -2.6, 1.4],
-    [5.8, -3.1, 0.3],
-    [-4.5, 4.8, 2.2],
-    [0.9, -4.9, 1.9],
-  ];
+  // Keep decorative edge boulders gracefully near the perimeter as clearingRadius expands
+  useFrame(() => {
+    const r = miConfigRef.current.world.clearingRadius;
+    if (Math.abs(r - lastStoneRadiusRef.current) <= 0.08) return;
+    lastStoneRadiusRef.current = r;
+    const mult = Math.max(0.68, (r * 0.78) / 8.0);
+    for (let i = 0; i < stones.length; i++) {
+      const grp = stoneRefs.current[i];
+      if (!grp) continue;
+      const base = stones[i].pos;
+      grp.position.set(base[0] * mult, base[1], base[2] * mult);
+    }
+  });
 
   return (
     <group>
       {stones.map((st, idx) => (
         <group
           key={`stone_${idx}`}
+          ref={(el) => {
+            stoneRefs.current[idx] = el;
+          }}
           position={st.pos}
           rotation={[0, st.rot, 0]}
           scale={st.scale}
@@ -961,10 +1062,12 @@ function MinimalistStonesAndGrass() {
           }}
           onPointerOut={() => setHoverCursor(false)}
           onClick={(e) => {
+            if (worldEditStore.isEditMode()) return;
             if (worldStore.getState().drawMode || e.delta > 6) return;
             e.stopPropagation();
             soundEngine.unlock();
-            worldStore.boopToadstool(st.pos[0], st.pos[2]);
+            const gPos = stoneRefs.current[idx]?.position;
+            worldStore.boopToadstool(gPos ? gPos.x : st.pos[0], gPos ? gPos.z : st.pos[2]);
           }}
         >
           <mesh material={stoneMat} castShadow receiveShadow>
@@ -972,21 +1075,6 @@ function MinimalistStonesAndGrass() {
           </mesh>
           <mesh material={outlineMat} scale={[1.055, 1.07, 1.055]}>
             <dodecahedronGeometry args={[0.72, 1]} />
-          </mesh>
-        </group>
-      ))}
-
-      {/* Minimalist sketchy ink grass blade tufts */}
-      {tufts.map(([tx, tz, rot], idx) => (
-        <group key={`tuft_${idx}`} position={[tx, 0, tz]} rotation={[0, rot, 0]}>
-          <mesh position={[-0.045, 0.085, 0]} rotation={[0, 0, 0.32]} material={inkBladeMat}>
-            <coneGeometry args={[0.016, 0.19, 3]} />
-          </mesh>
-          <mesh position={[0, 0.115, 0.01]} rotation={[0.08, 0, -0.05]} material={inkBladeMat}>
-            <coneGeometry args={[0.018, 0.24, 3]} />
-          </mesh>
-          <mesh position={[0.05, 0.08, -0.01]} rotation={[0, 0, -0.34]} material={inkBladeMat}>
-            <coneGeometry args={[0.015, 0.18, 3]} />
           </mesh>
         </group>
       ))}
@@ -1038,8 +1126,9 @@ function QuietAtmosphericParticles({
     const t = clock.getElapsedTime();
 
     if (dustRef.current) {
-      // Flecks ('petals') always render when selected; quiet ambient dust respects ambientLife
-      const visible = weather === 'petals' || (weather === 'breeze' && ambientLife);
+      // Respect live Floating Dust / Petals toggle from miConfigRef
+      const dustAllowed = miConfigRef.current.world.floatingDustEnabled;
+      const visible = dustAllowed && (weather === 'petals' || (weather === 'breeze' && ambientLife));
       dustRef.current.visible = visible;
       if (visible) {
         const scaleBase = weather === 'petals' ? 1.55 : 0.72;
@@ -1161,6 +1250,7 @@ function SketchyInkTree() {
   });
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
+    if (worldEditStore.isEditMode()) return;
     e.stopPropagation();
     if (worldStore.getState().drawMode) return;
     worldStore.ringWindChime();
@@ -1342,16 +1432,18 @@ function InkStreetLamp() {
       lanternBoosted,
       v.lanternAutoGlow,
     );
+    const glowBoost = miConfigRef.current.world.streetlampGlowIntensity;
     if (glassMatRef.current) {
-      glassMatRef.current.emissiveIntensity = glow * 1.25;
+      glassMatRef.current.emissiveIntensity = glow * glowBoost * 1.25;
       glassMatRef.current.color.set(glow > 0.25 ? '#fff2be' : '#f3f1ea');
     }
     if (lightRef.current) {
-      lightRef.current.intensity = glow * (v.isNight ? 3.2 : 2.0);
+      lightRef.current.intensity = glow * glowBoost * (v.isNight ? 3.2 : 2.0);
     }
   });
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
+    if (worldEditStore.isEditMode()) return;
     e.stopPropagation();
     if (worldStore.getState().drawMode) return;
     worldStore.toggleLanternBoost();
@@ -1519,6 +1611,7 @@ function RainPuddleAndPaperBoat() {
   });
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
+    if (worldEditStore.isEditMode()) return;
     e.stopPropagation();
     if (worldStore.getState().drawMode) return;
     worldStore.splashBirdbath();
@@ -1589,61 +1682,6 @@ function RainPuddleAndPaperBoat() {
 }
 
 /**
- * Four charmingly uneven hand-drawn picket posts & rails framing the far back paper horizon.
- */
-function CrookedPaperFence() {
-  const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
-  const toonGrad = useMemo(() => getToonGradientMap(), []);
-
-  const posts = useMemo(
-    () => [
-      { x: -1.95, z: -6.75, h: 0.92, tiltZ: 0.06, tiltX: -0.02 },
-      { x: -1.12, z: -6.92, h: 0.84, tiltZ: -0.04, tiltX: 0.03 },
-      { x: -0.28, z: -7.0, h: 0.95, tiltZ: 0.03, tiltX: -0.02 },
-      { x: 0.56, z: -6.92, h: 0.82, tiltZ: -0.07, tiltX: 0.02 },
-    ],
-    [],
-  );
-
-  return (
-    <group>
-      {posts.map((p, idx) => (
-        <group key={idx} position={[p.x, 0, p.z]} rotation={[p.tiltX, 0.04 * idx, p.tiltZ]}>
-          <mesh position={[0, p.h * 0.5, 0]} castShadow>
-            <boxGeometry args={[0.13, p.h, 0.09]} />
-            <meshToonMaterial color="#efeee9" gradientMap={toonGrad} />
-          </mesh>
-          <mesh position={[0, p.h * 0.5, 0]} scale={[1.13, 1.025, 1.18]} material={outlineMat}>
-            <boxGeometry args={[0.13, p.h, 0.09]} />
-          </mesh>
-          {/* Pointed picket cap */}
-          <mesh position={[0, p.h + 0.06, 0]} rotation={[0, Math.PI / 4, 0]}>
-            <coneGeometry args={[0.095, 0.13, 4]} />
-            <meshToonMaterial color="#efeee9" gradientMap={toonGrad} />
-          </mesh>
-          <mesh position={[0, p.h + 0.06, 0]} rotation={[0, Math.PI / 4, 0]} scale={[1.13, 1.09, 1.13]} material={outlineMat}>
-            <coneGeometry args={[0.095, 0.13, 4]} />
-          </mesh>
-        </group>
-      ))}
-
-      {/* Two horizontal rails */}
-      {[0.32, 0.64].map((ry, idx) => (
-        <group key={idx} position={[-0.7, ry, -6.91]} rotation={[0, 0.06, idx === 0 ? -0.015 : 0.02]}>
-          <mesh castShadow>
-            <boxGeometry args={[2.75, 0.07, 0.055]} />
-            <meshToonMaterial color="#e8e7e2" gradientMap={toonGrad} />
-          </mesh>
-          <mesh scale={[1.012, 1.24, 1.3]} material={outlineMat}>
-            <boxGeometry args={[2.75, 0.07, 0.055]} />
-          </mesh>
-        </group>
-      ))}
-    </group>
-  );
-}
-
-/**
  * Tiny monochrome potted sprout beside the easel that grows & buds as you water/tap it (gardenBloomLevel 1..3).
  */
 function TinyPottedSprout() {
@@ -1671,6 +1709,7 @@ function TinyPottedSprout() {
   });
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
+    if (worldEditStore.isEditMode()) return;
     e.stopPropagation();
     if (worldStore.getState().drawMode) return;
     worldStore.waterGarden();
@@ -1792,6 +1831,7 @@ function StackedStorybooksAndPencil() {
   }, []);
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
+    if (worldEditStore.isEditMode()) return;
     e.stopPropagation();
     if (worldStore.getState().drawMode) return;
     worldStore.chimeFairyJar(0);
@@ -1990,11 +2030,13 @@ function TripleRingInspectRipple() {
   });
 
   return (
-    <group ref={groupRef} visible={false} rotation={[-Math.PI / 2, 0, 0]}>
+    <group ref={groupRef} visible={false} rotation={[-Math.PI / 2, 0, 0]} userData={{ isVisualHelper: true }}>
       {[0, 1, 2].map((idx) => (
         <mesh
           key={idx}
           geometry={ringGeo}
+          raycast={NOOP_RAYCAST}
+          userData={{ isVisualHelper: true }}
           ref={(el) => {
             ringRefs.current[idx] = el;
           }}
@@ -2085,6 +2127,8 @@ function Sketchbook3DFocusIndicator() {
     sightlineObj.frustumCulled = false;
     sightlineObj.renderOrder = 5;
     sightlineObj.visible = false;
+    sightlineObj.raycast = NOOP_RAYCAST;
+    sightlineObj.userData.isVisualHelper = true;
 
     const dayColor = new THREE.Color('#27315A');
     const nightColor = new THREE.Color('#c8d4ff');
@@ -2126,11 +2170,12 @@ function Sketchbook3DFocusIndicator() {
     const reticleRoot = reticleRootRef.current;
     if (!reticleRoot) return;
 
-    const show3DFocus = miFirstPersonVision.isFocusLineEnabled();
+    const camCfg = miConfigRef.current.camera;
+    const show3DFocus = miFirstPersonVision.isFocusLineEnabled() && camCfg.focusReticleEnabled;
     const st = worldStore.getState();
 
-    // Strictly hide both ground reticle and ink sightline when 3D Focus toggle is OFF
-    if (!show3DFocus || st.drawMode) {
+    // Strictly hide both ground reticle and ink sightline when 3D Focus toggle is OFF or editing world
+    if (!show3DFocus || st.drawMode || worldEditStore.isEditMode()) {
       reticleRoot.visible = false;
       resources.sightlineObj.visible = false;
       opacitySpringRef.current.value = 0;
@@ -2229,6 +2274,7 @@ function Sketchbook3DFocusIndicator() {
     resources.liveColor.copy(resources.dayColor).lerp(resources.nightColor, nightBlend);
 
     reticleRoot.visible = opacityVal > 0.015;
+    const reticleAlpha = opacityVal * THREE.MathUtils.clamp(camCfg.reticleOpacity, 0.1, 1.0);
     if (reticleRoot.visible) {
       reticleRoot.scale.set(scaleVal, scaleVal, 1);
       if (outerRingGroupRef.current) {
@@ -2236,14 +2282,14 @@ function Sketchbook3DFocusIndicator() {
       }
       if (innerMatRef.current) {
         innerMatRef.current.color.copy(resources.liveColor);
-        innerMatRef.current.opacity = opacityVal * 0.75;
+        innerMatRef.current.opacity = reticleAlpha;
       }
       if (outerMatRef.current) {
         outerMatRef.current.color.copy(resources.liveColor);
-        outerMatRef.current.opacity = opacityVal * 0.54;
+        outerMatRef.current.opacity = reticleAlpha * 0.72;
       }
       resources.tickMat.color.copy(resources.liveColor);
-      resources.tickMat.opacity = opacityVal * 0.75;
+      resources.tickMat.opacity = reticleAlpha;
     }
 
     // Update pre-allocated dashed indigo ink sightline arc from Mi's live head origin to focusTargetWorld
@@ -2255,7 +2301,7 @@ function Sketchbook3DFocusIndicator() {
     const tz = _focusResolved.targetZ;
     const dist = Math.hypot(tx - ox, ty - oy, tz - oz);
 
-    if (dist > 0.22 && opacityVal > 0.015) {
+    if (camCfg.sightlineArcEnabled && dist > 0.22 && opacityVal > 0.015) {
       fillParabolicSightlinePoints(
         ox,
         oy,
@@ -2269,7 +2315,7 @@ function Sketchbook3DFocusIndicator() {
       resources.sightlineAttr.needsUpdate = true;
       resources.sightlineObj.computeLineDistances();
       resources.sightlineMat.color.copy(resources.liveColor);
-      resources.sightlineMat.opacity = opacityVal * 0.46;
+      resources.sightlineMat.opacity = reticleAlpha * 0.62;
       resources.sightlineObj.visible = true;
     } else {
       resources.sightlineObj.visible = false;
@@ -2281,11 +2327,12 @@ function Sketchbook3DFocusIndicator() {
       <group
         ref={reticleRootRef}
         visible={false}
+        userData={{ isVisualHelper: true }}
         rotation={[-Math.PI / 2, 0, 0]}
         position={[0, 0.012, 0]}
       >
         {/* Crisp hand-drawn charcoal-indigo ink inner ring */}
-        <mesh geometry={resources.innerRing} renderOrder={5}>
+        <mesh geometry={resources.innerRing} renderOrder={5} raycast={NOOP_RAYCAST} userData={{ isVisualHelper: true }}>
           <meshBasicMaterial
             ref={innerMatRef}
             color="#27315A"
@@ -2298,7 +2345,7 @@ function Sketchbook3DFocusIndicator() {
         </mesh>
         {/* Outer indigo ring + 4 rotating corner tick marks */}
         <group ref={outerRingGroupRef}>
-          <mesh geometry={resources.outerRing} renderOrder={5}>
+          <mesh geometry={resources.outerRing} renderOrder={5} raycast={NOOP_RAYCAST} userData={{ isVisualHelper: true }}>
             <meshBasicMaterial
               ref={outerMatRef}
               color="#27315A"
@@ -2314,6 +2361,8 @@ function Sketchbook3DFocusIndicator() {
               key={`ftick_${i}`}
               geometry={resources.tick}
               material={resources.tickMat}
+              raycast={NOOP_RAYCAST}
+              userData={{ isVisualHelper: true }}
               position={[Math.cos(ang) * 1.12, Math.sin(ang) * 1.12, 0.001]}
               rotation={[0, 0, ang]}
               renderOrder={5}
@@ -2345,6 +2394,7 @@ function TripleTapInspectController() {
     const groundHit = new THREE.Vector3();
 
     const shouldIgnoreEvent = (e: PointerEvent): boolean => {
+      if (worldEditStore.isEditMode()) return true;
       if (e.target !== dom) return true;
       if (e.button !== 0 && e.pointerType === 'mouse') return true;
       const st = worldStore.getState();
@@ -2412,8 +2462,9 @@ function TripleTapInspectController() {
         // Skip sprites / sky / Mi's body radius
         if (h.object.type === 'Sprite') continue;
         const p = h.point;
+        const liveRadius = miConfigRef.current.world.clearingRadius;
         if (p.y > 4.0 || p.y < -0.3) continue;
-        if (Math.hypot(p.x, p.z) > ISLAND_RADIUS + 0.4) continue;
+        if (Math.hypot(p.x, p.z) > liveRadius + 0.4) continue;
         if (p.y > 0.12 && Math.hypot(p.x - miX, p.z - miZ) < 0.55) continue;
         hitX = p.x;
         hitY = Math.max(0, p.y);
@@ -2424,13 +2475,13 @@ function TripleTapInspectController() {
 
       if (!gotHit) {
         if (!raycaster.ray.intersectPlane(groundPlane, groundHit)) return;
-        const clamped = clampToIsland(groundHit.x, groundHit.z, ISLAND_RADIUS - 0.8);
+        const clamped = clampToIsland(groundHit.x, groundHit.z);
         hitX = clamped.x;
         hitY = 0;
         hitZ = clamped.z;
       }
 
-      const clampedFinal = clampToIsland(hitX, hitZ, ISLAND_RADIUS - 0.6);
+      const clampedFinal = clampToIsland(hitX, hitZ);
       hitX = clampedFinal.x;
       hitZ = clampedFinal.z;
 
@@ -2552,8 +2603,14 @@ export function SketchbookWorld() {
   const shadowsEnabled = useWorldStore((s) => s.settings.shadowsEnabled);
   const cameraFov = useWorldStore((s) => s.settings.cameraFov);
   const cameraFocus = useWorldStore((s) => s.cameraFocus);
+  const editMode = useWorldEditStore().editMode;
+  const tuneCfg = useMiTuneConfig();
+  const focusVignettePct = tuneCfg.camera.focusVignettePct;
   const { focusLineEnabled } = useFirstPersonVision();
-  const vignetteOpacity = resolveFocusVignetteOpacity(cameraFocus);
+  const baseVignette = resolveFocusVignetteOpacity(cameraFocus);
+  const vignetteOpacity = editMode
+    ? 0
+    : Math.min(0.65, baseVignette * (focusVignettePct / 18));
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -2584,6 +2641,11 @@ export function SketchbookWorld() {
       data-throttled="false"
       data-camera-focus={cameraFocus}
       data-focus-3d={focusLineEnabled ? 'on' : 'off'}
+      data-edit-mode={editMode ? 'on' : 'off'}
+      data-clearing-radius={tuneCfg.world.clearingRadius}
+      data-prop-spread={tuneCfg.world.propSpread}
+      data-fence-style={tuneCfg.world.fenceStyle}
+      data-foliage-density={tuneCfg.world.foliageDensity}
       onPointerDownCapture={() => worldStore.markUserInteraction()}
       onWheelCapture={() => worldStore.markUserInteraction()}
     >
@@ -2601,6 +2663,7 @@ export function SketchbookWorld() {
           outputColorSpace: THREE.SRGBColorSpace,
         }}
         onPointerMissed={() => {
+          if (worldEditStore.isEditMode()) return;
           if (!worldStore.getState().drawMode) {
             worldStore.selectProp(null);
             worldStore.setFocusTarget(null, { gaze: false });
@@ -2611,32 +2674,59 @@ export function SketchbookWorld() {
         <SoftwareWebGLPacer enabled={useDemandPacer} intervalMs={90} />
         <LiveRendererControls />
         <CameraSensoryBridge />
+        <WorldEditSceneController />
         <TripleTapInspectController />
         <AtmosphereLighting shadowsEnabled={shadowsEnabled && !swWebGL} />
         <SketchyInkSunAndMoon />
         <SketchyPaperClouds />
 
         <FloatingPaperIsland />
+        <DistantHorizonSilhouettes />
+        <LivingMeadowFoliage />
+        <DynamicPerimeterFence />
         <WalkRippleIndicator />
         <Sketchbook3DFocusIndicator />
         <TripleRingInspectRipple />
 
-        <MinimalistInkBench />
-        <MinimalistInkMailbox />
-        <StackedGrayBlocks />
+        <EditableWorldProp id="bench" boundsIds={['bench']}>
+          <MinimalistInkBench />
+        </EditableWorldProp>
+        <EditableWorldProp id="mailbox" boundsIds={['mailbox']}>
+          <MinimalistInkMailbox />
+        </EditableWorldProp>
+        <EditableWorldProp id="blocks" boundsIds={['blocks']}>
+          <StackedGrayBlocks />
+        </EditableWorldProp>
         <MinimalistStonesAndGrass />
-        <SketchyInkTree />
-        <InkStreetLamp />
-        <RainPuddleAndPaperBoat />
-        <CrookedPaperFence />
-        <TinyPottedSprout />
-        <StackedStorybooksAndPencil />
-        <WindUpCarouselMusicBox />
-        <OctagonalLanternGazebo />
-        <FlowerGardenPatch />
+        <EditableWorldProp id="tree" boundsIds={['tree']}>
+          <SketchyInkTree />
+        </EditableWorldProp>
+        <EditableWorldProp id="streetlamp" boundsIds={['streetlamp', 'lamp']}>
+          <InkStreetLamp />
+        </EditableWorldProp>
+        <EditableWorldProp id="puddle" boundsIds={['puddle']}>
+          <RainPuddleAndPaperBoat />
+        </EditableWorldProp>
+        <EditableWorldProp id="sprout" boundsIds={['sprout']}>
+          <TinyPottedSprout />
+        </EditableWorldProp>
+        <EditableWorldProp id="books" boundsIds={['books']}>
+          <StackedStorybooksAndPencil />
+        </EditableWorldProp>
+        <EditableWorldProp id="carousel" boundsIds={['carousel']}>
+          <WindUpCarouselMusicBox />
+        </EditableWorldProp>
+        <EditableWorldProp id="gazebo" boundsIds={['gazebo']}>
+          <OctagonalLanternGazebo />
+        </EditableWorldProp>
+        <EditableWorldProp id="garden" boundsIds={['garden']}>
+          <FlowerGardenPatch />
+        </EditableWorldProp>
         {ambientLife && <PerchingOrigamiButterflies />}
         <StackablePhysicsBlocks />
-        <PortableWarmLantern />
+        <EditableWorldProp id="lantern" boundsIds={['lantern', 'portable_lantern']}>
+          <PortableWarmLantern />
+        </EditableWorldProp>
 
         <QuietAtmosphericParticles
           timeOfDay={timeOfDay}
@@ -2645,7 +2735,9 @@ export function SketchbookWorld() {
         />
 
         <FloorCanvas />
-        <EaselProp />
+        <EditableWorldProp id="easel" boundsIds={['easel']}>
+          <EaselProp />
+        </EditableWorldProp>
         <InteractiveProps />
         <ChibiCharacter />
         <CameraRig />

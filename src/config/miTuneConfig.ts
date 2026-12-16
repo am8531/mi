@@ -1,0 +1,511 @@
+import { useSyncExternalStore } from 'react';
+
+export type SkyThemePreset = 'paper_daylight' | 'overcast' | 'night' | 'dream';
+export type DefaultCameraModeOption = 'auto' | 'mi' | 'focus' | 'wide';
+export type PerimeterFenceStyle = 'partial_back' | 'full_ring' | 'open_horizon';
+
+export interface WorldTuneSection {
+  clearingRadius: number;
+  propSpread: number;
+  autoScaleUnlockedProps: boolean;
+  fenceStyle: PerimeterFenceStyle;
+  foliageDensity: number;
+  skyPreset: SkyThemePreset;
+  ambientLightIntensity: number;
+  directionalLightIntensity: number;
+  fogDensity: number;
+  inkOutlineThickness: number;
+  inkOutlineDarkness: number;
+  butterflyCount: number;
+  butterflySpeed: number;
+  floatingDustEnabled: boolean;
+  streetlampGlowIntensity: number;
+  carouselSpinSpeed: number;
+}
+
+export interface CameraTuneSection {
+  defaultMode: DefaultCameraModeOption;
+  baseFov: number;
+  portraitFov: number;
+  verticalOffset: number;
+  springStiffness: number;
+  springDamping: number;
+  orbitSensitivity: number;
+  pinchZoomSpeed: number;
+  minZoomDist: number;
+  maxZoomDist: number;
+  focusReticleEnabled: boolean;
+  reticleOpacity: number;
+  sightlineArcEnabled: boolean;
+  tapToFocusEnabled: boolean;
+  focusVignettePct: number;
+}
+
+export interface BrainTuneSection {
+  surpriseThresholdPct: number;
+  familiarityRate: number;
+  errorDecaySpeed: number;
+  curiosityGain: number;
+  wanderFrequency: number;
+  idlePauseMinSec: number;
+  idlePauseMaxSec: number;
+  moodDriftSpeed: number;
+  moodBaselineLock: boolean;
+  unpromptedWhispersEnabled: boolean;
+  whisperCooldownSec: number;
+  responseMaxWordsBias: number;
+  llmTemperature: number;
+  llmTopP: number;
+  llmMaxTokens: number;
+}
+
+export interface MemoryTuneSection {
+  topKRecall: number;
+  dedupSimilarityThreshold: number;
+  recencyVsSemantic: number;
+  autoSaveEpisodic: boolean;
+  visualMatchThreshold: number;
+}
+
+export interface SensesTuneSection {
+  activeScanIntervalMs: number;
+  idleScanIntervalMs: number;
+  dutyCycleMultiplier: number;
+  staticSkipSensitivityPct: number;
+  captureJpegQuality: number;
+  gazeLockHysteresisSec: number;
+  lookAtUserWhileChatting: boolean;
+  pauseLiveEyesDuringReply: boolean;
+  liveEyesEnabled: boolean;
+}
+
+export interface BodyAudioTuneSection {
+  walkSpeedScale: number;
+  stepBounceScale: number;
+  maxCloakTiltDeg: number;
+  headTurnSpeed: number;
+  bodyFollowThroughDeg: number;
+  blinkIntervalSec: number;
+  emoteTtlSec: number;
+  typewriterMsPerChar: number;
+  speechAutoFadeSec: number;
+  masterVolume: number;
+  muted: boolean;
+  voiceBlipsVolume: number;
+  baseVoicePitchHz: number;
+  pitchVarianceHz: number;
+  lowPassWarmthHz: number;
+  footstepVolume: number;
+  carouselMusicVolume: number;
+  ambientDroneVolume: number;
+}
+
+export interface MiTuneConfig {
+  version: 1;
+  world: WorldTuneSection;
+  camera: CameraTuneSection;
+  brain: BrainTuneSection;
+  memory: MemoryTuneSection;
+  senses: SensesTuneSection;
+  bodyAudio: BodyAudioTuneSection;
+}
+
+export type MiTuneCategoryKey = Exclude<keyof MiTuneConfig, 'version'>;
+
+export const MI_TUNE_STORAGE_KEY = 'mi_tune_config_v1';
+
+export const DEFAULT_MI_TUNE_CONFIG: MiTuneConfig = {
+  version: 1,
+  world: {
+    clearingRadius: 13.0,
+    propSpread: 1.35,
+    autoScaleUnlockedProps: true,
+    fenceStyle: 'partial_back',
+    foliageDensity: 55,
+    skyPreset: 'paper_daylight',
+    ambientLightIntensity: 1.0,
+    directionalLightIntensity: 1.0,
+    fogDensity: 0.018,
+    inkOutlineThickness: 1.0,
+    inkOutlineDarkness: 1.0,
+    butterflyCount: 5,
+    butterflySpeed: 1.0,
+    floatingDustEnabled: true,
+    streetlampGlowIntensity: 1.0,
+    carouselSpinSpeed: 1.0,
+  },
+  camera: {
+    defaultMode: 'auto',
+    baseFov: 46,
+    portraitFov: 34,
+    verticalOffset: 0.12,
+    springStiffness: 22,
+    springDamping: 1.0,
+    orbitSensitivity: 1.0,
+    pinchZoomSpeed: 1.0,
+    minZoomDist: 2.2,
+    maxZoomDist: 27.5,
+    focusReticleEnabled: false,
+    reticleOpacity: 0.85,
+    sightlineArcEnabled: true,
+    tapToFocusEnabled: true,
+    focusVignettePct: 16,
+  },
+  brain: {
+    surpriseThresholdPct: 42,
+    familiarityRate: 0.36,
+    errorDecaySpeed: 1.0,
+    curiosityGain: 1.0,
+    wanderFrequency: 1.0,
+    idlePauseMinSec: 6,
+    idlePauseMaxSec: 12,
+    moodDriftSpeed: 1.0,
+    moodBaselineLock: false,
+    unpromptedWhispersEnabled: true,
+    whisperCooldownSec: 75,
+    responseMaxWordsBias: 24,
+    llmTemperature: 0.72,
+    llmTopP: 0.9,
+    llmMaxTokens: 160,
+  },
+  memory: {
+    topKRecall: 4,
+    dedupSimilarityThreshold: 0.88,
+    recencyVsSemantic: 0.35,
+    autoSaveEpisodic: true,
+    visualMatchThreshold: 0.55,
+  },
+  senses: {
+    activeScanIntervalMs: 350,
+    idleScanIntervalMs: 1000,
+    dutyCycleMultiplier: 3.0,
+    staticSkipSensitivityPct: 1.8,
+    captureJpegQuality: 0.78,
+    gazeLockHysteresisSec: 2.2,
+    lookAtUserWhileChatting: true,
+    pauseLiveEyesDuringReply: true,
+    liveEyesEnabled: true,
+  },
+  bodyAudio: {
+    walkSpeedScale: 1.0,
+    stepBounceScale: 1.0,
+    maxCloakTiltDeg: 7.5,
+    headTurnSpeed: 10.5,
+    bodyFollowThroughDeg: 24,
+    blinkIntervalSec: 3.8,
+    emoteTtlSec: 2.2,
+    typewriterMsPerChar: 32,
+    speechAutoFadeSec: 5.5,
+    masterVolume: 0.72,
+    muted: false,
+    voiceBlipsVolume: 0.85,
+    baseVoicePitchHz: 470,
+    pitchVarianceHz: 28,
+    lowPassWarmthHz: 980,
+    footstepVolume: 0.65,
+    carouselMusicVolume: 0.78,
+    ambientDroneVolume: 0.5,
+  },
+};
+
+function clampNum(val: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return n < min ? min : n > max ? max : n;
+}
+
+function clampInt(val: unknown, fallback: number, min: number, max: number): number {
+  return Math.round(clampNum(val, fallback, min, max));
+}
+
+function asBool(val: unknown, fallback: boolean): boolean {
+  return typeof val === 'boolean' ? val : fallback;
+}
+
+function cloneConfig(cfg: MiTuneConfig): MiTuneConfig {
+  return {
+    version: 1,
+    world: { ...cfg.world },
+    camera: { ...cfg.camera },
+    brain: { ...cfg.brain },
+    memory: { ...cfg.memory },
+    senses: { ...cfg.senses },
+    bodyAudio: { ...cfg.bodyAudio },
+  };
+}
+
+export function sanitizeMiTuneConfig(raw: unknown): MiTuneConfig {
+  const base = cloneConfig(DEFAULT_MI_TUNE_CONFIG);
+  if (!raw || typeof raw !== 'object') return base;
+  const src = raw as Partial<Record<string, unknown>>;
+
+  const w = (src.world && typeof src.world === 'object' ? src.world : {}) as Partial<WorldTuneSection>;
+  const skyRaw = w.skyPreset;
+  const skyPreset: SkyThemePreset =
+    skyRaw === 'paper_daylight' || skyRaw === 'overcast' || skyRaw === 'night' || skyRaw === 'dream'
+      ? skyRaw
+      : base.world.skyPreset;
+  const fenceRaw = w.fenceStyle;
+  const fenceStyle: PerimeterFenceStyle =
+    fenceRaw === 'partial_back' || fenceRaw === 'full_ring' || fenceRaw === 'open_horizon'
+      ? fenceRaw
+      : base.world.fenceStyle;
+  base.world = {
+    clearingRadius: clampNum(w.clearingRadius, base.world.clearingRadius, 6.0, 30.0),
+    propSpread: clampNum(w.propSpread, base.world.propSpread, 0.7, 2.2),
+    autoScaleUnlockedProps: asBool(w.autoScaleUnlockedProps, base.world.autoScaleUnlockedProps),
+    fenceStyle,
+    foliageDensity: clampInt(w.foliageDensity, base.world.foliageDensity, 0, 100),
+    skyPreset,
+    ambientLightIntensity: clampNum(w.ambientLightIntensity, base.world.ambientLightIntensity, 0.2, 2.2),
+    directionalLightIntensity: clampNum(w.directionalLightIntensity, base.world.directionalLightIntensity, 0.2, 2.4),
+    fogDensity: clampNum(w.fogDensity, base.world.fogDensity, 0.0, 0.08),
+    inkOutlineThickness: clampNum(w.inkOutlineThickness, base.world.inkOutlineThickness, 0.6, 1.6),
+    inkOutlineDarkness: clampNum(w.inkOutlineDarkness, base.world.inkOutlineDarkness, 0.3, 1.4),
+    butterflyCount: clampInt(w.butterflyCount, base.world.butterflyCount, 0, 12),
+    butterflySpeed: clampNum(w.butterflySpeed, base.world.butterflySpeed, 0.3, 2.2),
+    floatingDustEnabled: asBool(w.floatingDustEnabled, base.world.floatingDustEnabled),
+    streetlampGlowIntensity: clampNum(w.streetlampGlowIntensity, base.world.streetlampGlowIntensity, 0.1, 2.5),
+    carouselSpinSpeed: clampNum(w.carouselSpinSpeed, base.world.carouselSpinSpeed, 0.2, 2.5),
+  };
+
+  const c = (src.camera && typeof src.camera === 'object' ? src.camera : {}) as Partial<CameraTuneSection>;
+  const modeRaw = c.defaultMode;
+  const defaultMode: DefaultCameraModeOption =
+    modeRaw === 'auto' || modeRaw === 'mi' || modeRaw === 'focus' || modeRaw === 'wide'
+      ? modeRaw
+      : base.camera.defaultMode;
+  const minZoomDist = clampNum(c.minZoomDist, base.camera.minZoomDist, 1.2, 5.0);
+  const maxZoomDist = Math.max(
+    minZoomDist + 2.0,
+    clampNum(c.maxZoomDist, base.camera.maxZoomDist, 8.0, 65.0),
+  );
+  base.camera = {
+    defaultMode,
+    baseFov: clampNum(c.baseFov, base.camera.baseFov, 32, 65),
+    portraitFov: clampNum(c.portraitFov, base.camera.portraitFov, 26, 48),
+    verticalOffset: clampNum(c.verticalOffset, base.camera.verticalOffset, -0.1, 0.4),
+    springStiffness: clampNum(c.springStiffness, base.camera.springStiffness, 8, 48),
+    springDamping: clampNum(c.springDamping, base.camera.springDamping, 0.55, 1.5),
+    orbitSensitivity: clampNum(c.orbitSensitivity, base.camera.orbitSensitivity, 0.3, 2.2),
+    pinchZoomSpeed: clampNum(c.pinchZoomSpeed, base.camera.pinchZoomSpeed, 0.3, 2.4),
+    minZoomDist,
+    maxZoomDist,
+    focusReticleEnabled: asBool(c.focusReticleEnabled, base.camera.focusReticleEnabled),
+    reticleOpacity: clampNum(c.reticleOpacity, base.camera.reticleOpacity, 0.1, 1.0),
+    sightlineArcEnabled: asBool(c.sightlineArcEnabled, base.camera.sightlineArcEnabled),
+    tapToFocusEnabled: asBool(c.tapToFocusEnabled, base.camera.tapToFocusEnabled),
+    focusVignettePct: clampNum(c.focusVignettePct, base.camera.focusVignettePct, 0, 45),
+  };
+
+  const b = (src.brain && typeof src.brain === 'object' ? src.brain : {}) as Partial<BrainTuneSection>;
+  const idlePauseMinSec = clampNum(b.idlePauseMinSec, base.brain.idlePauseMinSec, 2, 24);
+  const idlePauseMaxSec = Math.max(
+    idlePauseMinSec + 1,
+    clampNum(b.idlePauseMaxSec, base.brain.idlePauseMaxSec, 3, 30),
+  );
+  base.brain = {
+    surpriseThresholdPct: clampInt(b.surpriseThresholdPct, base.brain.surpriseThresholdPct, 15, 85),
+    familiarityRate: clampNum(b.familiarityRate, base.brain.familiarityRate, 0.1, 0.7),
+    errorDecaySpeed: clampNum(b.errorDecaySpeed, base.brain.errorDecaySpeed, 0.3, 2.5),
+    curiosityGain: clampNum(b.curiosityGain, base.brain.curiosityGain, 0.2, 2.2),
+    wanderFrequency: clampNum(b.wanderFrequency, base.brain.wanderFrequency, 0.2, 2.5),
+    idlePauseMinSec,
+    idlePauseMaxSec,
+    moodDriftSpeed: clampNum(b.moodDriftSpeed, base.brain.moodDriftSpeed, 0.2, 2.5),
+    moodBaselineLock: asBool(b.moodBaselineLock, base.brain.moodBaselineLock),
+    unpromptedWhispersEnabled: asBool(b.unpromptedWhispersEnabled, base.brain.unpromptedWhispersEnabled),
+    whisperCooldownSec: clampInt(b.whisperCooldownSec, base.brain.whisperCooldownSec, 15, 240),
+    responseMaxWordsBias: clampInt(b.responseMaxWordsBias, base.brain.responseMaxWordsBias, 6, 60),
+    llmTemperature: clampNum(b.llmTemperature, base.brain.llmTemperature, 0.1, 1.4),
+    llmTopP: clampNum(b.llmTopP, base.brain.llmTopP, 0.4, 1.0),
+    llmMaxTokens: clampInt(b.llmMaxTokens, base.brain.llmMaxTokens, 48, 512),
+  };
+
+  const m = (src.memory && typeof src.memory === 'object' ? src.memory : {}) as Partial<MemoryTuneSection>;
+  base.memory = {
+    topKRecall: clampInt(m.topKRecall, base.memory.topKRecall, 1, 10),
+    dedupSimilarityThreshold: clampNum(m.dedupSimilarityThreshold, base.memory.dedupSimilarityThreshold, 0.65, 0.98),
+    recencyVsSemantic: clampNum(m.recencyVsSemantic, base.memory.recencyVsSemantic, 0.0, 1.0),
+    autoSaveEpisodic: asBool(m.autoSaveEpisodic, base.memory.autoSaveEpisodic),
+    visualMatchThreshold: clampNum(m.visualMatchThreshold, base.memory.visualMatchThreshold, 0.3, 0.9),
+  };
+
+  const s = (src.senses && typeof src.senses === 'object' ? src.senses : {}) as Partial<SensesTuneSection>;
+  const activeScanIntervalMs = clampInt(s.activeScanIntervalMs, base.senses.activeScanIntervalMs, 350, 3000);
+  const idleScanIntervalMs = Math.max(
+    activeScanIntervalMs,
+    clampInt(s.idleScanIntervalMs, base.senses.idleScanIntervalMs, 1000, 6000),
+  );
+  base.senses = {
+    activeScanIntervalMs,
+    idleScanIntervalMs,
+    dutyCycleMultiplier: clampNum(s.dutyCycleMultiplier, base.senses.dutyCycleMultiplier, 2.0, 5.0),
+    staticSkipSensitivityPct: clampNum(s.staticSkipSensitivityPct, base.senses.staticSkipSensitivityPct, 0.0, 5.0),
+    captureJpegQuality: clampNum(s.captureJpegQuality, base.senses.captureJpegQuality, 0.45, 0.92),
+    gazeLockHysteresisSec: clampNum(s.gazeLockHysteresisSec, base.senses.gazeLockHysteresisSec, 0.5, 6.0),
+    lookAtUserWhileChatting: asBool(s.lookAtUserWhileChatting, base.senses.lookAtUserWhileChatting),
+    pauseLiveEyesDuringReply: asBool(s.pauseLiveEyesDuringReply, base.senses.pauseLiveEyesDuringReply),
+    liveEyesEnabled: asBool(s.liveEyesEnabled, base.senses.liveEyesEnabled),
+  };
+
+  const ba = (src.bodyAudio && typeof src.bodyAudio === 'object'
+    ? src.bodyAudio
+    : {}) as Partial<BodyAudioTuneSection>;
+  base.bodyAudio = {
+    walkSpeedScale: clampNum(ba.walkSpeedScale, base.bodyAudio.walkSpeedScale, 0.4, 2.0),
+    stepBounceScale: clampNum(ba.stepBounceScale, base.bodyAudio.stepBounceScale, 0.0, 1.5),
+    maxCloakTiltDeg: clampNum(ba.maxCloakTiltDeg, base.bodyAudio.maxCloakTiltDeg, 4.0, 12.0),
+    headTurnSpeed: clampNum(ba.headTurnSpeed, base.bodyAudio.headTurnSpeed, 3.5, 20.0),
+    bodyFollowThroughDeg: clampInt(ba.bodyFollowThroughDeg, base.bodyAudio.bodyFollowThroughDeg, 10, 55),
+    blinkIntervalSec: clampNum(ba.blinkIntervalSec, base.bodyAudio.blinkIntervalSec, 1.5, 8.0),
+    emoteTtlSec: clampNum(ba.emoteTtlSec, base.bodyAudio.emoteTtlSec, 0.8, 4.5),
+    typewriterMsPerChar: clampInt(ba.typewriterMsPerChar, base.bodyAudio.typewriterMsPerChar, 15, 80),
+    speechAutoFadeSec: clampNum(ba.speechAutoFadeSec, base.bodyAudio.speechAutoFadeSec, 2.0, 12.0),
+    masterVolume: clampNum(ba.masterVolume, base.bodyAudio.masterVolume, 0.0, 1.0),
+    muted: asBool(ba.muted, base.bodyAudio.muted),
+    voiceBlipsVolume: clampNum(ba.voiceBlipsVolume, base.bodyAudio.voiceBlipsVolume, 0.0, 1.0),
+    baseVoicePitchHz: clampInt(ba.baseVoicePitchHz, base.bodyAudio.baseVoicePitchHz, 340, 640),
+    pitchVarianceHz: clampInt(ba.pitchVarianceHz, base.bodyAudio.pitchVarianceHz, 0, 80),
+    lowPassWarmthHz: clampInt(ba.lowPassWarmthHz, base.bodyAudio.lowPassWarmthHz, 450, 1600),
+    footstepVolume: clampNum(ba.footstepVolume, base.bodyAudio.footstepVolume, 0.0, 1.0),
+    carouselMusicVolume: clampNum(ba.carouselMusicVolume, base.bodyAudio.carouselMusicVolume, 0.0, 1.0),
+    ambientDroneVolume: clampNum(ba.ambientDroneVolume, base.bodyAudio.ambientDroneVolume, 0.0, 1.0),
+  };
+
+  return base;
+}
+
+function loadInitialConfig(): MiTuneConfig {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return cloneConfig(DEFAULT_MI_TUNE_CONFIG);
+  }
+  try {
+    const raw = window.localStorage.getItem(MI_TUNE_STORAGE_KEY);
+    if (!raw) return cloneConfig(DEFAULT_MI_TUNE_CONFIG);
+    return sanitizeMiTuneConfig(JSON.parse(raw));
+  } catch {
+    return cloneConfig(DEFAULT_MI_TUNE_CONFIG);
+  }
+}
+
+/**
+ * Shared mutable 60 FPS tuning ref read directly inside `useFrame` and brain loops
+ * with ZERO per-frame allocations and ZERO React `setState`.
+ */
+export const miConfigRef: { current: MiTuneConfig } = {
+  current: loadInitialConfig(),
+};
+
+function syncMutableRefInPlace(next: MiTuneConfig): void {
+  Object.assign(miConfigRef.current.world, next.world);
+  Object.assign(miConfigRef.current.camera, next.camera);
+  Object.assign(miConfigRef.current.brain, next.brain);
+  Object.assign(miConfigRef.current.memory, next.memory);
+  Object.assign(miConfigRef.current.senses, next.senses);
+  Object.assign(miConfigRef.current.bodyAudio, next.bodyAudio);
+}
+
+class MiTuneConfigStore {
+  private state: MiTuneConfig = cloneConfig(miConfigRef.current);
+  private listeners = new Set<() => void>();
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  public subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  public getSnapshot(): MiTuneConfig {
+    return this.state;
+  }
+
+  private commit(next: MiTuneConfig): void {
+    const clean = sanitizeMiTuneConfig(next);
+    this.state = clean;
+    syncMutableRefInPlace(clean);
+    this.schedulePersist();
+    this.listeners.forEach((fn) => fn());
+  }
+
+  private schedulePersist(): void {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      try {
+        window.localStorage.setItem(MI_TUNE_STORAGE_KEY, JSON.stringify(this.state));
+      } catch {
+        /* ignore quota / privacy errors */
+      }
+    }, 260);
+  }
+
+  public updateCategory<K extends MiTuneCategoryKey>(
+    category: K,
+    patch: Partial<MiTuneConfig[K]>,
+  ): void {
+    const next = cloneConfig(this.state);
+    next[category] = { ...next[category], ...patch };
+    this.commit(next);
+  }
+
+  public updateParam<K extends MiTuneCategoryKey, P extends keyof MiTuneConfig[K]>(
+    category: K,
+    param: P,
+    value: MiTuneConfig[K][P],
+  ): void {
+    const next = cloneConfig(this.state);
+    next[category] = { ...next[category], [param]: value };
+    this.commit(next);
+  }
+
+  public resetCategory<K extends MiTuneCategoryKey>(category: K): void {
+    const next = cloneConfig(this.state);
+    next[category] = { ...DEFAULT_MI_TUNE_CONFIG[category] };
+    this.commit(next);
+  }
+
+  public resetAll(): void {
+    this.commit(cloneConfig(DEFAULT_MI_TUNE_CONFIG));
+  }
+
+  public exportJson(): string {
+    return JSON.stringify(this.state, null, 2);
+  }
+
+  public importJson(rawText: string): { ok: true } | { ok: false; error: string } {
+    try {
+      const parsed = JSON.parse(rawText);
+      if (!parsed || typeof parsed !== 'object') {
+        return { ok: false, error: 'Settings file must be a JSON object.' };
+      }
+      const hasKnownSection =
+        'world' in parsed ||
+        'camera' in parsed ||
+        'brain' in parsed ||
+        'memory' in parsed ||
+        'senses' in parsed ||
+        'bodyAudio' in parsed;
+      if (!hasKnownSection) {
+        return { ok: false, error: 'JSON does not match Mi Deep Control settings.' };
+      }
+      this.commit(sanitizeMiTuneConfig(parsed));
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Invalid JSON syntax in settings file.' };
+    }
+  }
+}
+
+export const miTuneStore = new MiTuneConfigStore();
+
+export function useMiTuneConfig(): MiTuneConfig {
+  return useSyncExternalStore(
+    (cb) => miTuneStore.subscribe(cb),
+    () => miTuneStore.getSnapshot(),
+    () => miTuneStore.getSnapshot(),
+  );
+}

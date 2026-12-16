@@ -14,10 +14,12 @@ import {
   Sun,
   Trash2,
   Wind,
+  Wrench,
   X,
 } from 'lucide-react';
 import type { GardenWeather, TimeOfDay } from '../types';
 import { worldStore, useWorldStore } from '../store/worldStore';
+import { worldEditStore, useWorldEditStore } from '../store/worldEditStore';
 import { actionRunner } from '../ai/actionRunner';
 import {
   formatMinimalStatusPill,
@@ -83,6 +85,7 @@ export function UserSubtitle() {
   const showAiStateCard = useWorldStore((s) => s.settings.showAiStateCard);
   const visionSnap = useFirstPersonVision();
   const distillation = useDistillationSnapshot();
+  const editMode = useWorldEditStore().editMode;
 
   const [statusPill, setStatusPill] = useState<MinimalStatusPill>({
     label: 'Quiet in the clearing',
@@ -146,6 +149,8 @@ export function UserSubtitle() {
     worldStore.leaveMailboxNote(clean);
     setLetterDraft('');
   };
+
+  if (editMode) return null;
 
   return (
     <>
@@ -260,6 +265,23 @@ export function UserSubtitle() {
 
         <button
           type="button"
+          aria-label="Enter World Edit Mode"
+          aria-pressed={editMode}
+          data-testid="toggle-edit-mode-btn"
+          onClick={() => {
+            soundEngine.unlock();
+            if (visionSnap.inspectorOpen) miFirstPersonVision.setInspectorOpen(false);
+            worldEditStore.toggleEditMode();
+          }}
+          className="min-h-[40px] px-3 flex items-center justify-center gap-1.5 rounded-full frosted-paper-btn text-xs font-medium text-[#27315A] whitespace-nowrap shrink-0 cursor-pointer"
+          title="Move, rotate, scale, add, or lock ground props"
+        >
+          <Wrench className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden sm:inline">Edit</span>
+        </button>
+
+        <button
+          type="button"
           aria-label="Open Settings"
           aria-expanded={activeDrawer === 'settings'}
           data-testid="open-settings-btn"
@@ -273,7 +295,7 @@ export function UserSubtitle() {
           className={`min-h-[40px] px-3 flex items-center justify-center gap-1.5 rounded-full frosted-paper-btn text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
             activeDrawer === 'settings' ? 'frosted-paper-btn-active' : ''
           }`}
-          title="API, Model & World Settings"
+          title="Deep Control Center & Settings"
         >
           <Settings className="w-4 h-4 shrink-0" />
           <span className="hidden sm:inline">Settings</span>
