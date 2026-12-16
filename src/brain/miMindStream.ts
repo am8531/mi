@@ -108,7 +108,7 @@ export interface MindStreamSnapshot {
   currentThoughtAt: number;
   lastKvCacheHit: boolean | null;
   lastPromptMs: number | null;
-  embeddingSource: 'ears' | 'eyes' | 'idle';
+  embeddingSource: 'ears' | 'eyes' | 'cortex' | 'idle';
   embeddingDim: number;
   embeddingUpdatedAt: number;
 }
@@ -400,8 +400,8 @@ class MiMindStreamManager {
   private lastKvCacheHit: boolean | null = null;
   private lastPromptMs: number | null = null;
   private embeddingSpectrum = new Float32Array(EMBEDDING_SPECTRUM_BINS);
-  private embeddingSource: 'ears' | 'eyes' | 'idle' = 'idle';
-  private embeddingDim = 768;
+  private embeddingSource: 'ears' | 'eyes' | 'cortex' | 'idle' = 'idle';
+  private embeddingDim = 128;
   private embeddingUpdatedAt = 0;
   private snapshotCache: MindStreamSnapshot | null = null;
 
@@ -470,7 +470,8 @@ class MiMindStreamManager {
    */
   public recordEmbeddingVector(
     vec: ArrayLike<number> | null | undefined,
-    source: 'ears' | 'eyes',
+    source: 'ears' | 'eyes' | 'cortex',
+    reportedDim?: number,
   ): void {
     if (!vec || vec.length === 0) return;
     const len = vec.length;
@@ -495,7 +496,7 @@ class MiMindStreamManager {
       this.embeddingSpectrum[i] = Math.max(-1, Math.min(1, this.embeddingSpectrum[i] * invPeak));
     }
     this.embeddingSource = source;
-    this.embeddingDim = len;
+    this.embeddingDim = reportedDim ?? len;
     this.embeddingUpdatedAt = Date.now();
     this.snapshotCache = null;
     if (this.listeners.size > 0) this.emit();
@@ -504,7 +505,7 @@ class MiMindStreamManager {
   /** Direct read-only view of the pre-allocated 64-bin embedding spectrum (zero allocations). */
   public getEmbeddingSpectrum(): {
     bins: Float32Array;
-    source: 'ears' | 'eyes' | 'idle';
+    source: 'ears' | 'eyes' | 'cortex' | 'idle';
     dim: number;
     updatedAt: number;
   } {

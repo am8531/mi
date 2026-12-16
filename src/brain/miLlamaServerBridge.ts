@@ -9,6 +9,10 @@
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { COGNITIVE_JSON_SCHEMA } from './cognitiveJsonSchema';
 import type { VoiceChatMessage } from './voicePromptAndParser';
+import type {
+  DownloadTransferStatus,
+  PartialDownloadEntry,
+} from './downloadResumeUtils';
 import {
   formatUnifiedTextForPurpose,
   l2NormalizeStrict,
@@ -70,6 +74,18 @@ export interface ModelTransferProgressEvent {
   percent: number;
 }
 
+export interface DownloadProgressEvent {
+  filename: string;
+  fileName?: string;
+  downloadedBytes: number;
+  totalBytes: number;
+  speedBytesPerSec: number;
+  percent: number;
+  status: DownloadTransferStatus;
+  attempt: number;
+  maxAttempts?: number;
+}
+
 export interface DownloadModelOptions {
   url: string;
   filename: string;
@@ -79,9 +95,27 @@ export interface DownloadModelOptions {
 
 export interface DownloadModelResult {
   ok: boolean;
+  paused?: boolean;
+  partialBytes?: number;
   fileName: string;
+  filename?: string;
   sizeBytes: number;
   path: string;
+}
+
+export interface PauseDownloadResult {
+  paused: boolean;
+  filename: string;
+  partialBytes: number;
+}
+
+export interface DeletePartialDownloadResult {
+  deleted: boolean;
+  filename: string;
+}
+
+export interface ListPartialDownloadsResult {
+  partials: PartialDownloadEntry[];
 }
 
 export interface ExportModelResult {
@@ -125,6 +159,9 @@ export interface MiLlamaServerPlugin {
   getStatus(options: { slot: LlamaServerSlot }): Promise<LlamaServerStatusResult>;
   httpRequest(options: LlamaHttpRequestOptions): Promise<LlamaHttpRequestResult>;
   downloadModel(options: DownloadModelOptions): Promise<DownloadModelResult>;
+  pauseDownload(options: { filename: string }): Promise<PauseDownloadResult>;
+  deletePartialDownload(options: { filename: string }): Promise<DeletePartialDownloadResult>;
+  listPartialDownloads(): Promise<ListPartialDownloadsResult>;
   exportModel(options: { fileName: string }): Promise<ExportModelResult>;
   exportAllModels(): Promise<ExportAllModelsResult>;
   exportTextFile(options: { fileName: string; content: string }): Promise<ExportTextFileResult>;
@@ -132,6 +169,10 @@ export interface MiLlamaServerPlugin {
   addListener(
     eventName: 'modelTransferProgress',
     listenerFunc: (event: ModelTransferProgressEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'downloadProgress',
+    listenerFunc: (event: DownloadProgressEvent) => void,
   ): Promise<PluginListenerHandle>;
 }
 

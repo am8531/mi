@@ -57,6 +57,11 @@ export interface BrainTuneSection {
   llmTemperature: number;
   llmTopP: number;
   llmMaxTokens: number;
+  builtInPlasticityEnabled: boolean;
+  builtInLearningRate: number;
+  builtInGruMomentum: number;
+  builtInHopfieldBeta: number;
+  builtInCortexInfluence: number;
 }
 
 export interface MemoryTuneSection {
@@ -98,6 +103,12 @@ export interface BodyAudioTuneSection {
   footstepVolume: number;
   carouselMusicVolume: number;
   ambientDroneVolume: number;
+  // Upgraded 28-channel facial expression rig controls
+  expressionIntensity: number;
+  asymmetricBrowsEyes: boolean;
+  idleMicroHabitsFreq: 'off' | 'subtle' | 'lively';
+  speechLipSyncEnabled: boolean;
+  sketchbookFaceFxEnabled: boolean;
 }
 
 export interface MiTuneConfig {
@@ -167,6 +178,11 @@ export const DEFAULT_MI_TUNE_CONFIG: MiTuneConfig = {
     llmTemperature: 0.72,
     llmTopP: 0.9,
     llmMaxTokens: 160,
+    builtInPlasticityEnabled: true,
+    builtInLearningRate: 0.35,
+    builtInGruMomentum: 0.72,
+    builtInHopfieldBeta: 8.0,
+    builtInCortexInfluence: 0.65,
   },
   memory: {
     topKRecall: 4,
@@ -205,6 +221,11 @@ export const DEFAULT_MI_TUNE_CONFIG: MiTuneConfig = {
     footstepVolume: 0.65,
     carouselMusicVolume: 0.78,
     ambientDroneVolume: 0.5,
+    expressionIntensity: 1.0,
+    asymmetricBrowsEyes: true,
+    idleMicroHabitsFreq: 'subtle',
+    speechLipSyncEnabled: true,
+    sketchbookFaceFxEnabled: true,
   },
 };
 
@@ -320,6 +341,11 @@ export function sanitizeMiTuneConfig(raw: unknown): MiTuneConfig {
     llmTemperature: clampNum(b.llmTemperature, base.brain.llmTemperature, 0.1, 1.4),
     llmTopP: clampNum(b.llmTopP, base.brain.llmTopP, 0.4, 1.0),
     llmMaxTokens: clampInt(b.llmMaxTokens, base.brain.llmMaxTokens, 48, 512),
+    builtInPlasticityEnabled: asBool(b.builtInPlasticityEnabled, base.brain.builtInPlasticityEnabled),
+    builtInLearningRate: clampNum(b.builtInLearningRate, base.brain.builtInLearningRate, 0.0, 1.0),
+    builtInGruMomentum: clampNum(b.builtInGruMomentum, base.brain.builtInGruMomentum, 0.2, 0.95),
+    builtInHopfieldBeta: clampNum(b.builtInHopfieldBeta, base.brain.builtInHopfieldBeta, 2.0, 16.0),
+    builtInCortexInfluence: clampNum(b.builtInCortexInfluence, base.brain.builtInCortexInfluence, 0.0, 1.0),
   };
 
   const m = (src.memory && typeof src.memory === 'object' ? src.memory : {}) as Partial<MemoryTuneSection>;
@@ -371,6 +397,19 @@ export function sanitizeMiTuneConfig(raw: unknown): MiTuneConfig {
     footstepVolume: clampNum(ba.footstepVolume, base.bodyAudio.footstepVolume, 0.0, 1.0),
     carouselMusicVolume: clampNum(ba.carouselMusicVolume, base.bodyAudio.carouselMusicVolume, 0.0, 1.0),
     ambientDroneVolume: clampNum(ba.ambientDroneVolume, base.bodyAudio.ambientDroneVolume, 0.0, 1.0),
+    expressionIntensity: clampNum(ba.expressionIntensity, base.bodyAudio.expressionIntensity, 0.4, 1.5),
+    asymmetricBrowsEyes: asBool(ba.asymmetricBrowsEyes, base.bodyAudio.asymmetricBrowsEyes),
+    idleMicroHabitsFreq:
+      ba.idleMicroHabitsFreq === 'off' ||
+      ba.idleMicroHabitsFreq === 'subtle' ||
+      ba.idleMicroHabitsFreq === 'lively'
+        ? ba.idleMicroHabitsFreq
+        : base.bodyAudio.idleMicroHabitsFreq,
+    speechLipSyncEnabled: asBool(ba.speechLipSyncEnabled, base.bodyAudio.speechLipSyncEnabled),
+    sketchbookFaceFxEnabled: asBool(
+      ba.sketchbookFaceFxEnabled,
+      base.bodyAudio.sketchbookFaceFxEnabled,
+    ),
   };
 
   return base;

@@ -31,6 +31,12 @@ import {
 import { useWorldStore, worldStore } from '../store/worldStore';
 import { formatBackendLabel } from '../brain/onnxSenses';
 import { NeuralWeightHeatmap } from './NeuralWeightHeatmap';
+import {
+  EXPRESSION_FAMILY_META,
+  MI_EXPRESSION_PRESET_LIST,
+  type MiExpressionFamily,
+  type MiExpressionPresetId,
+} from '../character/miExpressionRig';
 
 type MindSubTab = 'overview' | 'synapses' | 'weights';
 
@@ -56,31 +62,12 @@ const TESTABLE_DRIVES: Array<{
   { key: 'patience', label: 'Patience', color: '#313466' },
 ];
 
-const MANUAL_EMOTION_OPTIONS: Array<{ id: string; label: string; color: string }> = [
-  { id: 'neutral', label: 'Neutral', color: '#5c5a66' },
-  { id: 'cozy', label: 'Cozy', color: '#7a5a2c' },
-  { id: 'focused', label: 'Focused', color: '#3b4566' },
-  { id: 'happy', label: 'Happy', color: '#3e644a' },
-  { id: 'joyful_giddy', label: 'Giddy', color: '#2e7d55' },
-  { id: 'tender', label: 'Tender', color: '#9c4e66' },
-  { id: 'curious', label: 'Curious', color: '#313466' },
-  { id: 'awe_struck', label: 'Awe', color: '#3a4f7a' },
-  { id: 'surprised', label: 'Surprised', color: '#466196' },
-  { id: 'startled', label: 'Startled', color: '#9c5c2e' },
-  { id: 'confused', label: 'Confused', color: '#5d5378' },
-  { id: 'restless', label: 'Restless', color: '#4e527a' },
-  { id: 'shy', label: 'Shy', color: '#78627a' },
-  { id: 'bashful_flustered', label: 'Flustered', color: '#b34b68' },
-  { id: 'smug', label: 'Smug', color: '#5a3a66' },
-  { id: 'mischievous', label: 'Mischievous', color: '#6b3e73' },
-  { id: 'annoyed', label: 'Annoyed', color: '#8f3636' },
-  { id: 'pouty', label: 'Pouty', color: '#8c3d3d' },
-  { id: 'sulky', label: 'Sulky', color: '#7a2f32' },
-  { id: 'wistful', label: 'Wistful', color: '#524b69' },
-  { id: 'lonely', label: 'Lonely', color: '#4e3c5c' },
-  { id: 'sad', label: 'Sad', color: '#3f455e' },
-  { id: 'sleepy', label: 'Sleepy', color: '#686d87' },
-  { id: 'sleepy_drowsy', label: 'Deep Sleep', color: '#5a5f78' },
+const EXPRESSION_FAMILIES: readonly MiExpressionFamily[] = [
+  'calm',
+  'curious',
+  'warm_shy',
+  'playful',
+  'grumpy_melancholy',
 ];
 
 const QUICK_SYNAPSE_PRESETS: Array<{
@@ -134,6 +121,9 @@ export function MiMindInspector() {
   const [subTab, setSubTab] = useState<MindSubTab>('overview');
   const [mindFeedback, setMindFeedback] = useState<string | null>(null);
   const [confirmResetMind, setConfirmResetMind] = useState(false);
+  const [exprFamilyFilter, setExprFamilyFilter] = useState<'all' | MiExpressionFamily>('all');
+  const [selectedPrimaryExpr, setSelectedPrimaryExpr] = useState<MiExpressionPresetId>('quizzical_onebrow');
+  const [blendWithExpr, setBlendWithExpr] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Named Synapse Editor state
@@ -418,14 +408,15 @@ export function MiMindInspector() {
           ))}
         </div>
 
-        {/* Live rigEmotion passed into miRig.update(...) + Manual Emotion Override Tester */}
-        <div className="pt-1.5 border-t border-[#242329]/10 space-y-1.5">
+        {/* Live rigEmotion + Categorized 39-Expression Showcase Grid & Secondary Blend Picker */}
+        <div className="pt-1.5 border-t border-[#242329]/10 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-1.5">
             <span
               data-testid="mi-live-rig-emotion"
               className="font-sketch-mono text-[10px] text-[#313466] bg-white px-2 py-0.5 rounded border border-[#242329]/18"
             >
               rigEmotion: <strong>{snap.liveRigEmotion}</strong>
+              {snap.manualSecondaryEmotion ? ` + ${snap.manualSecondaryEmotion}` : ''}
               {snap.manualEmotionOverride ? ` (manual · ${snap.manualEmotionRemainingSec}s)` : ' (auto)'}
             </span>
             {snap.manualEmotionOverride && (
@@ -435,35 +426,131 @@ export function MiMindInspector() {
                 onClick={() => miBrainRuntime.clearManualEmotionOverride()}
                 className="font-sketch-mono text-[10px] px-2 py-0.5 rounded bg-[#313466] text-[#f8f7f3] border border-[#242329] cursor-pointer hover:opacity-90"
               >
-                Return to Auto Emotion
+                Return to Auto
               </button>
             )}
           </div>
+
+          {/* Blend With secondary picker + Hold 5s trigger */}
+          <div className="flex flex-wrap items-center gap-1.5 bg-white/80 p-1.5 rounded-lg border border-[#242329]/15">
+            <label
+              htmlFor="dev-lab-blend-select"
+              className="font-sketch-mono text-[10px] text-[#6c6a74] shrink-0"
+            >
+              Blend With:
+            </label>
+            <select
+              id="dev-lab-blend-select"
+              data-testid="dev-lab-blend-select"
+              value={blendWithExpr}
+              onChange={(e) => setBlendWithExpr(e.target.value)}
+              className="flex-1 min-w-[130px] text-[10px] font-sketch-mono bg-[#FAF8F3] text-[#242329] border border-[#242329]/22 rounded px-1.5 py-1"
+            >
+              <option value="">None (MoE auto-tint)</option>
+              {MI_EXPRESSION_PRESET_LIST.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label} ({EXPRESSION_FAMILY_META[p.family].label})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              data-testid="dev-lab-hold-5s-btn"
+              onClick={() =>
+                miBrainRuntime.setManualEmotionOverride(
+                  selectedPrimaryExpr,
+                  5_000,
+                  blendWithExpr || null,
+                )
+              }
+              className="font-sketch-mono text-[10px] px-2.5 py-1 rounded bg-[#27315A] text-[#FAF8F3] border border-[#242329] cursor-pointer hover:opacity-90 shrink-0"
+            >
+              Hold 5s
+            </button>
+          </div>
+
+          {/* Family filter bar */}
+          <div className="flex flex-wrap gap-1" role="tablist" aria-label="Expression families">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={exprFamilyFilter === 'all'}
+              onClick={() => setExprFamilyFilter('all')}
+              className={`px-2 py-0.5 rounded text-[10px] font-sketch-mono border cursor-pointer ${
+                exprFamilyFilter === 'all'
+                  ? 'bg-[#27315A] text-[#FAF8F3] border-[#27315A]'
+                  : 'bg-white text-[#242329] border-[#242329]/20 hover:bg-[#e5e2da]'
+              }`}
+            >
+              All ({MI_EXPRESSION_PRESET_LIST.length})
+            </button>
+            {EXPRESSION_FAMILIES.map((fam) => {
+              const meta = EXPRESSION_FAMILY_META[fam];
+              const count = MI_EXPRESSION_PRESET_LIST.filter((p) => p.family === fam).length;
+              const active = exprFamilyFilter === fam;
+              return (
+                <button
+                  key={fam}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setExprFamilyFilter(fam)}
+                  className={`px-2 py-0.5 rounded text-[10px] font-sketch-mono border cursor-pointer ${
+                    active
+                      ? 'bg-[#27315A] text-[#FAF8F3] border-[#27315A]'
+                      : 'bg-white text-[#242329] border-[#242329]/20 hover:bg-[#e5e2da]'
+                  }`}
+                >
+                  {meta.label} ({count})
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Categorized 39-Expression Showcase Grid */}
           <div
             data-testid="manual-emotion-tester"
-            className="flex flex-wrap gap-1"
-            aria-label="Preview Mi 3D face expressions"
+            className="grid grid-cols-2 sm:grid-cols-3 gap-1 max-h-56 overflow-y-auto pr-0.5"
+            aria-label="Preview Mi 39 procedural face expressions"
           >
-            {MANUAL_EMOTION_OPTIONS.map((opt) => {
+            {MI_EXPRESSION_PRESET_LIST.filter(
+              (p) => exprFamilyFilter === 'all' || p.family === exprFamilyFilter,
+            ).map((opt) => {
+              const famMeta = EXPRESSION_FAMILY_META[opt.family];
               const active = snap.manualEmotionOverride === opt.id;
+              const selected = selectedPrimaryExpr === opt.id;
               return (
                 <button
                   key={opt.id}
                   type="button"
                   data-testid={`manual-emotion-${opt.id}`}
                   aria-pressed={active}
-                  onClick={() => miBrainRuntime.setManualEmotionOverride(opt.id, 20_000)}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-sketch-mono border cursor-pointer transition-colors ${
+                  title={`${opt.label} (${famMeta.label}) · Pose: ${opt.handPose}`}
+                  onClick={() => {
+                    setSelectedPrimaryExpr(opt.id);
+                    miBrainRuntime.setManualEmotionOverride(
+                      opt.id,
+                      5_000,
+                      blendWithExpr || null,
+                    );
+                  }}
+                  className={`flex items-center gap-1.5 px-2 py-1 rounded text-left text-[10px] font-sketch-mono border cursor-pointer ${
                     active
-                      ? 'bg-[#242329] text-[#f8f7f3] border-[#242329]'
-                      : 'bg-white text-[#242329] border-[#242329]/22 hover:bg-[#e5e2da]'
+                      ? 'bg-[#27315A] text-[#FAF8F3] border-[#27315A]'
+                      : selected
+                        ? 'bg-[#efece4] text-[#242329] border-[#27315A]'
+                        : 'bg-white text-[#242329] border-[#242329]/20 hover:bg-[#e5e2da]'
                   }`}
                 >
                   <span
                     className="w-1.5 h-1.5 rounded-full shrink-0"
-                    style={{ backgroundColor: active ? '#f8f7f3' : opt.color }}
+                    style={{ backgroundColor: active ? '#FAF8F3' : famMeta.accent }}
                   />
-                  <span>{opt.label}</span>
+                  <span
+                    className={`truncate ${active ? 'text-[#FAF8F3] font-medium' : 'text-[#242329]'}`}
+                  >
+                    {opt.label}
+                  </span>
                 </button>
               );
             })}

@@ -23,6 +23,8 @@ import {
   type ProjectedWorldBox,
 } from '../../brain/miFirstPersonVision';
 import { EMBEDDING_SPECTRUM_BINS, miMindStream } from '../../brain/miMindStream';
+import { miBuiltInCortex } from '../../brain/miBuiltInCortex';
+import { miNativeSenses } from '../../brain/miNativeSenses';
 import {
   CORTICAL_NODES_3D,
   CORTICAL_SYNAPSE_EDGES,
@@ -83,7 +85,7 @@ export interface HolographicCortexCanvasProps {
   topClip: ClipInterpretationItem | null;
   slot2LatencyMs: number;
   embeddingDim: number;
-  embeddingSource: 'ears' | 'eyes' | 'idle';
+  embeddingSource: 'ears' | 'eyes' | 'cortex' | 'idle';
   onExpandVision: () => void;
 }
 
@@ -783,9 +785,16 @@ export function HolographicCortexCanvas({
       const waveMid = waveTop + waveHeight * 0.56;
       const waveAmp = waveHeight * 0.34;
       const spec = miMindStream.getEmbeddingSpectrum();
-      const rawBins = spec.bins;
-      const recencyMs = spec.updatedAt > 0 ? Math.max(0, Date.now() - spec.updatedAt) : 99999;
-      const excitation = Math.max(0.28, Math.exp(-recencyMs / 4500));
+      const slot2Active = miNativeSenses.getSnapshot().status === 'ready';
+      const useBuiltInSpectrum =
+        !slot2Active || spec.source === 'idle' || spec.source === 'cortex';
+      const rawBins = useBuiltInSpectrum ? miBuiltInCortex.getLiveSpectrum64() : spec.bins;
+      const effectiveSource = useBuiltInSpectrum ? 'cortex' : spec.source;
+      const effectiveDim = useBuiltInSpectrum ? 192 : spec.dim || 768;
+      const recencyMs = spec.updatedAt > 0 ? Math.max(0, Date.now() - spec.updatedAt) : 1200;
+      const excitation = useBuiltInSpectrum
+        ? 0.72
+        : Math.max(0.28, Math.exp(-recencyMs / 4500));
 
       // Separator hairline
       ctx.fillStyle = 'rgba(8, 13, 27, 0.88)';
@@ -821,11 +830,11 @@ export function HolographicCortexCanvas({
       const stepX = spanW / (binCount - 1);
 
       ctx.fillStyle =
-        spec.source === 'eyes'
+        effectiveSource === 'eyes'
           ? 'rgba(34, 211, 238, 0.22)'
-          : spec.source === 'ears'
+          : effectiveSource === 'ears'
             ? 'rgba(129, 140, 248, 0.24)'
-            : 'rgba(56, 189, 248, 0.16)';
+            : 'rgba(167, 139, 250, 0.24)';
       for (let i = 0; i < binCount; i += 2) {
         const x = padX + i * stepX;
         const h = Math.abs(smoothedSpectrum[i]) * waveAmp * 1.15;
@@ -839,7 +848,12 @@ export function HolographicCortexCanvas({
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
-      ctx.strokeStyle = spec.source === 'ears' ? '#818CF8' : '#38BDF8';
+      ctx.strokeStyle =
+        effectiveSource === 'ears'
+          ? '#818CF8'
+          : effectiveSource === 'cortex'
+            ? '#A78BFA'
+            : '#38BDF8';
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
@@ -848,7 +862,9 @@ export function HolographicCortexCanvas({
       ctx.fillStyle = 'rgba(148, 163, 184, 0.78)';
       ctx.font = '600 8px "IBM Plex Mono", ui-monospace, monospace';
       ctx.fillText(
-        `EMBEDDING SPECTRUM · ${spec.dim || 768}-D · ${spec.source.toUpperCase()}`,
+        effectiveSource === 'cortex'
+          ? `BUILT-IN CORTEX SPECTRUM · 128D ENC + 64D GRU`
+          : `EMBEDDING SPECTRUM · ${effectiveDim}-D · ${effectiveSource.toUpperCase()}`,
         10,
         waveTop + 11,
       );
@@ -984,7 +1000,11 @@ export function HolographicCortexCanvas({
 
       {/* Live embedding status badge bottom-right */}
       <span className="pointer-events-none absolute bottom-[35px] right-2.5 z-10 font-sketch-mono text-[8px] text-sky-300/80 tabular-nums uppercase">
-        {embeddingDim || 768}D · {embeddingSource}
+        {miNativeSenses.getSnapshot().status !== 'ready' ||
+        embeddingSource === 'idle' ||
+        embeddingSource === 'cortex'
+          ? '192D · CORTEX'
+          : `${embeddingDim || 768}D · ${embeddingSource}`}
       </span>
     </div>
   );

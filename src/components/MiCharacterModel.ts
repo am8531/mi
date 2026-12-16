@@ -35,6 +35,40 @@
  */
 
 import * as THREE from 'three';
+import {
+  CH_BLUSH,
+  CH_BROW_CURVE,
+  CH_BROW_HEIGHT_L,
+  CH_BROW_HEIGHT_R,
+  CH_BROW_TILT_L,
+  CH_BROW_TILT_R,
+  CH_BROW_VISIBLE,
+  CH_CHEEK_PUFF,
+  CH_EYE_OPEN_L,
+  CH_EYE_OPEN_R,
+  CH_EYE_SPARKLE,
+  CH_EYE_TREMBLE,
+  CH_GAZE_BIAS_X,
+  CH_GAZE_BIAS_Y,
+  CH_GLOOM_SHADOW,
+  CH_HEAD_PITCH_BIAS,
+  CH_HEAD_TILT_BIAS,
+  CH_LOWER_LID_RAISE_L,
+  CH_LOWER_LID_RAISE_R,
+  CH_MOUTH_OPEN,
+  CH_MOUTH_SKEW,
+  CH_MOUTH_SMILE,
+  CH_MOUTH_WIDTH,
+  CH_PUPIL_SCALE,
+  CH_SWEAT_DROP,
+  CH_TEAR_GLINT,
+  CH_UPPER_LID_CURVE_L,
+  CH_UPPER_LID_CURVE_R,
+  type ExpressionRigRenderView,
+  type MiEyeGlyphKind,
+  type MiHandPoseId,
+  type MiMouthStyleKind,
+} from '../character/miExpressionRig';
 
 export type MiOutfitTheme =
   | 'plum'
@@ -70,7 +104,9 @@ export type MiEmoteGlyphKind =
   | 'music'
   | 'anger'
   | 'sleep'
-  | 'thought';
+  | 'thought'
+  | 'sparkle'
+  | 'ellipsis';
 
 export type MiEmotionName =
   | 'neutral'
@@ -162,6 +198,11 @@ export interface MiRigInput {
   headTurnSpeed?: number;
   maxCloakTiltDeg?: number;
   blinkIntervalSec?: number;
+
+  // Upgraded 28-channel continuous asymmetric facial rig & 14 orb-hand choreographies
+  expressionRig?: ExpressionRigRenderView;
+  handPose?: MiHandPoseId;
+  hasActiveTimedReaction?: boolean;
 }
 
 export interface MiPalette {
@@ -954,7 +995,13 @@ class MiFaceCanvas {
     speakOpen: number;
     blushIntensity: number;
     blinkClosed: number;
+    rigView?: ExpressionRigRenderView;
   }): void {
+    if (params.rigView) {
+      this.render28Channel(params.rigView, params.eyeDartX, params.eyeDartY, params.speakOpen);
+      return;
+    }
+
     const key = [
       params.emotion,
       Math.round(params.eyeDartX * 30),
@@ -1371,6 +1418,647 @@ class MiFaceCanvas {
     this.texture.needsUpdate = true;
   }
 
+  private render28Channel(
+    rig: ExpressionRigRenderView,
+    eyeDartX: number,
+    eyeDartY: number,
+    speakOpenFallback: number,
+  ): void {
+    // Epsilon dirty gate (> 0.002 handled inside MiExpressionRigEngine)
+    if (!rig.dirty && speakOpenFallback <= 0.01) return;
+
+    const ch = rig.channels;
+    const ctx = this.ctx;
+    const W = 512;
+    const H = 512;
+    ctx.clearRect(0, 0, W, H);
+
+    // 1. Soft warm chin depth
+    const chinGrad = ctx.createLinearGradient(0, 360, 0, 512);
+    chinGrad.addColorStop(0, 'rgba(184, 160, 138, 0.0)');
+    chinGrad.addColorStop(0.55, 'rgba(184, 160, 138, 0.11)');
+    chinGrad.addColorStop(1, 'rgba(184, 160, 138, 0.17)');
+    ctx.fillStyle = chinGrad;
+    ctx.fillRect(0, 360, W, 152);
+
+    // 2. Forehead gloom shadow + delicate diagonal sketchbook cross-hatch
+    const gloom = clamp(ch[CH_GLOOM_SHADOW], 0, 1);
+    if (gloom > 0.04) {
+      const gGrad = ctx.createLinearGradient(0, 48, 0, 278);
+      gGrad.addColorStop(0, `rgba(42, 48, 92, ${0.44 * gloom})`);
+      gGrad.addColorStop(0.6, `rgba(48, 56, 102, ${0.22 * gloom})`);
+      gGrad.addColorStop(1, 'rgba(48, 56, 102, 0)');
+      ctx.fillStyle = gGrad;
+      ctx.fillRect(0, 48, W, 230);
+
+      ctx.save();
+      ctx.strokeStyle = `rgba(30, 36, 66, ${0.26 * gloom})`;
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      for (let x = 76; x <= 436; x += 22) {
+        ctx.beginPath();
+        ctx.moveTo(x, 82);
+        ctx.lineTo(x - 16, 198 + (x % 3) * 10);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    const ink = '#1E2442';
+    const rawGx = clamp(eyeDartX + rig.microSaccadeX + ch[CH_GAZE_BIAS_X] * 0.65, -1.1, 1.1);
+    const rawGy = clamp(eyeDartY + rig.microSaccadeY + ch[CH_GAZE_BIAS_Y] * 0.65, -1.1, 1.1);
+    const gx = rawGx * 22;
+    const gy = rawGy * 14;
+
+    const tremble = clamp(ch[CH_EYE_TREMBLE], 0, 1);
+    const trembleX = tremble > 0.04 ? Math.sin(rig.tremblePhase) * 2.4 * tremble : 0;
+    const trembleY = tremble > 0.04 ? Math.cos(rig.tremblePhase * 1.27) * 1.8 * tremble : 0;
+
+    const eyeSpan = 108;
+    const eyeY = 276 + gy;
+    const leftX = W * 0.5 - eyeSpan + gx;
+    const rightX = W * 0.5 + eyeSpan + gx;
+
+    // 3. Soft coral cheek blush + crisp diagonal /// ink marks above 0.55 + cheek puff marks
+    const blush = clamp(ch[CH_BLUSH], 0, 1);
+    const blushAlpha = clamp(0.18 + blush * 0.58, 0.16, 0.78);
+    const showHatch = blush > 0.55;
+    this.drawBlush(leftX - 32, eyeY + 72, blushAlpha, showHatch);
+    this.drawBlush(rightX + 32, eyeY + 72, blushAlpha, showHatch);
+
+    const cheekPuff = clamp(ch[CH_CHEEK_PUFF], 0, 1);
+    if (cheekPuff > 0.12) {
+      ctx.save();
+      ctx.strokeStyle = `rgba(30, 36, 66, ${0.72 * cheekPuff})`;
+      ctx.lineWidth = 4.6;
+      ctx.lineCap = 'round';
+      // Left outer cheek puff arc
+      ctx.beginPath();
+      ctx.arc(leftX - 46, eyeY + 76, 15, Math.PI * 0.65, Math.PI * 1.32);
+      ctx.stroke();
+      // Right outer cheek puff arc
+      ctx.beginPath();
+      ctx.arc(rightX + 46, eyeY + 76, 15, -Math.PI * 0.32, Math.PI * 0.35);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 4. Independent Left & Right Eyes (all 9 glyphs + continuous lid/pupil/sparkle/tears)
+    const blinkClosed = clamp(rig.blinkClosed, 0, 1);
+    const pupilScale = clamp(ch[CH_PUPIL_SCALE], 0.55, 1.35);
+    const eyeSparkle = clamp(ch[CH_EYE_SPARKLE], 0, 1);
+    const tearGlint = clamp(ch[CH_TEAR_GLINT], 0, 1);
+
+    this.drawParametricEye({
+      cx: leftX + trembleX,
+      cy: eyeY + trembleY,
+      sign: 1,
+      open: clamp(ch[CH_EYE_OPEN_L], 0, 1.35),
+      upperCurve: clamp(ch[CH_UPPER_LID_CURVE_L], -1, 1),
+      lowerRaise: clamp(ch[CH_LOWER_LID_RAISE_L], 0, 1),
+      pupilScale,
+      sparkle: eyeSparkle,
+      tearGlint,
+      glyph: rig.eyeGlyphL,
+      blinkClosed,
+      ink,
+    });
+
+    this.drawParametricEye({
+      cx: rightX - trembleX * 0.8,
+      cy: eyeY + trembleY,
+      sign: -1,
+      open: clamp(ch[CH_EYE_OPEN_R], 0, 1.35),
+      upperCurve: clamp(ch[CH_UPPER_LID_CURVE_R], -1, 1),
+      lowerRaise: clamp(ch[CH_LOWER_LID_RAISE_R], 0, 1),
+      pupilScale,
+      sparkle: eyeSparkle,
+      tearGlint,
+      glyph: rig.eyeGlyphR,
+      blinkClosed,
+      ink,
+    });
+
+    // 5. Independent Left & Right Hand-Drawn Sketchbook Ink Eyebrows (supports single raised brow!)
+    const browVis = clamp(ch[CH_BROW_VISIBLE], 0, 1);
+    if (browVis > 0.08) {
+      const browCurve = clamp(ch[CH_BROW_CURVE], -1, 1);
+      this.drawParametricBrow(
+        leftX,
+        eyeY - 82,
+        1,
+        clamp(ch[CH_BROW_HEIGHT_L], -1, 1),
+        clamp(ch[CH_BROW_TILT_L], -1, 1),
+        browCurve,
+        browVis,
+        ink,
+      );
+      this.drawParametricBrow(
+        rightX,
+        eyeY - 82,
+        -1,
+        clamp(ch[CH_BROW_HEIGHT_R], -1, 1),
+        clamp(ch[CH_BROW_TILT_R], -1, 1),
+        browCurve,
+        browVis,
+        ink,
+      );
+    }
+
+    // 6. Single crisp hand-drawn ink sweat drop on temple
+    const sweat = clamp(ch[CH_SWEAT_DROP], 0, 1);
+    if (sweat > 0.12) {
+      const sx = rightX + 68;
+      const sy = eyeY - 56 + (1 - sweat) * 6;
+      ctx.save();
+      ctx.globalAlpha = clamp(sweat * 1.15, 0, 1);
+      ctx.beginPath();
+      ctx.moveTo(sx, sy - 24);
+      ctx.bezierCurveTo(sx + 13, sy - 2, sx + 14, sy + 18, sx, sy + 20);
+      ctx.bezierCurveTo(sx - 14, sy + 18, sx - 13, sy - 2, sx, sy - 24);
+      ctx.closePath();
+      ctx.fillStyle = '#92c9f7';
+      ctx.fill();
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 4.6;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.ellipse(sx - 3.5, sy + 2, 2.5, 5.2, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 7. Parametric Sketchbook Ink Mouth (all 9 styles + character-synced speaking open)
+    const mouthX = W * 0.5 + gx * 0.34;
+    const mouthY = 382 + gy * 0.36;
+    const openAmt = Math.max(clamp(ch[CH_MOUTH_OPEN], 0, 1), clamp(speakOpenFallback, 0, 1) * 0.85);
+    this.drawParametricMouth({
+      mx: mouthX,
+      my: mouthY,
+      smile: clamp(ch[CH_MOUTH_SMILE], -1, 1),
+      open: openAmt,
+      width: clamp(ch[CH_MOUTH_WIDTH], 0.3, 1.35),
+      skew: clamp(ch[CH_MOUTH_SKEW], -1, 1),
+      style: rig.mouthStyle,
+      ink,
+    });
+
+    this.texture.needsUpdate = true;
+  }
+
+  private drawParametricEye(opts: {
+    cx: number;
+    cy: number;
+    sign: 1 | -1;
+    open: number;
+    upperCurve: number;
+    lowerRaise: number;
+    pupilScale: number;
+    sparkle: number;
+    tearGlint: number;
+    glyph: MiEyeGlyphKind;
+    blinkClosed: number;
+    ink: string;
+  }): void {
+    const ctx = this.ctx;
+    const { cx, cy, sign, open, upperCurve, lowerRaise, pupilScale, sparkle, tearGlint, glyph, blinkClosed, ink } = opts;
+
+    ctx.save();
+    ctx.strokeStyle = ink;
+    ctx.fillStyle = ink;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const drawKissedLash = (liftY = 0, archBoost = 0) => {
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 8.5;
+      ctx.beginPath();
+      ctx.moveTo(cx + sign * 39, cy - 46 + liftY);
+      ctx.quadraticCurveTo(cx + sign * 2, cy - 74 + liftY - archBoost, cx - sign * 34, cy - 64 + liftY);
+      ctx.quadraticCurveTo(cx - sign * 48, cy - 62 + liftY, cx - sign * 61, cy - 70 + liftY);
+      ctx.stroke();
+    };
+
+    // Full blink or closed eyes
+    if (blinkClosed > 0.55 || glyph === 'gentle_closed' || open < 0.14) {
+      const smileDip = upperCurve > 0.25 ? -10 * upperCurve : 6;
+      ctx.lineWidth = 10.0;
+      ctx.beginPath();
+      ctx.moveTo(cx + sign * 35, cy + 12);
+      ctx.quadraticCurveTo(cx, cy + 12 + smileDip, cx - sign * 38, cy + 10);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    if (glyph === 'arc_happy') {
+      const peak = -22 - Math.max(0, upperCurve) * 14;
+      ctx.lineWidth = 11.8;
+      ctx.beginPath();
+      ctx.moveTo(cx + sign * 36, cy + 16);
+      ctx.quadraticCurveTo(cx, cy + peak, cx - sign * 38, cy + 14);
+      ctx.stroke();
+      if (sparkle > 0.55) {
+        this.drawTinyStar(cx - sign * 52, cy - 32, 10.5, '#fff9ec');
+      }
+      ctx.restore();
+      return;
+    }
+
+    if (glyph === 'wink_arc') {
+      ctx.lineWidth = 10.8;
+      ctx.beginPath();
+      ctx.moveTo(cx + sign * 34, cy + 10);
+      ctx.quadraticCurveTo(cx, cy - 16, cx - sign * 38, cy + 8);
+      ctx.stroke();
+      // Cute wink corner flick
+      ctx.lineWidth = 7.0;
+      ctx.beginPath();
+      ctx.moveTo(cx - sign * 34, cy + 6);
+      ctx.lineTo(cx - sign * 50, cy - 4);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    if (glyph === 'spiral_dizzy') {
+      ctx.lineWidth = 7.2;
+      ctx.beginPath();
+      for (let t = 0; t < Math.PI * 5.2; t += 0.25) {
+        const r = 3.5 + t * 2.35;
+        const px = cx + Math.cos(t * sign) * r;
+        const py = cy + Math.sin(t * sign) * r * 1.1;
+        if (t === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    if (glyph === 'squiggly_fluster') {
+      ctx.lineWidth = 9.0;
+      ctx.beginPath();
+      ctx.moveTo(cx + sign * 32, cy + 12);
+      ctx.quadraticCurveTo(cx + sign * 12, cy - 16, cx, cy + 2);
+      ctx.quadraticCurveTo(cx - sign * 14, cy + 18, cx - sign * 36, cy - 4);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    if (glyph === 'dot_blank') {
+      // Crisp white ring + tiny pinprick / blank-stare pupil
+      const rx = 38;
+      const ry = 52 * clamp(open, 0.72, 1.25);
+      ctx.fillStyle = '#fcf8f1';
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = 7.5;
+      ctx.strokeStyle = ink;
+      ctx.stroke();
+
+      ctx.fillStyle = ink;
+      const dotR = clamp(10.5 * pupilScale, 5.5, 16);
+      ctx.beginPath();
+      ctx.arc(cx, cy, dotR, 0, Math.PI * 2);
+      ctx.fill();
+      drawKissedLash(-4, 0);
+      ctx.restore();
+      return;
+    }
+
+    // Standard open / half-lidded / star_awe / crescent_smug matte-ink oval
+    const openScale = clamp(open * (1 - blinkClosed * 0.75), 0.25, 1.32);
+    const rx = 43 * lerp(0.95, 1.05, clamp(pupilScale - 0.5, 0, 1));
+    const ry = 63 * lerp(0.76, 1.12, clamp((openScale - 0.35) / 0.95, 0, 1));
+
+    const needsTopClip =
+      glyph === 'crescent_smug' || openScale < 0.86 || upperCurve < -0.22;
+    const needsBottomClip = lowerRaise > 0.14;
+
+    ctx.save();
+    if (needsTopClip || needsBottomClip) {
+      const topDrop = needsTopClip
+        ? clamp(
+            (1.0 - Math.min(openScale, 1.0)) * 1.15 +
+              Math.max(0, -upperCurve) * 0.36 +
+              (glyph === 'crescent_smug' ? 0.28 : 0),
+            0.08,
+            0.66,
+          )
+        : 0;
+      const topY = cy - ry + topDrop * (ry * 2.0);
+      const botY = cy + ry - lowerRaise * ry * 0.62;
+      const tiltRad = upperCurve < -0.15 ? -upperCurve * 0.36 * sign : 0;
+
+      ctx.save();
+      ctx.translate(cx, topY);
+      ctx.rotate(tiltRad);
+      ctx.beginPath();
+      ctx.rect(-rx - 30, 0, (rx + 30) * 2, Math.max(12, botY - topY + 24));
+      ctx.clip();
+
+      ctx.fillStyle = ink;
+      ctx.beginPath();
+      ctx.ellipse(0, cy - topY, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Catchlights / sparkles inside clipped oval
+      if (glyph === 'star_awe') {
+        this.drawTinyStar(-6, cy - topY - 12, 16 * pupilScale, '#fffdf8');
+        ctx.fillStyle = '#fffdf8';
+        ctx.beginPath();
+        ctx.arc(13, cy - topY + 22, 6.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (sparkle > 0.22) {
+        ctx.fillStyle = '#fffdf8';
+        ctx.beginPath();
+        ctx.ellipse(-11, cy - topY - 15, 7.5 + sparkle * 3.5, 9.5 + sparkle * 4.5, -0.15, 0, Math.PI * 2);
+        ctx.fill();
+        if (sparkle > 0.62) {
+          ctx.beginPath();
+          ctx.arc(13, cy - topY + 20, 5.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      if (tearGlint > 0.14) {
+        ctx.fillStyle = `rgba(220, 242, 255, ${0.86 * tearGlint})`;
+        ctx.beginPath();
+        ctx.ellipse(0, cy - topY + ry * 0.66, rx * 0.56, 8.5 * tearGlint + 3, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // Crisp upper lid ink bar
+      if (needsTopClip) {
+        ctx.save();
+        ctx.translate(cx, topY);
+        ctx.rotate(tiltRad);
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = 10.2;
+        ctx.beginPath();
+        ctx.moveTo(-rx - 14, 0);
+        ctx.lineTo(rx + 14, 0);
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        drawKissedLash(0, Math.max(0, upperCurve) * 8);
+      }
+
+      // Soft curved lower lid rim if smiling/smug cheek push
+      if (needsBottomClip) {
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = 6.2;
+        ctx.beginPath();
+        ctx.moveTo(cx - rx * 0.78, botY + 3);
+        ctx.quadraticCurveTo(cx, botY - 9 * lowerRaise, cx + rx * 0.78, botY + 3);
+        ctx.stroke();
+      }
+    } else {
+      // Pure plump matte-ink oval + signature top-connected kissed lash arch!
+      ctx.fillStyle = ink;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (glyph === 'star_awe') {
+        this.drawTinyStar(cx - 5, cy - 12, 16 * pupilScale, '#fffdf8');
+        ctx.fillStyle = '#fffdf8';
+        ctx.beginPath();
+        ctx.arc(cx + 14, cy + 23, 6.2, 0, Math.PI * 2);
+        ctx.fill();
+        this.drawTinyStar(cx - sign * 52, cy - 48, 10.5, '#fff9ec');
+      } else if (sparkle > 0.22) {
+        ctx.fillStyle = '#fffdf8';
+        ctx.beginPath();
+        ctx.ellipse(cx - 11, cy - 16, 6.5 + sparkle * 4.5, 8.2 + sparkle * 6.5, -0.15, 0, Math.PI * 2);
+        ctx.fill();
+        if (sparkle > 0.62) {
+          ctx.beginPath();
+          ctx.arc(cx + 13, cy + 22, 5.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      if (tearGlint > 0.14) {
+        ctx.fillStyle = `rgba(220, 242, 255, ${0.88 * tearGlint})`;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy + ry * 0.68, rx * 0.55, 8.5 * tearGlint + 2.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const lashLift = openScale > 1.06 ? -(openScale - 1.0) * 24 : 0;
+      drawKissedLash(lashLift, Math.max(0, upperCurve) * 8);
+    }
+
+    ctx.restore();
+    ctx.restore();
+  }
+
+  private drawParametricBrow(
+    cx: number,
+    baseY: number,
+    sign: 1 | -1,
+    height: number,
+    tilt: number,
+    curve: number,
+    alpha: number,
+    ink: string,
+  ): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.globalAlpha = clamp(alpha, 0, 1);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 6.8;
+    ctx.lineCap = 'round';
+    const y = baseY - height * 22;
+    // +sign = inner (toward nose), -sign = outer (toward temple)
+    // tilt > 0 => worried inner-up; tilt < 0 => stern inner-down
+    const innerY = y - tilt * 14;
+    const outerY = y + tilt * 10;
+    const midY = (innerY + outerY) * 0.5 - curve * 11;
+
+    ctx.beginPath();
+    ctx.moveTo(cx + sign * 30, innerY);
+    ctx.quadraticCurveTo(cx, midY, cx - sign * 34, outerY);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawParametricMouth(opts: {
+    mx: number;
+    my: number;
+    smile: number;
+    open: number;
+    width: number;
+    skew: number;
+    style: MiMouthStyleKind;
+    ink: string;
+  }): void {
+    const ctx = this.ctx;
+    const { mx, my, smile, open, width, skew, style, ink } = opts;
+
+    ctx.save();
+    ctx.strokeStyle = ink;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const wScale = clamp(width, 0.3, 1.35);
+    const skewShift = skew * 6.5;
+
+    // Active speaking or wide open gasp/laugh/yawn
+    if (open > 0.16 && style !== 'blep_tongue' && style !== 'happy_D') {
+      const mRx = lerp(8.5, 19.0, open) * lerp(0.7, 1.15, wScale);
+      const mRy = lerp(8.5, 19.5, open);
+      ctx.fillStyle = open < 0.54 ? '#ece3d8' : '#c97886';
+      ctx.lineWidth = open < 0.54 ? 7.8 : 6.8;
+      ctx.beginPath();
+      if (open < 0.56 || style === 'oval_o') {
+        ctx.ellipse(mx + skewShift * 0.4, my, mRx, mRy, 0, 0, Math.PI * 2);
+      } else {
+        ctx.moveTo(mx - mRx, my - mRy * 0.35);
+        ctx.lineTo(mx + mRx, my - mRy * 0.35);
+        ctx.quadraticCurveTo(mx + mRx, my + mRy * 1.15, mx, my + mRy * 1.15);
+        ctx.quadraticCurveTo(mx - mRx, my + mRy * 1.15, mx - mRx, my - mRy * 0.35);
+        ctx.closePath();
+      }
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    if (style === 'happy_D') {
+      const hw = 15 * wScale;
+      const hh = 15 + open * 8;
+      ctx.fillStyle = '#cf7f8d';
+      ctx.lineWidth = 6.5;
+      ctx.beginPath();
+      ctx.moveTo(mx - hw, my - 4);
+      ctx.lineTo(mx + hw, my - 4);
+      ctx.quadraticCurveTo(mx + hw, my + hh, mx, my + hh);
+      ctx.quadraticCurveTo(mx - hw, my + hh, mx - hw, my - 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    if (style === 'cat_w') {
+      const hw = 16 * wScale;
+      ctx.lineWidth = 6.0;
+      ctx.beginPath();
+      ctx.moveTo(mx - hw, my - smile * 3);
+      ctx.quadraticCurveTo(mx - hw * 0.5, my + 10, mx, my + 1);
+      ctx.quadraticCurveTo(mx + hw * 0.5, my + 10, mx + hw, my - smile * 3 - skew * 3);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    if (style === 'blep_tongue') {
+      const hw = 14 * wScale;
+      ctx.lineWidth = 6.0;
+      ctx.beginPath();
+      ctx.moveTo(mx - hw, my);
+      ctx.quadraticCurveTo(mx, my + 7, mx + hw, my - 1);
+      ctx.stroke();
+      // Cute tiny pink blep tongue peeking out!
+      ctx.fillStyle = '#eb8ea0';
+      ctx.lineWidth = 4.6;
+      ctx.beginPath();
+      ctx.moveTo(mx - 6, my + 3);
+      ctx.quadraticCurveTo(mx + 2, my + 20, mx + 9, my + 3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    if (style === 'wavy_fluster') {
+      const hw = 14 * wScale;
+      ctx.lineWidth = 5.6;
+      ctx.beginPath();
+      ctx.moveTo(mx - hw, my + 2);
+      ctx.quadraticCurveTo(mx - hw * 0.48, my - 5, mx, my + 2);
+      ctx.quadraticCurveTo(mx + hw * 0.48, my + 9, mx + hw, my + 2);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    if (style === 'pout_puff') {
+      const hw = 11 * wScale;
+      ctx.lineWidth = 6.0;
+      ctx.beginPath();
+      ctx.moveTo(mx - hw + skewShift * 0.4, my + 5);
+      ctx.quadraticCurveTo(mx + skewShift * 0.5, my - 4, mx + hw + skewShift * 0.4, my + 5);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    if (style === 'oval_o') {
+      ctx.fillStyle = '#ece3d8';
+      ctx.lineWidth = 7.2;
+      ctx.beginPath();
+      ctx.ellipse(mx, my, 8.5 * wScale, 10.0, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    if (style === 'tiny_dot') {
+      ctx.fillStyle = ink;
+      ctx.beginPath();
+      ctx.arc(mx + skewShift * 0.3, my + 2, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
+    if (style === 'lip_bite') {
+      const hw = 12 * wScale;
+      ctx.lineWidth = 5.8;
+      ctx.beginPath();
+      ctx.moveTo(mx - hw, my + 2);
+      ctx.quadraticCurveTo(mx - 2, my + 5, mx + hw, my);
+      ctx.stroke();
+      ctx.fillStyle = '#fffdf8';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.roundRect(mx + 1, my + 1, 7, 5.5, 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    // clean_curve: silent neutral stays clean & peaceful when smile ≈ 0 & skew ≈ 0!
+    if (Math.abs(smile) < 0.08 && Math.abs(skew) < 0.08) {
+      ctx.restore();
+      return;
+    }
+
+    const hw = 13 * wScale;
+    const midY = my + smile * 11;
+    const leftEndY = my - smile * 2 + skew * 4;
+    const rightEndY = my - smile * 2 - skew * 5;
+    ctx.lineWidth = 6.0;
+    ctx.beginPath();
+    ctx.moveTo(mx - hw, leftEndY);
+    ctx.quadraticCurveTo(mx + skewShift * 0.3, midY, mx + hw, rightEndY);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   private drawTinyStar(cx: number, cy: number, r: number, color: string): void {
     const ctx = this.ctx;
     ctx.save();
@@ -1571,6 +2259,38 @@ class MiEmoteGlyphSprite {
       ctx.arc(-28, 68, 5.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+    } else if (kind === 'sparkle') {
+      // Crisp 4-point storybook sparkle (✦) + tiny twin glint
+      const draw4Star = (sx: number, sy: number, r: number, fill: string) => {
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.beginPath();
+        ctx.moveTo(0, -r);
+        ctx.quadraticCurveTo(0, 0, r * 0.78, 0);
+        ctx.quadraticCurveTo(0, 0, 0, r);
+        ctx.quadraticCurveTo(0, 0, -r * 0.78, 0);
+        ctx.quadraticCurveTo(0, 0, 0, -r);
+        ctx.closePath();
+        ctx.lineWidth = 10;
+        ctx.strokeStyle = '#faf6ef';
+        ctx.stroke();
+        ctx.fillStyle = fill;
+        ctx.fill();
+        ctx.restore();
+      };
+      draw4Star(-8, 4, 50, '#f3c85c');
+      draw4Star(42, -34, 24, inkHex);
+    } else if (kind === 'ellipsis') {
+      // Three crisp storybook dots (...)
+      for (const dx of [-40, 0, 40]) {
+        ctx.beginPath();
+        ctx.arc(dx, 6, 13, 0, Math.PI * 2);
+        ctx.lineWidth = 12;
+        ctx.strokeStyle = '#faf6ef';
+        ctx.stroke();
+        ctx.fillStyle = inkHex;
+        ctx.fill();
+      }
     }
 
     ctx.restore();
@@ -1990,14 +2710,17 @@ export class MiCharacterRig {
     if (input.showEmoteGlyphs === false) return 'none';
     if (input.emoteGlyphOverride) return input.emoteGlyphOverride;
     if (input.isThinking) return 'thought';
+    if (input.hasActiveTimedReaction && input.expressionRig && input.expressionRig.emoteCue !== 'none') {
+      return input.expressionRig.emoteCue;
+    }
     const emo = (input.emotion ?? 'neutral').toLowerCase();
-    if (emo === 'startled') return 'exclaim_question';
-    if (emo === 'surprised' || emo === 'awe_struck') return 'exclaim';
-    if (emo === 'curious' || emo === 'confused') return 'question';
-    if (emo === 'joyful_giddy' || emo === 'tender') return 'pink_hearts';
-    if (emo === 'happy' && input.isWalking) return 'music';
-    if (emo === 'annoyed' || emo === 'sulky') return 'anger';
-    if (emo === 'sleepy' || emo === 'sleepy_drowsy') return 'sleep';
+    if (emo === 'startled' || emo === 'startled_pinprick' || emo === 'dramatic_gasp') return 'exclaim_question';
+    if (emo === 'surprised' || emo === 'awe_struck' || emo === 'eureka_aha') return 'exclaim';
+    if (emo === 'confused' || emo === 'confused_tilt' || emo === 'quizzical_onebrow') return 'question';
+    if (emo === 'annoyed' || emo === 'sulky' || emo === 'huffy_glare') return 'anger';
+    if (emo === 'sleepy' || emo === 'sleepy_drowsy' || emo === 'sleepy_heavy') return 'sleep';
+    if (emo === 'awkward_sweat' || emo === 'dizzy_overwhelmed') return 'sweat';
+    if (emo === 'fascinated_sparkle' || emo === 'proud_puff' || emo === 'playful_spark') return 'sparkle';
     return 'none';
   }
 
@@ -2080,12 +2803,23 @@ export class MiCharacterRig {
     }
 
     // Smooth head-first turns (exact bodyGroup yaw compensation so local +Z aligns dead-center)
-    const targetHeadYaw = clamp(input.headYawOffset ?? 0, -0.95, 0.95);
-    const isSadHead = emoLower === 'sad' || emoLower === 'lonely' || emoLower === 'wistful';
+    const rigCh = input.expressionRig?.channels;
+    const exprTiltRoll = rigCh ? clamp(rigCh[CH_HEAD_TILT_BIAS], -1, 1) * 0.14 : 0;
+    const exprPitchBias = rigCh ? clamp(rigCh[CH_HEAD_PITCH_BIAS], -1, 1) * 0.12 : 0;
+    const activeHandPose: MiHandPoseId = input.handPose ?? input.expressionRig?.handPose ?? 'hands_rest';
+    const tsundereYawBias = activeHandPose === 'hands_tsundere_turn' ? 0.34 : 0;
+
+    const targetHeadYaw = clamp((input.headYawOffset ?? 0) + tsundereYawBias, -0.95, 0.95);
+    const isSadHead =
+      emoLower === 'sad' || emoLower === 'lonely' || emoLower === 'wistful' || emoLower === 'lonely_wistful' || emoLower === 'gloomy_shadow';
     const targetHeadPitch =
-      clamp(input.headPitchOffset ?? 0, -0.32, 0.36) + slump * 0.05 + (isSadHead ? 0.08 : 0);
-    const targetHeadRoll = clamp(input.headTiltRollZ ?? 0, -0.28, 0.28);
-    const targetShoulderYaw = clamp(input.shoulderAngleAway ?? 0, -0.32, 0.32);
+      clamp((input.headPitchOffset ?? 0) + exprPitchBias, -0.32, 0.36) + slump * 0.05 + (isSadHead ? 0.08 : 0);
+    const targetHeadRoll = clamp((input.headTiltRollZ ?? 0) + exprTiltRoll, -0.28, 0.28);
+    const targetShoulderYaw = clamp(
+      (input.shoulderAngleAway ?? 0) + (activeHandPose === 'hands_tsundere_turn' ? -0.18 : 0),
+      -0.32,
+      0.32,
+    );
 
     const headSpeed = clamp(input.headTurnSpeed ?? 10.5, 3.5, 20.0);
     const headLerp = 1.0 - Math.exp(-headSpeed * dt);
@@ -2196,21 +2930,117 @@ export class MiCharacterRig {
       rx = 0.16;
       ry = 0.50 + bobR * 0.4;
       rz = 0.39;
-    } else if (isCheering) {
-      lx = -0.37;
-      ly = 0.96 + Math.sin(this.elapsed * 5.8) * 0.03;
-      lz = 0.18;
-      rx = 0.37;
-      ry = 0.96 + Math.sin(this.elapsed * 5.8 + 1.0) * 0.03;
-      rz = 0.18;
-    } else if (isStartled) {
-      lx = -0.44;
-      ly = 0.62 + bobL;
+    } else if (activeHandPose === 'hands_happy_clap' || (isCheering && !input.expressionRig)) {
+      // Rhythmic delighted orb-clapping near chest (engine enforces <= 2.2s auto-return!)
+      const clap = Math.abs(Math.sin(this.elapsed * 11.5));
+      const gap = 0.07 + clap * 0.13;
+      lx = -gap;
+      ly = 0.68 + clap * 0.05;
+      lz = 0.32;
+      rx = gap;
+      ry = 0.68 + clap * 0.05;
+      rz = 0.32;
+    } else if (activeHandPose === 'hands_startled_flinch' || (isStartled && !input.expressionRig)) {
+      // Both orbs snap outward & slightly up in crisp recoil
+      lx = -0.45;
+      ly = 0.66 + bobL;
+      lz = 0.20;
+      rx = 0.45;
+      ry = 0.66 + bobR;
+      rz = 0.20;
+    } else if (activeHandPose === 'hands_chin_think') {
+      // One orb rises gently beneath chin, the other rests calmly by side
+      lx = -0.32;
+      ly = 0.46 + bobL;
+      lz = 0.23;
+      rx = 0.11;
+      ry = 0.72 + bobR * 0.45;
+      rz = 0.36;
+    } else if (activeHandPose === 'hands_shy_fidget') {
+      // Both orbs pulled close together at chest with tiny nervous counter-bob
+      const fidget = Math.sin(this.elapsed * 5.6) * 0.014;
+      lx = -0.11 - fidget * 0.5;
+      ly = 0.49 + fidget;
+      lz = 0.35;
+      rx = 0.11 + fidget * 0.5;
+      ry = 0.49 - fidget;
+      rz = 0.35;
+    } else if (activeHandPose === 'hands_embarrassed_peek') {
+      // Both orbs lift near lower cheeks so she peeks bashfully over them
+      lx = -0.18;
+      ly = 0.77 + bobL * 0.4;
+      lz = 0.36;
+      rx = 0.18;
+      ry = 0.77 + bobR * 0.4;
+      rz = 0.36;
+    } else if (activeHandPose === 'hands_hips_pout') {
+      // Both orbs tucked firmly against cloak waist
+      lx = -0.31;
+      ly = 0.42 + bobL * 0.3;
+      lz = 0.13;
+      rx = 0.31;
+      ry = 0.42 + bobR * 0.3;
+      rz = 0.13;
+    } else if (activeHandPose === 'hands_wave_greet') {
+      // Friendly side-to-side wave on right orb
+      const wave = Math.sin(this.elapsed * 9.0) * 0.085;
+      lx = -0.33;
+      ly = 0.46 + bobL;
       lz = 0.22;
+      rx = 0.37 + wave;
+      ry = 0.86 + Math.abs(wave) * 0.2;
+      rz = 0.25;
+    } else if (activeHandPose === 'hands_point_prop') {
+      // One orb extends smoothly forward-right to gesture toward a prop
+      lx = -0.31;
+      ly = 0.47 + bobL;
+      lz = 0.23;
+      rx = 0.27;
+      ry = 0.62 + bobR * 0.5;
+      rz = 0.45;
+    } else if (activeHandPose === 'hands_shrug_idk') {
+      // Both orbs float outward & slightly higher with gentle bob
+      lx = -0.44;
+      ly = 0.59 + bobL * 1.1;
+      lz = 0.26;
       rx = 0.44;
-      ry = 0.62 + bobR;
-      rz = 0.22;
-    } else if (isShyOrSad) {
+      ry = 0.59 + bobR * 1.1;
+      rz = 0.26;
+    } else if (activeHandPose === 'hands_scheming_rub') {
+      // Both orbs hover close in front of chest in tiny mischievous circles
+      const spin = this.elapsed * 7.8;
+      lx = -0.10 + Math.cos(spin) * 0.022;
+      ly = 0.55 + Math.sin(spin) * 0.02;
+      lz = 0.36;
+      rx = 0.10 - Math.cos(spin) * 0.022;
+      ry = 0.55 - Math.sin(spin) * 0.02;
+      rz = 0.36;
+    } else if (activeHandPose === 'hands_yawn_rub') {
+      // One orb softly rises toward cheek/eye in sleepy rub
+      const rub = Math.sin(this.elapsed * 3.8) * 0.018;
+      lx = -0.30;
+      ly = 0.44 + bobL * 0.5;
+      lz = 0.23;
+      rx = 0.16 + rub;
+      ry = 0.78 + Math.cos(this.elapsed * 3.8) * 0.014;
+      rz = 0.34;
+    } else if (activeHandPose === 'hands_wistful_clutch') {
+      // Orbs tucked gently against heart
+      lx = -0.13;
+      ly = 0.52 + bobL * 0.45;
+      lz = 0.33;
+      rx = 0.13;
+      ry = 0.52 + bobR * 0.45;
+      rz = 0.33;
+    } else if (activeHandPose === 'hands_tsundere_turn') {
+      // Crossed-tight near waist while head turns slightly away
+      lx = -0.20;
+      ly = 0.46 + bobL * 0.35;
+      lz = 0.28;
+      rx = 0.20;
+      ry = 0.46 + bobR * 0.35;
+      rz = 0.28;
+    } else if (isShyOrSad && !input.expressionRig) {
       lx = -0.25;
       ly = 0.40 + bobL * 0.5;
       lz = 0.28;
@@ -2288,9 +3118,10 @@ export class MiCharacterRig {
       browTilt: input.browTilt ?? 0,
       mouthCurve: input.mouthCurve ?? 0,
       mouthOpen: input.mouthOpen ?? 0,
-      speakOpen,
+      speakOpen: input.expressionRig ? 0 : speakOpen,
       blushIntensity: input.blushIntensity ?? 0.30,
-      blinkClosed: this.blinkClosed,
+      blinkClosed: input.expressionRig ? input.expressionRig.blinkClosed : this.blinkClosed,
+      rigView: input.expressionRig,
     });
   }
 

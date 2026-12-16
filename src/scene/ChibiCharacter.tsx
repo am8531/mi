@@ -49,11 +49,20 @@ import {
   mapHairColorToHex,
   mapRigZoneToTouchZone,
   resolveRigFaceChannels,
-  resolveTargetRigEmotion,
   selectBestRigHitbox,
   stepEmotionTransition,
   type MiRigHitboxZone,
 } from './miRigBridge';
+import {
+  resolveExpressionPriority,
+  type ExpressionPriorityInput,
+  type ExpressionPriorityResult,
+} from './miExpressionPriority';
+import {
+  MiExpressionRigEngine,
+  type ExpressionRigUpdateInput,
+  type MiHandPoseId,
+} from '../character/miExpressionRig';
 import {
   BODY_YAW_SPRING_DAMPING,
   BODY_YAW_SPRING_STIFFNESS,
@@ -313,6 +322,74 @@ export function ChibiCharacter() {
   const poutOutRef = useRef({ active: false, targetBodyYaw: 0, targetHeadLocalYaw: 0 });
   const gazeHysteresisRef = useRef(createGazeHysteresisState());
   const handClampOutRef = useRef({ x: 0, y: 0, z: 0 });
+  const exprPriorityInRef = useRef<ExpressionPriorityInput>({
+    nowMs: 0,
+    manualOverride: null,
+    isBonkedNow: false,
+    isPokeReactionNow: false,
+    pokeEmotionKind: 'pouty',
+    pokeEmoteKind: 'exclaim',
+    isCaressReactionNow: false,
+    caressEmotionKind: 'happy',
+    isCaressHeartActive: false,
+    isStartledNow: false,
+    reactionEmotion: null,
+    reactionExpiresAt: 0,
+    reactionEmoteGlyph: null,
+    isQuestionEmoteNow: false,
+    showEmoteGlyphs: true,
+    isNapping: false,
+    isDrawing: false,
+    isThinking: false,
+    isWindingCarousel: false,
+    isSwingingNet: false,
+    isWatchingButterfly: false,
+    isWatchingDrawing: false,
+    isInspecting: false,
+    isLateNightLowEnergy: false,
+    isWalking: false,
+  });
+  const exprPriorityOutRef = useRef<ExpressionPriorityResult>({
+    emotion: 'neutral',
+    tier: 'resting',
+    immediate: false,
+    emoteOverride: undefined,
+    reactionExpired: false,
+    wantStormCloud: false,
+  });
+  const expressionRigRef = useRef<MiExpressionRigEngine | null>(null);
+  if (!expressionRigRef.current) {
+    expressionRigRef.current = new MiExpressionRigEngine();
+  }
+  const exprRigInputRef = useRef<ExpressionRigUpdateInput>({
+    dt: 0.016,
+    elapsed: 0,
+    baseExpression: 'neutral',
+    primaryReaction: null,
+    secondaryTint: null,
+    secondaryWeight: 0,
+    moeWeights: null,
+    gazeX: 0,
+    gazeY: 0,
+    isWalking: false,
+    isInspecting: false,
+    isThinking: false,
+    isNapping: false,
+    isLateNight: false,
+    isSpeaking: false,
+    speechChar: '',
+    speechCharIndex: 0,
+    expressionIntensity: 1.0,
+    asymmetricBrowsEyes: true,
+    idleMicroHabitsFreq: 'subtle',
+    speechLipSyncEnabled: true,
+    sketchbookFaceFxEnabled: true,
+    blinkIntervalSec: 3.8,
+    blinkRateScale: 1.0,
+    focusChangeSeq: 0,
+    handPoseOverride: null,
+  });
+  const prevExprTierRef = useRef<'reaction' | 'resting'>('resting');
   const prevHeadYawRef = useRef(0);
   const walkCycleRef = useRef(0);
   const lastStepBeatRef = useRef(0);
@@ -1094,24 +1171,76 @@ export function ChibiCharacter() {
     const manualChanged = manualOverride !== prevManualOverrideRef.current;
     prevManualOverrideRef.current = manualOverride;
 
-    const targetRigEmotion = resolveTargetRigEmotion({
-      manualOverride,
-      isNapping: anim.isNapping,
-      isDrawing: anim.isDrawing,
-      isThinking: storeState.isThinking,
-      isWindingCarousel: anim.isWindingCarousel,
-      isSwingingNet: anim.isSwingingNet,
-      butterflyPerchOnMi: anim.butterflyPerchOnMi,
-      isWalking: walkingNow,
-      dominantEmotion: domEmotion,
-      mood,
-    });
+    // 5. Strict 2-Tier Expression Priority Stack (zero allocations, zero setState)
+    const activeHeldProp = anim.isDrawing
+      ? 'brush'
+      : storeState.mailboxOpen && anim.heldProp === 'none'
+        ? 'letter'
+        : anim.heldProp;
+    const isBonkedNow = nowPerfMs < anim.bonkedUntil;
+    const isPokeReactionNow = nowPerfMs < anim.pokeReactionUntil;
+    const isCaressReactionNow = !isPokeReactionNow && nowPerfMs < anim.caressEmotionUntil;
+    const isCaressHeartActive = isCaressReactionNow && nowPerfMs < anim.caressHeartUntil;
+    const isHeartsSuppressed = isPokeReactionNow || nowPerfMs < anim.suppressHeartsUntil;
+    const isStartledNow = nowPerfMs < anim.startledUntil;
+    const isSpeechOpenNow = storeState.speechVisible || anim.isTypingSpeech;
+    const isQuestionEmoteNow = !isSpeechOpenNow && nowPerfMs < anim.questionEmoteUntil;
+    const isWatchingButterflyNow =
+      anim.butterflyPerchOnMi !== 'none' ||
+      anim.butterflyFocusPos !== null ||
+      Boolean(anim.focusTarget && anim.focusTarget.id.includes('butterfly'));
+    const isInspectingNow =
+      anim.isWatchingDrawing ||
+      anim.isCrouching ||
+      Boolean(anim.focusTarget && !walkingNow && anim.focusTarget.id !== 'sky') ||
+      Boolean(anim.lookTarget && !walkingNow && (mood === 'curious' || storeState.mailboxOpen));
+    const isLateNightLowEnergy =
+      (anim.circadianHour >= 22.0 || anim.circadianHour < 5.5) && anim.ambientLightLevel < 0.35;
+    const isHurryingNow = walkingNow && walkSpeed > 2.35;
+
+    const epIn = exprPriorityInRef.current;
+    epIn.nowMs = nowPerfMs;
+    epIn.manualOverride = manualOverride;
+    epIn.isBonkedNow = isBonkedNow;
+    epIn.isPokeReactionNow = isPokeReactionNow;
+    epIn.pokeEmotionKind = anim.pokeEmotionKind;
+    epIn.pokeEmoteKind = anim.pokeEmoteKind;
+    epIn.isCaressReactionNow = isCaressReactionNow;
+    epIn.caressEmotionKind = anim.caressEmotionKind;
+    epIn.isCaressHeartActive = isCaressHeartActive;
+    epIn.isStartledNow = isStartledNow;
+    epIn.reactionEmotion = anim.reactionEmotion;
+    epIn.reactionExpiresAt = anim.reactionExpiresAt;
+    epIn.reactionEmoteGlyph = anim.reactionEmoteGlyph;
+    epIn.isQuestionEmoteNow = isQuestionEmoteNow;
+    epIn.showEmoteGlyphs = storeState.settings.showEmoteGlyphs;
+    epIn.isNapping = anim.isNapping;
+    epIn.isDrawing = anim.isDrawing;
+    epIn.isThinking = storeState.isThinking;
+    epIn.isWindingCarousel = anim.isWindingCarousel;
+    epIn.isSwingingNet = anim.isSwingingNet;
+    epIn.isWatchingButterfly = isWatchingButterflyNow;
+    epIn.isWatchingDrawing = anim.isWatchingDrawing;
+    epIn.isInspecting = isInspectingNow;
+    epIn.isLateNightLowEnergy = isLateNightLowEnergy;
+    epIn.isWalking = walkingNow;
+
+    const exprPriority = resolveExpressionPriority(epIn, exprPriorityOutRef.current);
+    if (exprPriority.reactionExpired) {
+      anim.reactionEmotion = null;
+      anim.reactionExpiresAt = 0;
+      anim.reactionEmoteGlyph = null;
+      anim.reactionHandPose = null;
+    }
+    const exitedReaction =
+      prevExprTierRef.current === 'reaction' && exprPriority.tier === 'resting';
+    prevExprTierRef.current = exprPriority.tier;
 
     const transition = stepEmotionTransition(
       emotionTransitionRef.current,
-      targetRigEmotion,
+      exprPriority.emotion,
       dt,
-      Boolean(manualOverride) || manualChanged,
+      exprPriority.immediate || manualChanged || exprPriority.reactionExpired || exitedReaction,
     );
     const liveEmotion = transition.emotion;
     anim.liveRigEmotion = liveEmotion;
@@ -1122,13 +1251,13 @@ export function ChibiCharacter() {
 
     const faceTargets = resolveRigFaceChannels({
       emotion: liveEmotion,
-      manualOverride: Boolean(manualOverride),
+      manualOverride: Boolean(manualOverride) || exprPriority.tier === 'reaction',
       isTypingSpeech: anim.isTypingSpeech,
       isNapping: anim.isNapping,
       rawExpr: expr,
     });
 
-    const faceDamp = manualOverride ? 18.0 : 9.5;
+    const faceDamp = exprPriority.tier === 'reaction' ? 18.0 : 9.5;
     const sf = smoothFaceRef.current;
     sf.eyelidDroop = THREE.MathUtils.damp(sf.eyelidDroop, faceTargets.eyelidDroop, faceDamp, dt);
     sf.eyeSquintHappy = THREE.MathUtils.damp(
@@ -1152,46 +1281,8 @@ export function ChibiCharacter() {
       dt,
     );
 
-    // 5. Update MiCharacterRig with live emotion, Yumi spring rig states, and all MoE channels
-    const activeHeldProp = anim.isDrawing
-      ? 'brush'
-      : storeState.mailboxOpen && anim.heldProp === 'none'
-        ? 'letter'
-        : anim.heldProp;
-    const isBonkedNow = nowPerfMs < anim.bonkedUntil;
-    const isPokeReactionNow = nowPerfMs < anim.pokeReactionUntil;
-    const isCaressReactionNow = !isPokeReactionNow && nowPerfMs < anim.caressEmotionUntil;
-    const isHeartsSuppressed = isPokeReactionNow || nowPerfMs < anim.suppressHeartsUntil;
-    const isStartledNow = nowPerfMs < anim.startledUntil;
-    const isSpeechOpenNow = storeState.speechVisible || anim.isTypingSpeech;
-    const isQuestionEmoteNow = !isSpeechOpenNow && nowPerfMs < anim.questionEmoteUntil;
-    const isInspectingNow =
-      anim.isWatchingDrawing ||
-      anim.isCrouching ||
-      Boolean(anim.lookTarget && !walkingNow && (mood === 'curious' || storeState.mailboxOpen));
-    const isHurryingNow = walkingNow && walkSpeed > 2.35;
-
-    const wantStormCloud =
-      storeState.settings.showEmoteGlyphs &&
-      !isPokeReactionNow &&
-      !isCaressReactionNow &&
-      (liveEmotion === 'sad' || (!manualOverride && mood === 'sad'));
-
-    const emoteOverride = isBonkedNow
-      ? 'bonked'
-      : isPokeReactionNow
-        ? anim.pokeEmoteKind
-        : isCaressReactionNow
-          ? 'heart'
-          : isStartledNow
-            ? 'exclaim'
-            : isQuestionEmoteNow
-              ? 'question'
-              : wantStormCloud
-                ? 'none'
-                : storeState.carouselSpinning && !isHeartsSuppressed
-                  ? 'pink_hearts'
-                  : undefined;
+    const wantStormCloud = exprPriority.wantStormCloud;
+    const emoteOverride = exprPriority.emoteOverride;
 
     const emoteTriggerSeq =
       anim.hopTriggerSeq +
@@ -1201,16 +1292,62 @@ export function ChibiCharacter() {
       heartBurstSeq +
       Math.floor(anim.gestureStartedAt / 100);
 
+    // 5b. Step Continuous Asymmetric 28-Channel Expression Rig (ZERO per-frame allocations!)
+    const restingBase = anim.isNapping
+      ? 'sleepy_heavy'
+      : anim.isDrawing || storeState.isThinking
+        ? 'listening_intently'
+        : isWatchingButterflyNow || isInspectingNow || anim.isSwingingNet || anim.isWindingCarousel
+          ? 'curious_headtilt'
+          : isLateNightLowEnergy
+            ? 'sleepy_heavy'
+            : 'neutral';
+
+    let poseOverride: MiHandPoseId | null = null;
+    if (waveAmount > 0) {
+      poseOverride = 'hands_wave_greet';
+    } else if (shrugAmount > 0.1) {
+      poseOverride = 'hands_shrug_idk';
+    } else if (isPokeReactionNow) {
+      poseOverride = anim.pokeHandPose;
+    } else if (isCaressReactionNow) {
+      poseOverride = anim.caressHandPose;
+    } else if (exprPriority.tier === 'reaction' && !manualOverride && anim.reactionHandPose) {
+      poseOverride = anim.reactionHandPose;
+    }
+
+    const rIn = exprRigInputRef.current;
+    rIn.dt = dt;
+    rIn.elapsed = t;
+    rIn.baseExpression = restingBase;
+    rIn.primaryReaction = exprPriority.tier === 'reaction' ? exprPriority.emotion : null;
+    rIn.secondaryTint = anim.manualSecondaryEmotion;
+    rIn.secondaryWeight = anim.manualSecondaryEmotion ? 0.45 : 0;
+    rIn.moeWeights = miBrainRuntime.getExpertWeightsRef();
+    rIn.gazeX = idleGlanceCurrentRef.current[0];
+    rIn.gazeY = idleGlanceCurrentRef.current[1];
+    rIn.isWalking = walkingNow;
+    rIn.isInspecting = isInspectingNow;
+    rIn.isThinking = storeState.isThinking;
+    rIn.isNapping = anim.isNapping;
+    rIn.isLateNight = isLateNightLowEnergy;
+    rIn.isSpeaking = anim.isTypingSpeech;
+    rIn.speechChar = anim.speechChar;
+    rIn.speechCharIndex = anim.speechCharIndex;
+    rIn.expressionIntensity = tune.bodyAudio.expressionIntensity;
+    rIn.asymmetricBrowsEyes = tune.bodyAudio.asymmetricBrowsEyes;
+    rIn.idleMicroHabitsFreq = tune.bodyAudio.idleMicroHabitsFreq;
+    rIn.speechLipSyncEnabled = tune.bodyAudio.speechLipSyncEnabled;
+    rIn.sketchbookFaceFxEnabled = tune.bodyAudio.sketchbookFaceFxEnabled;
+    rIn.blinkIntervalSec = tune.bodyAudio.blinkIntervalSec;
+    rIn.blinkRateScale = sf.blinkRateScale;
+    rIn.focusChangeSeq = anim.focusUpdatedAt;
+    rIn.handPoseOverride = poseOverride;
+
+    const rigView = expressionRigRef.current!.step(rIn);
+
     miRig.update(dt, {
-      emotion: isBonkedNow
-        ? 'annoyed'
-        : isPokeReactionNow
-          ? anim.pokeEmotionKind
-          : isCaressReactionNow
-            ? anim.caressEmotionKind
-            : isStartledNow
-              ? 'startled'
-              : liveEmotion,
+      emotion: liveEmotion,
       isWalking: walkingNow,
       walkSpeed: horizSpeed,
       isHurrying: isHurryingNow,
@@ -1267,6 +1404,9 @@ export function ChibiCharacter() {
       headTurnSpeed: tune.bodyAudio.headTurnSpeed,
       maxCloakTiltDeg: tune.bodyAudio.maxCloakTiltDeg,
       blinkIntervalSec: tune.bodyAudio.blinkIntervalSec,
+      expressionRig: rigView,
+      handPose: rigView.handPose,
+      hasActiveTimedReaction: exprPriority.tier === 'reaction',
     });
 
     // Keep contact shadow flush on the floor at y=0.005 even during bench sit
@@ -1363,7 +1503,8 @@ export function ChibiCharacter() {
     const showGlyphs = storeState.settings.showEmoteGlyphs;
     const singleEmoteSlotBusy = miRig.isEmoteActive() || storeState.isThinking;
 
-    // Floating hearts respond ONLY to `heartBurstSeq` (caress/affection) and NEVER to pokes.
+    // Floating hearts respond STRICTLY to explicit one-shot `heartBurstSeq` triggers
+    // (active caress stroke tick, affectionate chat reply, or gift) — NEVER continuously!
     if (heartBurstSeq !== prevHeartSeqRef.current) {
       prevHeartSeqRef.current = heartBurstSeq;
       if (!isHeartsSuppressed) {
@@ -1375,28 +1516,13 @@ export function ChibiCharacter() {
     }
     if (petHeartsRef.current) {
       const elapsed = t - petBurstStartRef.current;
-      const showMusicHearts =
-        !isHeartsSuppressed &&
-        !singleEmoteSlotBusy &&
-        showGlyphs &&
-        musicPlayingNow &&
-        !storeState.carouselSpinning;
       const showBurstHearts =
         !isHeartsSuppressed &&
         !storeState.isThinking &&
         showGlyphs &&
         elapsed >= 0 &&
         elapsed < 2.0;
-      if (showMusicHearts) {
-        petHeartsRef.current.visible = true;
-        petHeartsRef.current.children.forEach((child, idx) => {
-          const phase = (t * 0.36 + idx * 0.25) % 1;
-          const xOff = (idx - 1.5) * 0.34 + Math.sin(t * 1.4 + idx * 1.8) * 0.08;
-          child.position.set(xOff, 1.45 + phase * 1.05, 0.08);
-          const sc = Math.sin(phase * Math.PI) * 0.28;
-          child.scale.setScalar(Math.max(0.001, sc));
-        });
-      } else if (showBurstHearts) {
+      if (showBurstHearts) {
         petHeartsRef.current.visible = true;
         const p = elapsed / 2.0;
         petHeartsRef.current.children.forEach((child, idx) => {

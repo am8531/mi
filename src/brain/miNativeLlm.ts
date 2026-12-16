@@ -15,7 +15,6 @@
 import { useSyncExternalStore } from 'react';
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
-import { FileTransfer, type ProgressStatus } from '@capacitor/file-transfer';
 import {
   buildCognitiveMessages,
   buildPlainTextCognitivePacket,
@@ -25,12 +24,20 @@ import {
   type CognitivePromptInput,
 } from './cognitiveJsonSchema';
 import {
+  DEFAULT_DOWNLOAD_MAX_RETRIES,
+  formatBytesHuman,
+  lookupPartialDownload,
+  normalizePartialDownloadsMap,
+  type ActiveDownloadProgressState,
+  type PartialDownloadEntry,
+} from './downloadResumeUtils';
+import {
   buildChatCompletionsRequestBody,
   classifyGgufFilename,
   LLAMA_LLM_PORT,
   MiLlamaServer,
   parseChatCompletionsResponse,
-  type ModelTransferProgressEvent,
+  type DownloadProgressEvent,
 } from './miLlamaServerBridge';
 import {
   buildLiteRtPromptFromMessages,
@@ -48,7 +55,7 @@ import {
   type Slot1ActiveBackend,
   type Slot1EngineMode,
 } from './miLiteRtLlmBridge';
-import { miNativeSenses, verifyDownloadedFileBytes } from './miNativeSenses';
+import { miNativeSenses } from './miNativeSenses';
 import { estimateTokenCount, type VoiceChatMessage } from './voicePromptAndParser';
 
 export {
@@ -238,6 +245,8 @@ export interface NativeLlmSnapshot {
   liteRtDownloadedBytes: number;
   liteRtTotalBytes: number;
   liteRtDownloadPercent: number;
+  partialDownloads: Record<string, PartialDownloadEntry>;
+  activeDownload: ActiveDownloadProgressState | null;
   totalDiskBytes: number;
   activeModelKey: NativeGgufModelKey | null;
   activeCustomFilename: string | null;
@@ -436,6 +445,8 @@ class MiNativeLlmManager {
   private liteRtDownloadedBytes = 0;
   private liteRtTotalBytes = 0;
   private liteRtDownloadPercent = 0;
+  private partialDownloads: Record<string, PartialDownloadEntry> = {};
+  private activeDownload: ActiveDownloadProgressState | null = null;
 
   private activeModelKey: NativeGgufModelKey | null = null;
   private activeCustomFilename: string | null = null;
@@ -478,6 +489,7 @@ class MiNativeLlmManager {
 
     if (this.isNative) {
       this.installLifecycleHooks();
+      void this.refreshPartialDownloads();
     }
   }
 
@@ -575,6 +587,8 @@ class MiNativeLlmManager {
       liteRtDownloadedBytes: this.liteRtDownloadedBytes,
       liteRtTotalBytes: this.liteRtTotalBytes,
       liteRtDownloadPercent: this.liteRtDownloadPercent,
+      partialDownloads: { ...this.partialDownloads },
+      activeDownload: this.activeDownload ? { ...this.activeDownload } : null,
       totalDiskBytes,
       activeModelKey: this.activeModelKey,
       activeCustomFilename: this.activeCustomFilename,
@@ -814,13 +828,87 @@ class MiNativeLlmManager {
       }
     }
 
+    await this.refreshPartialDownloadsInternal();
     this.emit();
     return found;
   }
 
+  private async refreshPartialDownloadsInternal(): Promise<Record<string, PartialDownloadEntry>> {
+    if (!this.isNative) {
+      this.partialDownloads = {};
+      return this.partialDownloads;
+    }
+    try {
+      const res = await MiLlamaServer.listPartialDownloads();
+      this.partialDownloads = normalizePartialDownloadsMap(res?.partials);
+    } catch {
+      // Keep previous partial map on transient bridge read error
+    }
+    return this.partialDownloads;
+  }
+
   /**
-   * Streams a `.gguf` directly to device storage using native `@capacitor/file-transfer`.
-   * Progress UI emits are strictly throttled to >= 250ms.
+   * Scans `filesDir/models/` for any saved `*.part` files so Resume controls persist across app restarts.
+   */
+  public async refreshPartialDownloads(): Promise<Record<string, PartialDownloadEntry>> {
+    const map = await this.refreshPartialDownloadsInternal();
+    this.emit();
+    return map;
+  }
+
+  /**
+   * Pauses an active Slot 1 download cleanly while preserving every downloaded byte in `<filename>.part`.
+   */
+  public async pauseDownload(filename: string): Promise<boolean> {
+    if (!this.isNative || !filename) return false;
+    try {
+      const res = await MiLlamaServer.pauseDownload({ filename });
+      this.log(
+        'info',
+        'LLM',
+        `[NATIVE LLM] Pausing ${filename} (${formatBytesHuman(res.partialBytes)} saved)...`,
+      );
+      return Boolean(res.paused);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log('warn', 'LLM', `[NATIVE LLM] Pause request failed for ${filename}: ${msg}`);
+      return false;
+    }
+  }
+
+  /**
+   * Explicitly deletes a saved `<filename>.part` file after user confirmation.
+   */
+  public async deletePartialDownload(filename: string): Promise<boolean> {
+    if (!this.isNative || !filename) return false;
+    try {
+      const res = await MiLlamaServer.deletePartialDownload({ filename });
+      const matched = NATIVE_GGUF_MODELS.find(
+        (m) => m.filename.toLowerCase() === filename.toLowerCase(),
+      );
+      if (matched) {
+        const st = this.models[matched.id];
+        if (st.status !== 'ready' && st.status !== 'on_disk') {
+          st.status = 'not_downloaded';
+          st.downloadedBytes = 0;
+          st.progressPercent = 0;
+          st.error = null;
+        }
+      }
+      await this.refreshPartialDownloads();
+      this.log('info', 'CACHE', `[NATIVE LLM] Discarded partial download for ${filename}.`);
+      return Boolean(res.deleted);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log('warn', 'CACHE', `[NATIVE LLM] Failed to discard partial ${filename}: ${msg}`);
+      await this.refreshPartialDownloads();
+      return false;
+    }
+  }
+
+  /**
+   * Streams or resumes a `.gguf` directly to device storage using native `MiLlamaServer.downloadModel`
+   * with 64-bit HTTP Range resume, auto-retry on network drops, and Pause/Resume support.
    */
   public async downloadModel(modelKey: NativeGgufModelKey): Promise<boolean> {
     if (!this.isNative) {
@@ -835,99 +923,116 @@ class MiNativeLlmManager {
     const st = this.models[modelKey];
     const spec = st.spec;
     const url = buildHfGgufUrl(spec.repo, spec.filename);
-    const finalRelPath = `${NATIVE_MODELS_SUBDIR}/${spec.filename}`;
-    const partFilename = `${spec.filename}.part`;
-    const partRelPath = `${NATIVE_MODELS_SUBDIR}/${partFilename}`;
+    const existingPartial = lookupPartialDownload(this.partialDownloads, spec.filename);
+    const startBytes = existingPartial?.partialBytes ?? 0;
+    const initialTotal = Math.max(startBytes, spec.approxSizeMb * 1024 * 1024);
+    const initialPercent =
+      initialTotal > 0 ? Math.min(99, Math.round((startBytes / initialTotal) * 100)) : 0;
 
     this.busyModelKey = modelKey;
     st.status = 'downloading';
     st.error = null;
-    st.downloadedBytes = 0;
-    st.totalBytes = spec.approxSizeMb * 1024 * 1024;
-    st.progressPercent = 0;
+    st.downloadedBytes = startBytes;
+    st.totalBytes = initialTotal;
+    st.progressPercent = initialPercent;
+    this.activeDownload = {
+      filename: spec.filename,
+      downloadedBytes: startBytes,
+      totalBytes: initialTotal,
+      speedBytesPerSec: 0,
+      percent: initialPercent,
+      status: 'downloading',
+      attempt: 1,
+      maxAttempts: DEFAULT_DOWNLOAD_MAX_RETRIES,
+    };
     this.lastError = null;
     this.emit();
 
     this.log(
       'info',
       'LLM',
-      `[NATIVE LLM] Streaming ${spec.displayName} (~${spec.approxSizeMb} MB) to atomic .part staging file...`,
+      startBytes > 0
+        ? `[NATIVE LLM] Resuming ${spec.displayName} from ${formatBytesHuman(startBytes)} saved...`
+        : `[NATIVE LLM] Downloading ${spec.displayName} (~${spec.approxSizeMb} MB) with Range resume...`,
     );
 
     let progressHandle: PluginListenerHandle | null = null;
     let lastEmitAt = 0;
-    let expectedContentLength = 0;
 
     try {
       await this.ensureModelsDirectory();
-      try {
-        await Filesystem.deleteFile({ path: partRelPath, directory: Directory.Data });
-      } catch {
-        // ignore if no stale .part exists
-      }
-      const partUri = await this.getModelFileUri(partFilename);
 
-      progressHandle = await FileTransfer.addListener('progress', (ev: ProgressStatus) => {
-        if (ev.type !== 'download') return;
-        if (ev.url && ev.url !== url) return;
-        const now = Date.now();
-        const bytes = Math.max(0, Number(ev.bytes) || 0);
-        const reportedLen = Number(ev.contentLength) || 0;
-        if (reportedLen > 0) {
-          expectedContentLength = Math.max(expectedContentLength, reportedLen);
-        }
-        const total = Math.max(bytes, reportedLen || st.totalBytes);
-        const pct = total > 0 ? Math.min(100, Math.round((bytes / total) * 100)) : 0;
+      progressHandle = await MiLlamaServer.addListener(
+        'downloadProgress',
+        (ev: DownloadProgressEvent) => {
+          const evFile = ev.filename || ev.fileName || '';
+          if (evFile.toLowerCase() !== spec.filename.toLowerCase()) return;
+          const now = Date.now();
+          const down = Math.max(0, Number(ev.downloadedBytes) || 0);
+          const total = Math.max(down, Number(ev.totalBytes) || st.totalBytes);
+          const pct =
+            typeof ev.percent === 'number' && Number.isFinite(ev.percent)
+              ? Math.max(0, Math.min(100, Math.round(ev.percent)))
+              : total > 0
+                ? Math.min(100, Math.round((down / total) * 100))
+                : 0;
+          const status = ev.status || 'downloading';
+          const attempt = Math.max(1, Number(ev.attempt) || 1);
+          const maxAttempts = Math.max(1, Number(ev.maxAttempts) || DEFAULT_DOWNLOAD_MAX_RETRIES);
+          const speed = Math.max(0, Number(ev.speedBytesPerSec) || 0);
 
-        st.downloadedBytes = bytes;
-        st.totalBytes = total;
-        st.progressPercent = pct;
+          st.downloadedBytes = down;
+          st.totalBytes = total;
+          st.progressPercent = pct;
+          this.activeDownload = {
+            filename: spec.filename,
+            downloadedBytes: down,
+            totalBytes: total,
+            speedBytesPerSec: speed,
+            percent: pct,
+            status,
+            attempt,
+            maxAttempts,
+          };
 
-        if (now - lastEmitAt >= PROGRESS_EMIT_INTERVAL_MS || pct >= 100) {
-          lastEmitAt = now;
-          this.emit();
-        }
-      });
-
-      await FileTransfer.downloadFile({
-        url,
-        path: partUri,
-        progress: true,
-        connectTimeout: 30_000,
-        readTimeout: 0,
-      });
-
-      const stat = await Filesystem.stat({
-        path: partRelPath,
-        directory: Directory.Data,
-      });
-      const finalSize = Number(stat.size) || 0;
-      const check = verifyDownloadedFileBytes(
-        finalSize,
-        spec.minBytes,
-        expectedContentLength,
+          if (
+            now - lastEmitAt >= PROGRESS_EMIT_INTERVAL_MS ||
+            pct >= 100 ||
+            status === 'retrying' ||
+            status === 'paused'
+          ) {
+            lastEmitAt = now;
+            this.emit();
+          }
+        },
       );
-      if (!check.ok) {
-        try {
-          await Filesystem.deleteFile({ path: partRelPath, directory: Directory.Data });
-        } catch {
-          // ignore cleanup failure
-        }
-        throw new Error(check.reason ?? 'Downloaded model file failed byte-size verification.');
-      }
 
-      try {
-        await Filesystem.deleteFile({ path: finalRelPath, directory: Directory.Data });
-      } catch {
-        // ignore if final target did not exist
-      }
-      await Filesystem.rename({
-        from: partRelPath,
-        to: finalRelPath,
-        directory: Directory.Data,
-        toDirectory: Directory.Data,
+      const res = await MiLlamaServer.downloadModel({
+        url,
+        filename: spec.filename,
+        minBytes: spec.minBytes,
+        authToken: this.hfToken || undefined,
       });
 
+      if (res.paused) {
+        const saved = Math.max(0, Number(res.partialBytes) || st.downloadedBytes);
+        st.status = 'not_downloaded';
+        st.downloadedBytes = saved;
+        st.error = null;
+        this.lastError = null;
+        this.log(
+          'info',
+          'LLM',
+          `[NATIVE LLM] Paused ${spec.displayName} (${formatBytesHuman(saved)} saved on disk — tap Resume anytime).`,
+        );
+        return false;
+      }
+
+      if (!res.ok) {
+        throw new Error('MiLlamaServer.downloadModel returned ok=false');
+      }
+
+      const finalSize = Math.max(0, Number(res.sizeBytes) || 0);
       const finalUri = await this.getModelFileUri(spec.filename);
       st.diskSizeBytes = finalSize;
       st.diskUri = finalUri;
@@ -948,12 +1053,7 @@ class MiNativeLlmManager {
       st.status = 'error';
       st.error = msg;
       this.lastError = msg;
-      this.log('error', 'LLM', `[NATIVE LLM] Download failed for ${spec.displayName}: ${msg}`);
-      try {
-        await Filesystem.deleteFile({ path: partRelPath, directory: Directory.Data });
-      } catch {
-        // ignore if file wasn't created
-      }
+      this.log('error', 'LLM', `[NATIVE LLM] Download interrupted for ${spec.displayName}: ${msg}`);
       return false;
     } finally {
       if (progressHandle) {
@@ -963,6 +1063,7 @@ class MiNativeLlmManager {
           // ignore
         }
       }
+      this.activeDownload = null;
       this.busyModelKey = null;
       await this.scanDiskModels();
       this.emit();
@@ -1171,17 +1272,35 @@ class MiNativeLlmManager {
     }
 
     const tokenToUse = (explicitAuthToken ?? this.hfToken).trim();
+    const existingPartial = lookupPartialDownload(this.partialDownloads, entry.filename);
+    const startBytes = existingPartial?.partialBytes ?? 0;
+    const initialTotal = Math.max(startBytes, entry.approxSizeMb * 1024 * 1024);
+    const initialPercent =
+      initialTotal > 0 ? Math.min(99, Math.round((startBytes / initialTotal) * 100)) : 0;
+
     this.liteRtDownloadingFilename = entry.filename;
-    this.liteRtDownloadedBytes = 0;
-    this.liteRtTotalBytes = entry.approxSizeMb * 1024 * 1024;
-    this.liteRtDownloadPercent = 0;
+    this.liteRtDownloadedBytes = startBytes;
+    this.liteRtTotalBytes = initialTotal;
+    this.liteRtDownloadPercent = initialPercent;
+    this.activeDownload = {
+      filename: entry.filename,
+      downloadedBytes: startBytes,
+      totalBytes: initialTotal,
+      speedBytesPerSec: 0,
+      percent: initialPercent,
+      status: 'downloading',
+      attempt: 1,
+      maxAttempts: DEFAULT_DOWNLOAD_MAX_RETRIES,
+    };
     this.lastError = null;
     this.emit();
 
     this.log(
       'info',
       'LLM',
-      `[LITERT-LM] Downloading ${entry.displayName} (${tokenToUse ? 'with HF token' : 'no token'})...`,
+      startBytes > 0
+        ? `[LITERT-LM] Resuming ${entry.displayName} from ${formatBytesHuman(startBytes)} saved...`
+        : `[LITERT-LM] Downloading ${entry.displayName} (${tokenToUse ? 'with HF token' : 'no token'})...`,
     );
 
     let progressHandle: PluginListenerHandle | null = null;
@@ -1189,20 +1308,44 @@ class MiNativeLlmManager {
 
     try {
       progressHandle = await MiLlamaServer.addListener(
-        'modelTransferProgress',
-        (ev: ModelTransferProgressEvent) => {
-          if (ev.mode !== 'download' || ev.fileName !== entry.filename) return;
+        'downloadProgress',
+        (ev: DownloadProgressEvent) => {
+          const evFile = ev.filename || ev.fileName || '';
+          if (evFile.toLowerCase() !== entry.filename.toLowerCase()) return;
           const now = Date.now();
-          this.liteRtDownloadedBytes = Math.max(0, Number(ev.bytesCopied) || 0);
-          this.liteRtTotalBytes = Math.max(
-            this.liteRtDownloadedBytes,
-            Number(ev.totalBytes) || this.liteRtTotalBytes,
-          );
-          this.liteRtDownloadPercent = Math.max(
-            0,
-            Math.min(100, Math.round(Number(ev.percent) || 0)),
-          );
-          if (now - lastEmitAt >= PROGRESS_EMIT_INTERVAL_MS || this.liteRtDownloadPercent >= 100) {
+          const down = Math.max(0, Number(ev.downloadedBytes) || 0);
+          const total = Math.max(down, Number(ev.totalBytes) || this.liteRtTotalBytes);
+          const pct =
+            typeof ev.percent === 'number' && Number.isFinite(ev.percent)
+              ? Math.max(0, Math.min(100, Math.round(ev.percent)))
+              : total > 0
+                ? Math.min(100, Math.round((down / total) * 100))
+                : 0;
+          const status = ev.status || 'downloading';
+          const attempt = Math.max(1, Number(ev.attempt) || 1);
+          const maxAttempts = Math.max(1, Number(ev.maxAttempts) || DEFAULT_DOWNLOAD_MAX_RETRIES);
+          const speed = Math.max(0, Number(ev.speedBytesPerSec) || 0);
+
+          this.liteRtDownloadedBytes = down;
+          this.liteRtTotalBytes = total;
+          this.liteRtDownloadPercent = pct;
+          this.activeDownload = {
+            filename: entry.filename,
+            downloadedBytes: down,
+            totalBytes: total,
+            speedBytesPerSec: speed,
+            percent: pct,
+            status,
+            attempt,
+            maxAttempts,
+          };
+
+          if (
+            now - lastEmitAt >= PROGRESS_EMIT_INTERVAL_MS ||
+            pct >= 100 ||
+            status === 'retrying' ||
+            status === 'paused'
+          ) {
             lastEmitAt = now;
             this.emit();
           }
@@ -1215,6 +1358,17 @@ class MiNativeLlmManager {
         minBytes: entry.minBytes,
         authToken: tokenToUse || undefined,
       });
+
+      if (res.paused) {
+        const saved = Math.max(0, Number(res.partialBytes) || this.liteRtDownloadedBytes);
+        this.lastError = null;
+        this.log(
+          'info',
+          'LLM',
+          `[LITERT-LM] Paused ${entry.filename} (${formatBytesHuman(saved)} saved — tap Resume anytime).`,
+        );
+        return false;
+      }
 
       if (!res.ok) {
         throw new Error('MiLlamaServer.downloadModel returned ok=false');
@@ -1233,7 +1387,7 @@ class MiNativeLlmManager {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.lastError = msg;
-      this.log('error', 'LLM', `[LITERT-LM] Download failed for ${entry.filename}: ${msg}`);
+      this.log('error', 'LLM', `[LITERT-LM] Download interrupted for ${entry.filename}: ${msg}`);
       return false;
     } finally {
       if (progressHandle) {
@@ -1243,6 +1397,7 @@ class MiNativeLlmManager {
           // ignore
         }
       }
+      this.activeDownload = null;
       this.liteRtDownloadingFilename = null;
       await this.scanDiskModels();
       this.emit();

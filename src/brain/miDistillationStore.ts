@@ -21,6 +21,7 @@
 import { useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { MiLlamaServer } from './miLlamaServerBridge';
+import { miBuiltInCortex } from './miBuiltInCortex';
 import type { VoiceChatMessage } from './voicePromptAndParser';
 
 export type DistillationCaptureMode = 'starred_only' | 'auto_cloud';
@@ -295,6 +296,10 @@ class MiDistillationStore {
       this.saved.set(id, updated);
       this.emit();
       await idbPutCapture(updated);
+      miBuiltInCortex.applyPlasticityReward({
+        reward: 0.75,
+        reason: 'gold turn starred (★)',
+      });
       return true;
     }
 
@@ -304,6 +309,10 @@ class MiDistillationStore {
     this.saved.set(id, promoted);
     this.emit();
     await idbPutCapture(promoted);
+    miBuiltInCortex.applyPlasticityReward({
+      reward: 0.75,
+      reason: 'gold turn starred (★)',
+    });
     return true;
   }
 

@@ -40,6 +40,12 @@ import { formatTopMemoriesForHeader } from '../brain/miMemoryUtils';
 import { miWorkingMemory } from '../brain/miWorkingMemory';
 import { miDistillationStore } from '../brain/miDistillationStore';
 import { miPresence } from '../brain/miPresence';
+import { miBuiltInCortex } from '../brain/miBuiltInCortex';
+import { routeDialogueExpression } from '../character/miExpressionRig';
+import {
+  composeBuiltInReply,
+  formatBuiltInCortexContextForLlm,
+} from '../brain/miBuiltInResponder';
 import {
   cognitivePacketToExecutionPlan,
   computeMiSpeechBeatMs,
@@ -886,9 +892,50 @@ class ActionRunner {
         recalledMemoryText: topMemories,
       });
       const surpriseCtx = miActiveInference.formatSurpriseContextForLlm();
-      const verifiedFact = surpriseCtx
-        ? `${baseVerifiedFact} ${surpriseCtx}.`
-        : baseVerifiedFact;
+      // Keep Built-In Neural Cortex GRU & Hopfield memory synchronized with every Slot 1 turn
+      // and pass its subconscious mood + Hopfield associations as compact context to Slot 1.
+      const stLlm = worldStore.getState();
+      const brainSnapLlm = miBrainRuntime.getUiSnapshot();
+      const todNormLlm =
+        stLlm.settings.timeOfDay === 'morning'
+          ? 0.25
+          : stLlm.settings.timeOfDay === 'golden'
+            ? 0.65
+            : 1.0;
+      const weatherNormLlm =
+        stLlm.settings.weather === 'breeze' ? 0 : stLlm.settings.weather === 'petals' ? 0.5 : 1;
+      const cortexTurn = miBuiltInCortex.processEvent({
+        text: cleanInput,
+        slot2Embedding: queryVec,
+        drives: {
+          curiosity: brainSnapLlm.drives.curiosity,
+          loneliness: brainSnapLlm.drives.loneliness,
+          energy: brainSnapLlm.drives.energy,
+          affection: brainSnapLlm.drives.attachment,
+          surprise: Math.min(1, (activeInfSnap.currentSurprisePct ?? 0) / 100),
+          timeOfDayNorm: todNormLlm,
+          weatherNorm: weatherNormLlm,
+          focusDistanceNorm: Math.min(1, (worldStore.anim.cameraProximity ?? 5) / 14),
+        },
+        eventLabel: `slot1 · ${cleanInput.slice(0, 24)}`,
+        storeInHopfield: cleanInput.split(/\s+/).length >= 3,
+        hopfieldMeta: {
+          topic: cleanInput.replace(/[?!.]+$/g, '').slice(0, 42).toLowerCase(),
+          emotionTag: mood,
+          landmark: (compactNear || 'clearing').slice(0, 24),
+          snippet: cleanInput.slice(0, 96),
+          rewardValence: sentiment === 'praise' ? 0.7 : sentiment === 'scold' ? -0.5 : 0.25,
+        },
+        hopfieldTopK: 4,
+        emitUi: true,
+      });
+      const cortexCtx = formatBuiltInCortexContextForLlm(
+        cortexTurn.output,
+        cortexTurn.hopfieldHits,
+      );
+      const verifiedFact = [baseVerifiedFact, surpriseCtx ? `${surpriseCtx}.` : '', cortexCtx]
+        .filter(Boolean)
+        .join(' ');
 
       const recentExchanges = this.getRecentVoiceExchanges(3);
       onnxSenses.logVoiceFact(verifiedFact);
@@ -1009,190 +1056,116 @@ class ActionRunner {
       };
     }
 
-    // Tier 4: Slot 1 is NOT running — Built-in instant neural voice
-    const lower = cleanInput.toLowerCase();
-    const wordCount = cleanInput.split(/\s+/).filter(Boolean).length;
-    const isScold = sentiment === 'scold';
-    const isGenuineCompliment =
-      sentiment === 'praise' &&
-      /\b(love you|you'?re (so )?(cute|sweet|adorable|amazing|awesome|clever|smart|wonderful|the best)|good job|great job|proud of you|thank you so much|thanks mi)\b/i.test(
-        lower,
-      );
-
-    // 1. Explicit greeting check BEFORE general semantic intents or farewell
-    if (isExplicitGreeting(cleanInput) && !cleanInput.includes('?') && wordCount <= 5) {
-      const greetingPool = ['...hi.', '...oh. hey.', '...still here.'];
-      const line = greetingPool[this.offlineReplyCursor % greetingPool.length];
-      this.offlineReplyCursor += 1;
-      const tok = estimateTokenCount(line);
-      onnxSenses.logVoiceReply('Neural', tok, 'greeting');
-      return {
-        summary: 'offline greeting',
-        voiceLabel: 'Neural',
-        tokenCount: tok,
-        response: {
-          mood: 'happy',
-          steps: [
-            { type: 'emote', emotion: 'happy', gesture: 'wave' },
-            { type: 'speak', text: line, emotion: 'happy' },
-          ],
-        },
-      };
-    }
-
-    // 2. Explicit farewell ONLY (NEVER from loose embedding cosine similarity!)
-    if (isExplicitFarewell(cleanInput)) {
-      const line = '...okay. see you later.';
-      const tok = estimateTokenCount(line);
-      onnxSenses.logVoiceReply('Neural', tok, 'farewell');
-      return {
-        summary: 'offline farewell',
-        voiceLabel: 'Neural',
-        tokenCount: tok,
-        response: {
-          mood: 'neutral',
-          steps: [
-            { type: 'emote', emotion: 'neutral', gesture: 'wave' },
-            { type: 'speak', text: line, emotion: 'neutral' },
-          ],
-        },
-      };
-    }
-
-    // 3. Check if the user mentioned a remembered fact or taught nickname
-    if (queryVec) {
-      const relevantMems = miWorldModel.retrieveRelevantMemories(queryVec, 2, 0.28);
-      if (relevantMems.length > 0 && !isScold) {
-        const topMem = relevantMems[0].memory;
-        const memLine =
-          topMem.kind === 'nickname'
-            ? `oh! i remember ${topMem.text}—want me to walk over and say hi?`
-            : `mm, i remember you told me: "${topMem.text}"!`;
-        const tok = estimateTokenCount(memLine);
-        onnxSenses.logVoiceReply('Neural', tok, 'memory recall');
-        return {
-          summary: 'offline semantic memory recall',
-          voiceLabel: 'Neural',
-          tokenCount: tok,
-          response: {
-            mood: 'happy',
-            steps: [
-              { type: 'emote', emotion: 'happy', gesture: 'tilt' },
-              { type: 'speak', text: memLine, emotion: 'happy' },
-            ],
-          },
-        };
-      }
-    }
-
+    // Tier 4: Slot 1 is NOT running — Deeper Built-In Neural Cortex Responder
+    // Uses 128-dim encoder + 64-dim GRU + 2-layer Residual MLP + 256-slot Modern Hopfield Memory
+    // combined with live 3D scene context for authentic multi-turn Mi replies with zero LLM downloads.
     const objects = miWorldModel.getPerceivedObjects();
     const nearest = objects[0];
     const st = worldStore.getState();
+    const brainSnap = miBrainRuntime.getUiSnapshot();
+    const visionSnap = miFirstPersonVision.getSnapshot();
+    const workMem = miWorkingMemory.getState();
+    const activeInfNow = miActiveInference.getSnapshot();
 
-    if (isScold) {
-      const line = '...okay, okay! i’ll play fair and be careful from now on, promise.';
-      const tok = estimateTokenCount(line);
-      onnxSenses.logVoiceReply('Neural', tok, 'fair-play');
-      return {
-        summary: 'offline fair-play reply',
-        voiceLabel: 'Neural',
-        tokenCount: tok,
-        response: {
-          mood: 'sad',
-          steps: [
-            { type: 'emote', emotion: 'sad', gesture: 'tilt' },
-            { type: 'speak', text: line, emotion: 'sad' },
-          ],
-        },
-      };
+    const recalledExternal = queryVec
+      ? miWorldModel.retrieveRelevantMemories(queryVec, 3, 0.3).map((m) => ({
+          text: m.memory.text,
+          score: m.similarity,
+        }))
+      : [];
+
+    const todNorm =
+      st.settings.timeOfDay === 'morning'
+        ? 0.25
+        : st.settings.timeOfDay === 'golden'
+          ? 0.65
+          : 1.0;
+    const weatherNorm =
+      st.settings.weather === 'breeze' ? 0 : st.settings.weather === 'petals' ? 0.5 : 1;
+
+    const cortexSnapNow = miBuiltInCortex.getSnapshot();
+    const recentTouch: 'caress' | 'poke' | 'none' =
+      brainSnap.attitudeStance === 'sulky' ||
+      Date.now() < worldStore.anim.startledUntil + 15_000 ||
+      cortexSnapNow.lastEventLabel.includes('poke')
+        ? 'poke'
+        : cortexSnapNow.lastEventLabel === 'caress' &&
+            Date.now() - cortexSnapNow.updatedAt < 35_000
+          ? 'caress'
+          : 'none';
+
+    const focusedLabel =
+      visionSnap.primaryFocus?.label ??
+      nearest?.taughtNickname ??
+      nearest?.canonicalName ??
+      null;
+
+    const built = composeBuiltInReply({
+      userText: cleanInput,
+      userName: workMem.userName,
+      recentTopic: workMem.recentTopic,
+      activeGame: workMem.activeGame,
+      timeOfDay: st.settings.timeOfDay,
+      weather: st.settings.weather,
+      focusedObject: focusedLabel,
+      nearestLandmark: nearest?.taughtNickname ?? nearest?.canonicalName ?? null,
+      hasDrawing: Boolean(st.floorDataUrl || st.easelDataUrl),
+      drawingSummary:
+        visionSnap.clipInterpretations[0]?.label ??
+        (st.easelDataUrl ? 'easel sketch' : st.floorDataUrl ? 'floor chalk drawing' : null),
+      butterflyNearby: miConfigRef.current.world.butterflyCount > 0,
+      butterflyOnMi: worldStore.anim.butterflyPerchOnMi !== 'none',
+      currentMood: st.mood,
+      sulkyActive: brainSnap.attitudeStance === 'sulky',
+      recentTouch,
+      drives: {
+        curiosity: brainSnap.drives.curiosity,
+        loneliness: brainSnap.drives.loneliness,
+        energy: brainSnap.drives.energy,
+        affection: brainSnap.drives.attachment,
+        surprise: Math.min(1, (activeInfNow.currentSurprisePct ?? 0) / 100),
+        timeOfDayNorm: todNorm,
+        weatherNorm,
+        focusDistanceNorm: Math.min(1, (worldStore.anim.cameraProximity ?? 5) / 14),
+      },
+      slot2Embedding: queryVec ?? null,
+      recalledMemories: recalledExternal,
+    });
+
+    // Update Observatory mind stream with real Hopfield hits, inner thought & 128D+GRU spectrum
+    miMindStream.recordCurrentThought(built.thought);
+    if (built.hopfieldHits.length > 0) {
+      miMindStream.recordRecalledMemories(
+        built.hopfieldHits.slice(0, 4).map((h) => ({
+          id: h.meta.id,
+          label: `Hopfield · ${h.meta.topic}`,
+          text: h.meta.snippet,
+          relevancePct: Math.max(1, Math.round(h.attentionWeight * 100)),
+        })),
+      );
     }
-
-    if (isGenuineCompliment) {
-      const line = 'aww, thank you! that makes my paper heart feel super bright.';
-      const tok = estimateTokenCount(line);
-      onnxSenses.logVoiceReply('Neural', tok, 'affection');
-      return {
-        summary: 'offline affection reply',
-        voiceLabel: 'Neural',
-        tokenCount: tok,
-        response: {
-          mood: 'happy',
-          steps: [
-            { type: 'emote', emotion: 'happy', gesture: 'hop' },
-            { type: 'speak', text: line, emotion: 'happy' },
-          ],
-        },
-      };
+    if (!queryVec) {
+      miMindStream.recordEmbeddingVector(miBuiltInCortex.getLiveSpectrum64(), 'cortex', 192);
     }
+    miMindStream.recordVoiceReply({
+      kvCacheHit: null,
+      promptMs: built.cortexOutput.forwardMs,
+    });
 
-    if (sentiment === 'sad') {
-      const line = '...hey, i’m right here with you. want to sit on the bench or doodle something together?';
-      const tok = estimateTokenCount(line);
-      onnxSenses.logVoiceReply('Neural', tok, 'support');
-      return {
-        summary: 'offline gentle support',
-        voiceLabel: 'Neural',
-        tokenCount: tok,
-        response: {
-          mood: 'curious',
-          steps: [
-            { type: 'emote', emotion: 'curious', gesture: 'tilt' },
-            { type: 'speak', text: line, emotion: 'curious' },
-          ],
-        },
-      };
-    }
-
-    const nearestLabel = nearest
-      ? `${nearest.taughtNickname ? `${nearest.taughtNickname} (the ${nearest.canonicalName})` : `the ${nearest.canonicalName}`} ${nearest.relativeDir}`
-      : 'the paper courtyard';
-
-    // Friendly preference / question response when Slot 1 is unloaded
-    if (/\b(night|twilight|evening)\b/.test(lower) && /\b(day|morning|sun|afternoon)\b/.test(lower)) {
-      const line =
-        'hmm, i love cozy twilight when the string lights glow, but sunny mornings are great for sketching too! which do you like better?';
-      const tok = estimateTokenCount(line);
-      onnxSenses.logVoiceReply('Neural', tok, 'curious chat');
-      return {
-        summary: 'offline curious reply',
-        voiceLabel: 'Neural',
-        tokenCount: tok,
-        response: {
-          mood: 'curious',
-          steps: [
-            { type: 'emote', emotion: 'curious', gesture: 'tilt' },
-            { type: 'speak', text: line, emotion: 'curious' },
-          ],
-        },
-      };
-    }
-
-    const groundedPool = [
-      `...by the ${nearest?.taughtNickname ?? nearest?.canonicalName ?? 'paper'}.`,
-      st.carouselSpinning
-        ? '...listening to the carousel.'
-        : '...still here.',
-      st.floorDataUrl || st.easelDataUrl
-        ? '...ink on the paper.'
-        : '...nothing much.',
-      `...quiet over here.`,
-    ];
-
-    const idx = this.offlineReplyCursor % groundedPool.length;
-    this.offlineReplyCursor += 1;
-    const chosenLine = groundedPool[idx];
-    const tok = estimateTokenCount(chosenLine);
-    onnxSenses.logVoiceReply('Neural', tok, 'grounded chat');
+    const tok = estimateTokenCount(built.reply);
+    onnxSenses.logVoiceReply('Built-In Cortex', tok, built.strategy);
 
     return {
-      summary: 'offline grounded reply',
-      voiceLabel: 'Neural',
+      summary: built.actionSummary,
+      voiceLabel: 'Built-In Cortex',
+      sourceLabel: 'Built-In Cortex',
+      latencyMs: Math.max(1, Math.round(built.cortexOutput.forwardMs)),
       tokenCount: tok,
       response: {
-        mood: 'curious',
+        mood: built.mood,
         steps: [
-          { type: 'emote', emotion: 'curious', gesture: 'tilt' },
-          { type: 'speak', text: chosenLine, emotion: 'curious' },
+          { type: 'emote', emotion: built.mood, gesture: built.gesture },
+          { type: 'speak', text: built.reply, emotion: built.mood },
         ],
       },
     };
@@ -1385,6 +1358,46 @@ class ActionRunner {
       if (cleanInput) {
         miWorkingMemory.updateFromUserTurn(cleanInput, {
           userMoodHint: route?.sentiment.dominantSentiment ?? null,
+        });
+        const brainSnapNow = miBrainRuntime.getUiSnapshot();
+        const nearestNow = miWorldModel.getPerceivedObjects()[0];
+        const todNow =
+          st.settings.timeOfDay === 'morning'
+            ? 0.25
+            : st.settings.timeOfDay === 'golden'
+              ? 0.65
+              : 1.0;
+        const weatherNow =
+          st.settings.weather === 'breeze' ? 0 : st.settings.weather === 'petals' ? 0.5 : 1;
+        miBuiltInCortex.processEvent({
+          text: cleanInput,
+          slot2Embedding: embedRes?.backend === 'onnx' ? embedRes.vector : null,
+          drives: {
+            curiosity: brainSnapNow.drives.curiosity,
+            loneliness: brainSnapNow.drives.loneliness,
+            energy: brainSnapNow.drives.energy,
+            affection: brainSnapNow.drives.attachment,
+            surprise: Math.min(1, (miActiveInference.getSnapshot().currentSurprisePct ?? 0) / 100),
+            timeOfDayNorm: todNow,
+            weatherNorm: weatherNow,
+            focusDistanceNorm: Math.min(1, (worldStore.anim.cameraProximity ?? 5) / 14),
+          },
+          eventLabel: `turn · ${cleanInput.slice(0, 24)}`,
+          storeInHopfield: cleanInput.split(/\s+/).filter(Boolean).length >= 3,
+          hopfieldMeta: {
+            topic: cleanInput.replace(/[?!.]+$/g, '').slice(0, 42).toLowerCase(),
+            emotionTag: st.mood,
+            landmark: (nearestNow?.canonicalName ?? 'clearing').slice(0, 24),
+            snippet: cleanInput.slice(0, 96),
+            rewardValence:
+              route?.sentiment.dominantSentiment === 'praise'
+                ? 0.72
+                : route?.sentiment.dominantSentiment === 'scold'
+                  ? -0.5
+                  : 0.25,
+          },
+          hopfieldTopK: 4,
+          emitUi: true,
         });
       }
 
@@ -2274,8 +2287,35 @@ class ActionRunner {
         if (speechPriority === 'ambient' && !worldStore.canAcceptSpeech('ambient')) {
           break;
         }
-        // Start expression/mood immediately, then take Yumi's subtle embodied beat before typing words
+        // Start nuanced 39-preset expression + hand choreography + brief emote immediately
         worldStore.setMood(emotion);
+        const w = miBrainRuntime.getExpertWeightsRef();
+        const stNow = worldStore.getState();
+        const lastUserLine =
+          [...stNow.transcript].reverse().find((m) => m.role === 'user')?.text ?? '';
+        const exprCue = routeDialogueExpression({
+          userText: speechPriority === 'user' ? lastUserLine : '',
+          replyText: cleanText,
+          baseMood: emotion,
+          moeWeights: {
+            playful: w[0] ?? 0.16,
+            shy: w[1] ?? 0.16,
+            lonely: w[2] ?? 0.16,
+            mischievous: w[3] ?? 0.16,
+            dreamy: w[4] ?? 0.16,
+            quirky: w[5] ?? 0.16,
+          },
+          timeOfDay: stNow.settings.timeOfDay,
+        });
+        worldStore.triggerTimedReaction(
+          exprCue.preset,
+          undefined,
+          exprCue.emoteCue !== 'none' ? exprCue.emoteCue : null,
+          exprCue.handPose,
+        );
+        if (exprCue.heartsAllowed && speechPriority === 'user') {
+          worldStore.triggerHeartBurst();
+        }
         if (!meta?.skipTranscript) {
           const beatMs = computeMiSpeechBeatMs(cleanText, emotion);
           if (beatMs > 0) {

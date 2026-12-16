@@ -47,6 +47,10 @@ import { useDistillationSnapshot } from '../brain/miDistillationStore';
 import { miWorkingMemory } from '../brain/miWorkingMemory';
 import { onnxSenses } from '../brain/onnxSenses';
 import {
+  formatCortexParamBadge,
+  useBuiltInCortexSnapshot,
+} from '../brain/miBuiltInCortex';
+import {
   MOE_REACTOR_COLORS,
   buildNamedLandmarkExpectations,
   formatLandmarkTacticalStatus,
@@ -387,6 +391,7 @@ export function MiBrainObservatory() {
   const nativeLlm = useNativeLlmSnapshot();
   const nativeSenses = useNativeSensesSnapshot();
   const distill = useDistillationSnapshot();
+  const builtInCortex = useBuiltInCortexSnapshot();
   const memories = useWorldStore((s) => s.memories);
   const easelDataUrl = useWorldStore((s) => s.easelDataUrl);
   const floorDataUrl = useWorldStore((s) => s.floorDataUrl);
@@ -521,13 +526,19 @@ export function MiBrainObservatory() {
             <Zap className="w-3.5 h-3.5 text-sky-300" />
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <h2 className="font-sketch-mono text-xs sm:text-[13px] font-bold tracking-wider uppercase text-slate-100 truncate">
                 MI’S MIND // CORTEX HUD
               </h2>
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-sky-400/35 bg-sky-500/12 font-sketch-mono text-[9.5px] font-semibold uppercase text-sky-200 whitespace-nowrap">
                 <span className="w-1.5 h-1.5 rounded-full bg-cyan-300 observatory-pulse-dot" />
                 {brain.dominantEmotion}
+              </span>
+              <span
+                data-testid="observatory-builtin-cortex-badge"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-violet-400/40 bg-violet-500/15 font-sketch-mono text-[9px] font-semibold text-violet-200 whitespace-nowrap tabular-nums"
+              >
+                Built-In Cortex · {formatCortexParamBadge(builtInCortex.paramCount)}
               </span>
             </div>
           </div>
@@ -718,6 +729,48 @@ export function MiBrainObservatory() {
               ) : (
                 <p className="font-sketch-mono text-[11px] text-slate-400">
                   Chat or teach Mi something new to encode neural engrams here.
+                </p>
+              )}
+            </section>
+
+            {/* Continuous Modern Hopfield Associative Engrams (128-D Softmax Attention) */}
+            <section
+              data-testid="observatory-hopfield-engrams"
+              className="obsidian-hud-card rounded-xl p-3 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-sketch-mono text-[10.5px] font-semibold uppercase tracking-wider text-violet-300">
+                  HOPFIELD ASSOCIATIVE MEMORY (128-D)
+                </h3>
+                <span className="font-sketch-mono text-[10px] text-violet-200/90 tabular-nums">
+                  {builtInCortex.hopfieldCount} / {builtInCortex.hopfieldCapacity} SLOTS
+                </span>
+              </div>
+
+              {builtInCortex.lastHopfieldHits.length > 0 ? (
+                <div className="space-y-1.5">
+                  {builtInCortex.lastHopfieldHits.slice(0, 4).map((hit) => (
+                    <div
+                      key={hit.id}
+                      className="flex items-start justify-between gap-2.5 rounded-lg bg-[#060B18] border border-violet-400/25 px-2.5 py-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-sketch-mono text-[10px] font-semibold text-violet-200 truncate">
+                          {hit.topic} · <span className="text-slate-400">{hit.landmark}</span>
+                        </div>
+                        <p className="text-xs text-slate-300 leading-snug truncate">
+                          {hit.snippet}
+                        </p>
+                      </div>
+                      <span className="px-1.5 py-0.5 rounded border border-violet-400/40 bg-violet-500/15 text-violet-200 font-sketch-mono text-[9.5px] tabular-nums shrink-0">
+                        {hit.attentionPct}% ATTN
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="font-sketch-mono text-[10.5px] text-slate-400">
+                  Talk, caress, or sketch with Mi to surface continuous Hopfield associations.
                 </p>
               )}
             </section>
@@ -967,6 +1020,61 @@ export function MiBrainObservatory() {
                 </p>
               </section>
             </div>
+
+            {/* Reactor 3: Always-On Built-In Neural Cortex (Pure Float32Array) */}
+            <section
+              data-testid="observatory-builtin-cortex-card"
+              className="obsidian-hud-card rounded-xl p-3 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-sketch-mono text-[10px] font-semibold uppercase tracking-wider text-violet-300">
+                  BUILT-IN CORTEX // {formatCortexParamBadge(builtInCortex.paramCount).toUpperCase()} ({builtInCortex.ramKb} KB)
+                </h3>
+                <span className="px-2 py-0.5 rounded border border-emerald-400/45 bg-emerald-500/15 font-sketch-mono text-[9px] font-semibold text-emerald-200 whitespace-nowrap">
+                  ALWAYS ON
+                </span>
+              </div>
+
+              <div className="grid grid-cols-4 gap-2 text-[11px]">
+                <div className="rounded-lg bg-[#050812] border border-violet-400/20 px-2.5 py-1.5">
+                  <div className="font-sketch-mono text-[8.5px] uppercase text-slate-400">
+                    GRU NORM
+                  </div>
+                  <div className="font-sketch-mono font-semibold text-violet-200 tabular-nums">
+                    {builtInCortex.gruNorm.toFixed(2)}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-[#050812] border border-violet-400/20 px-2.5 py-1.5">
+                  <div className="font-sketch-mono text-[8.5px] uppercase text-slate-400">
+                    HOPFIELD
+                  </div>
+                  <div className="font-sketch-mono font-semibold text-sky-200 tabular-nums">
+                    {builtInCortex.hopfieldCount}/{builtInCortex.hopfieldCapacity}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-[#050812] border border-violet-400/20 px-2.5 py-1.5">
+                  <div className="font-sketch-mono text-[8.5px] uppercase text-slate-400">
+                    PLASTICITY
+                  </div>
+                  <div className="font-sketch-mono font-semibold text-emerald-200 tabular-nums">
+                    {builtInCortex.plasticityUpdates} upd
+                  </div>
+                </div>
+                <div className="rounded-lg bg-[#050812] border border-violet-400/20 px-2.5 py-1.5">
+                  <div className="font-sketch-mono text-[8.5px] uppercase text-slate-400">
+                    FORWARD
+                  </div>
+                  <div className="font-sketch-mono font-semibold text-cyan-200 tabular-nums">
+                    {builtInCortex.lastForwardMs.toFixed(2)}ms
+                  </div>
+                </div>
+              </div>
+
+              <p className="font-sketch-mono text-[9.5px] text-slate-400 leading-snug">
+                128-D semantic encoder · 64-D temporal GRU · 96→128→96 residual MLP · strategy:{' '}
+                <span className="text-violet-200">{builtInCortex.topStrategy.replace(/_/g, ' ')}</span>
+              </p>
+            </section>
 
             {/* Expandable Monospace System Telemetry Log */}
             <section className="obsidian-hud-card rounded-xl overflow-hidden">

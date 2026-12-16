@@ -13,10 +13,14 @@ import {
   KeyRound,
   Layers,
   MessageSquare,
+  Pause,
   PenTool,
+  Play,
   RefreshCw,
   Terminal,
+  Trash2,
   Upload,
+  Wifi,
   Zap,
 } from 'lucide-react';
 import { useBrainSnapshot } from '../brain/miBrainRuntime';
@@ -25,7 +29,6 @@ import { EXPERT_META } from '../brain/miNeuralBrain';
 import { formatRuntimeLogLine, onnxSenses } from '../brain/onnxSenses';
 import { useWorldStore, worldStore } from '../store/worldStore';
 import {
-  formatGgufProgress,
   formatGgufSize,
   LITERT_LLM_CATALOG,
   miNativeLlm,
@@ -48,10 +51,21 @@ import {
   miDistillationStore,
   useDistillationSnapshot,
 } from '../brain/miDistillationStore';
+import {
+  formatActiveDownloadMetrics,
+  formatBytesHuman,
+  formatReconnectingBanner,
+  formatResumeButtonLabel,
+  lookupPartialDownload,
+  sumPartialsForFilenames,
+  type DownloadTransferStatus,
+} from '../brain/downloadResumeUtils';
 
 function formatSlot1Badge(
   model: NativeGgufModelState,
   isNativePlatform: boolean,
+  partialBytes = 0,
+  activeStatus: DownloadTransferStatus | null = null,
 ): { text: string; tone: string } {
   if (!isNativePlatform) {
     return {
@@ -72,6 +86,12 @@ function formatSlot1Badge(
     };
   }
   if (model.status === 'downloading') {
+    if (activeStatus === 'retrying') {
+      return {
+        text: 'Reconnecting...',
+        tone: 'bg-[#fdf3e3] text-[#805224] border-[#805224]/35',
+      };
+    }
     return {
       text: `Downloading ${Math.min(99, model.progressPercent)}%`,
       tone: 'bg-[#eef1fa] text-[#313466] border-[#313466]/30',
@@ -81,6 +101,12 @@ function formatSlot1Badge(
     return {
       text: `Downloaded · ${formatGgufSize(model.diskSizeBytes)}`,
       tone: 'bg-[#e8f0fa] text-[#264b7a] border-[#264b7a]/30',
+    };
+  }
+  if (partialBytes > 0) {
+    return {
+      text: `Paused · ${formatBytesHuman(partialBytes)}`,
+      tone: 'bg-[#fdf3e3] text-[#805224] border-[#805224]/35',
     };
   }
   if (model.status === 'error') {
@@ -114,7 +140,10 @@ const LITERT_BACKEND_OPTIONS: ReadonlyArray<{
   { id: 'cpu', label: 'CPU' },
 ];
 
-function formatSlot2Badge(nativeSenses: NativeSensesSnapshot): { text: string; tone: string } {
+function formatSlot2Badge(
+  nativeSenses: NativeSensesSnapshot,
+  activeModePartialBytes = 0,
+): { text: string; tone: string } {
   if (!nativeSenses.isNativePlatform) {
     return {
       text: 'Android APK Only',
@@ -137,6 +166,12 @@ function formatSlot2Badge(nativeSenses: NativeSensesSnapshot): { text: string; t
     };
   }
   if (nativeSenses.status === 'downloading') {
+    if (nativeSenses.activeDownload?.status === 'retrying') {
+      return {
+        text: 'Reconnecting...',
+        tone: 'bg-[#fdf3e3] text-[#805224] border-[#805224]/35',
+      };
+    }
     return {
       text: `Downloading ${Math.min(99, nativeSenses.progressPercent)}%`,
       tone: 'bg-[#eef1fa] text-[#313466] border-[#313466]/30',
@@ -146,6 +181,12 @@ function formatSlot2Badge(nativeSenses: NativeSensesSnapshot): { text: string; t
     return {
       text: `Ready on Disk · ${formatGgufSize(nativeSenses.totalDiskBytes)}`,
       tone: 'bg-[#e8f0fa] text-[#264b7a] border-[#264b7a]/30',
+    };
+  }
+  if (activeModePartialBytes > 0) {
+    return {
+      text: `Paused · ${formatBytesHuman(activeModePartialBytes)}`,
+      tone: 'bg-[#fdf3e3] text-[#805224] border-[#805224]/35',
     };
   }
   if (nativeSenses.status === 'error') {
@@ -189,6 +230,8 @@ export function OfflineCortexCard({
   const [testingLlm, setTestingLlm] = useState(false);
   const [llmTestResult, setLlmTestResult] = useState<NativeLlmDiagnosticResult | null>(null);
   const [showHfToken, setShowHfToken] = useState(false);
+  const [confirmDiscardKey, setConfirmDiscardKey] = useState<string | null>(null);
+  const [pausingKey, setPausingKey] = useState<string | null>(null);
 
   const handleTestNativeLlm = async () => {
     if (testingLlm) return;
@@ -201,10 +244,41 @@ export function OfflineCortexCard({
     }
   };
 
-  // Lazy read-only scan of native GGUF files on disk whenever Settings -> Mind mounts
+  const handlePauseLlmDownload = async (filename: string) => {
+    setPausingKey(filename);
+    try {
+      await miNativeLlm.pauseDownload(filename);
+    } finally {
+      setPausingKey((cur) => (cur === filename ? null : cur));
+    }
+  };
+
+  const handleDiscardLlmPartial = async (filename: string) => {
+    setConfirmDiscardKey(null);
+    await miNativeLlm.deletePartialDownload(filename);
+  };
+
+  const handlePauseSensesDownload = async (filename?: string) => {
+    const key = filename ?? 'slot2-active';
+    setPausingKey(key);
+    try {
+      await miNativeSenses.pauseDownload(filename);
+    } finally {
+      setPausingKey((cur) => (cur === key ? null : cur));
+    }
+  };
+
+  const handleDiscardSensesPartials = async (filenames: string[]) => {
+    setConfirmDiscardKey(null);
+    await miNativeSenses.deletePartialDownloads(filenames);
+  };
+
+  // Lazy read-only scan of native GGUF files + saved .part files whenever Settings -> Engines mounts
   useEffect(() => {
     void miNativeLlm.scanDiskModels();
     void miNativeSenses.scanDiskFiles();
+    void miNativeLlm.refreshPartialDownloads();
+    void miNativeSenses.refreshPartialDownloads();
   }, []);
 
   const topMotorExpertIdx = brain.expertWeights.reduce(
@@ -215,7 +289,25 @@ export function OfflineCortexCard({
   const totalGamesPlayed =
     cortex.gameStats.wins + cortex.gameStats.losses + cortex.gameStats.draws;
 
-  const slot2Badge = formatSlot2Badge(nativeSenses);
+  const slot2LiteRtPartial = lookupPartialDownload(
+    nativeSenses.partialDownloads,
+    LITERT_SENSES_CATALOG.filename,
+  );
+  const slot2LiteRtPartialBytes = nativeSenses.liteRtCatalogOnDisk
+    ? 0
+    : (slot2LiteRtPartial?.partialBytes ?? 0);
+  const slot2GgufPartials = sumPartialsForFilenames(
+    nativeSenses.partialDownloads,
+    NATIVE_SENSES_FILES.map((f) => f.filename),
+  );
+  const slot2ModePartialBytes =
+    nativeSenses.engineMode === 'litert'
+      ? slot2LiteRtPartialBytes
+      : nativeSenses.allFilesOnDisk
+        ? 0
+        : slot2GgufPartials.totalSavedBytes;
+
+  const slot2Badge = formatSlot2Badge(nativeSenses, slot2ModePartialBytes);
 
   const handleCopyRuntimeLog = async () => {
     const text = cortex.onnx.runtimeLogs.map(formatRuntimeLogLine).join('\n');
@@ -537,6 +629,17 @@ export function OfflineCortexCard({
                   nativeLlm.busyModelKey !== null ||
                   (nativeLlm.busyCustomFilename !== null && !isLoading) ||
                   (nativeLlm.liteRtDownloadingFilename !== null && !isDownloading);
+                const partial = diskEntry
+                  ? null
+                  : lookupPartialDownload(nativeLlm.partialDownloads, entry.filename);
+                const partialBytes = partial?.partialBytes ?? 0;
+                const activeDl =
+                  isDownloading &&
+                  nativeLlm.activeDownload?.filename.toLowerCase() === entry.filename.toLowerCase()
+                    ? nativeLlm.activeDownload
+                    : null;
+                const isRetrying = Boolean(isDownloading && activeDl?.status === 'retrying');
+                const isConfirmingDiscard = confirmDiscardKey === entry.filename;
 
                 return (
                   <div
@@ -566,11 +669,15 @@ export function OfflineCortexCard({
                             ? 'bg-[#f4f2ec] text-[#5e5c66] border-[#242329]/20'
                             : isActive
                               ? 'bg-[#e8f4ec] text-[#265c3e] border-[#265c3e]/35'
-                              : isDownloading
-                                ? 'bg-[#eef1fa] text-[#313466] border-[#313466]/30'
-                                : diskEntry
-                                  ? 'bg-[#e8f0fa] text-[#264b7a] border-[#264b7a]/30'
-                                  : 'bg-[#f4f2ec] text-[#5e5c66] border-[#242329]/20'
+                              : isRetrying
+                                ? 'bg-[#fdf3e3] text-[#805224] border-[#805224]/35'
+                                : isDownloading
+                                  ? 'bg-[#eef1fa] text-[#313466] border-[#313466]/30'
+                                  : diskEntry
+                                    ? 'bg-[#e8f0fa] text-[#264b7a] border-[#264b7a]/30'
+                                    : partialBytes > 0
+                                      ? 'bg-[#fdf3e3] text-[#805224] border-[#805224]/35'
+                                      : 'bg-[#f4f2ec] text-[#5e5c66] border-[#242329]/20'
                         }`}
                       >
                         {!nativeLlm.isNativePlatform
@@ -579,11 +686,15 @@ export function OfflineCortexCard({
                             ? nativeLlm.activeSlot1Badge || 'Active · LiteRT-LM'
                             : isLoading
                               ? 'Initializing...'
-                              : isDownloading
-                                ? `Downloading ${Math.min(99, nativeLlm.liteRtDownloadPercent)}%`
-                                : diskEntry
-                                  ? `On Disk · ${formatGgufSize(diskEntry.sizeBytes)}`
-                                  : 'Not Downloaded'}
+                              : isRetrying
+                                ? 'Reconnecting...'
+                                : isDownloading
+                                  ? `Downloading ${Math.min(99, nativeLlm.liteRtDownloadPercent)}%`
+                                  : diskEntry
+                                    ? `On Disk · ${formatGgufSize(diskEntry.sizeBytes)}`
+                                    : partialBytes > 0
+                                      ? `Paused · ${formatBytesHuman(partialBytes)}`
+                                      : 'Not Downloaded'}
                       </span>
                     </div>
 
@@ -591,29 +702,57 @@ export function OfflineCortexCard({
                       <div className="space-y-1">
                         <div className="h-1.5 w-full rounded-full bg-[#e4e1d8] overflow-hidden">
                           <div
-                            className="h-full rounded-full bg-[#313466] transition-all duration-200"
+                            className={`h-full rounded-full transition-all duration-200 ${
+                              isRetrying ? 'bg-[#b37426]' : 'bg-[#313466]'
+                            }`}
                             style={{ width: `${Math.max(3, nativeLlm.liteRtDownloadPercent)}%` }}
                           />
                         </div>
-                        <div className="flex items-center justify-between font-sketch-mono text-[8.5px] text-[#313466] tabular-nums">
-                          <span>
-                            {
-                              formatGgufProgress(
-                                nativeLlm.liteRtDownloadedBytes,
-                                nativeLlm.liteRtTotalBytes,
-                              ).label
-                            }
+                        <div className="flex items-center justify-between gap-2 font-sketch-mono text-[8.5px] text-[#313466] tabular-nums">
+                          <span className="truncate">
+                            {formatActiveDownloadMetrics(
+                              nativeLlm.liteRtDownloadedBytes,
+                              nativeLlm.liteRtTotalBytes,
+                              activeDl?.speedBytesPerSec ?? 0,
+                            )}
                           </span>
-                          <span>{nativeLlm.liteRtDownloadPercent}%</span>
+                          <span className="shrink-0">{nativeLlm.liteRtDownloadPercent}%</span>
                         </div>
+                        {isRetrying && activeDl && (
+                          <div
+                            data-testid={`slot1-litert-retrying-${entry.id}`}
+                            className="px-2 py-1 rounded bg-[#fdf3e3] border border-[#805224]/30 font-sketch-mono text-[8.5px] text-[#805224] flex items-center gap-1.5"
+                          >
+                            <Wifi className="w-3 h-3 shrink-0" />
+                            <span>
+                              {formatReconnectingBanner(
+                                activeDl.attempt,
+                                activeDl.maxAttempts,
+                                activeDl.downloadedBytes,
+                              )}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     )}
 
                     <div className="flex items-center gap-1.5 flex-wrap">
                       {isDownloading ? (
-                        <span className="font-sketch-mono text-[9.5px] text-[#313466]">
-                          Streaming .litertlm to private models/ folder...
-                        </span>
+                        <>
+                          <button
+                            type="button"
+                            disabled={pausingKey === entry.filename}
+                            onClick={() => void handlePauseLlmDownload(entry.filename)}
+                            data-testid={`slot1-pause-litert-${entry.id}`}
+                            className="px-2.5 py-1 rounded-md bg-white border border-[#805224]/40 text-[#805224] hover:bg-[#fdf3e3] disabled:opacity-50 font-sketch-mono text-[9.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Pause className="w-3 h-3" />
+                            <span>{pausingKey === entry.filename ? 'Pausing...' : 'Pause'}</span>
+                          </button>
+                          <span className="font-sketch-mono text-[8.8px] text-[#6c6a74]">
+                            Resumable · progress saved on pause
+                          </span>
+                        </>
                       ) : isActive ? (
                         <>
                           <button
@@ -644,6 +783,52 @@ export function OfflineCortexCard({
                           <Zap className="w-3 h-3" />
                           <span>{isLoading ? 'Loading LiteRT-LM...' : 'Load LiteRT-LM'}</span>
                         </button>
+                      ) : partialBytes > 0 ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={!nativeLlm.isNativePlatform || otherBusy}
+                            onClick={() => void miNativeLlm.downloadLiteRtModel(entry)}
+                            data-testid={`slot1-resume-litert-${entry.id}`}
+                            className="px-2.5 py-1 rounded-md bg-[#313466] text-[#f8f7f3] hover:bg-[#242329] disabled:opacity-40 font-sketch-mono text-[9.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Play className="w-3 h-3" />
+                            <span>{formatResumeButtonLabel(partialBytes)}</span>
+                          </button>
+                          {isConfirmingDiscard ? (
+                            <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#faecea] border border-[#8f3636]/30 font-sketch-mono text-[8.8px]">
+                              <span className="text-[#8f3636]">
+                                Discard {formatBytesHuman(partialBytes)}?
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void handleDiscardLlmPartial(entry.filename)}
+                                className="px-1.5 py-0.5 rounded bg-[#8f3636] text-white hover:bg-[#732828] cursor-pointer"
+                              >
+                                Discard
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDiscardKey(null)}
+                                className="px-1.5 py-0.5 rounded bg-white border border-[#242329]/20 text-[#242329] hover:bg-[#f4f2ec] cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={!nativeLlm.isNativePlatform || otherBusy}
+                              onClick={() => setConfirmDiscardKey(entry.filename)}
+                              data-testid={`slot1-discard-litert-${entry.id}`}
+                              aria-label={`Discard partial download for ${entry.displayName}`}
+                              title="Discard saved partial download"
+                              className="p-1.5 rounded-md bg-white border border-[#8f3636]/30 text-[#8f3636] hover:bg-[#faecea] disabled:opacity-40 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </>
                       ) : (
                         <button
                           type="button"
@@ -761,11 +946,31 @@ export function OfflineCortexCard({
         <div className="space-y-2">
           {NATIVE_GGUF_MODELS.map((spec) => {
             const st = nativeLlm.models[spec.id];
-            const badge = formatSlot1Badge(st, nativeLlm.isNativePlatform);
+            const partial =
+              st.status === 'on_disk' || st.status === 'ready'
+                ? null
+                : lookupPartialDownload(nativeLlm.partialDownloads, spec.filename);
+            const partialBytes = partial?.partialBytes ?? 0;
+            const activeDl =
+              st.status === 'downloading' &&
+              nativeLlm.activeDownload?.filename.toLowerCase() === spec.filename.toLowerCase()
+                ? nativeLlm.activeDownload
+                : null;
+            const isRetrying = Boolean(
+              st.status === 'downloading' && activeDl?.status === 'retrying',
+            );
+            const badge = formatSlot1Badge(
+              st,
+              nativeLlm.isNativePlatform,
+              partialBytes,
+              activeDl?.status ?? null,
+            );
             const anotherBusy =
               (nativeLlm.busyModelKey !== null && nativeLlm.busyModelKey !== spec.id) ||
-              nativeLlm.busyCustomFilename !== null;
+              nativeLlm.busyCustomFilename !== null ||
+              nativeLlm.liteRtDownloadingFilename !== null;
             const isActive = nativeLlm.activeModelKey === spec.id && st.status === 'ready';
+            const isConfirmingDiscard = confirmDiscardKey === spec.filename;
 
             return (
               <div
@@ -805,14 +1010,37 @@ export function OfflineCortexCard({
                   <div className="space-y-1">
                     <div className="h-1.5 w-full rounded-full bg-[#e4e1d8] overflow-hidden">
                       <div
-                        className="h-full rounded-full bg-[#313466] transition-all duration-200"
+                        className={`h-full rounded-full transition-all duration-200 ${
+                          isRetrying ? 'bg-[#b37426]' : 'bg-[#313466]'
+                        }`}
                         style={{ width: `${Math.max(3, st.progressPercent)}%` }}
                       />
                     </div>
-                    <div className="flex items-center justify-between font-sketch-mono text-[8.5px] text-[#313466] tabular-nums">
-                      <span>{formatGgufProgress(st.downloadedBytes, st.totalBytes).label}</span>
-                      <span>{st.progressPercent}%</span>
+                    <div className="flex items-center justify-between gap-2 font-sketch-mono text-[8.5px] text-[#313466] tabular-nums">
+                      <span className="truncate">
+                        {formatActiveDownloadMetrics(
+                          st.downloadedBytes,
+                          st.totalBytes,
+                          activeDl?.speedBytesPerSec ?? 0,
+                        )}
+                      </span>
+                      <span className="shrink-0">{st.progressPercent}%</span>
                     </div>
+                    {isRetrying && activeDl && (
+                      <div
+                        data-testid={`slot1-gguf-retrying-${spec.id}`}
+                        className="px-2 py-1 rounded bg-[#fdf3e3] border border-[#805224]/30 font-sketch-mono text-[8.5px] text-[#805224] flex items-center gap-1.5"
+                      >
+                        <Wifi className="w-3 h-3 shrink-0" />
+                        <span>
+                          {formatReconnectingBanner(
+                            activeDl.attempt,
+                            activeDl.maxAttempts,
+                            activeDl.downloadedBytes,
+                          )}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -825,9 +1053,21 @@ export function OfflineCortexCard({
                 {/* Action Buttons */}
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {st.status === 'downloading' ? (
-                    <span className="font-sketch-mono text-[9.5px] text-[#313466]">
-                      Streaming to private models/ folder...
-                    </span>
+                    <>
+                      <button
+                        type="button"
+                        disabled={pausingKey === spec.filename}
+                        onClick={() => void handlePauseLlmDownload(spec.filename)}
+                        data-testid={`slot1-pause-gguf-${spec.id}`}
+                        className="px-2.5 py-1 rounded-md bg-white border border-[#805224]/40 text-[#805224] hover:bg-[#fdf3e3] disabled:opacity-50 font-sketch-mono text-[9.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Pause className="w-3 h-3" />
+                        <span>{pausingKey === spec.filename ? 'Pausing...' : 'Pause'}</span>
+                      </button>
+                      <span className="font-sketch-mono text-[8.8px] text-[#6c6a74]">
+                        Resumable · progress saved on pause
+                      </span>
+                    </>
                   ) : isActive ? (
                     <>
                       <button
@@ -861,6 +1101,52 @@ export function OfflineCortexCard({
                     <span className="font-sketch-mono text-[9.5px] text-[#5a2f52]">
                       Booting llama-server...
                     </span>
+                  ) : partialBytes > 0 ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={!nativeLlm.isNativePlatform || anotherBusy}
+                        onClick={() => void miNativeLlm.downloadModel(spec.id)}
+                        data-testid={`slot1-resume-gguf-${spec.id}`}
+                        className="px-2.5 py-1 rounded-md bg-[#313466] text-[#f8f7f3] hover:bg-[#242329] disabled:opacity-40 font-sketch-mono text-[9.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Play className="w-3 h-3" />
+                        <span>{formatResumeButtonLabel(partialBytes)}</span>
+                      </button>
+                      {isConfirmingDiscard ? (
+                        <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#faecea] border border-[#8f3636]/30 font-sketch-mono text-[8.8px]">
+                          <span className="text-[#8f3636]">
+                            Discard {formatBytesHuman(partialBytes)}?
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleDiscardLlmPartial(spec.filename)}
+                            className="px-1.5 py-0.5 rounded bg-[#8f3636] text-white hover:bg-[#732828] cursor-pointer"
+                          >
+                            Discard
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDiscardKey(null)}
+                            className="px-1.5 py-0.5 rounded bg-white border border-[#242329]/20 text-[#242329] hover:bg-[#f4f2ec] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={!nativeLlm.isNativePlatform || anotherBusy}
+                          onClick={() => setConfirmDiscardKey(spec.filename)}
+                          data-testid={`slot1-discard-gguf-${spec.id}`}
+                          aria-label={`Discard partial download for ${spec.displayName}`}
+                          title="Discard saved partial download"
+                          className="p-1.5 rounded-md bg-white border border-[#8f3636]/30 text-[#8f3636] hover:bg-[#faecea] disabled:opacity-40 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </>
                   ) : (
                     <button
                       type="button"
@@ -1100,7 +1386,9 @@ export function OfflineCortexCard({
                   className={`shrink-0 font-sketch-mono text-[8.8px] tabular-nums ${
                     nativeSenses.liteRtCatalogOnDisk
                       ? 'text-[#265c3e] font-semibold'
-                      : 'text-[#6c6a74]'
+                      : slot2LiteRtPartialBytes > 0
+                        ? 'text-[#805224] font-semibold'
+                        : 'text-[#6c6a74]'
                   }`}
                 >
                   {nativeSenses.liteRtCatalogOnDisk
@@ -1108,7 +1396,9 @@ export function OfflineCortexCard({
                         nativeSenses.liteRtDiskFiles.find((f) => f.isOfficialCatalog)?.sizeBytes ||
                           0,
                       )
-                    : `~${LITERT_SENSES_CATALOG.approxSizeMb} MB`}
+                    : slot2LiteRtPartialBytes > 0
+                      ? `${formatBytesHuman(slot2LiteRtPartialBytes)} saved`
+                      : `~${LITERT_SENSES_CATALOG.approxSizeMb} MB`}
                 </span>
               </div>
 
@@ -1152,18 +1442,41 @@ export function OfflineCortexCard({
               <div className="space-y-1">
                 <div className="h-1.5 w-full rounded-full bg-[#e4e1d8] overflow-hidden">
                   <div
-                    className="h-full rounded-full bg-[#313466] transition-all duration-200"
+                    className={`h-full rounded-full transition-all duration-200 ${
+                      nativeSenses.activeDownload?.status === 'retrying'
+                        ? 'bg-[#b37426]'
+                        : 'bg-[#313466]'
+                    }`}
                     style={{ width: `${Math.max(3, nativeSenses.progressPercent)}%` }}
                   />
                 </div>
-                <div className="flex items-center justify-between font-sketch-mono text-[8.5px] text-[#313466] tabular-nums">
+                <div className="flex items-center justify-between gap-2 font-sketch-mono text-[8.5px] text-[#313466] tabular-nums">
                   <span className="truncate">
                     {nativeSenses.activeFile || 'Downloading .litertlm...'}
                   </span>
                   <span className="shrink-0">
-                    {formatGgufProgress(nativeSenses.downloadedBytes, nativeSenses.totalBytes).label}
+                    {formatActiveDownloadMetrics(
+                      nativeSenses.downloadedBytes,
+                      nativeSenses.totalBytes,
+                      nativeSenses.activeDownload?.speedBytesPerSec ?? 0,
+                    )}
                   </span>
                 </div>
+                {nativeSenses.activeDownload?.status === 'retrying' && (
+                  <div
+                    data-testid="slot2-litert-retrying"
+                    className="px-2 py-1 rounded bg-[#fdf3e3] border border-[#805224]/30 font-sketch-mono text-[8.5px] text-[#805224] flex items-center gap-1.5"
+                  >
+                    <Wifi className="w-3 h-3 shrink-0" />
+                    <span>
+                      {formatReconnectingBanner(
+                        nativeSenses.activeDownload.attempt,
+                        nativeSenses.activeDownload.maxAttempts,
+                        nativeSenses.activeDownload.downloadedBytes,
+                      )}
+                    </span>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1177,9 +1490,25 @@ export function OfflineCortexCard({
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-1.5 flex-wrap">
                 {nativeSenses.status === 'downloading' ? (
-                  <span className="font-sketch-mono text-[9.5px] text-[#313466]">
-                    Streaming .litertlm bundle to disk...
-                  </span>
+                  <>
+                    <button
+                      type="button"
+                      disabled={pausingKey === LITERT_SENSES_CATALOG.filename}
+                      onClick={() =>
+                        void handlePauseSensesDownload(LITERT_SENSES_CATALOG.filename)
+                      }
+                      data-testid="slot2-pause-litert-btn"
+                      className="px-2.5 py-1 rounded-md bg-white border border-[#805224]/40 text-[#805224] hover:bg-[#fdf3e3] disabled:opacity-50 font-sketch-mono text-[9.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Pause className="w-3 h-3" />
+                      <span>
+                        {pausingKey === LITERT_SENSES_CATALOG.filename ? 'Pausing...' : 'Pause'}
+                      </span>
+                    </button>
+                    <span className="font-sketch-mono text-[8.8px] text-[#6c6a74]">
+                      Resumable · progress saved on pause
+                    </span>
+                  </>
                 ) : nativeSenses.status === 'ready' && nativeSenses.activeEngine === 'litert' ? (
                   <button
                     type="button"
@@ -1205,6 +1534,54 @@ export function OfflineCortexCard({
                           : 'Load LiteRT'}
                     </span>
                   </button>
+                ) : slot2LiteRtPartialBytes > 0 ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!nativeSenses.isNativePlatform}
+                      onClick={() => void miNativeSenses.downloadLiteRtModel()}
+                      data-testid="slot2-resume-litert-btn"
+                      className="px-2.5 py-1 rounded-md bg-[#313466] text-[#f8f7f3] hover:bg-[#242329] disabled:opacity-40 font-sketch-mono text-[9.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Play className="w-3 h-3" />
+                      <span>{formatResumeButtonLabel(slot2LiteRtPartialBytes)}</span>
+                    </button>
+                    {confirmDiscardKey === LITERT_SENSES_CATALOG.filename ? (
+                      <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#faecea] border border-[#8f3636]/30 font-sketch-mono text-[8.8px]">
+                        <span className="text-[#8f3636]">
+                          Discard {formatBytesHuman(slot2LiteRtPartialBytes)}?
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleDiscardSensesPartials([LITERT_SENSES_CATALOG.filename])
+                          }
+                          className="px-1.5 py-0.5 rounded bg-[#8f3636] text-white hover:bg-[#732828] cursor-pointer"
+                        >
+                          Discard
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDiscardKey(null)}
+                          className="px-1.5 py-0.5 rounded bg-white border border-[#242329]/20 text-[#242329] hover:bg-[#f4f2ec] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!nativeSenses.isNativePlatform}
+                        onClick={() => setConfirmDiscardKey(LITERT_SENSES_CATALOG.filename)}
+                        data-testid="slot2-discard-litert-btn"
+                        aria-label="Discard partial LiteRT senses download"
+                        title="Discard saved partial download"
+                        className="p-1.5 rounded-md bg-white border border-[#8f3636]/30 text-[#8f3636] hover:bg-[#faecea] disabled:opacity-40 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </>
                 ) : (
                   <button
                     type="button"
@@ -1218,17 +1595,62 @@ export function OfflineCortexCard({
                   </button>
                 )}
 
-                {!nativeSenses.liteRtCatalogOnDisk && nativeSenses.liteRtDiskFiles.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={!nativeSenses.isNativePlatform || nativeSenses.status === 'downloading'}
-                    onClick={() => void miNativeSenses.downloadLiteRtModel()}
-                    className="px-2 py-1 rounded-md bg-[#f8f7f3] border border-[#242329]/22 text-[#242329] hover:bg-[#ebe7dc] disabled:opacity-40 font-sketch-mono text-[9px] inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Download className="w-2.5 h-2.5" />
-                    <span>Official 388 MB</span>
-                  </button>
-                )}
+                {!nativeSenses.liteRtCatalogOnDisk &&
+                  nativeSenses.liteRtDiskFiles.length > 0 &&
+                  nativeSenses.status !== 'downloading' && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={!nativeSenses.isNativePlatform}
+                        onClick={() => void miNativeSenses.downloadLiteRtModel()}
+                        className="px-2 py-1 rounded-md bg-[#f8f7f3] border border-[#242329]/22 text-[#242329] hover:bg-[#ebe7dc] disabled:opacity-40 font-sketch-mono text-[9px] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {slot2LiteRtPartialBytes > 0 ? (
+                          <>
+                            <Play className="w-2.5 h-2.5" />
+                            <span>{formatResumeButtonLabel(slot2LiteRtPartialBytes)}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Download className="w-2.5 h-2.5" />
+                            <span>Official 388 MB</span>
+                          </>
+                        )}
+                      </button>
+                      {slot2LiteRtPartialBytes > 0 &&
+                        (confirmDiscardKey === LITERT_SENSES_CATALOG.filename ? (
+                          <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#faecea] border border-[#8f3636]/30 font-sketch-mono text-[8.8px]">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleDiscardSensesPartials([LITERT_SENSES_CATALOG.filename])
+                              }
+                              className="px-1.5 py-0.5 rounded bg-[#8f3636] text-white hover:bg-[#732828] cursor-pointer"
+                            >
+                              Discard
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDiscardKey(null)}
+                              className="px-1.5 py-0.5 rounded bg-white border border-[#242329]/20 text-[#242329] cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={!nativeSenses.isNativePlatform}
+                            onClick={() => setConfirmDiscardKey(LITERT_SENSES_CATALOG.filename)}
+                            aria-label="Discard partial official LiteRT download"
+                            title="Discard saved partial download"
+                            className="p-1 rounded-md bg-white border border-[#8f3636]/30 text-[#8f3636] hover:bg-[#faecea] disabled:opacity-40 cursor-pointer"
+                          >
+                            <Trash2 className="w-2.5 h-2.5" />
+                          </button>
+                        ))}
+                    </>
+                  )}
               </div>
 
               {nativeSenses.status === 'ready' && (
@@ -1253,6 +1675,9 @@ export function OfflineCortexCard({
               {NATIVE_SENSES_FILES.map((spec) => {
                 const disk = nativeSenses.diskFiles.find((f) => f.filename === spec.filename);
                 const present = Boolean(disk?.present);
+                const chipPartial = present
+                  ? null
+                  : lookupPartialDownload(nativeSenses.partialDownloads, spec.filename);
                 return (
                   <div
                     key={spec.id}
@@ -1263,10 +1688,18 @@ export function OfflineCortexCard({
                     </span>
                     <span
                       className={`shrink-0 tabular-nums ${
-                        present ? 'text-[#265c3e] font-semibold' : 'text-[#6c6a74]'
+                        present
+                          ? 'text-[#265c3e] font-semibold'
+                          : chipPartial
+                            ? 'text-[#805224] font-semibold'
+                            : 'text-[#6c6a74]'
                       }`}
                     >
-                      {present && disk ? formatGgufSize(disk.sizeBytes) : `~${spec.approxSizeMb} MB`}
+                      {present && disk
+                        ? formatGgufSize(disk.sizeBytes)
+                        : chipPartial
+                          ? `${formatBytesHuman(chipPartial.partialBytes)} saved`
+                          : `~${spec.approxSizeMb} MB`}
                     </span>
                   </div>
                 );
@@ -1278,18 +1711,41 @@ export function OfflineCortexCard({
               <div className="space-y-1">
                 <div className="h-1.5 w-full rounded-full bg-[#e4e1d8] overflow-hidden">
                   <div
-                    className="h-full rounded-full bg-[#5a2f52] transition-all duration-200"
+                    className={`h-full rounded-full transition-all duration-200 ${
+                      nativeSenses.activeDownload?.status === 'retrying'
+                        ? 'bg-[#b37426]'
+                        : 'bg-[#5a2f52]'
+                    }`}
                     style={{ width: `${Math.max(3, nativeSenses.progressPercent)}%` }}
                   />
                 </div>
-                <div className="flex items-center justify-between font-sketch-mono text-[8.5px] text-[#5a2f52] tabular-nums">
+                <div className="flex items-center justify-between gap-2 font-sketch-mono text-[8.5px] text-[#5a2f52] tabular-nums">
                   <span className="truncate">
                     {nativeSenses.activeFile || 'Downloading GGUF...'}
                   </span>
                   <span className="shrink-0">
-                    {formatGgufProgress(nativeSenses.downloadedBytes, nativeSenses.totalBytes).label}
+                    {formatActiveDownloadMetrics(
+                      nativeSenses.downloadedBytes,
+                      nativeSenses.totalBytes,
+                      nativeSenses.activeDownload?.speedBytesPerSec ?? 0,
+                    )}
                   </span>
                 </div>
+                {nativeSenses.activeDownload?.status === 'retrying' && (
+                  <div
+                    data-testid="slot2-llamacpp-retrying"
+                    className="px-2 py-1 rounded bg-[#fdf3e3] border border-[#805224]/30 font-sketch-mono text-[8.5px] text-[#805224] flex items-center gap-1.5"
+                  >
+                    <Wifi className="w-3 h-3 shrink-0" />
+                    <span>
+                      {formatReconnectingBanner(
+                        nativeSenses.activeDownload.attempt,
+                        nativeSenses.activeDownload.maxAttempts,
+                        nativeSenses.activeDownload.downloadedBytes,
+                      )}
+                    </span>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1303,9 +1759,21 @@ export function OfflineCortexCard({
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-1.5 flex-wrap">
                 {nativeSenses.status === 'downloading' ? (
-                  <span className="font-sketch-mono text-[9.5px] text-[#5a2f52]">
-                    Streaming EmbeddingGemma 2 GGUF to disk...
-                  </span>
+                  <>
+                    <button
+                      type="button"
+                      disabled={pausingKey === 'slot2-active'}
+                      onClick={() => void handlePauseSensesDownload()}
+                      data-testid="slot2-pause-llamacpp-btn"
+                      className="px-2.5 py-1 rounded-md bg-white border border-[#805224]/40 text-[#805224] hover:bg-[#fdf3e3] disabled:opacity-50 font-sketch-mono text-[9.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Pause className="w-3 h-3" />
+                      <span>{pausingKey === 'slot2-active' ? 'Pausing...' : 'Pause'}</span>
+                    </button>
+                    <span className="font-sketch-mono text-[8.8px] text-[#6c6a74]">
+                      Resumable · progress saved on pause
+                    </span>
+                  </>
                 ) : nativeSenses.status === 'ready' && nativeSenses.activeEngine === 'llamacpp' ? (
                   <button
                     type="button"
@@ -1331,6 +1799,54 @@ export function OfflineCortexCard({
                           : 'Load Sidecar'}
                     </span>
                   </button>
+                ) : slot2GgufPartials.totalSavedBytes > 0 ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!nativeSenses.isNativePlatform}
+                      onClick={() => void miNativeSenses.downloadFiles()}
+                      data-testid="slot2-resume-llamacpp-btn"
+                      className="px-2.5 py-1 rounded-md bg-[#5a2f52] text-[#f8f7f3] hover:bg-[#242329] disabled:opacity-40 font-sketch-mono text-[9.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Play className="w-3 h-3" />
+                      <span>{formatResumeButtonLabel(slot2GgufPartials.totalSavedBytes)}</span>
+                    </button>
+                    {confirmDiscardKey === 'slot2-llamacpp' ? (
+                      <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#faecea] border border-[#8f3636]/30 font-sketch-mono text-[8.8px]">
+                        <span className="text-[#8f3636]">
+                          Discard {formatBytesHuman(slot2GgufPartials.totalSavedBytes)}?
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleDiscardSensesPartials(slot2GgufPartials.matchingFilenames)
+                          }
+                          className="px-1.5 py-0.5 rounded bg-[#8f3636] text-white hover:bg-[#732828] cursor-pointer"
+                        >
+                          Discard
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDiscardKey(null)}
+                          className="px-1.5 py-0.5 rounded bg-white border border-[#242329]/20 text-[#242329] hover:bg-[#f4f2ec] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!nativeSenses.isNativePlatform}
+                        onClick={() => setConfirmDiscardKey('slot2-llamacpp')}
+                        data-testid="slot2-discard-llamacpp-btn"
+                        aria-label="Discard partial EmbeddingGemma GGUF download"
+                        title="Discard saved partial download"
+                        className="p-1.5 rounded-md bg-white border border-[#8f3636]/30 text-[#8f3636] hover:bg-[#faecea] disabled:opacity-40 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </>
                 ) : (
                   <button
                     type="button"

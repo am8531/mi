@@ -191,6 +191,81 @@ export function BodyAudioTab() {
         </div>
       </SectionCard>
 
+      {/* Facial Expression Rig & Living Micro-Habits */}
+      <SectionCard
+        title="Facial Expression & Micro-Habits"
+        subtitle="28-channel procedural face expressiveness, brow asymmetry, lip-sync & sketchbook FX"
+      >
+        <TuneSlider
+          id="tune-expression-intensity"
+          testId="slider-expression-intensity"
+          label="Expression Intensity"
+          value={ba.expressionIntensity}
+          valueText={`${ba.expressionIntensity.toFixed(2)}×`}
+          min={0.4}
+          max={1.5}
+          step={0.05}
+          onChange={(v) =>
+            miTuneStore.updateParam('bodyAudio', 'expressionIntensity', v)
+          }
+        />
+
+        <TuneSegmented
+          label="Idle Micro-Habits Frequency"
+          value={ba.idleMicroHabitsFreq}
+          options={[
+            { value: 'off', label: 'Off' },
+            { value: 'subtle', label: 'Subtle' },
+            { value: 'lively', label: 'Lively' },
+          ]}
+          onChange={(next) =>
+            miTuneStore.updateParam('bodyAudio', 'idleMicroHabitsFreq', next)
+          }
+        />
+
+        <div className="space-y-2 pt-1 border-t border-[#242329]/10">
+          <TuneToggle
+            label="Asymmetric Brows & Eyes"
+            subtitle="Quizzical single raised brow, smug uneven lids & playful winks"
+            checked={ba.asymmetricBrowsEyes}
+            testId="toggle-asymmetric-brows"
+            onToggle={() =>
+              miTuneStore.updateParam(
+                'bodyAudio',
+                'asymmetricBrowsEyes',
+                !ba.asymmetricBrowsEyes,
+              )
+            }
+          />
+          <TuneToggle
+            label="Speech Lip-Sync"
+            subtitle="Character-synced mouth shapes & gentle brow pulses while talking"
+            checked={ba.speechLipSyncEnabled}
+            testId="toggle-speech-lipsync"
+            onToggle={() =>
+              miTuneStore.updateParam(
+                'bodyAudio',
+                'speechLipSyncEnabled',
+                !ba.speechLipSyncEnabled,
+              )
+            }
+          />
+          <TuneToggle
+            label="Sketchbook Face FX (Blush ///, Sweat, Gloom, Tears)"
+            subtitle="Hand-drawn coral blush hatch, forehead gloom lines, cheek puffs & sweat bead"
+            checked={ba.sketchbookFaceFxEnabled}
+            testId="toggle-sketchbook-face-fx"
+            onToggle={() =>
+              miTuneStore.updateParam(
+                'bodyAudio',
+                'sketchbookFaceFxEnabled',
+                !ba.sketchbookFaceFxEnabled,
+              )
+            }
+          />
+        </div>
+      </SectionCard>
+
       {/* Full Audio Mixer */}
       <SectionCard
         title="Full Audio Mixer & Voice Synth"

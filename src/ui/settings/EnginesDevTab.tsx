@@ -449,7 +449,7 @@ export function EnginesDevTab() {
                 Developer Mind Lab (Advanced)
               </div>
               <div className="font-sketch-mono text-[10px] text-[#6c6a74] truncate">
-                24 rig emotions, drive testers, synapses &amp; neural weights
+                39 expressions &amp; blending, drive testers, synapses &amp; neural weights
               </div>
             </div>
           </div>

@@ -1,3 +1,6 @@
+import type { MiEmoteGlyphKind } from './components/MiCharacterModel';
+import type { MiHandPoseId } from './character/miExpressionRig';
+
 export type CompanionMood =
   | 'neutral'
   | 'curious'
@@ -456,6 +459,7 @@ export interface CompanionAnimationState {
   dominantEmotion: string;
   liveRigEmotion: string;
   manualEmotionOverride: string | null;
+  manualSecondaryEmotion: string | null;
   attitudeStance: string;
   mischiefLevelNow: number; // 0..1 for lopsided smirk modulation
   // Continuous 24h circadian hour (updated smoothly, zero React re-render overhead)
@@ -496,11 +500,19 @@ export interface CompanionAnimationState {
   pokeReactionUntil: number;
   pokeReactionSeq: number;
   pokeEmoteKind: 'exclaim' | 'anger';
-  pokeEmotionKind: 'surprised' | 'pouty' | 'annoyed';
+  pokeEmotionKind: string;
+  pokeHandPose: MiHandPoseId;
   suppressHeartsUntil: number;
   caressLeanUntil: number;
   caressLeanDir: number;
   caressSquishSeq: number;
   caressEmotionUntil: number;
-  caressEmotionKind: 'happy' | 'shy' | 'sleepy';
+  caressHeartUntil: number;
+  caressEmotionKind: string;
+  caressHandPose: MiHandPoseId;
+  // Priority-1 timed reaction state (chat reply, gift, drawing, emote) that expires cleanly to calm rest
+  reactionEmotion: string | null;
+  reactionExpiresAt: number;
+  reactionEmoteGlyph: MiEmoteGlyphKind | null;
+  reactionHandPose: MiHandPoseId | null;
 }

@@ -42,10 +42,13 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.json.JSONException;
+
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -65,11 +68,59 @@ public class MiLlamaServerPlugin extends Plugin {
     private static final int MAX_LOG_LINES = 80;
     private static final int HEALTH_POLL_INTERVAL_MS = 250;
     private static final long HEALTH_TIMEOUT_MS = 60_000L;
-    private static final int STREAM_BUFFER_BYTES = 1024 * 1024; // 1 MB chunked streaming buffer
+    private static final int STREAM_BUFFER_BYTES = 1024 * 1024; // 1 MB chunked streaming buffer for export/import
+    private static final int DOWNLOAD_BUFFER_BYTES = 256 * 1024; // 256 KB streaming buffer for resumable HTTP downloads
+    private static final int DOWNLOAD_CONNECT_TIMEOUT_MS = 20_000;
+    private static final int DOWNLOAD_READ_TIMEOUT_MS = 30_000;
+    private static final int DOWNLOAD_MAX_REDIRECTS = 8;
+    private static final int DOWNLOAD_MAX_RETRIES = 8;
+    private static final long[] DOWNLOAD_RETRY_BACKOFF_MS = new long[]{
+            2000L, 4000L, 6000L, 10000L, 15000L, 20000L
+    };
+    private static final long DOWNLOAD_RETRY_RESET_BYTES = 64L * 1024L; // Reset retry counter after >= 64 KB progress
+    private static final long DOWNLOAD_FLUSH_INTERVAL_BYTES = 1024L * 1024L; // Periodic flush every ~1 MB
     private static final long PROGRESS_THROTTLE_MS = 200L;
     private static final String MODELS_DIR_NAME = "models";
     private static final String EXPORT_SUBDIR = "MiModels";
     private static final Pattern PID_PATTERN = Pattern.compile("pid=(\\d+)");
+    private static final Pattern CONTENT_RANGE_PATTERN = Pattern.compile(
+            "bytes\\s+(?:\\*|(\\d+)-(\\d+))/(\\d+|\\*)",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static final class ActiveDownloadControl {
+        final AtomicBoolean paused = new AtomicBoolean(false);
+        volatile HttpURLConnection currentConnection = null;
+        volatile Thread workerThread = null;
+
+        void requestPause() {
+            paused.set(true);
+            HttpURLConnection c = currentConnection;
+            if (c != null) {
+                try {
+                    c.disconnect();
+                } catch (Exception ignored) {
+                    // ignore disconnect errors during pause
+                }
+            }
+            Thread t = workerThread;
+            if (t != null) {
+                t.interrupt();
+            }
+        }
+    }
+
+    private static final class PausedDownloadException extends Exception {
+        PausedDownloadException() {
+            super("Download paused");
+        }
+    }
+
+    private static final class PermanentDownloadException extends Exception {
+        PermanentDownloadException(String message) {
+            super(message);
+        }
+    }
 
     private static final class SlotHandle {
         final String slot;
@@ -145,6 +196,7 @@ public class MiLlamaServerPlugin extends Plugin {
     }
 
     private final ConcurrentHashMap<String, SlotHandle> slots = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, ActiveDownloadControl> activeDownloads = new ConcurrentHashMap<>();
     private final ExecutorService executor = Executors.newCachedThreadPool();
 
     private static String normalizeSlot(String raw) {
@@ -649,27 +701,187 @@ public class MiLlamaServerPlugin extends Plugin {
     }
 
     private static boolean shouldSendAuthHeader(URL targetUrl, String initialHost) {
-        if (targetUrl == null) return false;
+        if (targetUrl == null || initialHost == null || initialHost.isEmpty()) return false;
         String host = targetUrl.getHost();
         if (host == null) return false;
-        String lower = host.toLowerCase(Locale.ROOT);
-        if (lower.equals("huggingface.co") || lower.endsWith(".huggingface.co")) {
-            return true;
+        return host.toLowerCase(Locale.ROOT).equals(initialHost.toLowerCase(Locale.ROOT));
+    }
+
+    private static long optLongSafe(PluginCall call, String key, long fallback) {
+        if (call == null || call.getData() == null) return fallback;
+        try {
+            if (call.getData().has(key) && !call.getData().isNull(key)) {
+                long value = call.getData().optLong(key, fallback);
+                if (value >= 0L) {
+                    return value;
+                }
+            }
+        } catch (Exception ignored) {
+            // fallback
         }
-        return initialHost != null && lower.equals(initialHost.toLowerCase(Locale.ROOT));
+        return fallback;
+    }
+
+    private static long parseContentRangeTotal(String contentRange) {
+        if (contentRange == null || contentRange.trim().isEmpty()) return -1L;
+        Matcher m = CONTENT_RANGE_PATTERN.matcher(contentRange.trim());
+        if (!m.find()) return -1L;
+        String totalStr = m.group(3);
+        if (totalStr == null || "*".equals(totalStr)) return -1L;
+        try {
+            long total = Long.parseLong(totalStr);
+            return total > 0L ? total : -1L;
+        } catch (NumberFormatException ignored) {
+            return -1L;
+        }
+    }
+
+    private static void finalizePartFile(File partFile, File dstFile) throws IOException {
+        if (dstFile.exists() && !dstFile.delete()) {
+            throw new IOException("Could not replace existing model file: " + dstFile.getName());
+        }
+        if (partFile.renameTo(dstFile)) {
+            return;
+        }
+        try (InputStream in = new FileInputStream(partFile);
+             OutputStream out = new FileOutputStream(dstFile, false)) {
+            byte[] buf = new byte[DOWNLOAD_BUFFER_BYTES];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+            out.flush();
+        } finally {
+            partFile.delete();
+        }
+    }
+
+    private void emitDownloadProgress(
+            String filename,
+            long downloadedBytes,
+            long totalBytes,
+            long speedBytesPerSec,
+            String status,
+            int attempt
+    ) {
+        long safeDown = Math.max(0L, downloadedBytes);
+        long safeTotal = totalBytes > 0L ? Math.max(safeDown, totalBytes) : 0L;
+        int percent = safeTotal > 0L
+                ? (int) Math.max(0L, Math.min(100L, Math.round((safeDown * 100.0) / safeTotal)))
+                : 0;
+        JSObject payload = new JSObject();
+        payload.put("filename", filename);
+        payload.put("fileName", filename);
+        payload.put("downloadedBytes", safeDown);
+        payload.put("totalBytes", safeTotal);
+        payload.put("speedBytesPerSec", Math.max(0L, speedBytesPerSec));
+        payload.put("percent", percent);
+        payload.put("status", status);
+        payload.put("attempt", attempt);
+        payload.put("maxAttempts", DOWNLOAD_MAX_RETRIES);
+        notifyListeners("downloadProgress", payload);
+    }
+
+    private HttpURLConnection openConnectionWithManualRedirects(
+            String originalUrl,
+            String authToken,
+            long rangeStart,
+            ActiveDownloadControl control
+    ) throws IOException, PausedDownloadException {
+        URL currentUrl = new URL(originalUrl);
+        String initialHost = currentUrl.getHost();
+        int redirects = 0;
+
+        while (redirects <= DOWNLOAD_MAX_REDIRECTS) {
+            if (control.paused.get()) {
+                throw new PausedDownloadException();
+            }
+
+            HttpURLConnection conn = (HttpURLConnection) currentUrl.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(DOWNLOAD_CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(DOWNLOAD_READ_TIMEOUT_MS);
+            conn.setRequestProperty("User-Agent", "MiAndroidApp/1.0");
+            conn.setRequestProperty("Accept-Encoding", "identity");
+
+            if (!authToken.isEmpty() && shouldSendAuthHeader(currentUrl, initialHost)) {
+                conn.setRequestProperty("Authorization", "Bearer " + authToken);
+            }
+            if (rangeStart > 0L) {
+                conn.setRequestProperty("Range", "bytes=" + rangeStart + "-");
+            }
+
+            control.currentConnection = conn;
+            int status;
+            try {
+                status = conn.getResponseCode();
+            } catch (IOException ioe) {
+                conn.disconnect();
+                control.currentConnection = null;
+                if (control.paused.get()) {
+                    throw new PausedDownloadException();
+                }
+                throw ioe;
+            }
+
+            if (status == HttpURLConnection.HTTP_MOVED_PERM
+                    || status == HttpURLConnection.HTTP_MOVED_TEMP
+                    || status == HttpURLConnection.HTTP_SEE_OTHER
+                    || status == 307
+                    || status == 308) {
+                String location = conn.getHeaderField("Location");
+                conn.disconnect();
+                control.currentConnection = null;
+                if (location == null || location.trim().isEmpty()) {
+                    throw new IOException("Redirect response missing Location header (HTTP " + status + ")");
+                }
+                currentUrl = new URL(currentUrl, location.trim());
+                redirects++;
+                continue;
+            }
+
+            return conn;
+        }
+
+        throw new IOException("Too many redirects (>" + DOWNLOAD_MAX_REDIRECTS + ") for download URL");
+    }
+
+    private static boolean sleepInterruptiblyForRetry(long delayMs, ActiveDownloadControl control) {
+        long remaining = delayMs;
+        while (remaining > 0L) {
+            if (control.paused.get()) {
+                return false;
+            }
+            long slice = Math.min(100L, remaining);
+            try {
+                Thread.sleep(slice);
+            } catch (InterruptedException ie) {
+                Thread.interrupted();
+                if (control.paused.get()) {
+                    return false;
+                }
+            }
+            remaining -= slice;
+        }
+        return !control.paused.get();
     }
 
     /**
-     * Streams a `.gguf` or `.litertlm` model file directly to `filesDir/models/<filename>.part`
-     * using 1 MB chunks, optional Hugging Face `Authorization: Bearer <authToken>` header
-     * (preserving auth across HF redirects without leaking it to presigned CDN hosts),
-     * atomic byte-size verification (`minBytes`), and rename to `<filename>`.
+     * Streams a `.gguf` or `.litertlm` model file to `filesDir/models/<filename>.part` with:
+     *  - 64-bit `long` sizes throughout (supports 3 GB–8 GB+ models cleanly)
+     *  - True HTTP Range (`Range: bytes=<existingBytes>-`) resume across retries, pauses, and app restarts
+     *  - Manual redirect following starting from the original URL on every retry (fresh CDN tokens)
+     *  - Host-scoped `Authorization: Bearer <authToken>` (never leaked to cross-host signed CDNs)
+     *  - Resilient auto-retry loop (up to 8 consecutive retries, reset after >= 64 KB progress)
+     *  - Preserves `.part` on pause or network drop; verifies byte floor & total before atomic rename.
      */
     @PluginMethod
     public void downloadModel(PluginCall call) {
         final String rawUrl = call.getString("url", "");
-        final String safeFileName = sanitizeModelFileName(call.getString("filename", ""));
-        final long minBytes = call.getData().optLong("minBytes", 0L);
+        final String rawFilename = call.getString("filename", call.getString("fileName", ""));
+        final String safeFileName = sanitizeModelFileName(rawFilename);
+        final long minBytes = optLongSafe(call, "minBytes", 0L);
         final String rawAuthToken = call.getString("authToken", "");
         final String authToken = rawAuthToken != null ? rawAuthToken.trim() : "";
 
@@ -682,116 +894,411 @@ public class MiLlamaServerPlugin extends Plugin {
             return;
         }
 
+        final ActiveDownloadControl control = new ActiveDownloadControl();
+        if (activeDownloads.putIfAbsent(safeFileName, control) != null) {
+            call.reject("A download is already in progress for " + safeFileName);
+            return;
+        }
+
         executor.execute(() -> {
+            control.workerThread = Thread.currentThread();
             File modelsDir = getModelsDir();
             File partFile = new File(modelsDir, safeFileName + ".part");
             File dstFile = new File(modelsDir, safeFileName);
-            HttpURLConnection conn = null;
+            long knownTotalBytes = Math.max(0L, minBytes);
+            int consecutiveRetries = 0;
+            boolean retriedAfter416 = false;
 
             try {
-                if (partFile.exists()) {
-                    partFile.delete();
-                }
-
-                URL currentUrl = new URL(rawUrl);
-                String initialHost = currentUrl.getHost();
-                int redirects = 0;
-                int status = -1;
-
-                while (redirects <= 8) {
-                    conn = (HttpURLConnection) currentUrl.openConnection();
-                    conn.setRequestMethod("GET");
-                    conn.setInstanceFollowRedirects(false);
-                    conn.setConnectTimeout(30_000);
-                    conn.setReadTimeout(120_000);
-                    conn.setRequestProperty("User-Agent", "MiAndroidApp/1.0");
-                    if (!authToken.isEmpty() && shouldSendAuthHeader(currentUrl, initialHost)) {
-                        conn.setRequestProperty("Authorization", "Bearer " + authToken);
+                while (true) {
+                    if (control.paused.get()) {
+                        throw new PausedDownloadException();
                     }
 
-                    status = conn.getResponseCode();
-                    if (status == HttpURLConnection.HTTP_MOVED_PERM
-                            || status == HttpURLConnection.HTTP_MOVED_TEMP
-                            || status == HttpURLConnection.HTTP_SEE_OTHER
-                            || status == 307
-                            || status == 308) {
-                        String location = conn.getHeaderField("Location");
-                        conn.disconnect();
-                        conn = null;
-                        if (location == null || location.trim().isEmpty()) {
-                            throw new IOException("Redirect response missing Location header (HTTP " + status + ")");
+                    long existingBytes = partFile.exists() && partFile.isFile() ? partFile.length() : 0L;
+                    long attemptBytesRead = 0L;
+                    HttpURLConnection conn = null;
+
+                    try {
+                        conn = openConnectionWithManualRedirects(rawUrl, authToken, existingBytes, control);
+                        int status = conn.getResponseCode();
+
+                        if (status == 401 || status == 403) {
+                            throw new PermanentDownloadException(
+                                    "Auth required (HTTP " + status + ") — add HF Token or import file offline."
+                            );
                         }
-                        currentUrl = new URL(currentUrl, location.trim());
-                        redirects++;
-                        continue;
-                    }
-                    break;
-                }
+                        if (status == 404) {
+                            throw new PermanentDownloadException(
+                                    "Model file not found on server (HTTP 404) for " + safeFileName
+                            );
+                        }
 
-                if (status == 401 || status == 403) {
-                    throw new IOException(
-                            "HTTP " + status + " Unauthorized — this gated model requires a valid Hugging Face token (hf_...) with Gemma license accepted."
-                    );
-                }
-                if (status < 200 || status >= 300) {
-                    throw new IOException("Download failed with HTTP " + status + " for " + safeFileName);
-                }
+                        if (status == 416) {
+                            long rangeTotal = parseContentRangeTotal(conn.getHeaderField("Content-Range"));
+                            conn.disconnect();
+                            control.currentConnection = null;
+                            conn = null;
 
-                long contentLength = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
-                        ? conn.getContentLengthLong()
-                        : conn.getContentLength();
-                long expectedTotal = contentLength > 0L ? contentLength : Math.max(0L, minBytes);
+                            if (rangeTotal > 0L
+                                    && existingBytes == rangeTotal
+                                    && (minBytes <= 0L || rangeTotal >= minBytes)) {
+                                finalizePartFile(partFile, dstFile);
+                                emitDownloadProgress(safeFileName, rangeTotal, rangeTotal, 0L, "downloading", consecutiveRetries + 1);
+                                JSObject result = new JSObject();
+                                result.put("ok", true);
+                                result.put("paused", false);
+                                result.put("fileName", safeFileName);
+                                result.put("filename", safeFileName);
+                                result.put("sizeBytes", rangeTotal);
+                                result.put("path", dstFile.getAbsolutePath());
+                                call.resolve(result);
+                                return;
+                            }
 
-                long copied;
-                try (InputStream in = conn.getInputStream();
-                     OutputStream out = new FileOutputStream(partFile, false)) {
-                    copied = streamCopyWithProgress(in, out, "download", safeFileName, expectedTotal);
-                }
+                            if (!retriedAfter416) {
+                                retriedAfter416 = true;
+                                if (partFile.exists()) {
+                                    partFile.delete();
+                                }
+                                knownTotalBytes = Math.max(0L, minBytes);
+                                continue;
+                            }
 
-                if (minBytes > 0L && copied < minBytes) {
-                    partFile.delete();
-                    throw new IOException(
-                            "Downloaded file too small (" + copied + " bytes < expected minimum " + minBytes + " bytes)."
-                    );
-                }
-                if (contentLength > 0L && copied < contentLength) {
-                    partFile.delete();
-                    throw new IOException(
-                            "Download truncated (" + copied + " / " + contentLength + " bytes)."
-                    );
-                }
+                            if (partFile.exists()) {
+                                partFile.delete();
+                            }
+                            throw new PermanentDownloadException(
+                                    "Server rejected range request (HTTP 416) for " + safeFileName
+                            );
+                        }
 
-                if (dstFile.exists()) {
-                    dstFile.delete();
-                }
-                if (!partFile.renameTo(dstFile)) {
-                    try (InputStream in = new FileInputStream(partFile);
-                         OutputStream out = new FileOutputStream(dstFile, false)) {
-                        byte[] buf = new byte[STREAM_BUFFER_BYTES];
-                        int n;
-                        while ((n = in.read(buf)) != -1) {
-                            out.write(buf, 0, n);
+                        boolean appendMode;
+                        long expectedTotalFromServer;
+
+                        if (status == HttpURLConnection.HTTP_PARTIAL) {
+                            // 206 Partial Content: parse Content-Range total and open in append mode
+                            long parsedTotal = parseContentRangeTotal(conn.getHeaderField("Content-Range"));
+                            long contentLength = conn.getContentLengthLong();
+                            expectedTotalFromServer = parsedTotal > 0L
+                                    ? parsedTotal
+                                    : (contentLength > 0L ? existingBytes + contentLength : 0L);
+                            appendMode = true;
+                        } else if (status == HttpURLConnection.HTTP_OK) {
+                            // 200 OK: server ignored Range or fresh download; overwrite from byte 0
+                            existingBytes = 0L;
+                            long contentLength = conn.getContentLengthLong();
+                            expectedTotalFromServer = contentLength > 0L ? contentLength : 0L;
+                            appendMode = false;
+                        } else {
+                            throw new IOException("Server returned HTTP " + status + " for " + safeFileName);
+                        }
+
+                        if (expectedTotalFromServer > 0L) {
+                            knownTotalBytes = expectedTotalFromServer;
+                        } else if (knownTotalBytes < existingBytes) {
+                            knownTotalBytes = existingBytes;
+                        }
+
+                        if (expectedTotalFromServer > 0L && minBytes > 0L && expectedTotalFromServer < minBytes) {
+                            if (partFile.exists()) {
+                                partFile.delete();
+                            }
+                            throw new PermanentDownloadException(
+                                    "Remote file smaller than expected (" + expectedTotalFromServer + " < " + minBytes + " bytes)."
+                            );
+                        }
+
+                        long downloadedBytes = existingBytes;
+                        emitDownloadProgress(
+                                safeFileName,
+                                downloadedBytes,
+                                knownTotalBytes,
+                                0L,
+                                "downloading",
+                                consecutiveRetries + 1
+                        );
+
+                        byte[] buffer = new byte[DOWNLOAD_BUFFER_BYTES];
+                        long lastEmitMs = System.currentTimeMillis();
+                        long speedWindowStartMs = lastEmitMs;
+                        long speedWindowBytes = 0L;
+                        long speedBytesPerSec = 0L;
+                        long bytesSinceFlush = 0L;
+
+                        try (InputStream in = conn.getInputStream();
+                             FileOutputStream fos = new FileOutputStream(partFile, appendMode)) {
+                            int read;
+                            while ((read = in.read(buffer)) != -1) {
+                                if (control.paused.get()) {
+                                    fos.flush();
+                                    throw new PausedDownloadException();
+                                }
+                                fos.write(buffer, 0, read);
+                                downloadedBytes += read;
+                                attemptBytesRead += read;
+                                speedWindowBytes += read;
+                                bytesSinceFlush += read;
+
+                                if (bytesSinceFlush >= DOWNLOAD_FLUSH_INTERVAL_BYTES) {
+                                    fos.flush();
+                                    bytesSinceFlush = 0L;
+                                }
+
+                                long now = System.currentTimeMillis();
+                                long speedElapsedMs = now - speedWindowStartMs;
+                                if (speedElapsedMs >= 500L) {
+                                    speedBytesPerSec = (speedWindowBytes * 1000L) / Math.max(1L, speedElapsedMs);
+                                    speedWindowStartMs = now;
+                                    speedWindowBytes = 0L;
+                                }
+
+                                if (now - lastEmitMs >= PROGRESS_THROTTLE_MS) {
+                                    lastEmitMs = now;
+                                    long displayTotal = expectedTotalFromServer > 0L
+                                            ? expectedTotalFromServer
+                                            : Math.max(knownTotalBytes, downloadedBytes);
+                                    emitDownloadProgress(
+                                            safeFileName,
+                                            downloadedBytes,
+                                            displayTotal,
+                                            speedBytesPerSec,
+                                            "downloading",
+                                            consecutiveRetries + 1
+                                    );
+                                }
+
+                                if (control.paused.get()) {
+                                    fos.flush();
+                                    throw new PausedDownloadException();
+                                }
+                            }
+                            fos.flush();
+                        }
+
+                        if (control.paused.get()) {
+                            throw new PausedDownloadException();
+                        }
+
+                        long finalOnDisk = partFile.exists() ? partFile.length() : downloadedBytes;
+                        if (expectedTotalFromServer > 0L && finalOnDisk < expectedTotalFromServer) {
+                            throw new IOException(
+                                    "Stream closed early at " + finalOnDisk + " / " + expectedTotalFromServer + " bytes"
+                            );
+                        }
+                        if (minBytes > 0L && finalOnDisk < minBytes) {
+                            throw new IOException(
+                                    "Downloaded size (" + finalOnDisk + " bytes) below expected minimum (" + minBytes + " bytes)"
+                            );
+                        }
+
+                        finalizePartFile(partFile, dstFile);
+                        emitDownloadProgress(
+                                safeFileName,
+                                finalOnDisk,
+                                finalOnDisk,
+                                speedBytesPerSec,
+                                "downloading",
+                                consecutiveRetries + 1
+                        );
+
+                        JSObject result = new JSObject();
+                        result.put("ok", true);
+                        result.put("paused", false);
+                        result.put("fileName", safeFileName);
+                        result.put("filename", safeFileName);
+                        result.put("sizeBytes", finalOnDisk);
+                        result.put("path", dstFile.getAbsolutePath());
+                        call.resolve(result);
+                        return;
+                    } catch (PausedDownloadException pe) {
+                        throw pe;
+                    } catch (PermanentDownloadException pde) {
+                        throw pde;
+                    } catch (IOException ioe) {
+                        if (control.paused.get()) {
+                            throw new PausedDownloadException();
+                        }
+
+                        // Reset consecutive retry counter whenever meaningful progress (>= 64 KB) was made
+                        if (attemptBytesRead >= DOWNLOAD_RETRY_RESET_BYTES) {
+                            consecutiveRetries = 0;
+                        }
+                        consecutiveRetries++;
+
+                        long savedNow = partFile.exists() ? partFile.length() : existingBytes;
+                        if (consecutiveRetries > DOWNLOAD_MAX_RETRIES) {
+                            throw new PermanentDownloadException(
+                                    "Network interrupted after " + DOWNLOAD_MAX_RETRIES
+                                            + " retries (partial progress kept on disk — tap Resume): "
+                                            + ioe.getMessage()
+                            );
+                        }
+
+                        long delayMs = DOWNLOAD_RETRY_BACKOFF_MS[
+                                Math.min(consecutiveRetries - 1, DOWNLOAD_RETRY_BACKOFF_MS.length - 1)
+                        ];
+                        emitDownloadProgress(
+                                safeFileName,
+                                savedNow,
+                                knownTotalBytes,
+                                0L,
+                                "retrying",
+                                consecutiveRetries
+                        );
+
+                        if (!sleepInterruptiblyForRetry(delayMs, control)) {
+                            throw new PausedDownloadException();
                         }
                     } finally {
-                        partFile.delete();
+                        if (conn != null) {
+                            try {
+                                conn.disconnect();
+                            } catch (Exception ignored) {
+                                // ignore
+                            }
+                        }
+                        control.currentConnection = null;
+                    }
+                }
+            } catch (PausedDownloadException pe) {
+                long savedBytes = partFile.exists() ? partFile.length() : 0L;
+                emitDownloadProgress(
+                        safeFileName,
+                        savedBytes,
+                        knownTotalBytes,
+                        0L,
+                        "paused",
+                        Math.max(1, consecutiveRetries + 1)
+                );
+                JSObject pausedResult = new JSObject();
+                pausedResult.put("ok", false);
+                pausedResult.put("paused", true);
+                pausedResult.put("fileName", safeFileName);
+                pausedResult.put("filename", safeFileName);
+                pausedResult.put("partialBytes", savedBytes);
+                pausedResult.put("sizeBytes", savedBytes);
+                pausedResult.put("path", "");
+                call.resolve(pausedResult);
+            } catch (PermanentDownloadException pde) {
+                // Keep .part on disk unless already removed on unrecoverable 416/corrupt response
+                call.reject(pde.getMessage());
+            } catch (Exception e) {
+                // Preserve .part on unexpected I/O / runtime errors so user never loses downloaded GBs
+                call.reject("Download interrupted for " + safeFileName + " (partial saved): " + e.getMessage(), e);
+            } finally {
+                control.currentConnection = null;
+                control.workerThread = null;
+                activeDownloads.remove(safeFileName, control);
+            }
+        });
+    }
+
+    /**
+     * Requests a clean pause for an active model download, flushing and keeping `<filename>.part` on disk.
+     */
+    @PluginMethod
+    public void pauseDownload(PluginCall call) {
+        final String rawFilename = call.getString("filename", call.getString("fileName", ""));
+        final String safeFileName = sanitizeModelFileName(rawFilename);
+        if (safeFileName == null) {
+            call.reject("Valid .gguf or .litertlm filename is required");
+            return;
+        }
+
+        executor.execute(() -> {
+            ActiveDownloadControl control = activeDownloads.get(safeFileName);
+            if (control != null) {
+                control.requestPause();
+            }
+            File partFile = new File(getModelsDir(), safeFileName + ".part");
+            long partialBytes = partFile.exists() && partFile.isFile() ? partFile.length() : 0L;
+
+            JSObject res = new JSObject();
+            res.put("paused", true);
+            res.put("filename", safeFileName);
+            res.put("partialBytes", partialBytes);
+            call.resolve(res);
+        });
+    }
+
+    /**
+     * Safely pauses any active transfer for `<filename>` and deletes `filesDir/models/<filename>.part`.
+     */
+    @PluginMethod
+    public void deletePartialDownload(PluginCall call) {
+        final String rawFilename = call.getString("filename", call.getString("fileName", ""));
+        final String safeFileName = sanitizeModelFileName(rawFilename);
+        if (safeFileName == null) {
+            call.reject("Valid .gguf or .litertlm filename is required");
+            return;
+        }
+
+        executor.execute(() -> {
+            ActiveDownloadControl control = activeDownloads.get(safeFileName);
+            if (control != null) {
+                control.requestPause();
+                long waitDeadline = System.currentTimeMillis() + 1000L;
+                while (activeDownloads.get(safeFileName) == control
+                        && System.currentTimeMillis() < waitDeadline) {
+                    try {
+                        Thread.sleep(50L);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+
+            File partFile = new File(getModelsDir(), safeFileName + ".part");
+            boolean deleted = false;
+            if (partFile.exists() && partFile.isFile()) {
+                deleted = partFile.delete();
+            }
+
+            JSObject res = new JSObject();
+            res.put("deleted", deleted);
+            res.put("filename", safeFileName);
+            call.resolve(res);
+        });
+    }
+
+    /**
+     * Scans `filesDir/models/` for `*.part` files and returns `{ partials: [{ filename, partialBytes, updatedAt }] }`.
+     */
+    @PluginMethod
+    public void listPartialDownloads(PluginCall call) {
+        executor.execute(() -> {
+            try {
+                File modelsDir = getModelsDir();
+                File[] listed = modelsDir.listFiles((dir, name) ->
+                        name != null && name.endsWith(".part"));
+                JSArray partialsArr = new JSArray();
+
+                if (listed != null && listed.length > 0) {
+                    Arrays.sort(listed, Comparator.comparing(File::getName));
+                    for (File f : listed) {
+                        if (!f.isFile()) continue;
+                        long sizeBytes = f.length();
+                        if (sizeBytes <= 0L) continue;
+                        String rawName = f.getName();
+                        String stripped = rawName.substring(0, rawName.length() - ".part".length());
+                        String safeName = sanitizeModelFileName(stripped);
+                        if (safeName == null) continue;
+
+                        JSObject item = new JSObject();
+                        item.put("filename", safeName);
+                        item.put("partialBytes", sizeBytes);
+                        item.put("updatedAt", f.lastModified());
+                        partialsArr.put(item);
                     }
                 }
 
-                JSObject result = new JSObject();
-                result.put("ok", true);
-                result.put("fileName", safeFileName);
-                result.put("sizeBytes", copied);
-                result.put("path", dstFile.getAbsolutePath());
-                call.resolve(result);
+                JSObject res = new JSObject();
+                res.put("partials", partialsArr);
+                call.resolve(res);
             } catch (Exception e) {
-                if (partFile.exists()) {
-                    partFile.delete();
-                }
-                call.reject("Download failed for " + safeFileName + ": " + e.getMessage(), e);
-            } finally {
-                if (conn != null) {
-                    conn.disconnect();
-                }
+                call.reject("Failed to list partial downloads: " + e.getMessage(), e);
             }
         });
     }
@@ -1106,6 +1613,10 @@ public class MiLlamaServerPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        for (ActiveDownloadControl control : activeDownloads.values()) {
+            control.requestPause();
+        }
+        activeDownloads.clear();
         for (String key : new ArrayList<>(slots.keySet())) {
             stopSlotInternal(key);
         }

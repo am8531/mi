@@ -57,6 +57,13 @@ import {
 } from '../ai/miLocalSpeech';
 import { miActiveInference } from './miActiveInference';
 import { miConfigRef } from '../config/miTuneConfig';
+import { miBuiltInCortex, type CortexLiveDrives } from './miBuiltInCortex';
+import { miMindStream } from './miMindStream';
+import {
+  clampBootAffectiveState,
+  decayRestingAffectiveCore,
+  DEV_LAB_MANUAL_EMOTION_TTL_MS,
+} from '../scene/miExpressionPriority';
 
 export interface BrainUiSnapshot {
   bootstrapping: boolean;
@@ -73,6 +80,7 @@ export interface BrainUiSnapshot {
   secondaryEmotion: MiEmotionId;
   liveRigEmotion: string;
   manualEmotionOverride: string | null;
+  manualSecondaryEmotion: string | null;
   manualEmotionRemainingSec: number;
   attitudeStance: MiAttitudeStance;
   expertWeights: number[]; // 6 normalized probabilities
@@ -160,6 +168,7 @@ class MiBrainRuntime {
   private dominantEmotion: MiEmotionId = 'curious';
   private secondaryEmotion: MiEmotionId = 'cozy';
   private manualEmotionOverride: string | null = null;
+  private manualSecondaryEmotion: string | null = null;
   private manualEmotionExpiresAtMs = 0;
   private attitudeStance: MiAttitudeStance = 'quiet_observant';
   private sulkyTimerSec = 0;
@@ -170,6 +179,7 @@ class MiBrainRuntime {
   private shyPeekClockSec = 0;
   private lastZoomBackAtMs = 0;
   private lastWarmWaveAtMs = 0;
+  private lastAffectiveNudgeAtMs = 0;
 
   // Decaying tactile / touch sensory channels
   private touchSignals: Record<TouchGestureKind | 'landmark_tap', number> = {
@@ -281,6 +291,7 @@ class MiBrainRuntime {
     const a4 = this.brain.affective4D;
     a4.valence = clamp(a4.valence + valenceDelta, -1, 1);
     a4.arousal = clamp(a4.arousal + arousalDelta, 0.05, 0.98);
+    this.lastAffectiveNudgeAtMs = Date.now();
     this.lastRewardNote = `mood nudged (${valenceDelta >= 0 ? '+' : ''}${valenceDelta.toFixed(2)}V / ${arousalDelta >= 0 ? '+' : ''}${arousalDelta.toFixed(2)}A)`;
     this.emitUiSnapshot();
   }
@@ -294,6 +305,13 @@ class MiBrainRuntime {
     const saved = await loadMiMindFromStorage();
     if (saved && this.brain.deserializeMind(saved)) {
       this.bootstrapping = false;
+      // Sanitize persisted resting valence/arousal so an older session never boots stuck in a peak pose
+      const calmBoot = clampBootAffectiveState(
+        this.brain.affective4D.valence,
+        this.brain.affective4D.arousal,
+      );
+      this.brain.affective4D.valence = calmBoot.valence;
+      this.brain.affective4D.arousal = calmBoot.arousal;
       if (this.brain.timeAwayOnReturnSec > 180) {
         const awayHours = Math.min(24, this.brain.timeAwayOnReturnSec / 3600);
         this.brain.drives.loneliness = clamp(
@@ -423,6 +441,7 @@ class MiBrainRuntime {
         worldStore.anim.liveRigEmotion ??
         this.dominantEmotion,
       manualEmotionOverride: this.manualEmotionOverride,
+      manualSecondaryEmotion: this.manualSecondaryEmotion,
       manualEmotionRemainingSec: this.manualEmotionOverride
         ? Math.max(0, Math.ceil((this.manualEmotionExpiresAtMs - Date.now()) / 1000))
         : 0,
@@ -521,28 +540,46 @@ class MiBrainRuntime {
     this.emitUiSnapshot();
   }
 
-  public setManualEmotionOverride(emotion: string | null, durationMs = 15_000): void {
+  public getExpertWeightsRef(): Float32Array {
+    return this.lastExpertWeights;
+  }
+
+  public setManualEmotionOverride(
+    emotion: string | null,
+    durationMs = DEV_LAB_MANUAL_EMOTION_TTL_MS,
+    secondaryBlend?: string | null,
+  ): void {
     const clean = emotion ? emotion.trim().toLowerCase() : null;
     if (!clean) {
       this.clearManualEmotionOverride();
       return;
     }
+    const cleanSecondary =
+      secondaryBlend && secondaryBlend.trim().toLowerCase() !== clean
+        ? secondaryBlend.trim().toLowerCase()
+        : null;
     this.manualEmotionOverride = clean;
+    this.manualSecondaryEmotion = cleanSecondary;
     this.manualEmotionExpiresAtMs = Date.now() + Math.max(1_000, durationMs);
     worldStore.anim.manualEmotionOverride = clean;
+    worldStore.anim.manualSecondaryEmotion = cleanSecondary;
     worldStore.anim.liveRigEmotion = clean;
-    if (clean !== 'sleepy' && clean !== 'sleepy_drowsy') {
+    if (clean !== 'sleepy' && clean !== 'sleepy_drowsy' && clean !== 'sleepy_heavy') {
       worldStore.anim.isNapping = false;
     }
-    this.lastRewardNote = `manual emotion: ${clean.replace(/_/g, ' ')}`;
+    this.lastRewardNote = cleanSecondary
+      ? `manual blend: ${clean.replace(/_/g, ' ')} + ${cleanSecondary.replace(/_/g, ' ')}`
+      : `manual emotion: ${clean.replace(/_/g, ' ')}`;
     this.emitUiSnapshot();
   }
 
   public clearManualEmotionOverride(): void {
     this.manualEmotionOverride = null;
+    this.manualSecondaryEmotion = null;
     this.manualEmotionExpiresAtMs = 0;
     worldStore.anim.manualEmotionOverride = null;
-    worldStore.anim.liveRigEmotion = this.dominantEmotion;
+    worldStore.anim.manualSecondaryEmotion = null;
+    worldStore.anim.liveRigEmotion = 'neutral';
     this.lastRewardNote = 'returned to auto emotion';
     this.emitUiSnapshot();
   }
@@ -732,6 +769,19 @@ class MiBrainRuntime {
         withinRecentAction ? this.lastActionSnapshot!.action : 'emote_affection',
         wasLonelyOrSulky ? 'gentle caress melted mood (+tender)' : 'gentle caress (+trust)',
       );
+      miBuiltInCortex.processEvent({
+        text: 'gentle warm caress head pat affection calm tender',
+        drives: this.buildBuiltInCortexDrives(),
+        eventLabel: 'caress',
+        emitUi: true,
+      });
+      miBuiltInCortex.applyPlasticityReward({
+        reward: 0.55,
+        traitHint: this.brain.drives.shyness > 0.55 ? 'shy' : 'dreamy',
+        strategyHint: 'warm_reciprocate',
+        rigHint: 'cozy',
+        reason: 'gentle caress (+warmth)',
+      });
       this.onSocialExperienceHook?.('caress', 0.85, 0.9);
       if (!this.isRunnerBusy?.()) {
         this.scheduleImmediateSalientDecision(420);
@@ -787,6 +837,20 @@ class MiBrainRuntime {
         'emote_pout',
         isRapid ? 'rapid poking -> pouty/annoyed' : 'quick poke -> startled/pouty',
       );
+      miBuiltInCortex.processEvent({
+        text: isRapid
+          ? 'rapid poke startled pouty annoyed stop teasing'
+          : 'quick poke startled shy surprised',
+        drives: this.buildBuiltInCortexDrives(),
+        eventLabel: isRapid ? 'rapid poke' : 'poke',
+        emitUi: true,
+      });
+      miBuiltInCortex.applyPlasticityReward({
+        reward: isRapid ? -0.55 : -0.3,
+        traitHint: 'mischievous',
+        rigHint: isRapid ? 'pouty' : 'startled',
+        reason: isRapid ? 'rapid poke (-comfort)' : 'quick poke (-comfort)',
+      });
       this.onSocialExperienceHook?.('poke', isRapid ? -0.75 : -0.35, 0.8);
       if (isRapid) {
         this.scheduleImmediateSalientDecision(240);
@@ -885,6 +949,27 @@ class MiBrainRuntime {
         this.scheduleImmediateSalientDecision(420);
       }
     } else if (!active && this.prevUserDrawing) {
+      miBuiltInCortex.processEvent({
+        text: 'finished chalk drawing sketch art on the paper clearing',
+        drives: this.buildBuiltInCortexDrives(),
+        eventLabel: 'drawing completed',
+        storeInHopfield: true,
+        hopfieldMeta: {
+          topic: 'chalk sketch together',
+          emotionTag: 'focused',
+          landmark: 'easel',
+          snippet: 'we finished a chalk drawing on the paper surface',
+          rewardValence: 0.65,
+        },
+        emitUi: true,
+      });
+      miBuiltInCortex.applyPlasticityReward({
+        reward: 0.45,
+        strategyHint: 'react_drawing',
+        actionHint: 'inspect_drawing',
+        rigHint: 'happy',
+        reason: 'drawing completed (+curiosity)',
+      });
       if (worldStore.anim.isWatchingDrawing) {
         worldStore.anim.isWatchingDrawing = false;
         worldStore.setMood('happy');
@@ -910,11 +995,39 @@ class MiBrainRuntime {
     if (isWarm && !isScolding) {
       this.sulkyTimerSec = Math.max(0, this.sulkyTimerSec - 10);
       this.applyLiveReward(0.65, undefined, 'warm conversation (+trust)');
+      miBuiltInCortex.applyPlasticityReward({
+        reward: 0.35,
+        strategyHint: 'warm_reciprocate',
+        reason: 'warm conversation (+trust)',
+      });
     } else if (isScolding) {
       this.sulkyTimerSec = Math.max(this.sulkyTimerSec, 15);
       this.sulkyFloorTapRefusalReady = true;
       this.applyLiveReward(-0.7, undefined, 'scolding tone (-trust)');
+      miBuiltInCortex.applyPlasticityReward({
+        reward: -0.4,
+        rigHint: 'pouty',
+        reason: 'scolding tone (-comfort)',
+      });
     }
+  }
+
+  private buildBuiltInCortexDrives(): CortexLiveDrives {
+    const st = worldStore.getState();
+    const d = this.brain.drives;
+    const todMap = { morning: 0.25, golden: 0.65, twilight: 1.0 } as const;
+    const weatherMap = { breeze: 0.0, petals: 0.5, drizzle: 1.0 } as const;
+    const surprisePct = miActiveInference.getSnapshot().currentSurprisePct ?? 0;
+    return {
+      curiosity: d.curiosity,
+      loneliness: d.loneliness,
+      energy: d.energy,
+      affection: clamp(d.attachment * 0.6 + d.trust * 0.4, 0, 1),
+      surprise: clamp(surprisePct / 100, 0, 1),
+      timeOfDayNorm: todMap[st.settings.timeOfDay] ?? 0.33,
+      weatherNorm: weatherMap[st.settings.weather] ?? 0.0,
+      focusDistanceNorm: clamp((worldStore.anim.cameraProximity ?? 5) / 14, 0, 1),
+    };
   }
 
   private applyLiveReward(
@@ -1163,6 +1276,7 @@ class MiBrainRuntime {
     anim.neuralExpr = nextExpr;
     anim.dominantEmotion = this.dominantEmotion;
     anim.manualEmotionOverride = this.manualEmotionOverride;
+    anim.manualSecondaryEmotion = this.manualSecondaryEmotion;
     anim.attitudeStance = this.attitudeStance;
     anim.mischiefLevelNow = clamp(
       this.brain.affective4D.mischief * 0.65 + this.lastExpertWeights[3] * 0.55,
@@ -1212,8 +1326,10 @@ class MiBrainRuntime {
     }
     if (this.manualEmotionOverride && now >= this.manualEmotionExpiresAtMs) {
       this.manualEmotionOverride = null;
+      this.manualSecondaryEmotion = null;
       this.manualEmotionExpiresAtMs = 0;
       worldStore.anim.manualEmotionOverride = null;
+      worldStore.anim.manualSecondaryEmotion = null;
       this.emitUiSnapshot();
     }
 
@@ -1311,15 +1427,87 @@ class MiBrainRuntime {
     this.lastProbs.set(out.actionProbs);
     this.lastExpertWeights.set(out.expertWeights);
 
+    // 5b. Deeper Built-In Neural Cortex (~53K Float32Array params) ambient tick at ~2Hz
+    // Zero per-frame allocations; blends continuous GRU mood + 6-trait MoE into runtime
+    // and drives the Observatory oscilloscope when Slot 2 is idle.
+    const cortexInfluence = clamp(brainTune.builtInCortexInfluence ?? 0.65, 0, 1);
+    const hasActiveTouchOrNudge =
+      this.touchSignals.head_pat > 0.1 ||
+      this.touchSignals.cheek_rub > 0.1 ||
+      this.touchSignals.body_hold > 0.1 ||
+      this.touchSignals.rapid_poke > 0.1 ||
+      worldStore.anim.isUserDrawingNow ||
+      now - this.lastAffectiveNudgeAtMs < 3_500;
+    if (shouldStepGru && cortexInfluence > 0.01) {
+      const cortexOut = miBuiltInCortex.stepAmbient(this.buildBuiltInCortexDrives(), true);
+      // Only let ambient cortex gently nudge affect during active events (never continuously pump valence at idle!)
+      if (!brainTune.moodBaselineLock && hasActiveTouchOrNudge) {
+        const moodMix = 0.04 * cortexInfluence;
+        this.brain.affective4D.valence = clamp(
+          this.brain.affective4D.valence + cortexOut.deltaValence * moodMix,
+          -1,
+          1,
+        );
+        this.brain.affective4D.arousal = clamp(
+          this.brain.affective4D.arousal + cortexOut.deltaArousal * moodMix,
+          0.04,
+          1,
+        );
+      }
+      // Gently blend 6-trait MoE weights (Playful, Shy, Lonely, Mischievous, Dreamy, Quirky)
+      const moeMix = 0.22 * cortexInfluence;
+      const cortexMoeArr = [
+        cortexOut.moeWeights.playful,
+        cortexOut.moeWeights.shy,
+        cortexOut.moeWeights.lonely,
+        cortexOut.moeWeights.mischievous,
+        cortexOut.moeWeights.dreamy,
+        cortexOut.moeWeights.quirky,
+      ];
+      let wSum = 0;
+      for (let i = 0; i < Math.min(this.lastExpertWeights.length, 6); i++) {
+        this.lastExpertWeights[i] =
+          this.lastExpertWeights[i] * (1 - moeMix) + cortexMoeArr[i] * moeMix;
+        wSum += this.lastExpertWeights[i];
+      }
+      if (wSum > 1e-5) {
+        for (let i = 0; i < Math.min(this.lastExpertWeights.length, 6); i++) {
+          this.lastExpertWeights[i] /= wSum;
+        }
+      }
+      // Feed real 128-dim encoder + 64-dim GRU spectrum when Slot 2 hasn't emitted recently
+      const specInfo = miMindStream.getEmbeddingSpectrum();
+      const slot2Fresh =
+        (specInfo.source === 'ears' || specInfo.source === 'eyes') &&
+        now - specInfo.updatedAt < 4500;
+      if (!slot2Fresh) {
+        miMindStream.recordEmbeddingVector(miBuiltInCortex.getLiveSpectrum64(), 'cortex', 192);
+      }
+    }
+
     // 6. Step 4D Affective Core & Resolve 18 Emotions + Attitude Stance
     const ctx = this.buildEmotionSensoryContext();
     if (!brainTune.moodBaselineLock) {
-      this.brain.affective4D = stepAffectiveCore4D(
-        this.brain.affective4D,
-        this.brain.drives,
-        ctx,
-        dtSec * brainTune.moodDriftSpeed,
-      );
+      if (hasActiveTouchOrNudge) {
+        this.brain.affective4D = stepAffectiveCore4D(
+          this.brain.affective4D,
+          this.brain.drives,
+          ctx,
+          dtSec * brainTune.moodDriftSpeed,
+        );
+      } else {
+        // At idle (unless Mood Baseline Lock is ON), smoothly relax valence -> ~0.08 & arousal -> ~0.22
+        const relaxed = decayRestingAffectiveCore(
+          this.brain.affective4D.valence,
+          this.brain.affective4D.arousal,
+          dtSec,
+          brainTune.moodDriftSpeed,
+          false,
+          false,
+        );
+        this.brain.affective4D.valence = relaxed.valence;
+        this.brain.affective4D.arousal = relaxed.arousal;
+      }
     }
     const resolved = resolveEmotionState(
       this.brain.affective4D,
@@ -1450,9 +1638,23 @@ class MiBrainRuntime {
       boosts.spawn_favorite_toy = 1.2;
       if (isUserDrawing) boosts.watch_user_drawing = 2.2;
     } else if (this.attitudeStance === 'warm_attached') {
-      boosts.approach_camera = 1.5;
-      boosts.emote_affection = 1.2;
+      boosts.approach_camera = 1.1;
+      boosts.emote_affection = 0.15;
       boosts.step_back_shy = -2.5;
+    }
+
+    // Blend Built-In Neural Cortex autonomous action policy bias scaled by builtInCortexInfluence
+    const cortexInf = clamp(miConfigRef.current.brain.builtInCortexInfluence ?? 0.65, 0, 1);
+    if (cortexInf > 0.05) {
+      const topPolicy = miBuiltInCortex.getSnapshot().topAction;
+      const bVal = 0.85 * cortexInf;
+      if (topPolicy === 'wander_meadow') boosts.peer_horizon_edge = (boosts.peer_horizon_edge ?? 0) + bVal;
+      else if (topPolicy === 'inspect_landmark') boosts.interact_lamp = (boosts.interact_lamp ?? 0) + bVal;
+      else if (topPolicy === 'watch_butterfly') boosts.interact_tree = (boosts.interact_tree ?? 0) + bVal;
+      else if (topPolicy === 'approach_user') boosts.approach_camera = (boosts.approach_camera ?? 0) + bVal;
+      else if (topPolicy === 'inspect_drawing') boosts.walk_easel = (boosts.walk_easel ?? 0) + bVal;
+      else if (topPolicy === 'play_ball' && hasBall) boosts.kick_ball = (boosts.kick_ball ?? 0) + bVal;
+      else if (topPolicy === 'sit_quietly') boosts.sit_bench = (boosts.sit_bench ?? 0) + bVal;
     }
 
     const sharpSalient =
@@ -1547,22 +1749,22 @@ class MiBrainRuntime {
       case 'interact_lamp':
         return {
           mood: 'curious',
-          steps: [{ type: 'interact_landmark', landmark: 'lamp' }, ...maybeSpeak('happy', 0.32)],
+          steps: [{ type: 'interact_landmark', landmark: 'lamp' }, ...maybeSpeak('curious', 0.32)],
         };
       case 'interact_tree':
         return {
-          mood: att === 'playful' ? 'smug' : 'curious',
+          mood: 'curious',
           steps: [{ type: 'interact_landmark', landmark: 'tree' }, ...maybeSpeak('curious', 0.28)],
         };
       case 'interact_puddle':
         return {
-          mood: 'happy',
-          steps: [{ type: 'interact_landmark', landmark: 'puddle' }, ...maybeSpeak('happy', 0.28)],
+          mood: 'curious',
+          steps: [{ type: 'interact_landmark', landmark: 'puddle' }, ...maybeSpeak('curious', 0.28)],
         };
       case 'interact_sprout':
         return {
-          mood: 'happy',
-          steps: [{ type: 'interact_landmark', landmark: 'sprout' }, ...maybeSpeak('happy', 0.28)],
+          mood: 'curious',
+          steps: [{ type: 'interact_landmark', landmark: 'sprout' }, ...maybeSpeak('curious', 0.28)],
         };
       case 'interact_books':
         return {
@@ -1637,11 +1839,11 @@ class MiBrainRuntime {
         };
       case 'step_back_shy':
         return {
-          mood: 'surprised',
+          mood: 'curious',
           steps: [
             { type: 'move_to', target: 'point', x: -0.55, z: -2.05 },
             { type: 'emote', emotion: 'curious', gesture: 'tilt' },
-            ...maybeSpeak('surprised', 0.52),
+            ...maybeSpeak('curious', 0.52),
           ],
         };
       case 'follow_floor_tap': {

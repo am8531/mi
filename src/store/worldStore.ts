@@ -23,6 +23,11 @@ import type {
   WorldProp,
 } from '../types';
 import {
+  selectEscalatingPokeExpression,
+  selectProgressingCaressExpression,
+  type MiHandPoseId,
+} from '../character/miExpressionRig';
+import {
   createFocusTargetFromLandmark,
   FOCUS_LANDMARK_SPECS,
   nextUserCameraFocusMode,
@@ -71,6 +76,12 @@ import {
   selectMiPokeReaction,
   type MiInteractionType,
 } from '../scene/miTouchGesture';
+import {
+  CARESS_AFTERGLOW_TTL_MS,
+  CARESS_HEART_GLYPH_TTL_MS,
+  DEFAULT_TIMED_REACTION_TTL_MS,
+  POKE_REACTION_TTL_MS,
+} from '../scene/miExpressionPriority';
 import {
   deduplicateMemoryList,
   upsertDeduplicatedMemory,
@@ -300,6 +311,7 @@ class WorldStore {
     dominantEmotion: 'curious',
     liveRigEmotion: 'curious',
     manualEmotionOverride: null,
+    manualSecondaryEmotion: null,
     attitudeStance: 'quiet_observant',
     mischiefLevelNow: 0.22,
     circadianHour: 13.5,
@@ -333,13 +345,20 @@ class WorldStore {
     pokeReactionUntil: 0,
     pokeReactionSeq: 0,
     pokeEmoteKind: 'exclaim',
-    pokeEmotionKind: 'pouty',
+    pokeEmotionKind: 'startled_pinprick',
+    pokeHandPose: 'hands_startled_flinch',
     suppressHeartsUntil: 0,
     caressLeanUntil: 0,
     caressLeanDir: 1,
     caressSquishSeq: 0,
     caressEmotionUntil: 0,
-    caressEmotionKind: 'happy',
+    caressHeartUntil: 0,
+    caressEmotionKind: 'gentle_smile',
+    caressHandPose: 'hands_rest',
+    reactionEmotion: null,
+    reactionExpiresAt: 0,
+    reactionEmoteGlyph: null,
+    reactionHandPose: null,
   };
 
   private speechQueue: SpeechQueueState = createSpeechQueueState(Date.now());
@@ -706,8 +725,43 @@ class WorldStore {
     this.setState({ canvasDirtySinceTurn: { floor: false, easel: false } });
   }
 
-  public setMood(mood: CompanionMood): void {
+  public triggerTimedReaction(
+    emotion: string,
+    durationMs?: number,
+    emoteGlyph?: CompanionAnimationState['reactionEmoteGlyph'],
+    handPose?: MiHandPoseId | null,
+  ): void {
+    const clean = emotion.trim().toLowerCase();
+    if (!clean || clean === 'neutral') {
+      this.anim.reactionEmotion = null;
+      this.anim.reactionExpiresAt = 0;
+      this.anim.reactionEmoteGlyph = null;
+      this.anim.reactionHandPose = null;
+      return;
+    }
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const configuredMs = Math.round(miConfigRef.current.bodyAudio.emoteTtlSec * 1000);
+    const defaultMs = Math.max(3000, Math.min(4000, configuredMs || DEFAULT_TIMED_REACTION_TTL_MS));
+    const ttlMs =
+      typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0
+        ? Math.max(800, Math.min(5500, durationMs))
+        : defaultMs;
+    this.anim.reactionEmotion = clean;
+    this.anim.reactionExpiresAt = nowPerf + ttlMs;
+    this.anim.reactionEmoteGlyph = emoteGlyph ?? null;
+    this.anim.reactionHandPose = handPose ?? null;
+  }
+
+  public setMood(mood: CompanionMood, durationMs?: number): void {
     this.setState({ mood }, true);
+    if (mood === 'neutral') {
+      this.anim.reactionEmotion = null;
+      this.anim.reactionExpiresAt = 0;
+      this.anim.reactionEmoteGlyph = null;
+      this.anim.reactionHandPose = null;
+    } else if (mood !== 'curious' && mood !== 'focused') {
+      this.triggerTimedReaction(mood, durationMs);
+    }
   }
 
   public setThinking(isThinking: boolean): void {
@@ -835,9 +889,21 @@ class WorldStore {
     }
     this.maybeTriggerPoutTurnAway(reaction.mood, full);
 
-    const nextHeartSeq = reaction.hearts
-      ? this.state.heartBurstSeq + 1
-      : this.state.heartBurstSeq;
+    if (reaction.mood === 'neutral') {
+      this.anim.reactionEmotion = null;
+      this.anim.reactionExpiresAt = 0;
+      this.anim.reactionEmoteGlyph = null;
+    } else if (reaction.mood !== 'curious' && reaction.mood !== 'focused') {
+      const reactMs = reaction.durationMs
+        ? Math.min(4000, Math.max(2800, reaction.durationMs))
+        : DEFAULT_TIMED_REACTION_TTL_MS;
+      this.triggerTimedReaction(reaction.mood, reactMs);
+    }
+
+    const nextHeartSeq =
+      reaction.hearts && priority === 'user'
+        ? this.state.heartBurstSeq + 1
+        : this.state.heartBurstSeq;
 
     // Headless/SSR fallback
     if (typeof window === 'undefined' || full.length <= 1) {
@@ -1100,17 +1166,24 @@ class WorldStore {
     this.petStreak += 1;
 
     const reaction = selectMiPokeReaction(this.petStreak, this.pokeCursor++);
+    const escalated = selectEscalatingPokeExpression(this.petStreak);
 
-    // Strictly suppress any heart burst & clear any active caress lean/emotion
-    this.anim.suppressHeartsUntil = nowPerf + 2200;
+    // Strictly suppress any heart burst & clear any active caress or happy timed reaction
+    this.anim.suppressHeartsUntil = nowPerf + POKE_REACTION_TTL_MS + 350;
     this.anim.caressLeanUntil = 0;
     this.anim.caressEmotionUntil = 0;
+    this.anim.caressHeartUntil = 0;
+    this.anim.reactionEmotion = null;
+    this.anim.reactionExpiresAt = 0;
+    this.anim.reactionEmoteGlyph = null;
+    this.anim.reactionHandPose = null;
 
-    // Crisp startled/annoyed flinch impulse & ink shock emote (! or anger)
+    // Escalating poke sequence: startled_pinprick -> pouty_cheeks -> huffy_glare -> tsundere_avert (ZERO hearts!)
     this.anim.pokeReactionSeq += 1;
-    this.anim.pokeReactionUntil = nowPerf + 1850;
-    this.anim.pokeEmoteKind = reaction.emoteGlyph;
-    this.anim.pokeEmotionKind = reaction.rigEmotion;
+    this.anim.pokeReactionUntil = nowPerf + POKE_REACTION_TTL_MS;
+    this.anim.pokeEmoteKind = escalated.emoteGlyph;
+    this.anim.pokeEmotionKind = escalated.preset;
+    this.anim.pokeHandPose = escalated.handPose;
     this.anim.startledUntil = nowPerf + (this.petStreak >= 2 ? 420 : 650);
     this.anim.hopTriggerSeq += 1;
     this.anim.hopTriggerStrength = this.petStreak >= 2 ? 0.85 : 0.68;
@@ -1160,6 +1233,7 @@ class WorldStore {
     this.petStreak = 0;
 
     const reaction = selectMiCaressReaction(this.caressCursor, opts?.emotionHint ?? null);
+    const caressExpr = selectProgressingCaressExpression(this.caressCursor, opts?.emotionHint ?? null);
 
     // Stay cozy under the user's hand instead of walking away mid-caress
     this.markUserInteraction();
@@ -1167,12 +1241,19 @@ class WorldStore {
     this.anim.targetPosition[0] = this.anim.position[0];
     this.anim.targetPosition[2] = this.anim.position[2];
 
-    // Gentle cozy head-lean & soft squish into the stroke
+    // Gentle cozy head-lean & soft squish into the stroke (active stroke + 1.5s afterglow)
+    // Progresses gracefully: shy_avert -> gentle_smile -> cozy_warm -> brief flustered_blush
     this.anim.caressLeanUntil = nowPerf + 900;
     this.anim.caressLeanDir = opts?.leanDir && opts.leanDir < 0 ? -1 : 1;
     this.anim.caressSquishSeq += 1;
-    this.anim.caressEmotionUntil = nowPerf + 2400;
-    this.anim.caressEmotionKind = reaction.rigEmotion;
+    this.anim.caressEmotionUntil = nowPerf + CARESS_AFTERGLOW_TTL_MS;
+    this.anim.caressHeartUntil = nowPerf + CARESS_HEART_GLYPH_TTL_MS;
+    this.anim.caressEmotionKind = caressExpr.preset;
+    this.anim.caressHandPose = caressExpr.handPose;
+    this.anim.reactionEmotion = null;
+    this.anim.reactionExpiresAt = 0;
+    this.anim.reactionEmoteGlyph = null;
+    this.anim.reactionHandPose = null;
 
     soundEngine.playVoiceBlip('happy', 96);
 
@@ -1840,15 +1921,14 @@ class WorldStore {
         carouselSpinning: true,
         carouselEnergy: 1,
         mood: 'happy',
-        heartBurstSeq: this.state.heartBurstSeq + 1,
       });
+      this.triggerTimedReaction('happy', 3200);
       this.speakReaction(
         {
           text: '...there it goes. listen.',
           mood: 'happy',
           gesture: 'tilt',
-          hearts: true,
-          durationMs: 4500,
+          durationMs: 3400,
         },
         actor === 'user' ? 'user' : 'ambient',
       );

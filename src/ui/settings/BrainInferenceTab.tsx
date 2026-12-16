@@ -1,7 +1,13 @@
-import { Star } from 'lucide-react';
+import { useState } from 'react';
+import { RotateCcw, Star } from 'lucide-react';
 import { miTuneStore, useMiTuneConfig } from '../../config/miTuneConfig';
 import { miBrainRuntime, useBrainSnapshot } from '../../brain/miBrainRuntime';
 import { EXPERT_META } from '../../brain/miNeuralBrain';
+import {
+  formatCortexParamBadge,
+  miBuiltInCortex,
+  useBuiltInCortexSnapshot,
+} from '../../brain/miBuiltInCortex';
 import {
   miDistillationStore,
   useDistillationSnapshot,
@@ -20,8 +26,10 @@ export function BrainInferenceTab() {
   const tune = useMiTuneConfig();
   const b = tune.brain;
   const brainSnap = useBrainSnapshot();
+  const builtInCortex = useBuiltInCortexSnapshot();
   const settings = useWorldStore((s) => s.settings);
   const distillation = useDistillationSnapshot();
+  const [weightsResetNote, setWeightsResetNote] = useState(false);
 
   const moe = brainSnap.moeConfig;
   const isManualGate = moe.gateMode === 'manual';
@@ -119,6 +127,126 @@ export function BrainInferenceTab() {
             step={1}
             onChange={(v) => miTuneStore.updateParam('brain', 'idlePauseMaxSec', v)}
           />
+        </div>
+      </SectionCard>
+
+      {/* Deeper Built-In Neural Cortex (Pure Float32Array, Zero Downloads Required) */}
+      <SectionCard
+        title="Built-In Neural Cortex"
+        subtitle={`Always-on ${formatCortexParamBadge(builtInCortex.paramCount)} (${builtInCortex.ramKb} KB) · 128-D encoder, 64-D GRU & 256-slot Hopfield memory`}
+      >
+        <div
+          data-testid="builtin-cortex-settings-card"
+          className="grid grid-cols-4 gap-1.5 text-center"
+        >
+          <div className="rounded-lg bg-[#FAF8F3] border border-[#242329]/15 px-2 py-1.5">
+            <div className="font-sketch-mono text-[9px] uppercase text-[#6c6a74]">Params</div>
+            <div className="font-sketch-mono text-[11px] font-semibold text-[#27315A] tabular-nums">
+              {Math.round(builtInCortex.paramCount / 1000)}K
+            </div>
+          </div>
+          <div className="rounded-lg bg-[#FAF8F3] border border-[#242329]/15 px-2 py-1.5">
+            <div className="font-sketch-mono text-[9px] uppercase text-[#6c6a74]">GRU Norm</div>
+            <div className="font-sketch-mono text-[11px] font-semibold text-[#27315A] tabular-nums">
+              {builtInCortex.gruNorm.toFixed(2)}
+            </div>
+          </div>
+          <div className="rounded-lg bg-[#FAF8F3] border border-[#242329]/15 px-2 py-1.5">
+            <div className="font-sketch-mono text-[9px] uppercase text-[#6c6a74]">Hopfield</div>
+            <div className="font-sketch-mono text-[11px] font-semibold text-[#27315A] tabular-nums">
+              {builtInCortex.hopfieldCount}/{builtInCortex.hopfieldCapacity}
+            </div>
+          </div>
+          <div className="rounded-lg bg-[#FAF8F3] border border-[#242329]/15 px-2 py-1.5">
+            <div className="font-sketch-mono text-[9px] uppercase text-[#6c6a74]">Updates</div>
+            <div
+              data-testid="builtin-cortex-updates-count"
+              className="font-sketch-mono text-[11px] font-semibold text-[#27315A] tabular-nums"
+            >
+              {builtInCortex.plasticityUpdates}
+            </div>
+          </div>
+        </div>
+
+        <TuneToggle
+          label="Online Learning (Plasticity)"
+          subtitle="Bounded Hebbian adaptation from caresses, pokes, drawings & ★ Gold Turns"
+          checked={b.builtInPlasticityEnabled}
+          testId="toggle-builtin-plasticity"
+          onToggle={() =>
+            miTuneStore.updateParam('brain', 'builtInPlasticityEnabled', !b.builtInPlasticityEnabled)
+          }
+        />
+
+        <div className="grid grid-cols-2 gap-3">
+          <TuneSlider
+            id="tune-builtin-lr"
+            testId="slider-builtin-learning-rate"
+            label="Learning Rate"
+            value={b.builtInLearningRate}
+            valueText={b.builtInLearningRate.toFixed(2)}
+            min={0.0}
+            max={1.0}
+            step={0.05}
+            onChange={(v) => miTuneStore.updateParam('brain', 'builtInLearningRate', v)}
+          />
+          <TuneSlider
+            id="tune-builtin-gru-momentum"
+            testId="slider-builtin-gru-momentum"
+            label="GRU Memory Momentum"
+            value={b.builtInGruMomentum}
+            valueText={b.builtInGruMomentum.toFixed(2)}
+            min={0.2}
+            max={0.95}
+            step={0.05}
+            onChange={(v) => miTuneStore.updateParam('brain', 'builtInGruMomentum', v)}
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <TuneSlider
+            id="tune-builtin-hopfield-beta"
+            testId="slider-builtin-hopfield-beta"
+            label="Hopfield Sharpness (Beta)"
+            value={b.builtInHopfieldBeta}
+            valueText={b.builtInHopfieldBeta.toFixed(1)}
+            min={2.0}
+            max={16.0}
+            step={0.5}
+            onChange={(v) => miTuneStore.updateParam('brain', 'builtInHopfieldBeta', v)}
+          />
+          <TuneSlider
+            id="tune-builtin-influence"
+            testId="slider-builtin-cortex-influence"
+            label="Built-In Cortex Influence"
+            value={b.builtInCortexInfluence}
+            valueText={`${Math.round(b.builtInCortexInfluence * 100)}%`}
+            min={0.0}
+            max={1.0}
+            step={0.05}
+            onChange={(v) => miTuneStore.updateParam('brain', 'builtInCortexInfluence', v)}
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#242329]/10">
+          <span className="font-sketch-mono text-[10px] text-[#6c6a74] truncate">
+            {weightsResetNote
+              ? 'Learned deltaW weights reset (diary & world untouched)'
+              : `Last: ${builtInCortex.lastPlasticityReason}`}
+          </span>
+          <button
+            type="button"
+            data-testid="reset-builtin-weights-btn"
+            onClick={() => {
+              miBuiltInCortex.resetLearnedWeights();
+              setWeightsResetNote(true);
+              setTimeout(() => setWeightsResetNote(false), 2600);
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#242329]/25 bg-[#FAF8F3] hover:bg-[#ebe7dc] font-sketch-mono text-[10.5px] font-semibold text-[#242329] whitespace-nowrap cursor-pointer shrink-0"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>Reset Learned Weights</span>
+          </button>
         </div>
       </SectionCard>
 
