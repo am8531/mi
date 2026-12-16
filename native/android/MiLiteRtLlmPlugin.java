@@ -9,6 +9,7 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.google.ai.edge.litertlm.Backend;
 import com.google.ai.edge.litertlm.Conversation;
+import com.google.ai.edge.litertlm.ConversationConfig;
 import com.google.ai.edge.litertlm.Engine;
 import com.google.ai.edge.litertlm.EngineConfig;
 import com.google.ai.edge.litertlm.Message;
@@ -24,7 +25,7 @@ import java.util.concurrent.Executors;
 /**
  * MiLiteRtLlmPlugin
  * -----------------
- * Pure-Java Capacitor plugin hosting Google AI Edge LiteRT-LM (`litertlm-android:0.20.1`)
+ * Pure-Java Capacitor plugin hosting Google AI Edge LiteRT-LM (`litertlm-android:0.9.0-alpha02`)
  * as an experimental GPU/CPU engine for Slot 1 (Mi's Brain LLM):
  *   - Supports `gpu` (default), `auto` (`GPU -> CPU` cascade), and `cpu`.
  *   - Runs all engine init, conversation management, and generation on a dedicated
@@ -156,12 +157,13 @@ public class MiLiteRtLlmPlugin extends Plugin {
                 try {
                     Backend backend = createBackend(backendName);
                     Log.i(TAG, "Initializing LiteRT-LM Engine (" + backendName + "): " + modelName);
-                    EngineConfig config = new EngineConfig(absPath, backend);
+                    String cacheDir = getContext().getCacheDir().getAbsolutePath();
+                    EngineConfig config = new EngineConfig(absPath, backend, null, null, null, null, cacheDir);
                     candidate = new Engine(config);
                     candidate.initialize();
                     initialized = true;
 
-                    Conversation conv = candidate.createConversation();
+                    Conversation conv = candidate.createConversation(new ConversationConfig());
 
                     // Only commit references AFTER both initialize() and createConversation() succeed
                     this.engine = candidate;
@@ -223,7 +225,7 @@ public class MiLiteRtLlmPlugin extends Plugin {
             try {
                 if (resetConversation || conversation == null) {
                     closeConversationLocked();
-                    conversation = engine.createConversation();
+                    conversation = engine.createConversation(new ConversationConfig());
                 }
 
                 Message reply = conversation.sendMessage(prompt);
@@ -250,7 +252,7 @@ public class MiLiteRtLlmPlugin extends Plugin {
             try {
                 closeConversationLocked();
                 if (engine != null && loaded) {
-                    conversation = engine.createConversation();
+                    conversation = engine.createConversation(new ConversationConfig());
                 }
                 JSObject res = new JSObject();
                 res.put("ok", true);
