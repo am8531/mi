@@ -10,6 +10,7 @@ import { SettingsModal } from './ui/SettingsModal';
 import { InputDock } from './ui/InputDock';
 import { MiBrainObservatory } from './components/MiBrainObservatory';
 import { WorldEditOverlay } from './components/WorldEditOverlay';
+import { CameraJoystickOverlay } from './components/CameraJoystickOverlay';
 import { idleController } from './ai/idleController';
 import { miBrainRuntime } from './brain/miBrainRuntime';
 import { miCortexRuntime } from './brain/miCortexRuntime';
@@ -80,6 +81,7 @@ export default function App() {
   const zenMode = useWorldStore((s) => s.zenMode);
   const lastTouchInteraction = useWorldStore((s) => s.lastTouchInteraction);
   const heartBurstSeq = useWorldStore((s) => s.heartBurstSeq);
+  const cameraFocus = useWorldStore((s) => s.cameraFocus);
   const editMode = useWorldEditStore().editMode;
   const inspectorOpen = useFirstPersonVision().inspectorOpen;
   const isOnline = useOnlineStatus();
@@ -225,6 +227,7 @@ export default function App() {
       data-online={isOnline ? 'on' : 'off'}
       data-last-touch={lastTouchInteraction}
       data-heart-seq={heartBurstSeq}
+      data-camera-focus={cameraFocus}
     >
       {/* Full-viewport 3D floating sketchbook world */}
       <SketchbookWorld />
@@ -259,6 +262,7 @@ export default function App() {
           {!editMode && <GiftDrawer />}
           {!editMode && <NotebookModal />}
           <SettingsModal />
+          <CameraJoystickOverlay />
           {!editMode && <InputDock />}
         </>
       ) : (

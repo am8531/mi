@@ -71,7 +71,9 @@ export function BrainInferenceTab() {
           testId="slider-solo-activity-pace"
           label="Solo Activity Pace"
           value={b.soloActivityPace}
-          valueText={`${b.soloActivityPace.toFixed(2)}×`}
+          valueText={`${b.soloActivityPace.toFixed(2)}× · ${
+            b.soloActivityPace < 0.8 ? 'Relaxed' : b.soloActivityPace > 1.3 ? 'Lively' : 'Balanced'
+          }`}
           min={0.4}
           max={2.0}
           step={0.05}
@@ -98,7 +100,9 @@ export function BrainInferenceTab() {
             testId="slider-auto-draw-frequency"
             label="Auto-Draw Frequency"
             value={b.autoDrawFrequency}
-            valueText={`${b.autoDrawFrequency.toFixed(2)}×`}
+            valueText={`${b.autoDrawFrequency.toFixed(2)}× · ${
+              b.autoDrawFrequency < 0.7 ? 'Rare' : b.autoDrawFrequency > 1.35 ? 'Frequent' : 'Balanced'
+            }`}
             min={0.2}
             max={2.0}
             step={0.05}

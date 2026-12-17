@@ -360,6 +360,40 @@ class MiFirstPersonVisionHub {
     this.emit();
     this.notifyGlanceCompleted();
   }
+
+  public clearFocusIfMatching(
+    predicate: (id: string, label: string, category?: string) => boolean,
+  ): void {
+    let changed = false;
+    if (
+      this.primaryFocus &&
+      predicate(
+        this.primaryFocus.objectId,
+        this.primaryFocus.label || this.primaryFocus.canonicalName,
+        this.primaryFocus.category,
+      )
+    ) {
+      this.primaryFocus = null;
+      changed = true;
+    }
+    const nextBoxes = this.projectedBoxes.filter(
+      (b) => !predicate(b.objectId, b.label, b.category),
+    );
+    if (nextBoxes.length !== this.projectedBoxes.length) {
+      this.projectedBoxes = nextBoxes;
+      changed = true;
+    }
+    const nextClips = this.clipInterpretations.filter(
+      (c) => !predicate(c.label, c.label, undefined),
+    );
+    if (nextClips.length !== this.clipInterpretations.length) {
+      this.clipInterpretations = nextClips;
+      changed = true;
+    }
+    if (changed) {
+      this.emit();
+    }
+  }
 }
 
 export const miFirstPersonVision = new MiFirstPersonVisionHub();

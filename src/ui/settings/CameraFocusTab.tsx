@@ -207,6 +207,70 @@ export function CameraFocusTab() {
         </div>
       </SectionCard>
 
+      {/* Free-Roam Navigation & Touch */}
+      <SectionCard
+        title="Free-Roam Navigation & Touch"
+        subtitle="On-screen sketchbook joystick and two-finger swipe camera panning across the meadow"
+      >
+        <TuneToggle
+          label="Show Camera Joystick"
+          subtitle="Hide-able bottom-left thumbstick for camera-relative ground movement"
+          checked={c.showCameraJoystick}
+          testId="toggle-camera-joystick"
+          onToggle={() =>
+            miTuneStore.updateParam('camera', 'showCameraJoystick', !c.showCameraJoystick)
+          }
+        />
+
+        <TuneSlider
+          id="tune-joystick-speed"
+          testId="slider-joystick-speed"
+          label="Joystick Move Speed"
+          value={c.joystickMoveSpeed}
+          valueText={`${c.joystickMoveSpeed.toFixed(2)}×`}
+          min={0.4}
+          max={2.5}
+          step={0.05}
+          onChange={(v) => miTuneStore.updateParam('camera', 'joystickMoveSpeed', v)}
+        />
+
+        <div className="pt-1 border-t border-[#242329]/10 space-y-2.5">
+          <TuneToggle
+            label="Two-Finger Swipe Pan"
+            subtitle="Drag with two fingers to glide across the ground with rotation locked"
+            checked={c.twoFingerSwipePan}
+            testId="toggle-two-finger-pan"
+            onToggle={() =>
+              miTuneStore.updateParam('camera', 'twoFingerSwipePan', !c.twoFingerSwipePan)
+            }
+          />
+
+          <TuneSlider
+            id="tune-two-finger-pan-sens"
+            testId="slider-two-finger-pan-sens"
+            label="Two-Finger Pan Sensitivity"
+            value={c.twoFingerPanSensitivity}
+            valueText={`${c.twoFingerPanSensitivity.toFixed(2)}×`}
+            min={0.4}
+            max={2.5}
+            step={0.05}
+            onChange={(v) =>
+              miTuneStore.updateParam('camera', 'twoFingerPanSensitivity', v)
+            }
+          />
+
+          <TuneToggle
+            label="Invert Pan Direction"
+            subtitle="Reverse two-finger drag direction across the ground plane"
+            checked={c.invertPanDirection}
+            testId="toggle-invert-pan"
+            onToggle={() =>
+              miTuneStore.updateParam('camera', 'invertPanDirection', !c.invertPanDirection)
+            }
+          />
+        </div>
+      </SectionCard>
+
       {/* 3D Focus & Reticle */}
       <SectionCard
         title="3D Focus Indicator & Sightline"

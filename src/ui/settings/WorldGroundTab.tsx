@@ -22,6 +22,7 @@ import {
   SPACE_SIZE_PRESETS,
   matchSpaceSizePreset,
 } from '../../scene/worldSpaceMath';
+import { getEffectiveButterflyCount } from '../../scene/raycastVisibility';
 import { worldEditStore } from '../../store/worldEditStore';
 import { worldStore, useWorldStore } from '../../store/worldStore';
 import { useBrainSnapshot } from '../../brain/miBrainRuntime';
@@ -68,7 +69,6 @@ export function WorldGroundTab() {
   const settings = useWorldStore((s) => s.settings);
   const physicsBlockCount = useWorldStore((s) => s.physicsBlockCount);
   const portableLanternCarried = useWorldStore((s) => s.portableLanternCarried);
-  const butterflyCount = useWorldStore((s) => s.butterflyCount);
 
   const [confirmResetLayout, setConfirmResetLayout] = useState(false);
 
@@ -425,15 +425,16 @@ export function WorldGroundTab() {
               Garden Butterflies &amp; Fireflies
             </div>
             <div className="font-sketch-mono text-[10px] text-[#6c6a74]">
-              {butterflyCount} active around the clearing
+              {getEffectiveButterflyCount(w.butterflyCount, settings.ambientLife)} active around the clearing
             </div>
           </div>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               data-testid="flutter-butterflies-btn"
+              disabled={getEffectiveButterflyCount(w.butterflyCount, settings.ambientLife) <= 0}
               onClick={() => worldStore.scatterButterflies('user')}
-              className="px-2.5 py-1 rounded-lg text-[11px] font-sketch-mono border border-[#242329]/25 bg-[#FAF8F3] hover:bg-[#e5e2da] cursor-pointer"
+              className="px-2.5 py-1 rounded-lg text-[11px] font-sketch-mono border border-[#242329]/25 bg-[#FAF8F3] hover:bg-[#e5e2da] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
             >
               Flutter
             </button>

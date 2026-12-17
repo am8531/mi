@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   Check,
   Copy,
+  Gamepad2,
   Grid2x2,
   Lock,
   Maximize2,
@@ -140,6 +141,33 @@ export function WorldEditOverlay() {
             >
               {Math.round(w.clearingRadius)}m
             </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="edit-toggle-joystick-btn"
+            aria-pressed={tune.camera.showCameraJoystick}
+            onClick={() => {
+              soundEngine.unlock();
+              miTuneStore.updateParam(
+                'camera',
+                'showCameraJoystick',
+                !tune.camera.showCameraJoystick,
+              );
+            }}
+            className={`min-h-[34px] px-2.5 rounded-xl border text-xs font-sketch-mono flex items-center gap-1 transition-colors cursor-pointer shrink-0 ${
+              tune.camera.showCameraJoystick
+                ? 'bg-[#27315A] text-[#FAF8F3] border-[#27315A]'
+                : 'bg-white text-[#242329] border-[#242329]/25 hover:bg-[#f3ede0]'
+            }`}
+            title={
+              tune.camera.showCameraJoystick
+                ? 'Hide camera joystick'
+                : 'Show camera joystick'
+            }
+          >
+            <Gamepad2 className="w-3.5 h-3.5" />
+            <span>Joy</span>
           </button>
 
           <button

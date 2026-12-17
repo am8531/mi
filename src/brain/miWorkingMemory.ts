@@ -305,6 +305,28 @@ class MiWorkingMemoryStore {
     return formatWorkingMemoryForHeader(this.state);
   }
 
+  public clearTopicIfMatching(pattern: RegExp): void {
+    let changed = false;
+    let nextTopic = this.state.recentTopic;
+    let nextPromise = this.state.unresolvedPromise;
+    if (nextTopic && pattern.test(nextTopic)) {
+      nextTopic = null;
+      changed = true;
+    }
+    if (nextPromise && pattern.test(nextPromise)) {
+      nextPromise = null;
+      changed = true;
+    }
+    if (!changed) return;
+    this.state = {
+      ...this.state,
+      recentTopic: nextTopic,
+      unresolvedPromise: nextPromise,
+      updatedAt: Date.now(),
+    };
+    this.emit();
+  }
+
   public reset(): void {
     this.state = createInitialWorkingMemory();
     this.emit();

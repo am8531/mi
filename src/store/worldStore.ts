@@ -93,6 +93,7 @@ import {
   pickPokeDialogueBundle,
 } from '../brain/miDialogueBank';
 import { renderSketchThumbnailDataUrl } from '../utils/inkEngine';
+import { getEffectiveButterflyCount } from '../scene/raycastVisibility';
 
 const STORAGE_KEY = 'atelier_pip_world_v2';
 
@@ -1519,16 +1520,18 @@ class WorldStore {
   }
 
   public scatterButterflies(source: 'user' | 'companion' = 'user'): void {
+    const activeBf = getEffectiveButterflyCount(
+      miConfigRef.current.world.butterflyCount,
+      this.state.settings.ambientLife,
+    );
+    if (activeBf <= 0) {
+      return;
+    }
     const nextScatterSeq = this.state.butterflyScatterSeq + 1;
     const nextBurstSeq = this.state.butterflyBurstSeq + 1;
-    const nextSettings =
-      source === 'user' && !this.state.settings.ambientLife
-        ? { ...this.state.settings, ambientLife: true }
-        : this.state.settings;
     this.setState({
       butterflyScatterSeq: nextScatterSeq,
       butterflyBurstSeq: nextBurstSeq,
-      settings: nextSettings,
       lastActivityAt: Date.now(),
     });
     if (source === 'user') {
@@ -2138,6 +2141,14 @@ class WorldStore {
   }
 
   public catchButterfly(colorHex: string): void {
+    if (
+      getEffectiveButterflyCount(
+        miConfigRef.current.world.butterflyCount,
+        this.state.settings.ambientLife,
+      ) <= 0
+    ) {
+      return;
+    }
     if (this.netSwingTimer !== null) clearTimeout(this.netSwingTimer);
     if (this.caughtGreyTimer !== null) clearInterval(this.caughtGreyTimer);
 
@@ -2244,6 +2255,15 @@ class WorldStore {
   }
 
   public notifyButterflyPerched(anchor: 'hat' | 'hand'): void {
+    if (
+      getEffectiveButterflyCount(
+        miConfigRef.current.world.butterflyCount,
+        this.state.settings.ambientLife,
+      ) <= 0
+    ) {
+      this.anim.butterflyPerchOnMi = 'none';
+      return;
+    }
     this.anim.butterflyPerchOnMi = anchor;
     const now = Date.now();
     if (now - this.lastButterflyPerchNoteAt < 45_000) return;
@@ -2267,6 +2287,78 @@ class WorldStore {
 
   public clearButterflyPerch(): void {
     this.anim.butterflyPerchOnMi = 'none';
+  }
+
+  public onAmbientLifeDisabled?: () => void;
+
+  /**
+   * Immediately clears all live butterfly anchors, focus targets, hover captions,
+   * caught-butterfly timers, and autonomous butterfly labels when butterflyCount drops to 0
+   * or Ambient Life is toggled off.
+   */
+  public clearButterflyState(): void {
+    if (this.netSwingTimer !== null) {
+      clearTimeout(this.netSwingTimer);
+      this.netSwingTimer = null;
+    }
+    if (this.caughtGreyTimer !== null) {
+      clearInterval(this.caughtGreyTimer);
+      this.caughtGreyTimer = null;
+    }
+    this.anim.butterflyFocusPos = null;
+    this.anim.butterflyPerchOnMi = 'none';
+    this.anim.isSwingingNet = false;
+    if (
+      this.anim.focusTarget &&
+      (this.anim.focusTarget.id === 'butterflies' ||
+        /butterfl/i.test(this.anim.focusTarget.label))
+    ) {
+      this.anim.focusTarget = null;
+    }
+    if (
+      this.anim.autonomousActivityLabel &&
+      /butterfl/i.test(this.anim.autonomousActivityLabel)
+    ) {
+      this.anim.autonomousActivityLabel = null;
+      this.anim.autonomousActivityCategory = null;
+    }
+    const patch: Partial<typeof this.state> = {};
+    if (this.state.caughtButterfly) patch.caughtButterfly = null;
+    if (this.state.hoveredLabel && /butterfl/i.test(this.state.hoveredLabel)) {
+      patch.hoveredLabel = null;
+    }
+    if (this.state.butterflyCount !== 0) {
+      patch.butterflyCount = 0;
+    }
+    if (Object.keys(patch).length > 0) {
+      this.setState(patch);
+    }
+  }
+
+  /**
+   * Immediately clears any active focus, selection, or hover label pointing at a
+   * prop that was just hidden or deleted in Ground Edit Mode.
+   */
+  public clearHiddenPropFocus(propId: string, label?: string): void {
+    const matchId = (id: string) =>
+      id === propId || (propId === 'streetlamp' && id === 'lamp');
+    if (this.anim.focusTarget && matchId(this.anim.focusTarget.id)) {
+      this.anim.focusTarget = null;
+    }
+    const patch: Partial<typeof this.state> = {};
+    if (this.state.selectedPropId && matchId(this.state.selectedPropId)) {
+      patch.selectedPropId = null;
+    }
+    if (
+      label &&
+      this.state.hoveredLabel &&
+      this.state.hoveredLabel.toLowerCase().includes(label.toLowerCase())
+    ) {
+      patch.hoveredLabel = null;
+    }
+    if (Object.keys(patch).length > 0) {
+      this.setState(patch);
+    }
   }
 
   public releaseButterflyFlutter(): void {
@@ -2636,8 +2728,8 @@ class WorldStore {
     }
 
     if (patch.ambientLife === false) {
-      this.anim.butterflyFocusPos = null;
-      this.anim.butterflyPerchOnMi = 'none';
+      this.clearButterflyState();
+      this.onAmbientLifeDisabled?.();
     }
 
     const nextSettings = { ...prev, ...adjustedPatch };

@@ -33,6 +33,7 @@ import {
   type CrossModalMemoryCandidate,
 } from './unifiedSensesUtils';
 import { WORLD_STATE_DIM } from './miDenseBrain';
+import { getEffectiveButterflyCount } from '../scene/raycastVisibility';
 
 export type EgocentricDirection =
   | 'ahead'
@@ -176,6 +177,51 @@ const STATIC_WORLD_OBJECTS: readonly StaticObjectDef[] = [
     moveTarget: 'books',
     semanticDescription:
       'stacked notebooks storybooks sketchbook pile pencil pages',
+  },
+  {
+    id: 'chimes',
+    canonicalName: 'meadow chimes',
+    category: 'landmark',
+    position: [LANDMARKS.chimes.x, 0.85, LANDMARKS.chimes.z],
+    moveTarget: 'chimes',
+    semanticDescription:
+      'meadow chime stand pastel ink xylophone kalimba music bars melody wooden frame',
+  },
+  {
+    id: 'pinwheel',
+    canonicalName: 'paper pinwheels',
+    category: 'landmark',
+    position: [LANDMARKS.pinwheel.x, 0.65, LANDMARKS.pinwheel.z],
+    moveTarget: 'pinwheel',
+    semanticDescription:
+      'spinning paper pinwheel patch pastel windmills breeze pinwheels',
+  },
+  {
+    id: 'telescope',
+    canonicalName: 'stargazing telescope',
+    category: 'landmark',
+    position: [LANDMARKS.telescope.x, 1.05, LANDMARKS.telescope.z],
+    moveTarget: 'telescope',
+    semanticDescription:
+      'stargazing brass ink telescope tripod spyglass look at stars sky moon clouds',
+  },
+  {
+    id: 'picnic',
+    canonicalName: 'picnic blanket',
+    category: 'landmark',
+    position: [LANDMARKS.picnic.x, 0.14, LANDMARKS.picnic.z],
+    moveTarget: 'picnic',
+    semanticDescription:
+      'cozy woven plaid picnic blanket cushion open sketchbook storybook sit rest nap',
+  },
+  {
+    id: 'blocks_pile',
+    canonicalName: 'toy blocks',
+    category: 'landmark',
+    position: [LANDMARKS.blocks_pile.x, 0.36, LANDMARKS.blocks_pile.z],
+    moveTarget: 'blocks_pile',
+    semanticDescription:
+      'stackable pastel wooden toy blocks cubes tower cluster topple stack play',
   },
   {
     id: 'sun',
@@ -760,8 +806,23 @@ export class MiWorldModel {
     const facing = worldStore.anim.facingAngle;
     const objects: WorldObjectPerception[] = [];
 
+    const activeButterflies = getEffectiveButterflyCount(
+      miConfigRef.current.world.butterflyCount,
+      st.settings.ambientLife,
+    );
+
     for (const def of STATIC_WORLD_OBJECTS) {
-      if (worldEditStore.isBuiltInId(def.id) && worldEditStore.getEffectiveLandmarkXZ(def.id).hidden) {
+      const editLookupId = def.id === 'lamp' ? 'streetlamp' : def.id;
+      if (
+        worldEditStore.isBuiltInId(editLookupId) &&
+        worldEditStore.getEffectiveLandmarkXZ(editLookupId).hidden
+      ) {
+        continue;
+      }
+      if (def.id === 'gazebo' && !st.settings.gazeboEnabled) {
+        continue;
+      }
+      if (def.id === 'butterflies' && activeButterflies <= 0 && !st.caughtButterfly) {
         continue;
       }
       let resolvedPos: [number, number, number] = def.position;
@@ -801,11 +862,9 @@ export class MiWorldModel {
           liveState = worldStore.anim.isSitting ? 'Mi is sitting on it' : 'empty and cozy';
         } else if (def.id === 'gazebo') {
           const isNight = worldStore.anim.ambientLightLevel < 0.55;
-          liveState = st.settings.gazeboEnabled
-            ? isNight
-              ? 'active over bench, lanterns glowing'
-              : 'active over bench'
-            : 'currently hidden (can toggle with /spawn gazebo)';
+          liveState = isNight
+            ? 'active over bench, lanterns glowing'
+            : 'active over bench';
         } else if (def.id === 'garden') {
           liveState = `${st.gardenFlowers} flower(s) sprouted (bloom lvl ${st.gardenBloomLevel})`;
         } else if (def.id === 'sprout') {
@@ -815,14 +874,24 @@ export class MiWorldModel {
         } else if (def.id === 'mailbox') {
           liveState = `${st.mailboxLetters.length} letter(s) inside (${st.mailboxOpen ? 'open' : 'closed'})`;
         } else if (def.id === 'butterflies') {
+          if (worldStore.anim.butterflyFocusPos) {
+            resolvedPos = [
+              worldStore.anim.butterflyFocusPos[0],
+              worldStore.anim.butterflyFocusPos[1],
+              worldStore.anim.butterflyFocusPos[2],
+            ];
+          } else {
+            // Keep default meadow-air coordinate away from Mi's nose when no butterfly is right beside her
+            resolvedPos = [2.4, 1.45, -2.6];
+          }
           if (st.caughtButterfly) {
             liveState = st.caughtButterfly.noticedGrey
               ? 'one butterfly caught in net and fading grey'
               : 'one butterfly caught inside net';
           } else if (worldStore.anim.butterflyPerchOnMi !== 'none') {
-            liveState = `${st.butterflyCount} butterflies, one perched on Mi's ${worldStore.anim.butterflyPerchOnMi}`;
+            liveState = `${activeButterflies} butterflies, one perched on Mi's ${worldStore.anim.butterflyPerchOnMi}`;
           } else {
-            liveState = `${st.butterflyCount} colorful butterflies fluttering nearby (trust ${Math.round(st.butterflyTrust * 100)}%)`;
+            liveState = `${activeButterflies} colorful butterflies fluttering nearby (trust ${Math.round(st.butterflyTrust * 100)}%)`;
           }
         } else if (def.id === 'sun') {
           const phase = getCircadianPhase(worldStore.anim.circadianHour);
@@ -914,6 +983,26 @@ export class MiWorldModel {
     if (/\b(puddle|pond|water|paper\s+boat|boat)\b/i.test(lower)) {
       const obj = objects.find((o) => o.id === 'puddle');
       if (obj) return { object: obj, score: 0.92, matchedBy: 'exact' };
+    }
+    if (/\b(chimes?|xylophone|kalimba)\b/i.test(lower)) {
+      const obj = objects.find((o) => o.id === 'chimes');
+      if (obj) return { object: obj, score: 0.93, matchedBy: 'exact' };
+    }
+    if (/\b(pinwheels?|windmill)\b/i.test(lower)) {
+      const obj = objects.find((o) => o.id === 'pinwheel');
+      if (obj) return { object: obj, score: 0.93, matchedBy: 'exact' };
+    }
+    if (/\b(telescope|spyglass|stargaz)\b/i.test(lower)) {
+      const obj = objects.find((o) => o.id === 'telescope');
+      if (obj) return { object: obj, score: 0.93, matchedBy: 'exact' };
+    }
+    if (/\b(picnic|blanket|cushion)\b/i.test(lower)) {
+      const obj = objects.find((o) => o.id === 'picnic');
+      if (obj) return { object: obj, score: 0.93, matchedBy: 'exact' };
+    }
+    if (/\b(toy\s+blocks?|blocks?\s+pile|wooden\s+blocks?)\b/i.test(lower)) {
+      const obj = objects.find((o) => o.id === 'blocks_pile');
+      if (obj) return { object: obj, score: 0.93, matchedBy: 'exact' };
     }
 
     // Priority 2c: Direct reference to a drawing label ("check the heart I drew")
@@ -1017,7 +1106,13 @@ export class MiWorldModel {
     }
     if (opts?.direction === 'up') {
       const phase = getCircadianPhase(worldStore.anim.circadianHour);
-      return `paper sky (${phase}, ${st.settings.weather}), drifting clouds, ${st.butterflyCount} butterflies`;
+      const activeBf = getEffectiveButterflyCount(
+        miConfigRef.current.world.butterflyCount,
+        st.settings.ambientLife,
+      );
+      return activeBf > 0
+        ? `paper sky (${phase}, ${st.settings.weather}), drifting clouds, ${activeBf} butterflies`
+        : `paper sky (${phase}, ${st.settings.weather}), drifting clouds`;
     }
     if (opts?.direction === 'behind') {
       const behind = this.getPerceivedObjects()
@@ -1113,8 +1208,17 @@ export class MiWorldModel {
     out[2] = st.settings.weather === 'drizzle' ? 1 : st.settings.weather === 'petals' ? 0.5 : 0;
     out[3] = st.carouselSpinning ? 1 : st.carouselWinding ? 0.5 : 0;
     out[4] = clamp(st.carouselEnergy, 0, 1);
-    out[5] = clamp(st.butterflyCount / 10, 0, 1);
-    out[6] = st.caughtButterfly ? 1 : worldStore.anim.butterflyPerchOnMi !== 'none' ? 0.5 : 0;
+    const activeBf = getEffectiveButterflyCount(
+      miConfigRef.current.world.butterflyCount,
+      st.settings.ambientLife,
+    );
+    out[5] = clamp(activeBf / 10, 0, 1);
+    out[6] =
+      activeBf > 0 && (st.caughtButterfly || worldStore.anim.butterflyPerchOnMi !== 'none')
+        ? st.caughtButterfly
+          ? 1
+          : 0.5
+        : 0;
     out[7] = st.floorDataUrl || st.easelDataUrl ? 1 : 0;
 
     // 8..15: Mi body & world prop state

@@ -40,7 +40,7 @@ export type PropKind = BuiltInPropKind | 'standee';
 
 export type CanvasTarget = 'floor' | 'easel';
 
-export type CameraFocusMode = 'auto' | 'mi' | 'focus' | 'wide' | 'floor' | 'easel';
+export type CameraFocusMode = 'auto' | 'mi' | 'focus' | 'wide' | 'free' | 'floor' | 'easel';
 
 export interface FocusTargetInfo {
   id: string;

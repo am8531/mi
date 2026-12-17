@@ -20,15 +20,34 @@ import {
 } from './cameraFocusMath';
 import { getCachedPropBounds } from './propBoundsRegistry';
 import { computeCameraFar, computeOrbitMaxDistance } from './worldSpaceMath';
+import {
+  applyCameraGroundTranslation,
+  applyCameraScreenSpacePan,
+  cameraJoystickState,
+  computeCameraXZBasis,
+  computeTwoFingerPanAndPinch,
+  FREE_CAMERA_MIN_GROUND_Y,
+  FREE_TARGET_MAX_Y,
+  FREE_TARGET_MIN_Y,
+  isMultiTouchNavigationActive,
+  TWO_FINGER_LIFT_GRACE_MS,
+  TWO_FINGER_PINCH_UNLOCK_PX,
+} from './cameraNavMath';
 import type { FocusTargetInfo } from '../types';
 
 // Pre-allocated scratch vectors & spring states outside useFrame (zero per-frame GC!)
 const _desiredPos = new THREE.Vector3(0, 2.42, 5.85);
 const _desiredTarget = new THREE.Vector3(0, 1.0, -0.45);
+const _freeTarget = new THREE.Vector3(0, 1.0, -0.45);
 const _posVel = new THREE.Vector3(0, 0, 0);
 const _targetVel = new THREE.Vector3(0, 0, 0);
 const _prevCamPos = new THREE.Vector3(0, 2.42, 5.85);
 const _camForward = new THREE.Vector3();
+const _camForwardXZ = new THREE.Vector3(0, 0, -1);
+const _camRightXZ = new THREE.Vector3(1, 0, 0);
+const _camScreenRight = new THREE.Vector3(1, 0, 0);
+const _camScreenUp = new THREE.Vector3(0, 1, 0);
+const _camToTarget = new THREE.Vector3();
 const _toMi = new THREE.Vector3();
 const _activeTargetTuple: [number, number, number] = [0, 0, 0];
 const _focusTargetScratch: FocusTargetInfo = {
@@ -48,7 +67,7 @@ const _focusTargetScratch: FocusTargetInfo = {
  */
 export function CameraRig() {
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
-  const { camera, size } = useThree();
+  const { camera, gl, size } = useThree();
   const drawMode = useWorldStore((s) => s.drawMode);
   const activeCanvas = useWorldStore((s) => s.activeCanvas);
   const cameraFocus = useWorldStore((s) => s.cameraFocus);
@@ -74,10 +93,246 @@ export function CameraRig() {
     }
   }, []);
 
-  // Immediately clear orbit pause whenever user switches focus mode, draw target, or enables auto-follow
+  // Immediately clear orbit pause whenever user switches focus mode, draw target, or enables auto-follow;
+  // when entering `'free'` mode, capture the live 3D OrbitControls target so there is zero jump.
   useEffect(() => {
     userOverrideUntil.current = 0;
+    if (cameraFocus === 'free' && controlsRef.current) {
+      _freeTarget.copy(controlsRef.current.target);
+    }
   }, [cameraFocus, drawMode, activeCanvas, autoCameraFollow]);
+
+  // Two-finger swipe camera panning with strict rotation lock, simultaneous pinch-to-zoom,
+  // and 140ms lift-off anti-spin grace window (works in normal play AND Ground Edit Mode).
+  useEffect(() => {
+    const dom = gl.domElement;
+    if (!dom) return;
+
+    const activePointers = new Map<number, { x: number; y: number }>();
+    let gestureStartDist = 0;
+    let pinchUnlocked = false;
+    let twoFingerEngaged = false;
+
+    const getTwoActive = (): [
+      [number, { x: number; y: number }],
+      [number, { x: number; y: number }],
+    ] | null => {
+      if (activePointers.size < 2) return null;
+      const it = activePointers.entries();
+      const first = it.next().value;
+      const second = it.next().value;
+      if (!first || !second) return null;
+      return [first, second];
+    };
+
+    const enterTwoFingerMode = () => {
+      const pair = getTwoActive();
+      if (!pair) return;
+      const [[, a], [, b]] = pair;
+      gestureStartDist = Math.hypot(b.x - a.x, b.y - a.y);
+      pinchUnlocked = false;
+      twoFingerEngaged = true;
+
+      cameraJoystickState.multiTouchPanning = true;
+      cameraJoystickState.multiTouchGraceUntil = performance.now() + TWO_FINGER_LIFT_GRACE_MS;
+
+      // Immediately cancel any active OrbitControls rotation, Edit Mode prop drag, or caress lock
+      const controls = controlsRef.current;
+      if (controls) {
+        controls.enableRotate = false;
+        controls.enabled = false;
+      }
+      if (isUserInteracting.current) {
+        isUserInteracting.current = false;
+        worldStore.setUserOrbitingCamera(false);
+      }
+      if (worldEditStore.getSnapshot().draggingId) {
+        worldEditStore.endDrag();
+        document.body.style.cursor = 'auto';
+      }
+      worldStore.anim.caressOrbitLocked = false;
+      _posVel.set(0, 0, 0);
+      _targetVel.set(0, 0, 0);
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse') return;
+      if (worldStore.getState().drawMode) return;
+      if (e.target !== dom) return;
+
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointers.size >= 2 && miConfigRef.current.camera.twoFingerSwipePan) {
+        if (!twoFingerEngaged) {
+          enterTwoFingerMode();
+        }
+        e.stopImmediatePropagation();
+        e.preventDefault();
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse') return;
+      const tracked = activePointers.get(e.pointerId);
+      if (!tracked) return;
+
+      if (!twoFingerEngaged) {
+        tracked.x = e.clientX;
+        tracked.y = e.clientY;
+        return;
+      }
+
+      // Suppress single-finger orbit while remaining finger lifts after a 2-finger gesture
+      e.stopImmediatePropagation();
+      e.preventDefault();
+
+      const pair = getTwoActive();
+      const controls = controlsRef.current;
+      if (!pair || !controls) {
+        tracked.x = e.clientX;
+        tracked.y = e.clientY;
+        return;
+      }
+
+      const [[idA, ptA], [idB, ptB]] = pair;
+      if (e.pointerId !== idA && e.pointerId !== idB) {
+        tracked.x = e.clientX;
+        tracked.y = e.clientY;
+        return;
+      }
+
+      const prevA = { x: ptA.x, y: ptA.y };
+      const prevB = { x: ptB.x, y: ptB.y };
+      const currA = e.pointerId === idA ? { x: e.clientX, y: e.clientY } : prevA;
+      const currB = e.pointerId === idB ? { x: e.clientX, y: e.clientY } : prevB;
+
+      // Update tracked coordinate right away
+      tracked.x = e.clientX;
+      tracked.y = e.clientY;
+
+      const currDist = Math.hypot(currB.x - currA.x, currB.y - currA.y);
+      if (!pinchUnlocked && Math.abs(currDist - gestureStartDist) >= TWO_FINGER_PINCH_UNLOCK_PX) {
+        pinchUnlocked = true;
+      }
+
+      const camCfg = miConfigRef.current.camera;
+      const clearingRadius = miConfigRef.current.world.clearingRadius;
+      const zoomDist = camera.position.distanceTo(controls.target);
+      const rect = dom.getBoundingClientRect();
+
+      const delta = computeTwoFingerPanAndPinch(prevA, prevB, currA, currB, {
+        zoomDist,
+        viewportHeight: rect.height || window.innerHeight || 800,
+        panSensitivity: camCfg.twoFingerPanSensitivity,
+        invertPan: camCfg.invertPanDirection,
+        pinchUnlocked,
+        pinchDeadzonePx: 3.0,
+      });
+
+      // Extract camera's true orthogonal local screen axes (both 90° perpendicular to the view ray
+      // so two-finger vertical/horizontal swipes NEVER dolly or zoom the camera).
+      camera.updateMatrixWorld();
+      _camScreenRight.setFromMatrixColumn(camera.matrixWorld, 0).normalize();
+      _camScreenUp.setFromMatrixColumn(camera.matrixWorld, 1).normalize();
+
+      const moved = applyCameraScreenSpacePan(
+        camera.position,
+        controls.target,
+        delta.panRight,
+        delta.panUp,
+        _camScreenRight,
+        _camScreenUp,
+        clearingRadius * 1.12,
+        FREE_TARGET_MIN_Y,
+        FREE_TARGET_MAX_Y,
+        FREE_CAMERA_MIN_GROUND_Y,
+      );
+
+      let zoomed = false;
+      if (Math.abs(delta.zoomScale - 1) > 1e-4) {
+        _camToTarget.subVectors(camera.position, controls.target);
+        const curLen = _camToTarget.length();
+        const zoomFactor = 1 + (delta.zoomScale - 1) * camCfg.pinchZoomSpeed;
+        const nextLen = THREE.MathUtils.clamp(
+          curLen * zoomFactor,
+          controls.minDistance,
+          controls.maxDistance,
+        );
+        if (curLen > 1e-4 && Math.abs(nextLen - curLen) > 1e-5) {
+          _camToTarget.multiplyScalar(nextLen / curLen);
+          camera.position.copy(controls.target).add(_camToTarget);
+          zoomed = true;
+        }
+      }
+
+      if (moved || zoomed) {
+        if (camera.position.y < FREE_CAMERA_MIN_GROUND_Y) {
+          camera.position.y = FREE_CAMERA_MIN_GROUND_Y;
+        }
+        _freeTarget.copy(controls.target);
+        const nowPerf = performance.now();
+        worldStore.anim.cameraMovingAt = nowPerf;
+        _posVel.set(0, 0, 0);
+        _targetVel.set(0, 0, 0);
+        if (!worldEditStore.isEditMode() && worldStore.getState().cameraFocus !== 'free') {
+          worldStore.setCameraFocus('free');
+        }
+      }
+    };
+
+    const onPointerEnd = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse') return;
+      if (!activePointers.has(e.pointerId)) return;
+      activePointers.delete(e.pointerId);
+
+      const nowPerf = performance.now();
+      if (twoFingerEngaged) {
+        if (activePointers.size === 1) {
+          // Dropped 2 -> 1 finger: start 140ms anti-spin grace window & keep rotation locked
+          // until all fingers lift so releasing one finger slightly early NEVER spins the camera.
+          cameraJoystickState.multiTouchGraceUntil = nowPerf + TWO_FINGER_LIFT_GRACE_MS;
+        } else if (activePointers.size === 0) {
+          twoFingerEngaged = false;
+          pinchUnlocked = false;
+          cameraJoystickState.multiTouchPanning = false;
+          cameraJoystickState.multiTouchGraceUntil = Math.max(
+            cameraJoystickState.multiTouchGraceUntil,
+            nowPerf + 40,
+          );
+        }
+      }
+    };
+
+    const onTouchMovePreventScroll = (e: TouchEvent) => {
+      if (twoFingerEngaged || (e.touches.length >= 2 && miConfigRef.current.camera.twoFingerSwipePan)) {
+        e.preventDefault();
+      }
+    };
+
+    const onWindowBlur = () => {
+      activePointers.clear();
+      twoFingerEngaged = false;
+      pinchUnlocked = false;
+      cameraJoystickState.multiTouchPanning = false;
+    };
+
+    dom.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('pointermove', onPointerMove, { capture: true, passive: false });
+    window.addEventListener('pointerup', onPointerEnd, true);
+    window.addEventListener('pointercancel', onPointerEnd, true);
+    dom.addEventListener('touchmove', onTouchMovePreventScroll, { passive: false });
+    window.addEventListener('blur', onWindowBlur);
+
+    return () => {
+      dom.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('pointermove', onPointerMove, true);
+      window.removeEventListener('pointerup', onPointerEnd, true);
+      window.removeEventListener('pointercancel', onPointerEnd, true);
+      dom.removeEventListener('touchmove', onTouchMovePreventScroll);
+      window.removeEventListener('blur', onWindowBlur);
+      cameraJoystickState.multiTouchPanning = false;
+    };
+  }, [gl, camera]);
 
   useFrame((state, rawDelta) => {
     const controls = controlsRef.current;
@@ -94,9 +349,11 @@ export function CameraRig() {
     const portraitFov = THREE.MathUtils.clamp(camCfg.portraitFov || 36, 26, 48);
     const extraVertOffset = (camCfg.verticalOffset ?? 0.14) - CAMERA_UI_SAFE_Y_OFFSET;
 
-    // Live-sync OrbitControls feel & caress orbit lock from mutable refs (zero allocations)
-    controls.enabled = !drawMode && !isDraggingProp && !anim.caressOrbitLocked;
-    if (anim.caressOrbitLocked && isUserInteracting.current) {
+    // Live-sync OrbitControls feel, caress orbit lock & 2-finger pan rotation lock (zero allocations)
+    const multiTouchLocked = isMultiTouchNavigationActive(nowPerf);
+    controls.enableRotate = !multiTouchLocked;
+    controls.enabled = !drawMode && !isDraggingProp && !anim.caressOrbitLocked && !multiTouchLocked;
+    if ((anim.caressOrbitLocked || multiTouchLocked) && isUserInteracting.current) {
       isUserInteracting.current = false;
       worldStore.setUserOrbitingCamera(false);
     }
@@ -178,9 +435,44 @@ export function CameraRig() {
     let shouldDriveCamera = false;
     const isEditMode = worldEditStore.isEditMode();
 
-    if (isEditMode) {
-      // Full manual orbit control while World Edit Mode is active
+    // Camera-relative digital joystick XZ ground navigation (zero React setState, 60 FPS)
+    const joyMagSq =
+      cameraJoystickState.x * cameraJoystickState.x +
+      cameraJoystickState.y * cameraJoystickState.y;
+    const joystickMoving = !drawMode && (cameraJoystickState.active || joyMagSq > 1e-6);
+    if (joystickMoving && joyMagSq > 1e-6) {
+      computeCameraXZBasis(_camForward.x, _camForward.z, _camForwardXZ, _camRightXZ);
+      const zoomDist = camera.position.distanceTo(controls.target);
+      const distScale = THREE.MathUtils.clamp(zoomDist / 6.5, 0.55, 2.8);
+      const moveSpeed = 5.4 * camCfg.joystickMoveSpeed * distScale;
+      const moved = applyCameraGroundTranslation(
+        camera.position,
+        controls.target,
+        cameraJoystickState.x * moveSpeed * dt,
+        cameraJoystickState.y * moveSpeed * dt,
+        _camForwardXZ,
+        _camRightXZ,
+        clearingRadius * 1.12,
+      );
+      if (moved) {
+        if (camera.position.y < FREE_CAMERA_MIN_GROUND_Y) {
+          camera.position.y = FREE_CAMERA_MIN_GROUND_Y;
+        }
+        _freeTarget.copy(controls.target);
+        anim.cameraMovingAt = nowPerf;
+        _posVel.set(0, 0, 0);
+        _targetVel.set(0, 0, 0);
+        if (!isEditMode && worldStore.getState().cameraFocus !== 'free') {
+          worldStore.setCameraFocus('free');
+        }
+      }
+    }
+
+    if (isEditMode || cameraFocus === 'free' || joystickMoving || multiTouchLocked) {
+      // Full manual free-roam / orbit control while in Free mode, Edit Mode, Joystick, or 2-finger pan;
+      // preserve full 3D target (X, Y, Z) elevation without resetting targetY back to Mi's height.
       shouldDriveCamera = false;
+      _freeTarget.copy(controls.target);
     } else if (drawMode) {
       shouldDriveCamera = true;
       if (activeCanvas === 'floor') {
@@ -362,14 +654,18 @@ export function CameraRig() {
           camera.updateProjectionMatrix();
         }
       }
-      if (camera.position.y < CAMERA_MIN_GROUND_Y) {
-        camera.position.y = CAMERA_MIN_GROUND_Y;
+      const minGroundY =
+        cameraFocus === 'free' || isEditMode ? FREE_CAMERA_MIN_GROUND_Y : CAMERA_MIN_GROUND_Y;
+      if (camera.position.y < minGroundY) {
+        camera.position.y = minGroundY;
       }
     }
 
     controls.update();
-    if (camera.position.y < CAMERA_MIN_GROUND_Y) {
-      camera.position.y = CAMERA_MIN_GROUND_Y;
+    const postUpdateMinY =
+      cameraFocus === 'free' || isEditMode ? FREE_CAMERA_MIN_GROUND_Y : CAMERA_MIN_GROUND_Y;
+    if (camera.position.y < postUpdateMinY) {
+      camera.position.y = postUpdateMinY;
     }
   });
 

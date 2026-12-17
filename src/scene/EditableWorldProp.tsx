@@ -10,6 +10,8 @@ import {
 import { worldStore } from '../store/worldStore';
 import { registerPropObjectBounds, unregisterPropObjectBounds } from './propBoundsRegistry';
 import { shouldTreatPointerAsTap } from './worldEditMath';
+import { isButterflyObject, isObjectActuallyVisible } from './raycastVisibility';
+import { isMultiTouchNavigationActive } from './cameraNavMath';
 
 const NOOP_RAYCAST = () => {};
 
@@ -271,7 +273,14 @@ export function WorldEditSceneController() {
       const hits = _editRaycaster.intersectObjects(scene.children, true);
       for (let i = 0; i < hits.length; i++) {
         const obj = hits[i].object;
-        if (!obj.visible || obj.type === 'Sprite' || obj.userData?.isVisualHelper) continue;
+        if (
+          !isObjectActuallyVisible(obj) ||
+          obj.type === 'Sprite' ||
+          obj.userData?.isVisualHelper ||
+          isButterflyObject(obj)
+        ) {
+          continue;
+        }
         // Skip Mi's character rig so tapping props behind/near Mi stays clean
         let inMi = false;
         let p: THREE.Object3D | null = obj;
@@ -305,6 +314,15 @@ export function WorldEditSceneController() {
       if (!worldEditStore.isEditMode()) return;
       if (e.target !== dom) return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (isMultiTouchNavigationActive()) {
+        pointerActive = false;
+        if (isDraggingSelected) {
+          isDraggingSelected = false;
+          worldEditStore.endDrag();
+          document.body.style.cursor = 'auto';
+        }
+        return;
+      }
 
       pointerActive = true;
       pointerId = e.pointerId;
@@ -337,6 +355,15 @@ export function WorldEditSceneController() {
 
     const onPointerMove = (e: PointerEvent) => {
       if (!pointerActive || e.pointerId !== pointerId) return;
+      if (isMultiTouchNavigationActive()) {
+        pointerActive = false;
+        if (isDraggingSelected) {
+          isDraggingSelected = false;
+          worldEditStore.endDrag();
+          document.body.style.cursor = 'auto';
+        }
+        return;
+      }
       if (!isDraggingSelected || !downHitId) return;
 
       const rect = dom.getBoundingClientRect();
@@ -364,6 +391,8 @@ export function WorldEditSceneController() {
         document.body.style.cursor = 'auto';
         return;
       }
+
+      if (isMultiTouchNavigationActive()) return;
 
       // Strictly require < 8px movement so releasing a camera orbit swipe NEVER selects/switches props!
       const dx = e.clientX - startX;

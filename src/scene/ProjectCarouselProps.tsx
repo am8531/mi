@@ -12,11 +12,15 @@ import { sampleCircadianVisuals } from '../utils/circadian';
 import { LANDMARKS } from '../utils/navigation';
 import { useWorldStore, worldStore } from '../store/worldStore';
 import { worldEditStore } from '../store/worldEditStore';
-import { miConfigRef } from '../config/miTuneConfig';
+import { miConfigRef, useMiTuneConfig } from '../config/miTuneConfig';
 import { soundEngine } from '../audio/soundEngine';
 import { stepPhysicsBlocks, type BlockStepEvents } from './yumiSpringRig';
 import { registerPropObjectBounds, unregisterPropObjectBounds } from './propBoundsRegistry';
 import { resolveEffectiveCircadianHour, resolveLanternGlowFactor } from './gazeAndFocusMath';
+import {
+  getEffectiveButterflyCount,
+  isObjectActuallyVisible,
+} from './raycastVisibility';
 
 function setPropHover(active: boolean, label?: string) {
   if (typeof document === 'undefined') return;
@@ -484,7 +488,9 @@ const STATIC_PERCHES: [number, number, number][] = [
  * Smoothly flies between perch points including Mi's live head/hand anchors and feeds Mi's head-first look.
  */
 export function PerchingOrigamiButterflies() {
-  const butterflyCount = useWorldStore((s) => s.butterflyCount);
+  const ambientLife = useWorldStore((s) => s.settings.ambientLife);
+  const tuneButterflyCount = useMiTuneConfig().world.butterflyCount;
+  const effectiveCount = getEffectiveButterflyCount(tuneButterflyCount, ambientLife);
   const butterflyBurstSeq = useWorldStore((s) => s.butterflyBurstSeq);
   const caughtButterfly = useWorldStore((s) => s.caughtButterfly);
 
@@ -585,13 +591,22 @@ export function PerchingOrigamiButterflies() {
           { id: 'carousel', y: 1.35 },
           { id: 'tree', y: 1.85 },
         ];
-        const pick = liveLandmarks[Math.floor(Math.random() * liveLandmarks.length)];
-        const pos = worldEditStore.getEffectiveLandmarkXZ(pick.id);
-        bf.to.set(
-          pos.x + (Math.random() - 0.5) * 0.45,
-          pick.y + Math.random() * 0.25,
-          pos.z + (Math.random() - 0.5) * 0.45,
+        const visibleLandmarks = liveLandmarks.filter(
+          (lm) => !worldEditStore.getEffectiveLandmarkXZ(lm.id).hidden,
         );
+        if (visibleLandmarks.length === 0) {
+          const angle = Math.random() * Math.PI * 2;
+          const dist = 1.8 + Math.random() * Math.max(2.0, clearingR * 0.65 - 1.8);
+          bf.to.set(Math.cos(angle) * dist, 1.1 + Math.random() * 1.1, Math.sin(angle) * dist);
+        } else {
+          const pick = visibleLandmarks[Math.floor(Math.random() * visibleLandmarks.length)];
+          const pos = worldEditStore.getEffectiveLandmarkXZ(pick.id);
+          bf.to.set(
+            pos.x + (Math.random() - 0.5) * 0.45,
+            pick.y + Math.random() * 0.25,
+            pos.z + (Math.random() - 0.5) * 0.45,
+          );
+        }
       }
     }
   };
@@ -602,8 +617,17 @@ export function PerchingOrigamiButterflies() {
     const anim = worldStore.anim;
     const tuneWorld = miConfigRef.current.world;
     const speedScale = tuneWorld.butterflySpeed;
-    const tunedCount = Math.round(tuneWorld.butterflyCount);
-    const activeCount = Math.min(12, Math.max(0, tunedCount === 5 ? butterflyCount : tunedCount));
+    const activeCount = getEffectiveButterflyCount(
+      tuneWorld.butterflyCount,
+      worldStore.getState().settings.ambientLife,
+    );
+
+    if (activeCount <= 0) {
+      anim.butterflyFocusPos = null;
+      if (anim.butterflyPerchOnMi !== 'none') {
+        worldStore.clearButterflyPerch();
+      }
+    }
 
     if (butterflyBurstSeq !== prevBurstSeqRef.current) {
       prevBurstSeqRef.current = butterflyBurstSeq;
@@ -740,9 +764,18 @@ export function PerchingOrigamiButterflies() {
   const handleButterflyClick = (colorHex: string, e: ThreeEvent<MouseEvent>) => {
     if (worldEditStore.isEditMode()) return;
     if (worldStore.getState().drawMode || e.delta > 6) return;
+    const st = worldStore.getState();
+    if (
+      getEffectiveButterflyCount(
+        miConfigRef.current.world.butterflyCount,
+        st.settings.ambientLife,
+      ) <= 0
+    ) {
+      return;
+    }
+    if (!isObjectActuallyVisible(e.object)) return;
     e.stopPropagation();
     soundEngine.unlock();
-    const st = worldStore.getState();
     if (st.heldProp === 'net') {
       worldStore.catchButterfly(colorHex);
     } else {
@@ -752,15 +785,25 @@ export function PerchingOrigamiButterflies() {
 
   return (
     <group>
-      {statesRef.current.map((bf, idx) => (
+      {statesRef.current.slice(0, effectiveCount).map((bf, idx) => (
         <group
           key={`bf_${bf.id}`}
           ref={(el) => {
             groupRefs.current[idx] = el;
           }}
+          userData={{ isButterfly: true }}
           position={[bf.pos.x, bf.pos.y, bf.pos.z]}
           onClick={(e) => handleButterflyClick(bf.color, e)}
           onPointerOver={(e) => {
+            if (
+              getEffectiveButterflyCount(
+                miConfigRef.current.world.butterflyCount,
+                worldStore.getState().settings.ambientLife,
+              ) <= 0 ||
+              !isObjectActuallyVisible(e.object)
+            ) {
+              return;
+            }
             e.stopPropagation();
             const hasNet = worldStore.getState().heldProp === 'net';
             setPropHover(

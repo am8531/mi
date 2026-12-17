@@ -59,10 +59,13 @@ import {
   pickTouchReactionLine,
 } from '../ai/miLocalSpeech';
 import { miActiveInference } from './miActiveInference';
-import { miConfigRef } from '../config/miTuneConfig';
+import { miConfigRef, miTuneStore } from '../config/miTuneConfig';
 import { miBuiltInCortex, type CortexLiveDrives } from './miBuiltInCortex';
 import { miMindStream } from './miMindStream';
+import { miFirstPersonVision } from './miFirstPersonVision';
+import { miWorkingMemory } from './miWorkingMemory';
 import { miAutonomousLife } from './miAutonomousLife';
+import { getEffectiveButterflyCount } from '../scene/raycastVisibility';
 import {
   clampBootAffectiveState,
   decayRestingAffectiveCore,
@@ -306,8 +309,56 @@ class MiBrainRuntime {
     this.startEpochMs = Date.now();
     this.lastTickMs = Date.now();
 
+    const purgeButterflyReferences = () => {
+      worldStore.clearButterflyState();
+      miFirstPersonVision.clearFocusIfMatching(
+        (id, label, cat) =>
+          id === 'butterflies' || cat === 'creature' || /butterfl/i.test(label),
+      );
+      miMindStream.clearThoughtIfMatching(/butterfl/i, 'Taking in the meadow');
+      miWorkingMemory.clearTopicIfMatching(/butterfl/i);
+      miAutonomousLife.abortIfActivityMatches((act) => act === 'follow_butterfly');
+    };
+
+    const purgeHiddenPropReferences = (id: string, label: string) => {
+      worldStore.clearHiddenPropFocus(id, label);
+      const lowerLabel = label.toLowerCase();
+      miFirstPersonVision.clearFocusIfMatching(
+        (oid, olab) =>
+          oid === id ||
+          (id === 'streetlamp' && oid === 'lamp') ||
+          (lowerLabel.length > 2 && olab.toLowerCase().includes(lowerLabel)),
+      );
+      const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (escaped.length > 2) {
+        const re = new RegExp(escaped, 'i');
+        miMindStream.clearThoughtIfMatching(re, 'Taking in the meadow');
+        miWorkingMemory.clearTopicIfMatching(re);
+      }
+      miAutonomousLife.abortIfPropHidden(id);
+    };
+
     worldStore.onUserInterrupt = (reason) => miAutonomousLife.yieldToUser(reason);
+    worldStore.onAmbientLifeDisabled = () => purgeButterflyReferences();
     worldEditStore.onEnterEditMode = () => miAutonomousLife.yieldToUser('edit_mode');
+    worldEditStore.onPropRemoved = (id, label) => purgeHiddenPropReferences(id, label);
+    miTuneStore.subscribe(() => {
+      const activeBf = getEffectiveButterflyCount(
+        miConfigRef.current.world.butterflyCount,
+        worldStore.getState().settings.ambientLife,
+      );
+      if (activeBf <= 0) {
+        purgeButterflyReferences();
+      }
+    });
+    if (
+      getEffectiveButterflyCount(
+        miConfigRef.current.world.butterflyCount,
+        worldStore.getState().settings.ambientLife,
+      ) <= 0
+    ) {
+      purgeButterflyReferences();
+    }
 
     const saved = await loadMiMindFromStorage();
     if (saved && this.brain.deserializeMind(saved)) {
@@ -1664,7 +1715,15 @@ class MiBrainRuntime {
       const bVal = 0.85 * cortexInf;
       if (topPolicy === 'wander_meadow') boosts.peer_horizon_edge = (boosts.peer_horizon_edge ?? 0) + bVal;
       else if (topPolicy === 'inspect_landmark') boosts.interact_lamp = (boosts.interact_lamp ?? 0) + bVal;
-      else if (topPolicy === 'watch_butterfly') boosts.interact_tree = (boosts.interact_tree ?? 0) + bVal;
+      else if (
+        topPolicy === 'watch_butterfly' &&
+        getEffectiveButterflyCount(
+          miConfigRef.current.world.butterflyCount,
+          st.settings.ambientLife,
+        ) > 0
+      ) {
+        boosts.interact_tree = (boosts.interact_tree ?? 0) + bVal;
+      }
       else if (topPolicy === 'approach_user') boosts.approach_camera = (boosts.approach_camera ?? 0) + bVal;
       else if (topPolicy === 'inspect_drawing') boosts.walk_easel = (boosts.walk_easel ?? 0) + bVal;
       else if (topPolicy === 'play_ball' && hasBall) boosts.kick_ball = (boosts.kick_ball ?? 0) + bVal;
@@ -1744,14 +1803,25 @@ class MiBrainRuntime {
 
       const emoSnap = miEmotionState.getSnapshot();
       const stLive = worldStore.getState();
+      const butterfliesPresent =
+        getEffectiveButterflyCount(
+          miConfigRef.current.world.butterflyCount,
+          stLive.settings.ambientLife,
+        ) > 0;
+      const focusLabel = worldStore.anim.focusTarget?.label ?? null;
+      const safeProp =
+        focusLabel && (!butterfliesPresent && /butterfl/i.test(focusLabel))
+          ? null
+          : focusLabel;
       const whisperBundle = pickAmbientWhisperBundle(
         emoSnap.lingeringCategory,
         emoSnap.grudgeScore,
         Math.max(1, emoSnap.recentPokeCount),
         {
-          prop: worldStore.anim.focusTarget?.label ?? null,
+          prop: safeProp,
           weather: stLive.settings.weather,
           timeOfDay: stLive.settings.timeOfDay,
+          butterfliesPresent,
         },
       );
       return [{ type: 'speak', text: whisperBundle.text, emotion: whisperBundle.mood }];

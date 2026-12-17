@@ -93,6 +93,7 @@ import {
   onMiPointerUpOrCancel,
   type MiTouchMoveOutcome,
 } from './miTouchGesture';
+import { isMultiTouchNavigationActive } from './cameraNavMath';
 
 const _vecA = new THREE.Vector3();
 const _gazeWorldTuple: [number, number, number] = [0, 0, 0];
@@ -536,7 +537,11 @@ export function ChibiCharacter() {
     const onWindowPointerMove = (ev: PointerEvent) => {
       const machine = touchMachineRef.current;
       if (machine.phase === 'idle' || machine.phase === 'orbiting') return;
-      if (worldStore.getState().drawMode || worldEditStore.isEditMode()) {
+      if (
+        worldStore.getState().drawMode ||
+        worldEditStore.isEditMode() ||
+        isMultiTouchNavigationActive()
+      ) {
         onMiPointerUpOrCancel(machine, performance.now(), true);
         worldStore.anim.caressOrbitLocked = false;
         return;
@@ -621,7 +626,13 @@ export function ChibiCharacter() {
   };
 
   const handleRigPointerDown = (e: ThreeEvent<PointerEvent>) => {
-    if (worldStore.getState().drawMode || worldEditStore.isEditMode()) return;
+    if (
+      worldStore.getState().drawMode ||
+      worldEditStore.isEditMode() ||
+      isMultiTouchNavigationActive()
+    ) {
+      return;
+    }
     e.stopPropagation();
     const now = performance.now();
     worldStore.lastCharacterPointerAt = now;

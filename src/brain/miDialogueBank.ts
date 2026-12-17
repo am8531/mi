@@ -39,6 +39,8 @@ export interface DialogueWeaveContext {
   memoryTopic?: string | null;
   pokeCount?: number;
   seed?: number;
+  /** When explicitly `false`, lines mentioning butterflies are excluded from candidate pools. */
+  butterfliesPresent?: boolean;
 }
 
 // ============================================================================
@@ -117,7 +119,12 @@ export function pickFreshFromPool(
   ctx?: DialogueWeaveContext,
 ): string {
   if (pool.length === 0) return '...i am right here.';
-  const rendered = pool.map((tpl) => interpolateLine(tpl, ctx));
+  const filteredPool =
+    ctx?.butterfliesPresent === false
+      ? pool.filter((tpl) => !/butterfl/i.test(tpl))
+      : pool;
+  const effectivePool = filteredPool.length > 0 ? filteredPool : pool;
+  const rendered = effectivePool.map((tpl) => interpolateLine(tpl, ctx));
 
   // First preference: unseen in last 30 utterances AND fresh opening
   const strictFresh = rendered.filter((line) => {

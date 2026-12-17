@@ -23,6 +23,7 @@ import { miEmotionState } from './miEmotionState';
 import { miMindStream } from './miMindStream';
 import { pickFreshFromPool } from './miDialogueBank';
 import { miAutoSketcher } from '../character/miAutoSketcher';
+import { getEffectiveButterflyCount } from '../scene/raycastVisibility';
 
 export type AutonomousActivityId =
   | 'auto_draw_easel'
@@ -285,6 +286,7 @@ const BALL_WHISPERS = [
 
 class MiAutonomousLife {
   private running = false;
+  private currentActivity: AutonomousActivityId | null = null;
   private controller: AbortController | null = null;
   private recentActivities: AutonomousActivityId[] = [];
   private nextScheduledAtMs = Date.now() + 9_000;
@@ -292,6 +294,50 @@ class MiAutonomousLife {
 
   public isRunning(): boolean {
     return this.running || miAutoSketcher.isSketching();
+  }
+
+  public getCurrentActivity(): AutonomousActivityId | null {
+    return this.currentActivity;
+  }
+
+  public abortIfActivityMatches(
+    predicate: (activity: AutonomousActivityId) => boolean,
+  ): void {
+    if (!this.running || !this.currentActivity) return;
+    if (!predicate(this.currentActivity)) return;
+    miAutoSketcher.cancel();
+    if (this.controller) {
+      this.controller.abort();
+      this.controller = null;
+    }
+    this.running = false;
+    this.currentActivity = null;
+    worldStore.anim.soloActionPose = 'none';
+    worldStore.anim.autonomousActivityLabel = null;
+    worldStore.anim.autonomousActivityCategory = null;
+    if (worldStore.anim.isSittingOnGround) {
+      worldStore.anim.isSittingOnGround = false;
+    }
+  }
+
+  public abortIfPropHidden(propId: string): void {
+    const propActivityMap: Record<string, readonly AutonomousActivityId[]> = {
+      easel: ['auto_draw_easel'],
+      chimes: ['play_chimes_melody'],
+      pinwheel: ['spin_pinwheel'],
+      telescope: ['peer_telescope'],
+      picnic: ['rest_picnic_blanket'],
+      blocks_pile: ['play_toy_blocks'],
+      puddle: ['sail_paper_boat'],
+      carousel: ['spin_carousel_watch'],
+      bench: ['sit_bench'],
+      garden: ['smell_garden_flower'],
+      sprout: ['smell_garden_flower'],
+      mailbox: ['check_mailbox'],
+    };
+    const affected = propActivityMap[propId];
+    if (!affected) return;
+    this.abortIfActivityMatches((act) => affected.includes(act));
   }
 
   public getRecentActivities(): readonly AutonomousActivityId[] {
@@ -403,7 +449,10 @@ class MiAutonomousLife {
       autonomousDrawingEnabled: brainCfg.autonomousDrawingEnabled,
       autoDrawFrequency: brainCfg.autoDrawFrequency,
       hasBall,
-      butterflyCount: miConfigRef.current.world.butterflyCount,
+      butterflyCount: getEffectiveButterflyCount(
+        miConfigRef.current.world.butterflyCount,
+        st.settings.ambientLife,
+      ),
       hiddenBuiltInProps: hiddenSet,
       recentActivities: this.recentActivities,
     });
@@ -426,6 +475,7 @@ class MiAutonomousLife {
   private async executeActivity(activity: AutonomousActivityId): Promise<void> {
     if (this.running) return;
     this.running = true;
+    this.currentActivity = activity;
     const controller = new AbortController();
     this.controller = controller;
     const signal = controller.signal;
@@ -742,6 +792,7 @@ class MiAutonomousLife {
         this.controller = null;
       }
       this.running = false;
+      this.currentActivity = null;
       worldStore.anim.soloActionPose = 'none';
       worldStore.anim.isCrouching = false;
       worldStore.anim.isSittingOnGround = false;

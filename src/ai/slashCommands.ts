@@ -126,16 +126,17 @@ export function resolveLiveAiStateBadge(input: LiveAiStateInput): LiveAiStateBad
   if (input.isDrawing) {
     return { category: 'Drawing', detail: 'Sketching' };
   }
-  if (input.isSwingingNet) {
+  const allowButterflies = (input as { butterfliesPresent?: boolean }).butterfliesPresent !== false;
+  if (allowButterflies && input.isSwingingNet) {
     return { category: 'Playing', detail: 'Swinging the net' };
   }
-  if (input.butterflyPerchOnMi === 'hat') {
+  if (allowButterflies && input.butterflyPerchOnMi === 'hat') {
     return { category: 'Investigating', detail: 'Butterfly on hat' };
   }
-  if (input.butterflyPerchOnMi === 'hand') {
+  if (allowButterflies && input.butterflyPerchOnMi === 'hand') {
     return { category: 'Investigating', detail: 'Butterfly on hand' };
   }
-  if (input.hasCaughtButterfly) {
+  if (allowButterflies && input.hasCaughtButterfly) {
     return input.caughtButterflyGrey > 0.45
       ? { category: 'Worrying', detail: 'Butterfly turning grey' }
       : { category: 'Investigating', detail: 'Watching a butterfly' };
@@ -158,7 +159,7 @@ export function resolveLiveAiStateBadge(input: LiveAiStateInput): LiveAiStateBad
   if (input.heldProp === 'tea') {
     return { category: 'Resting', detail: 'Carrying warm tea' };
   }
-  if (input.heldProp === 'net') {
+  if (allowButterflies && input.heldProp === 'net') {
     return { category: 'Exploring', detail: 'Looking for butterflies' };
   }
   if (input.isNapping || input.mood === 'sleepy') {

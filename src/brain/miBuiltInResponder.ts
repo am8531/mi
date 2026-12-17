@@ -252,7 +252,15 @@ export function composeBuiltInReply(
   const inlineName = extractNameInline(clean);
   const knownName = inlineName ?? ctx.userName ?? null;
   const nameTag = knownName ? `, ${knownName.toLowerCase()}` : '';
-  const focusPhrase = cleanPropPhrase(ctx.focusedObject ?? ctx.nearestLandmark);
+  const butterfliesPresent = ctx.butterflyNearby !== false;
+  const rawFocus = ctx.focusedObject ?? ctx.nearestLandmark;
+  const safeFocus =
+    rawFocus && !butterfliesPresent && /butterfl/i.test(rawFocus)
+      ? ctx.nearestLandmark && !/butterfl/i.test(ctx.nearestLandmark)
+        ? ctx.nearestLandmark
+        : null
+      : rawFocus;
+  const focusPhrase = cleanPropPhrase(safeFocus);
   const seedHint = (clean.length * 0.13 + (ctx.drives?.curiosity ?? 0.5)) * 11;
 
   // Run built-in cortex forward + GRU temporal update + Hopfield associative retrieval
@@ -267,7 +275,7 @@ export function composeBuiltInReply(
         ? `user name: ${inlineName}`
         : clean.replace(/[?!.]+$/g, '').slice(0, 42).toLowerCase(),
       emotionTag: ctx.currentMood ?? 'curious',
-      landmark: (ctx.focusedObject ?? ctx.nearestLandmark ?? 'clearing').slice(0, 24),
+      landmark: (safeFocus ?? 'clearing').slice(0, 24),
       snippet: clean.slice(0, 96),
       rewardValence: outputValenceHint(lower),
     },
@@ -277,7 +285,14 @@ export function composeBuiltInReply(
 
   const dominantTrait = getDominantMoeTrait(output.moeWeights);
   const strategy = detectExplicitFollowUp(lower, output.topStrategy);
-  const topHopfield = hopfieldHits.find(
+  const filteredHopfieldHits = butterfliesPresent
+    ? hopfieldHits
+    : hopfieldHits.filter(
+        (h) =>
+          !/butterfl/i.test(h.meta.topic) &&
+          !/butterfl/i.test(h.meta.snippet),
+      );
+  const topHopfield = filteredHopfieldHits.find(
     (h) => h.meta.snippet.toLowerCase() !== lower && h.cosineSimilarity >= 0.44,
   );
 
@@ -287,14 +302,20 @@ export function composeBuiltInReply(
     1,
     ctx.recentPokeCount ?? miEmotionState.getRecentPokeCount(),
   );
+  const safeTopic =
+    topHopfield?.meta.topic ??
+    (ctx.recentTopic && (butterfliesPresent || !/butterfl/i.test(ctx.recentTopic))
+      ? ctx.recentTopic
+      : null);
   const weaveCtx = {
     prop: focusPhrase,
     weather: ctx.weather,
     timeOfDay: ctx.timeOfDay,
     userName: knownName,
-    memoryTopic: topHopfield?.meta.topic ?? ctx.recentTopic ?? null,
+    memoryTopic: safeTopic,
     pokeCount: livePokeCount,
     seed: seedHint,
+    butterfliesPresent,
   };
 
   let reply = '';
@@ -460,7 +481,7 @@ export function composeBuiltInReply(
     }
 
     case 'share_observation': {
-      if (ctx.butterflyOnMi) {
+      if (butterfliesPresent && ctx.butterflyOnMi) {
         reply = pickFresh(
           [
             `shh... a paper butterfly landed right on me.`,
@@ -470,7 +491,7 @@ export function composeBuiltInReply(
         );
         rigEmotion = 'awe_struck';
         gesture = 'tilt';
-      } else if (ctx.butterflyNearby && /\b(butterfly|butterflies|wing|wings|fly)\b/.test(lower)) {
+      } else if (butterfliesPresent && ctx.butterflyNearby && /\b(butterfly|butterflies|wing|wings|fly)\b/.test(lower)) {
         reply = pickFresh(
           [
             `watching that pale butterfly drift near ${focusPhrase}.`,

@@ -94,6 +94,8 @@ export interface GroundedPillInput {
   recentTaughtLabel: string | null;
   autonomousActivityLabel?: string | null;
   autonomousActivityCategory?: string | null;
+  /** When explicitly `false`, all butterfly-related status pills are suppressed. */
+  butterfliesPresent?: boolean;
 }
 
 export interface MindStreamSnapshot {
@@ -137,7 +139,11 @@ export function formatMinimalStatusPill(input: GroundedPillInput): MinimalStatus
   if (input.isWindingCarousel) {
     return { label: 'Winding the carousel', category: 'Playing', active: true };
   }
-  if (input.autonomousActivityLabel) {
+  const allowButterflies = input.butterfliesPresent !== false;
+  if (
+    input.autonomousActivityLabel &&
+    (allowButterflies || !/butterfl/i.test(input.autonomousActivityLabel))
+  ) {
     return {
       label: input.autonomousActivityLabel,
       category: input.autonomousActivityCategory || 'Playing',
@@ -153,16 +159,16 @@ export function formatMinimalStatusPill(input: GroundedPillInput): MinimalStatus
       active: true,
     };
   }
-  if (input.isSwingingNet) {
+  if (allowButterflies && input.isSwingingNet) {
     return { label: 'Chasing a butterfly', category: 'Playing', active: true };
   }
-  if (input.butterflyPerchOnMi === 'hat') {
+  if (allowButterflies && input.butterflyPerchOnMi === 'hat') {
     return { label: 'Butterfly resting on her head', category: 'Watching', active: true };
   }
-  if (input.butterflyPerchOnMi === 'hand') {
+  if (allowButterflies && input.butterflyPerchOnMi === 'hand') {
     return { label: 'Butterfly on her hand', category: 'Watching', active: true };
   }
-  if (input.hasCaughtButterfly) {
+  if (allowButterflies && input.hasCaughtButterfly) {
     return input.caughtButterflyGrey > 0.45
       ? { label: 'Worrying over the butterfly', category: 'Worrying', active: true }
       : { label: 'Watching the butterfly', category: 'Watching', active: true };
@@ -194,31 +200,34 @@ export function formatMinimalStatusPill(input: GroundedPillInput): MinimalStatus
   if (input.primaryFocus) {
     const f = input.primaryFocus;
     const lowerLabel = f.label.toLowerCase();
-    if (f.category === 'creature' || lowerLabel.includes('butterfl')) {
-      return { label: 'Watching the butterflies', category: 'Watching', active: true };
-    }
-    if (f.category === 'drawing') {
+    const isButterflyFocus = f.category === 'creature' || lowerLabel.includes('butterfl');
+    if (isButterflyFocus) {
+      if (allowButterflies) {
+        return { label: 'Watching the butterflies', category: 'Watching', active: true };
+      }
+      // Fall through cleanly when butterflies are disabled so ghost butterfly thoughts never show
+    } else if (f.category === 'drawing') {
       return {
         label: f.isTaught ? `Looking at "${f.label}"` : 'Looking at the sketch',
         category: 'Remembering',
         active: true,
       };
-    }
-    if (f.taughtNickname) {
+    } else if (f.taughtNickname) {
       return {
         label: `Looking at "${f.taughtNickname}"`,
         category: 'Watching',
         active: false,
       };
+    } else {
+      const cleanName = f.canonicalName.replace(/^the\s+/i, '').toLowerCase();
+      if (input.isWalking) {
+        return { label: `Wandering to the ${cleanName}`, category: 'Walking', active: true };
+      }
+      if (input.isSitting) {
+        return { label: 'Resting on the bench', category: 'Resting', active: false };
+      }
+      return { label: `Watching the ${cleanName}`, category: 'Watching', active: false };
     }
-    const cleanName = f.canonicalName.replace(/^the\s+/i, '').toLowerCase();
-    if (input.isWalking) {
-      return { label: `Wandering to the ${cleanName}`, category: 'Walking', active: true };
-    }
-    if (input.isSitting) {
-      return { label: 'Resting on the bench', category: 'Resting', active: false };
-    }
-    return { label: `Watching the ${cleanName}`, category: 'Watching', active: false };
   }
 
   if (input.isSitting) {
@@ -254,7 +263,12 @@ export function buildGroundedStatusPill(input: GroundedPillInput): GroundedPillB
     return { category: 'Playing', detail: 'Winding the striped carousel crank' };
   }
 
-  if (input.autonomousActivityLabel) {
+  const allowButterflies = input.butterfliesPresent !== false;
+
+  if (
+    input.autonomousActivityLabel &&
+    (allowButterflies || !/butterfl/i.test(input.autonomousActivityLabel))
+  ) {
     return {
       category: input.autonomousActivityCategory || 'Playing',
       detail: input.autonomousActivityLabel,
@@ -270,19 +284,19 @@ export function buildGroundedStatusPill(input: GroundedPillInput): GroundedPillB
     };
   }
 
-  if (input.isSwingingNet) {
+  if (allowButterflies && input.isSwingingNet) {
     return { category: 'Playing', detail: 'Reaching for a fluttering butterfly' };
   }
 
-  if (input.butterflyPerchOnMi === 'hat') {
+  if (allowButterflies && input.butterflyPerchOnMi === 'hat') {
     return { category: 'Watching', detail: 'Butterfly resting softly on her head' };
   }
 
-  if (input.butterflyPerchOnMi === 'hand') {
+  if (allowButterflies && input.butterflyPerchOnMi === 'hand') {
     return { category: 'Watching', detail: 'Butterfly perched on her outstretched hand' };
   }
 
-  if (input.hasCaughtButterfly) {
+  if (allowButterflies && input.hasCaughtButterfly) {
     return input.caughtButterflyGrey > 0.45
       ? { category: 'Worrying', detail: 'Caught butterfly fading grey in the net' }
       : { category: 'Watching', detail: 'Inspecting the butterfly up close' };
@@ -322,49 +336,55 @@ export function buildGroundedStatusPill(input: GroundedPillInput): GroundedPillB
   // Grounded attention on a user-taught drawing or nicknamed world object
   if (input.primaryFocus) {
     const f = input.primaryFocus;
-    const loc = formatDistDir(f.distance, f.relativeDir);
+    const isButterflyFocus =
+      f.category === 'creature' || f.label.toLowerCase().includes('butterfl');
+    if (isButterflyFocus && !allowButterflies) {
+      // Skip phantom butterfly focus when butterflies are absent
+    } else {
+      const loc = formatDistDir(f.distance, f.relativeDir);
 
-    if (f.category === 'drawing') {
-      return {
-        category: 'Remembering',
-        detail: f.isTaught
-          ? `Your "${f.label}" sketch ${loc}`
-          : `Sketch of "${f.label}" ${loc}`,
-      };
-    }
+      if (f.category === 'drawing') {
+        return {
+          category: 'Remembering',
+          detail: f.isTaught
+            ? `Your "${f.label}" sketch ${loc}`
+            : `Sketch of "${f.label}" ${loc}`,
+        };
+      }
 
-    if (f.category === 'creature') {
+      if (f.category === 'creature') {
+        return {
+          category: 'Watching',
+          detail: `${f.label} ${loc}`,
+        };
+      }
+
+      if (f.taughtNickname) {
+        return {
+          category: 'Thinking',
+          detail: `Wondering about "${f.taughtNickname}" ${loc}`,
+        };
+      }
+
+      if (input.isWalking) {
+        return {
+          category: 'Heading',
+          detail: `Walking toward ${f.label} ${loc}`,
+        };
+      }
+
+      if (input.isSitting) {
+        return {
+          category: 'Watching',
+          detail: `Observing ${f.label} from bench ${loc}`,
+        };
+      }
+
       return {
         category: 'Watching',
         detail: `${f.label} ${loc}`,
       };
     }
-
-    if (f.taughtNickname) {
-      return {
-        category: 'Thinking',
-        detail: `Wondering about "${f.taughtNickname}" ${loc}`,
-      };
-    }
-
-    if (input.isWalking) {
-      return {
-        category: 'Heading',
-        detail: `Walking toward ${f.label} ${loc}`,
-      };
-    }
-
-    if (input.isSitting) {
-      return {
-        category: 'Watching',
-        detail: `Observing ${f.label} from bench ${loc}`,
-      };
-    }
-
-    return {
-      category: 'Watching',
-      detail: `${f.label} ${loc}`,
-    };
   }
 
   // Fallback to live CLIP interpretation or nearest perceived 3D object
@@ -660,6 +680,22 @@ class MiMindStreamManager {
       this.pulses.drives = now;
     }
     this.emit();
+  }
+
+  public clearThoughtIfMatching(pattern: RegExp, replacement = 'Taking in the meadow'): void {
+    let changed = false;
+    if (this.currentThought && pattern.test(this.currentThought)) {
+      this.currentThought = replacement;
+      this.currentThoughtAt = Date.now();
+      changed = true;
+    }
+    if (this.lastNotableEventText && pattern.test(this.lastNotableEventText)) {
+      this.lastNotableEventText = replacement;
+      changed = true;
+    }
+    if (changed) {
+      this.emit();
+    }
   }
 
   public clearThoughts(): void {

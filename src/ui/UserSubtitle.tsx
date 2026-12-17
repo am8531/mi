@@ -4,6 +4,7 @@ import {
   CloudFog,
   CloudRain,
   EyeOff,
+  Gamepad2,
   Mail,
   MessageSquareText,
   Moon,
@@ -40,6 +41,8 @@ import {
   YUMI_STATIC_SYSTEM_PROMPT,
 } from '../brain/cognitiveJsonSchema';
 import { soundEngine } from '../audio/soundEngine';
+import { miConfigRef, miTuneStore, useMiTuneConfig } from '../config/miTuneConfig';
+import { getEffectiveButterflyCount } from '../scene/raycastVisibility';
 
 const TIME_OPTIONS: {
   id: TimeOfDay;
@@ -86,6 +89,7 @@ export function UserSubtitle() {
   const visionSnap = useFirstPersonVision();
   const distillation = useDistillationSnapshot();
   const editMode = useWorldEditStore().editMode;
+  const showCameraJoystick = useMiTuneConfig().camera.showCameraJoystick;
 
   const [statusPill, setStatusPill] = useState<MinimalStatusPill>({
     label: 'Quiet in the clearing',
@@ -122,6 +126,11 @@ export function UserSubtitle() {
         recentTaughtLabel: taught.length > 0 ? taught[taught.length - 1].label : null,
         autonomousActivityLabel: anim.autonomousActivityLabel,
         autonomousActivityCategory: anim.autonomousActivityCategory,
+        butterfliesPresent:
+          getEffectiveButterflyCount(
+            miConfigRef.current.world.butterflyCount,
+            st.settings.ambientLife,
+          ) > 0,
       });
       setStatusPill((prev) =>
         prev.label === next.label && prev.active === next.active ? prev : next,
@@ -263,6 +272,23 @@ export function UserSubtitle() {
           title={ambientMusic ? 'Quiet piano: On' : 'Quiet piano: Off'}
         >
           <Music className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          aria-label={showCameraJoystick ? 'Hide Camera Joystick' : 'Show Camera Joystick'}
+          aria-pressed={showCameraJoystick}
+          data-testid="toggle-joystick-btn"
+          onClick={() => {
+            soundEngine.unlock();
+            miTuneStore.updateParam('camera', 'showCameraJoystick', !showCameraJoystick);
+          }}
+          className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full frosted-paper-btn shrink-0 cursor-pointer ${
+            showCameraJoystick ? 'frosted-paper-btn-active' : 'text-[#27315A]'
+          }`}
+          title={showCameraJoystick ? 'Hide Camera Joystick' : 'Show Camera Joystick'}
+        >
+          <Gamepad2 className="w-4 h-4" />
         </button>
 
         <button

@@ -39,6 +39,11 @@ export interface CameraTuneSection {
   sightlineArcEnabled: boolean;
   tapToFocusEnabled: boolean;
   focusVignettePct: number;
+  showCameraJoystick: boolean;
+  joystickMoveSpeed: number;
+  twoFingerSwipePan: boolean;
+  twoFingerPanSensitivity: number;
+  invertPanDirection: boolean;
 }
 
 export interface BrainTuneSection {
@@ -171,6 +176,11 @@ export const DEFAULT_MI_TUNE_CONFIG: MiTuneConfig = {
     sightlineArcEnabled: true,
     tapToFocusEnabled: true,
     focusVignettePct: 16,
+    showCameraJoystick: false,
+    joystickMoveSpeed: 1.1,
+    twoFingerSwipePan: true,
+    twoFingerPanSensitivity: 1.0,
+    invertPanDirection: false,
   },
   brain: {
     surpriseThresholdPct: 42,
@@ -336,6 +346,16 @@ export function sanitizeMiTuneConfig(raw: unknown): MiTuneConfig {
     sightlineArcEnabled: asBool(c.sightlineArcEnabled, base.camera.sightlineArcEnabled),
     tapToFocusEnabled: asBool(c.tapToFocusEnabled, base.camera.tapToFocusEnabled),
     focusVignettePct: clampNum(c.focusVignettePct, base.camera.focusVignettePct, 0, 45),
+    showCameraJoystick: asBool(c.showCameraJoystick, base.camera.showCameraJoystick),
+    joystickMoveSpeed: clampNum(c.joystickMoveSpeed, base.camera.joystickMoveSpeed, 0.4, 2.5),
+    twoFingerSwipePan: asBool(c.twoFingerSwipePan, base.camera.twoFingerSwipePan),
+    twoFingerPanSensitivity: clampNum(
+      c.twoFingerPanSensitivity,
+      base.camera.twoFingerPanSensitivity,
+      0.4,
+      2.5,
+    ),
+    invertPanDirection: asBool(c.invertPanDirection, base.camera.invertPanDirection),
   };
 
   const b = (src.brain && typeof src.brain === 'object' ? src.brain : {}) as Partial<BrainTuneSection>;

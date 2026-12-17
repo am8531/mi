@@ -76,6 +76,12 @@ import {
   computeShadowCameraFar,
   computeShadowFrustumHalfSize,
 } from './worldSpaceMath';
+import {
+  getEffectiveButterflyCount,
+  isButterflyObject,
+  isObjectActuallyVisible,
+  pickSkyTapWhisper,
+} from './raycastVisibility';
 
 const NOOP_RAYCAST: THREE.Object3D['raycast'] = () => {};
 
@@ -2445,7 +2451,7 @@ function TripleTapInspectController() {
       const miHits = raycaster.intersectObject(miRoot, true);
       for (let i = 0; i < miHits.length; i++) {
         const obj = miHits[i].object;
-        if (!obj.visible || obj.type === 'Sprite') continue;
+        if (!isObjectActuallyVisible(obj) || obj.type === 'Sprite') continue;
         return true;
       }
       return false;
@@ -2481,11 +2487,18 @@ function TripleTapInspectController() {
       let hitZ = 0;
       let gotHit = false;
 
-      // Raycast 3D world props first (ignoring Mi's own character meshes)
+      // Raycast 3D world props first (ignoring Mi's own character meshes and invisible/disabled objects)
+      const allowButterflies =
+        getEffectiveButterflyCount(
+          miConfigRef.current.world.butterflyCount,
+          worldStore.getState().settings.ambientLife,
+        ) > 0;
       const hits = raycaster.intersectObjects(scene.children, true);
       for (let i = 0; i < hits.length; i++) {
         const h = hits[i];
-        if (!h.object.visible) continue;
+        if (!isObjectActuallyVisible(h.object)) continue;
+        if (h.object.userData?.isVisualHelper) continue;
+        if (!allowButterflies && isButterflyObject(h.object)) continue;
         // Skip sprites / sky / Mi's body radius
         if (h.object.type === 'Sprite') continue;
         const p = h.point;
@@ -2627,11 +2640,19 @@ export function SketchbookWorld() {
   const timeOfDay = useWorldStore((s) => s.settings.timeOfDay);
   const weather = useWorldStore((s) => s.settings.weather);
   const ambientLife = useWorldStore((s) => s.settings.ambientLife);
+  const hasCaughtButterfly = useWorldStore((s) => Boolean(s.caughtButterfly));
   const shadowsEnabled = useWorldStore((s) => s.settings.shadowsEnabled);
   const cameraFov = useWorldStore((s) => s.settings.cameraFov);
   const cameraFocus = useWorldStore((s) => s.cameraFocus);
   const editMode = useWorldEditStore().editMode;
   const tuneCfg = useMiTuneConfig();
+  const effectiveButterflyCount = getEffectiveButterflyCount(
+    tuneCfg.world.butterflyCount,
+    ambientLife,
+  );
+  const pointerDownRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const lastSkyWhisperAtRef = useRef(0);
+  const skyTapCountRef = useRef(0);
   const focusVignettePct = tuneCfg.camera.focusVignettePct;
   const { focusLineEnabled } = useFirstPersonVision();
   const baseVignette = resolveFocusVignetteOpacity(cameraFocus);
@@ -2673,7 +2694,11 @@ export function SketchbookWorld() {
       data-prop-spread={tuneCfg.world.propSpread}
       data-fence-style={tuneCfg.world.fenceStyle}
       data-foliage-density={tuneCfg.world.foliageDensity}
-      onPointerDownCapture={() => worldStore.markUserInteraction()}
+      onPointerDownCapture={(e) => {
+        pointerDownRef.current.x = e.clientX;
+        pointerDownRef.current.y = e.clientY;
+        worldStore.markUserInteraction();
+      }}
       onWheelCapture={() => worldStore.markUserInteraction()}
     >
       <Canvas
@@ -2689,11 +2714,60 @@ export function SketchbookWorld() {
           toneMapping: THREE.NoToneMapping,
           outputColorSpace: THREE.SRGBColorSpace,
         }}
-        onPointerMissed={() => {
+        onPointerMissed={(e) => {
           if (worldEditStore.isEditMode()) return;
-          if (!worldStore.getState().drawMode) {
-            worldStore.selectProp(null);
-            worldStore.setFocusTarget(null, { gaze: false });
+          const st = worldStore.getState();
+          if (st.drawMode || st.isDraggingProp || st.activeDrawer !== 'none') return;
+          const dx = e.clientX - pointerDownRef.current.x;
+          const dy = e.clientY - pointerDownRef.current.y;
+          if (dx * dx + dy * dy > 36) return;
+
+          worldStore.selectProp(null);
+          worldStore.setFocusTarget(null, { gaze: false });
+
+          // Clean empty-air / sky tap: gentle upward sky glance (never hallucinate butterflies)
+          const vw = typeof window !== 'undefined' ? Math.max(1, window.innerWidth) : 1280;
+          const vh = typeof window !== 'undefined' ? Math.max(1, window.innerHeight) : 720;
+          const isUpperSkyTap = e.clientY < vh * 0.65;
+          if (!isUpperSkyTap) return;
+
+          const [miX, , miZ] = worldStore.anim.position;
+          const nx = (e.clientX / vw) * 2 - 1;
+          const skyPoint: [number, number, number] = [
+            miX + nx * 4.2,
+            5.2,
+            miZ - 4.5,
+          ];
+          worldStore.anim.lookTarget = skyPoint;
+          worldStore.anim.gazeQueue = [
+            { target: skyPoint, holdSec: 2.1, tilt: 0.1 },
+            { target: null, holdSec: 1.0, tilt: 0 },
+          ];
+
+          const now = Date.now();
+          skyTapCountRef.current += 1;
+          if (
+            !st.isThinking &&
+            !worldStore.anim.isDrawing &&
+            now - lastSkyWhisperAtRef.current >= 10_000 &&
+            skyTapCountRef.current % 2 === 1
+          ) {
+            lastSkyWhisperAtRef.current = now;
+            const text = pickSkyTapWhisper({
+              skyPreset: miConfigRef.current.world.skyPreset,
+              weather: st.settings.weather,
+              timeOfDay: st.settings.timeOfDay,
+              seed: skyTapCountRef.current + Math.floor(now / 1000),
+            });
+            worldStore.speakReaction(
+              {
+                text,
+                mood: 'curious',
+                gesture: 'tilt',
+                durationMs: 3600,
+              },
+              'ambient',
+            );
           }
         }}
       >
@@ -2749,7 +2823,7 @@ export function SketchbookWorld() {
         <EditableWorldProp id="garden" boundsIds={['garden']}>
           <FlowerGardenPatch />
         </EditableWorldProp>
-        {ambientLife && <PerchingOrigamiButterflies />}
+        {(effectiveButterflyCount > 0 || hasCaughtButterfly) && <PerchingOrigamiButterflies />}
         <StackablePhysicsBlocks />
         <EditableWorldProp id="lantern" boundsIds={['lantern', 'portable_lantern']}>
           <PortableWarmLantern />

@@ -1008,8 +1008,11 @@ class WorldEditStore {
     this.showUndoToast(`Removed ${info.label}`);
     this.schedulePersist();
     this.emit();
+    this.onPropRemoved?.(info.id, info.label);
     return true;
   }
+
+  public onPropRemoved?: (id: string, label: string) => void;
 
   public restoreBuiltInProp(id: BuiltInGroundPropId): void {
     const cur = this.getBuiltInTransform(id);

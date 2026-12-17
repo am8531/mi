@@ -48,6 +48,7 @@ import {
   formatBuiltInCortexContextForLlm,
 } from '../brain/miBuiltInResponder';
 import { miAutonomousLife } from '../brain/miAutonomousLife';
+import { getEffectiveButterflyCount } from '../scene/raycastVisibility';
 import {
   cognitivePacketToExecutionPlan,
   computeMiSpeechBeatMs,
@@ -1132,8 +1133,16 @@ class ActionRunner {
       drawingSummary:
         visionSnap.clipInterpretations[0]?.label ??
         (st.easelDataUrl ? 'easel sketch' : st.floorDataUrl ? 'floor chalk drawing' : null),
-      butterflyNearby: miConfigRef.current.world.butterflyCount > 0,
-      butterflyOnMi: worldStore.anim.butterflyPerchOnMi !== 'none',
+      butterflyNearby:
+        getEffectiveButterflyCount(
+          miConfigRef.current.world.butterflyCount,
+          st.settings.ambientLife,
+        ) > 0,
+      butterflyOnMi:
+        getEffectiveButterflyCount(
+          miConfigRef.current.world.butterflyCount,
+          st.settings.ambientLife,
+        ) > 0 && worldStore.anim.butterflyPerchOnMi !== 'none',
       currentMood: st.mood,
       sulkyActive: brainSnap.attitudeStance === 'sulky' || miEmotionState.getGrudgeScore() >= 0.35,
       grudgeScore: miEmotionState.getGrudgeScore(),
@@ -1711,13 +1720,27 @@ class ActionRunner {
 
             if (spatialIntent.direction === 'up') {
               const skyObj = miWorldModel.getPerceivedObjects().find((o) => o.id === 'sun');
-              neuralLine = skyObj
-                ? `looking up... big quiet paper sky—it's ${skyObj.liveState}, with ${st.butterflyCount} butterflies fluttering!`
-                : `looking up... big quiet paper sky with ${st.butterflyCount} little butterflies drifting!`;
-              verifiedFact = skyObj
-                ? `Above me is the paper sky (${skyObj.liveState}) with ${st.butterflyCount} butterflies fluttering.`
-                : `Above me is the quiet paper sky with ${st.butterflyCount} butterflies drifting.`;
-              requiredKeywords = ['sky', 'butterfl', 'sun', 'cloud', 'paper'];
+              const activeBf = getEffectiveButterflyCount(
+                miConfigRef.current.world.butterflyCount,
+                st.settings.ambientLife,
+              );
+              if (activeBf > 0) {
+                neuralLine = skyObj
+                  ? `looking up... big quiet paper sky—it's ${skyObj.liveState}, with ${activeBf} butterflies fluttering!`
+                  : `looking up... big quiet paper sky with ${activeBf} little butterflies drifting!`;
+                verifiedFact = skyObj
+                  ? `Above me is the paper sky (${skyObj.liveState}) with ${activeBf} butterflies fluttering.`
+                  : `Above me is the quiet paper sky with ${activeBf} butterflies drifting.`;
+                requiredKeywords = ['sky', 'butterfl', 'sun', 'cloud', 'paper'];
+              } else {
+                neuralLine = skyObj
+                  ? `looking up... big quiet paper sky—it's ${skyObj.liveState}, with soft clouds drifting.`
+                  : `looking up... wide quiet paper sky with soft clouds drifting overhead.`;
+                verifiedFact = skyObj
+                  ? `Above me is the paper sky (${skyObj.liveState}) with drifting clouds and no butterflies.`
+                  : `Above me is the quiet paper sky with drifting clouds and no butterflies.`;
+                requiredKeywords = ['sky', 'sun', 'cloud', 'paper', 'quiet'];
+              }
             } else if (spatialIntent.direction === 'behind') {
               const behind = miWorldModel
                 .getPerceivedObjects()
