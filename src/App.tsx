@@ -13,6 +13,7 @@ import { WorldEditOverlay } from './components/WorldEditOverlay';
 import { idleController } from './ai/idleController';
 import { miBrainRuntime } from './brain/miBrainRuntime';
 import { miCortexRuntime } from './brain/miCortexRuntime';
+import { miEmotionState } from './brain/miEmotionState';
 import { miFirstPersonVision, useFirstPersonVision } from './brain/miFirstPersonVision';
 import { miPresence } from './brain/miPresence';
 import { soundEngine } from './audio/soundEngine';
@@ -117,6 +118,9 @@ export default function App() {
       (
         window as unknown as { __miCortexRuntime?: typeof miCortexRuntime }
       ).__miCortexRuntime = miCortexRuntime;
+      (
+        window as unknown as { __miEmotionState?: typeof miEmotionState }
+      ).__miEmotionState = miEmotionState;
     }
     const unlockAudio = () => soundEngine.unlock();
     const onKeyDown = (e: KeyboardEvent) => {

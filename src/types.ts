@@ -71,6 +71,14 @@ export type MiHeldProp =
   | 'block'
   | 'lantern';
 
+export type SoloActionPose =
+  | 'none'
+  | 'sketching'
+  | 'kicking'
+  | 'chime_tap'
+  | 'telescope_peer'
+  | 'cozy_sit';
+
 export type GardenWeather = 'breeze' | 'petals' | 'drizzle';
 
 export type StringLightsMode = 'auto' | 'on' | 'off';
@@ -515,4 +523,11 @@ export interface CompanionAnimationState {
   reactionExpiresAt: number;
   reactionEmoteGlyph: MiEmoteGlyphKind | null;
   reactionHandPose: MiHandPoseId | null;
+  // Autonomous free-will solo activity pose, live HUD activity pill, and live bouncy ball tracking
+  soloActionPose: SoloActionPose;
+  autonomousActivityLabel: string | null;
+  autonomousActivityCategory: string | null;
+  ballWorldPos: [number, number, number] | null;
+  ballKickSeq: number;
+  ballKickVel: [number, number, number];
 }

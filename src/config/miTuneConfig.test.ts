@@ -4,6 +4,7 @@ import {
   DEFAULT_MI_TUNE_CONFIG,
   miConfigRef,
   miTuneStore,
+  migrateLegacyVastMeadowConfig,
   sanitizeMiTuneConfig,
 } from './miTuneConfig';
 
@@ -106,5 +107,40 @@ describe('miTuneConfig', () => {
     assert.equal(unrelatedObj.ok, false);
 
     miTuneStore.resetAll();
+  });
+
+  it('defaults to 30m Vast Meadow and migrates legacy <=13.5m configs once without overriding custom radii', () => {
+    assert.equal(DEFAULT_MI_TUNE_CONFIG.world.clearingRadius, 30.0);
+    assert.equal(DEFAULT_MI_TUNE_CONFIG.world.propSpread, 1.65);
+    assert.equal(DEFAULT_MI_TUNE_CONFIG.camera.maxZoomDist, 63.0);
+    assert.equal(DEFAULT_MI_TUNE_CONFIG.vastMeadowMigrated, true);
+
+    // Legacy default (13.0m, no migration flag) -> upgraded once to 30.0m Vast Meadow
+    const migratedLegacy = migrateLegacyVastMeadowConfig({
+      world: { clearingRadius: 13.0, propSpread: 1.35 },
+      camera: { maxZoomDist: 30.0 },
+    });
+    assert.equal(migratedLegacy.migrated, true);
+    assert.equal(migratedLegacy.config.world.clearingRadius, 30.0);
+    assert.equal(migratedLegacy.config.world.propSpread, 1.65);
+    assert.equal(migratedLegacy.config.camera.maxZoomDist, 63.0);
+    assert.equal(migratedLegacy.config.vastMeadowMigrated, true);
+
+    // Legacy custom larger radius (18.5m, no migration flag) -> preserved as-is
+    const preservedCustom = migrateLegacyVastMeadowConfig({
+      world: { clearingRadius: 18.5, propSpread: 1.4 },
+    });
+    assert.equal(preservedCustom.migrated, false);
+    assert.equal(preservedCustom.config.world.clearingRadius, 18.5);
+    assert.equal(preservedCustom.config.vastMeadowMigrated, true);
+
+    // Post-migration intentional shrink to Cozy 7.0m -> preserved (never re-upgraded)
+    const preservedShrink = migrateLegacyVastMeadowConfig({
+      vastMeadowMigrated: true,
+      world: { clearingRadius: 7.0, propSpread: 0.9 },
+    });
+    assert.equal(preservedShrink.migrated, false);
+    assert.equal(preservedShrink.config.world.clearingRadius, 7.0);
+    assert.equal(preservedShrink.config.vastMeadowMigrated, true);
   });
 });

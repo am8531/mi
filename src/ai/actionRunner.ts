@@ -41,11 +41,13 @@ import { miWorkingMemory } from '../brain/miWorkingMemory';
 import { miDistillationStore } from '../brain/miDistillationStore';
 import { miPresence } from '../brain/miPresence';
 import { miBuiltInCortex } from '../brain/miBuiltInCortex';
+import { miEmotionState, type LingeringCategory } from '../brain/miEmotionState';
 import { routeDialogueExpression } from '../character/miExpressionRig';
 import {
   composeBuiltInReply,
   formatBuiltInCortexContextForLlm,
 } from '../brain/miBuiltInResponder';
+import { miAutonomousLife } from '../brain/miAutonomousLife';
 import {
   cognitivePacketToExecutionPlan,
   computeMiSpeechBeatMs,
@@ -682,6 +684,13 @@ class ActionRunner {
 
     if (miNativeLlm.isReady()) {
       worldStore.setThinking(true);
+      const stSnap = worldStore.getState();
+      const brainSnapNow = miBrainRuntime.getUiSnapshot();
+      const emotionContext = miEmotionState.formatSlot1EmotionHeader({
+        affection: brainSnapNow.drives.attachment,
+        focusTarget: worldStore.anim.focusTarget?.label ?? topClipNow ?? 'clearing',
+        weather: stSnap.settings.weather,
+      });
       const nativeGen = await miNativeLlm.generateCognitivePacket({
         verifiedFact: enrichedVerifiedFact,
         mood: params.mood,
@@ -694,6 +703,7 @@ class ActionRunner {
         changeDelta,
         workingMemory,
         returnNote,
+        emotionContext,
       });
       if (nativeGen) {
         onnxSenses.logVoiceRaw(nativeGen.modelLabel, nativeGen.rawText);
@@ -940,6 +950,14 @@ class ActionRunner {
       const recentExchanges = this.getRecentVoiceExchanges(3);
       onnxSenses.logVoiceFact(verifiedFact);
 
+      const stLive = worldStore.getState();
+      const brainLive = miBrainRuntime.getUiSnapshot();
+      const emotionContext = miEmotionState.formatSlot1EmotionHeader({
+        affection: brainLive.drives.attachment,
+        focusTarget: topClip ?? preferredPerc?.label ?? compactNear ?? 'clearing',
+        weather: stLive.settings.weather,
+      });
+
       const nativeGen = await miNativeLlm.generateCognitivePacket({
         verifiedFact,
         mood,
@@ -953,6 +971,7 @@ class ActionRunner {
         changeDelta: miActiveInference.getActiveChangeDelta(),
         workingMemory: miWorkingMemory.formatForHeader(),
         returnNote,
+        emotionContext,
       });
 
       if (nativeGen) {
@@ -1116,7 +1135,9 @@ class ActionRunner {
       butterflyNearby: miConfigRef.current.world.butterflyCount > 0,
       butterflyOnMi: worldStore.anim.butterflyPerchOnMi !== 'none',
       currentMood: st.mood,
-      sulkyActive: brainSnap.attitudeStance === 'sulky',
+      sulkyActive: brainSnap.attitudeStance === 'sulky' || miEmotionState.getGrudgeScore() >= 0.35,
+      grudgeScore: miEmotionState.getGrudgeScore(),
+      recentPokeCount: miEmotionState.getRecentPokeCount(),
       recentTouch,
       drives: {
         curiosity: brainSnap.drives.curiosity,
@@ -1130,6 +1151,7 @@ class ActionRunner {
       },
       slot2Embedding: queryVec ?? null,
       recalledMemories: recalledExternal,
+      lastAutoDoodle: workMem.lastAutoDoodle,
     });
 
     // Update Observatory mind stream with real Hopfield hits, inner thought & 128D+GRU spectrum
@@ -1223,6 +1245,7 @@ class ActionRunner {
       return;
     }
 
+    miAutonomousLife.yieldToUser('chat');
     this.cancelCurrent();
     const controller = new AbortController();
     this.abortController = controller;
@@ -2093,8 +2116,16 @@ class ActionRunner {
 
       // Tier 2: Cloud LLM (Gemini API) for open-ended conversation (with live 3D World Model context injected!)
       const cloudStartedAt = Date.now();
+      const cloudSt = worldStore.getState();
+      const cloudBrain = miBrainRuntime.getUiSnapshot();
+      const cloudEmotionContext = miEmotionState.formatSlot1EmotionHeader({
+        affection: cloudBrain.drives.attachment,
+        focusTarget: worldStore.anim.focusTarget?.label ?? 'clearing',
+        weather: cloudSt.settings.weather,
+      });
       const result = await requestCompanionTurn(userInput, controller.signal, {
         returnNote: miPresence.peekReturnNote(),
+        emotionContext: cloudEmotionContext,
       });
       const cloudLatencyMs = Math.max(1, Date.now() - cloudStartedAt);
       if (controller.signal.aborted) return;
@@ -2307,13 +2338,43 @@ class ActionRunner {
           },
           timeOfDay: stNow.settings.timeOfDay,
         });
+        // Smoothly sync Layer A/B emotional continuity with Slot 1 / Cloud / Built-In replies
+        const isApologyUser =
+          speechPriority === 'user' &&
+          /\b(sorry|my bad|forgive me|apologize|didn'?t mean to|won'?t do it again)\b/i.test(
+            lastUserLine,
+          );
+        if (isApologyUser && miEmotionState.getGrudgeScore() >= 0.16) {
+          miEmotionState.recordApology(Date.now());
+        } else if (speechPriority === 'user' && meta?.sourceLabel !== 'Built-In Cortex') {
+          const cat: LingeringCategory =
+            emotion === 'annoyed'
+              ? 'grudge'
+              : emotion === 'smug'
+                ? 'playful'
+                : emotion === 'sad'
+                  ? 'wistful'
+                  : emotion === 'sleepy'
+                    ? 'sleepy'
+                    : emotion === 'happy'
+                      ? 'warm'
+                      : 'curious';
+          miEmotionState.recordDialogueTurn({
+            acutePreset: exprCue.preset,
+            category: cat,
+            handPose: exprCue.handPose,
+            emoteGlyph: exprCue.emoteCue !== 'none' ? exprCue.emoteCue : null,
+            acuteDurationMs: 3200,
+            intensity: 0.45,
+          });
+        }
         worldStore.triggerTimedReaction(
           exprCue.preset,
           undefined,
           exprCue.emoteCue !== 'none' ? exprCue.emoteCue : null,
           exprCue.handPose,
         );
-        if (exprCue.heartsAllowed && speechPriority === 'user') {
+        if (exprCue.heartsAllowed && speechPriority === 'user' && miEmotionState.getGrudgeScore() < 0.35) {
           worldStore.triggerHeartBurst();
         }
         if (!meta?.skipTranscript) {
@@ -2875,6 +2936,7 @@ class ActionRunner {
       if (signal.aborted) return;
     }
 
+    const voiceHint = worldStore.anim.liveRigEmotion || miEmotionState.getActiveFace();
     let letterStep = 0;
     for (let i = startIdx; i < text.length; i++) {
       if (signal.aborted) return;
@@ -2883,7 +2945,7 @@ class ActionRunner {
       worldStore.setSpeech(shown, text, undefined, priority);
       if (/[a-z0-9]/i.test(ch)) {
         if (letterStep % 3 === 0) {
-          soundEngine.playVoiceBlip(mood, ch.charCodeAt(0));
+          soundEngine.playVoiceBlip(mood, ch.charCodeAt(0), voiceHint);
         }
         letterStep += 1;
       }

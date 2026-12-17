@@ -62,6 +62,14 @@ export interface BrainTuneSection {
   builtInGruMomentum: number;
   builtInHopfieldBeta: number;
   builtInCortexInfluence: number;
+  emotionalPersistenceSec: number;
+  emotionTransitionSmoothing: number;
+  minDwellHysteresisSec: number;
+  freeWillActivitiesEnabled: boolean;
+  soloActivityPace: number;
+  autonomousDrawingEnabled: boolean;
+  autoDrawFrequency: number;
+  allowMiClearOldSketches: boolean;
 }
 
 export interface MemoryTuneSection {
@@ -113,6 +121,7 @@ export interface BodyAudioTuneSection {
 
 export interface MiTuneConfig {
   version: 1;
+  vastMeadowMigrated?: boolean;
   world: WorldTuneSection;
   camera: CameraTuneSection;
   brain: BrainTuneSection;
@@ -121,15 +130,16 @@ export interface MiTuneConfig {
   bodyAudio: BodyAudioTuneSection;
 }
 
-export type MiTuneCategoryKey = Exclude<keyof MiTuneConfig, 'version'>;
+export type MiTuneCategoryKey = Exclude<keyof MiTuneConfig, 'version' | 'vastMeadowMigrated'>;
 
 export const MI_TUNE_STORAGE_KEY = 'mi_tune_config_v1';
 
 export const DEFAULT_MI_TUNE_CONFIG: MiTuneConfig = {
   version: 1,
+  vastMeadowMigrated: true,
   world: {
-    clearingRadius: 13.0,
-    propSpread: 1.35,
+    clearingRadius: 30.0,
+    propSpread: 1.65,
     autoScaleUnlockedProps: true,
     fenceStyle: 'partial_back',
     foliageDensity: 55,
@@ -155,7 +165,7 @@ export const DEFAULT_MI_TUNE_CONFIG: MiTuneConfig = {
     orbitSensitivity: 1.0,
     pinchZoomSpeed: 1.0,
     minZoomDist: 2.2,
-    maxZoomDist: 27.5,
+    maxZoomDist: 63.0,
     focusReticleEnabled: false,
     reticleOpacity: 0.85,
     sightlineArcEnabled: true,
@@ -183,6 +193,14 @@ export const DEFAULT_MI_TUNE_CONFIG: MiTuneConfig = {
     builtInGruMomentum: 0.72,
     builtInHopfieldBeta: 8.0,
     builtInCortexInfluence: 0.65,
+    emotionalPersistenceSec: 65,
+    emotionTransitionSmoothing: 0.55,
+    minDwellHysteresisSec: 2.4,
+    freeWillActivitiesEnabled: true,
+    soloActivityPace: 1.0,
+    autonomousDrawingEnabled: true,
+    autoDrawFrequency: 1.0,
+    allowMiClearOldSketches: false,
   },
   memory: {
     topKRecall: 4,
@@ -246,6 +264,7 @@ function asBool(val: unknown, fallback: boolean): boolean {
 function cloneConfig(cfg: MiTuneConfig): MiTuneConfig {
   return {
     version: 1,
+    vastMeadowMigrated: cfg.vastMeadowMigrated ?? true,
     world: { ...cfg.world },
     camera: { ...cfg.camera },
     brain: { ...cfg.brain },
@@ -346,6 +365,38 @@ export function sanitizeMiTuneConfig(raw: unknown): MiTuneConfig {
     builtInGruMomentum: clampNum(b.builtInGruMomentum, base.brain.builtInGruMomentum, 0.2, 0.95),
     builtInHopfieldBeta: clampNum(b.builtInHopfieldBeta, base.brain.builtInHopfieldBeta, 2.0, 16.0),
     builtInCortexInfluence: clampNum(b.builtInCortexInfluence, base.brain.builtInCortexInfluence, 0.0, 1.0),
+    emotionalPersistenceSec: clampInt(
+      b.emotionalPersistenceSec,
+      base.brain.emotionalPersistenceSec,
+      15,
+      180,
+    ),
+    emotionTransitionSmoothing: clampNum(
+      b.emotionTransitionSmoothing,
+      base.brain.emotionTransitionSmoothing,
+      0.0,
+      1.0,
+    ),
+    minDwellHysteresisSec: clampNum(
+      b.minDwellHysteresisSec,
+      base.brain.minDwellHysteresisSec,
+      1.0,
+      5.0,
+    ),
+    freeWillActivitiesEnabled: asBool(
+      b.freeWillActivitiesEnabled,
+      base.brain.freeWillActivitiesEnabled,
+    ),
+    soloActivityPace: clampNum(b.soloActivityPace, base.brain.soloActivityPace, 0.4, 2.0),
+    autonomousDrawingEnabled: asBool(
+      b.autonomousDrawingEnabled,
+      base.brain.autonomousDrawingEnabled,
+    ),
+    autoDrawFrequency: clampNum(b.autoDrawFrequency, base.brain.autoDrawFrequency, 0.2, 2.0),
+    allowMiClearOldSketches: asBool(
+      b.allowMiClearOldSketches,
+      base.brain.allowMiClearOldSketches,
+    ),
   };
 
   const m = (src.memory && typeof src.memory === 'object' ? src.memory : {}) as Partial<MemoryTuneSection>;
@@ -415,6 +466,44 @@ export function sanitizeMiTuneConfig(raw: unknown): MiTuneConfig {
   return base;
 }
 
+/**
+ * One-time migration for legacy saved configs created before the 30.0m Vast Meadow default.
+ * - Migrates legacy defaults (`clearingRadius <= 13.5`) up to `30.0m`, `propSpread: 1.65`, `maxZoomDist >= 63.0`.
+ * - Preserves custom user-chosen radii (e.g. `18m`, `22m`) untouched.
+ * - Marks `vastMeadowMigrated: true` so subsequent shrinks (e.g. user picking Cozy 7m) are respected forever.
+ */
+export function migrateLegacyVastMeadowConfig(raw: unknown): {
+  config: MiTuneConfig;
+  migrated: boolean;
+} {
+  const clean = sanitizeMiTuneConfig(raw);
+  if (!raw || typeof raw !== 'object') {
+    return { config: clean, migrated: false };
+  }
+  const src = raw as Partial<Record<string, unknown>>;
+  if (src.vastMeadowMigrated === true) {
+    clean.vastMeadowMigrated = true;
+    return { config: clean, migrated: false };
+  }
+  const rawWorld =
+    src.world && typeof src.world === 'object'
+      ? (src.world as Partial<WorldTuneSection>)
+      : null;
+  const legacyRadius =
+    rawWorld && typeof rawWorld.clearingRadius === 'number' && Number.isFinite(rawWorld.clearingRadius)
+      ? rawWorld.clearingRadius
+      : null;
+
+  clean.vastMeadowMigrated = true;
+  if (legacyRadius !== null && legacyRadius <= 13.5) {
+    clean.world.clearingRadius = 30.0;
+    clean.world.propSpread = 1.65;
+    clean.camera.maxZoomDist = Math.max(clean.camera.maxZoomDist, 63.0);
+    return { config: clean, migrated: true };
+  }
+  return { config: clean, migrated: false };
+}
+
 function loadInitialConfig(): MiTuneConfig {
   if (typeof window === 'undefined' || !window.localStorage) {
     return cloneConfig(DEFAULT_MI_TUNE_CONFIG);
@@ -422,7 +511,16 @@ function loadInitialConfig(): MiTuneConfig {
   try {
     const raw = window.localStorage.getItem(MI_TUNE_STORAGE_KEY);
     if (!raw) return cloneConfig(DEFAULT_MI_TUNE_CONFIG);
-    return sanitizeMiTuneConfig(JSON.parse(raw));
+    const parsed = JSON.parse(raw);
+    const { config, migrated } = migrateLegacyVastMeadowConfig(parsed);
+    if (migrated || (parsed && typeof parsed === 'object' && parsed.vastMeadowMigrated !== true)) {
+      try {
+        window.localStorage.setItem(MI_TUNE_STORAGE_KEY, JSON.stringify(config));
+      } catch {
+        /* ignore quota / privacy errors */
+      }
+    }
+    return config;
   } catch {
     return cloneConfig(DEFAULT_MI_TUNE_CONFIG);
   }

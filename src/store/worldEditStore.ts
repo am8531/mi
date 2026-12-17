@@ -37,7 +37,12 @@ export type BuiltInGroundPropId =
   | 'sprout'
   | 'blocks'
   | 'gazebo'
-  | 'lantern';
+  | 'lantern'
+  | 'chimes'
+  | 'pinwheel'
+  | 'telescope'
+  | 'picnic'
+  | 'blocks_pile';
 
 export interface BuiltInGroundPropDef {
   id: BuiltInGroundPropId;
@@ -255,6 +260,81 @@ export const BUILT_IN_GROUND_PROPS: readonly BuiltInGroundPropDef[] = [
       locked: false,
     },
   },
+  {
+    id: 'chimes',
+    label: 'Meadow Chimes',
+    landmarkKey: 'chimes',
+    spawnEquivalentKind: 'bell',
+    defaultTransform: {
+      x: LANDMARKS.chimes.x,
+      y: 0,
+      z: LANDMARKS.chimes.z,
+      rotY: 0.42,
+      scale: 1,
+      hidden: false,
+      locked: false,
+    },
+  },
+  {
+    id: 'pinwheel',
+    label: 'Paper Pinwheel Patch',
+    landmarkKey: 'pinwheel',
+    spawnEquivalentKind: 'pinwheel',
+    defaultTransform: {
+      x: LANDMARKS.pinwheel.x,
+      y: 0,
+      z: LANDMARKS.pinwheel.z,
+      rotY: -0.32,
+      scale: 1,
+      hidden: false,
+      locked: false,
+    },
+  },
+  {
+    id: 'telescope',
+    label: 'Stargazing Telescope',
+    landmarkKey: 'telescope',
+    spawnEquivalentKind: 'telescope',
+    defaultTransform: {
+      x: LANDMARKS.telescope.x,
+      y: 0,
+      z: LANDMARKS.telescope.z,
+      rotY: 0.35,
+      scale: 1,
+      hidden: false,
+      locked: false,
+    },
+  },
+  {
+    id: 'picnic',
+    label: 'Cozy Picnic Blanket',
+    landmarkKey: 'picnic',
+    spawnEquivalentKind: 'teacup',
+    defaultTransform: {
+      x: LANDMARKS.picnic.x,
+      y: 0,
+      z: LANDMARKS.picnic.z,
+      rotY: 0.48,
+      scale: 1,
+      hidden: false,
+      locked: false,
+    },
+  },
+  {
+    id: 'blocks_pile',
+    label: 'Toy Blocks Cluster',
+    landmarkKey: 'blocks_pile',
+    spawnEquivalentKind: 'dice',
+    defaultTransform: {
+      x: LANDMARKS.blocks_pile.x,
+      y: 0,
+      z: LANDMARKS.blocks_pile.z,
+      rotY: -0.25,
+      scale: 1,
+      hidden: false,
+      locked: false,
+    },
+  },
 ];
 
 export const BUILT_IN_PROP_MAP: Record<BuiltInGroundPropId, BuiltInGroundPropDef> =
@@ -363,33 +443,59 @@ function cloneProps(props: WorldProp[]): WorldProp[] {
 function loadPersistedLayout(): {
   builtIn: Record<BuiltInGroundPropId, EditableTransform>;
   dynamicMeta: Record<string, DynamicPropEditMeta>;
+  needsPersist: boolean;
 } {
-  const defaults = buildDefaultBuiltInMap();
+  const clearing = miConfigRef.current.world.clearingRadius;
+  const spread = miConfigRef.current.world.propSpread;
+  const defaults = buildDefaultBuiltInMap(clearing, spread);
   const dynamicMeta: Record<string, DynamicPropEditMeta> = {};
+  let needsPersist = false;
   if (typeof window === 'undefined' || !window.localStorage) {
-    return { builtIn: defaults, dynamicMeta };
+    return { builtIn: defaults, dynamicMeta, needsPersist };
   }
   try {
     const raw = window.localStorage.getItem(WORLD_LAYOUT_STORAGE_KEY);
-    if (!raw) return { builtIn: defaults, dynamicMeta };
+    if (!raw) return { builtIn: defaults, dynamicMeta, needsPersist };
     const parsed = JSON.parse(raw) as {
+      vastMeadowMigrated?: boolean;
       builtIn?: Partial<Record<string, Partial<EditableTransform>>>;
       dynamicMeta?: Record<string, Partial<DynamicPropEditMeta>>;
     };
+    const isLegacyLayout = parsed.vastMeadowMigrated !== true;
+    if (isLegacyLayout) {
+      needsPersist = true;
+    }
     if (parsed.builtIn && typeof parsed.builtIn === 'object') {
-      const clearing = miConfigRef.current.world.clearingRadius;
+      const scenic30 = isLegacyLayout ? computeScenicSpreadLayout(clearing, spread) : null;
       for (const def of BUILT_IN_GROUND_PROPS) {
         const saved = parsed.builtIn[def.id];
         if (!saved || typeof saved !== 'object') continue;
+        const isLocked = Boolean(saved.locked);
+        // One-time migration: spread unlocked legacy props into the new 30m scenic layout,
+        // while strictly preserving every locked prop's exact position/rotation!
+        const useMigratedZone = isLegacyLayout && !isLocked && scenic30 && scenic30[def.id] && def.id !== 'fence';
+        const migratedZone = useMigratedZone ? scenic30[def.id] : null;
         defaults[def.id] = clampEditableTransform(
           {
-            x: typeof saved.x === 'number' ? saved.x : def.defaultTransform.x,
+            x: migratedZone
+              ? migratedZone.x
+              : typeof saved.x === 'number'
+                ? saved.x
+                : defaults[def.id].x,
             y: typeof saved.y === 'number' ? saved.y : def.defaultTransform.y,
-            z: typeof saved.z === 'number' ? saved.z : def.defaultTransform.z,
-            rotY: typeof saved.rotY === 'number' ? saved.rotY : def.defaultTransform.rotY,
+            z: migratedZone
+              ? migratedZone.z
+              : typeof saved.z === 'number'
+                ? saved.z
+                : defaults[def.id].z,
+            rotY: migratedZone
+              ? migratedZone.rotY
+              : typeof saved.rotY === 'number'
+                ? saved.rotY
+                : def.defaultTransform.rotY,
             scale: typeof saved.scale === 'number' ? saved.scale : def.defaultTransform.scale,
             hidden: Boolean(saved.hidden),
-            locked: Boolean(saved.locked),
+            locked: isLocked,
           },
           clearing,
         );
@@ -412,7 +518,7 @@ function loadPersistedLayout(): {
   } catch {
     /* ignore malformed saved layout */
   }
-  return { builtIn: defaults, dynamicMeta };
+  return { builtIn: defaults, dynamicMeta, needsPersist };
 }
 
 class WorldEditStore {
@@ -444,11 +550,17 @@ class WorldEditStore {
   public cameraWorldPos: [number, number, number] = [0, 2.4, 5.8];
   public cameraWorldForward: [number, number, number] = [0, 0, -1];
 
+  // Optional hook invoked when entering Ground Edit Mode so autonomous solo activities yield instantly
+  public onEnterEditMode: (() => void) | null = null;
+
   constructor() {
     const loaded = loadPersistedLayout();
     this.builtIn = loaded.builtIn;
     this.dynamicMeta = loaded.dynamicMeta;
     this.captureSpaceAnchors();
+    if (loaded.needsPersist) {
+      this.schedulePersist();
+    }
     miTuneStore.subscribe(() => {
       const nextR = miConfigRef.current.world.clearingRadius;
       const nextS = miConfigRef.current.world.propSpread;
@@ -588,6 +700,7 @@ class WorldEditStore {
           WORLD_LAYOUT_STORAGE_KEY,
           JSON.stringify({
             version: 1,
+            vastMeadowMigrated: true,
             builtIn: this.builtIn,
             dynamicMeta: this.dynamicMeta,
           }),
@@ -638,6 +751,7 @@ class WorldEditStore {
     if (enabled) {
       worldStore.setDrawMode(false);
       worldStore.setActiveDrawer('none');
+      this.onEnterEditMode?.();
     } else {
       this.selectedId = null;
       this.draggingId = null;
@@ -1122,6 +1236,7 @@ registerWorldEditNavigationHooks(
   (id) =>
     worldEditStore.isBuiltInId(id) ? worldEditStore.getEffectiveLandmarkXZ(id) : null,
   () => worldEditStore.getDraggingId(),
+  (id) => (worldEditStore.isBuiltInId(id) ? worldEditStore.getBuiltInTransform(id) : null),
 );
 
 export function useWorldEditStore(): WorldEditSnapshot {

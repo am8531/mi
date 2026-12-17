@@ -21,8 +21,9 @@ import {
 } from './worldSpaceMath';
 
 describe('worldSpaceMath', () => {
-  it('exposes the 4 space size presets with spacious 13m default', () => {
-    assert.equal(WORLD_SPACE_DEFAULTS.CLEARING_RADIUS_DEFAULT, 13.0);
+  it('exposes the 4 space size presets with 30m Vast Meadow default', () => {
+    assert.equal(WORLD_SPACE_DEFAULTS.CLEARING_RADIUS_DEFAULT, 30.0);
+    assert.equal(WORLD_SPACE_DEFAULTS.PROP_SPREAD_DEFAULT, 1.65);
     assert.equal(WORLD_SPACE_DEFAULTS.CLEARING_RADIUS_MIN, 6.0);
     assert.equal(WORLD_SPACE_DEFAULTS.CLEARING_RADIUS_MAX, 30.0);
     assert.deepEqual(
@@ -31,11 +32,11 @@ describe('worldSpaceMath', () => {
         ['cozy', 7.0],
         ['spacious', 13.0],
         ['meadow', 20.0],
-        ['vast', 28.0],
+        ['vast', 30.0],
       ],
     );
     assert.equal(matchSpaceSizePreset(13.0), 'spacious');
-    assert.equal(matchSpaceSizePreset(28.0), 'vast');
+    assert.equal(matchSpaceSizePreset(30.0), 'vast');
     assert.equal(matchSpaceSizePreset(16.5), null);
   });
 
@@ -50,13 +51,13 @@ describe('worldSpaceMath', () => {
     assert.equal(computeCameraFar(13.0), 140.0);
     assert.equal(computeCameraFar(30.0), 240.0);
 
-    assert.ok(computeOrbitMaxDistance(28.0, 18.5) >= 58.8);
-    assert.ok(computeGroundUvRepeat(28.0) > computeGroundUvRepeat(13.0));
+    assert.ok(computeOrbitMaxDistance(30.0, 18.5) >= 63.0);
+    assert.ok(computeGroundUvRepeat(30.0) > computeGroundUvRepeat(13.0));
 
     // Fog must decrease (become clearer) as clearingRadius grows so far edge stays visible
     const fogCozy = computeAdaptiveFogDensity(0.014, 7.0);
     const fogSpacious = computeAdaptiveFogDensity(0.014, 13.0);
-    const fogVast = computeAdaptiveFogDensity(0.014, 28.0);
+    const fogVast = computeAdaptiveFogDensity(0.014, 30.0);
     assert.ok(fogCozy > fogSpacious);
     assert.ok(fogSpacious > fogVast);
     assert.equal(computeAdaptiveFogDensity(0, 20.0), 0);
@@ -73,10 +74,13 @@ describe('worldSpaceMath', () => {
     assert.ok(ratio > 1.5);
   });
 
-  it('arranges scenic spread layout inside walkable bounds with an open center courtyard', () => {
-    for (const radius of [7.0, 13.0, 20.0, 28.0]) {
-      const layout = computeScenicSpreadLayout(radius, 1.35);
+  it('arranges scenic spread layout inside walkable bounds including all 5 new meadow props', () => {
+    for (const radius of [7.0, 13.0, 20.0, 30.0]) {
+      const layout = computeScenicSpreadLayout(radius, 1.65);
       const maxR = computeWalkableRadius(radius);
+      for (const reqId of ['chimes', 'pinwheel', 'telescope', 'picnic', 'blocks_pile'] as const) {
+        assert.ok(layout[reqId], `missing ${reqId} in scenic layout`);
+      }
       for (const [id, coord] of Object.entries(layout)) {
         const d = Math.hypot(coord.x, coord.z);
         assert.ok(d >= 1.6, `${id} too close to center at r=${radius}: ${d}`);

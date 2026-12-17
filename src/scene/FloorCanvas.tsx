@@ -45,6 +45,7 @@ export function FloorCanvas() {
   const dirtyUploadTimerRef = useRef<number | null>(null);
   const hasInkPixelsRef = useRef(false);
   const inkCentroidWorldRef = useRef<[number, number, number] | null>(null);
+  const lastUserDrawAtRef = useRef<number>(0);
 
   const { canvas, ctx, texture } = useMemo(() => {
     const c = document.createElement('canvas');
@@ -262,6 +263,34 @@ export function FloorCanvas() {
         }
         recomputeInkMetrics();
       },
+      beginAutoSketch: (clearFirst = false) => {
+        pushUndo();
+        if (clearFirst) {
+          ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+          recentUserStrokesRef.current = [];
+          lastStampRef.current = null;
+          hasInkPixelsRef.current = false;
+          inkCentroidWorldRef.current = null;
+          scheduleTextureUpload();
+        }
+      },
+      drawAutoStrokeSegment: (from, to, color, width) => {
+        const p0: [number, number] = [from[0] * CANVAS_SIZE, from[1] * CANVAS_SIZE];
+        const p1: [number, number] = [to[0] * CANVAS_SIZE, to[1] * CANVAS_SIZE];
+        drawInkStroke(ctx, [p0, p1], {
+          color: color || ESPRESSO_INK,
+          baseWidth: Math.max(4.5, Math.min(14, 8.2 * (width || 1))),
+          jitter: 1.4,
+          seed: Math.round((from[0] + to[1]) * 10000),
+        });
+        hasInkPixelsRef.current = true;
+        scheduleTextureUpload();
+      },
+      finishAutoSketch: () => {
+        recomputeInkMetrics();
+        scheduleTextureUpload();
+      },
+      getLastUserDrawAt: () => lastUserDrawAtRef.current,
     };
 
     worldStore.registerCanvas('floor', bridge);
@@ -280,6 +309,8 @@ export function FloorCanvas() {
     if (!drawMode || activeCanvas !== 'floor' || !e.uv) return;
     e.stopPropagation();
     soundEngine.unlock();
+    worldStore.onUserInterrupt?.('draw');
+    lastUserDrawAtRef.current = Date.now();
     pushUndo();
     isDrawingRef.current = true;
     const pt = uvToPixel(e.uv);

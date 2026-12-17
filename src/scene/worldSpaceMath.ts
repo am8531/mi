@@ -12,25 +12,25 @@ export interface SpaceSizePreset {
 export const WORLD_SPACE_DEFAULTS = {
   CLEARING_RADIUS_MIN: 6.0,
   CLEARING_RADIUS_MAX: 30.0,
-  CLEARING_RADIUS_DEFAULT: 13.0,
+  CLEARING_RADIUS_DEFAULT: 30.0,
   LEGACY_BASE_RADIUS: 8.6,
   PROP_SPREAD_MIN: 0.7,
   PROP_SPREAD_MAX: 2.2,
-  PROP_SPREAD_DEFAULT: 1.35,
+  PROP_SPREAD_DEFAULT: 1.65,
   FOLIAGE_DENSITY_MIN: 0,
   FOLIAGE_DENSITY_MAX: 100,
   FOLIAGE_DENSITY_DEFAULT: 55,
   EDGE_MARGIN: 0.8,
   CENTER_COURTYARD_MIN_RADIUS: 1.6,
   FENCE_RADIUS_RATIO: 0.88,
-  FENCE_MAX_POSTS: 72,
+  FENCE_MAX_POSTS: 96,
 } as const;
 
 export const SPACE_SIZE_PRESETS: readonly SpaceSizePreset[] = [
   { id: 'cozy', label: 'Cozy', subtitle: '7m', radius: 7.0, spread: 0.9 },
   { id: 'spacious', label: 'Spacious', subtitle: '13m', radius: 13.0, spread: 1.35 },
-  { id: 'meadow', label: 'Meadow', subtitle: '20m', radius: 20.0, spread: 1.7 },
-  { id: 'vast', label: 'Vast', subtitle: '28m', radius: 28.0, spread: 2.05 },
+  { id: 'meadow', label: 'Meadow', subtitle: '20m', radius: 20.0, spread: 1.55 },
+  { id: 'vast', label: 'Vast', subtitle: '30m', radius: 30.0, spread: 1.65 },
 ];
 
 function clampNum(v: number, min: number, max: number): number {
@@ -237,6 +237,12 @@ export function computeScenicSpreadLayout(
     puddle: place(-4.75, 4.35, 0.18, 2.5),
     tree: place(-1.15, -7.2, 0.2, 2.8),
     blocks: place(3.45, 5.15, -0.45, 2.5),
+    // 5 interactive sketchbook meadow play props distributed across the 30m clearing
+    chimes: place(-2.65, 3.85, 0.42, 2.3),
+    pinwheel: place(3.6, 3.25, -0.32, 2.3),
+    telescope: place(2.15, -6.5, 0.35, 2.6),
+    picnic: place(-5.55, -5.25, 0.48, 2.7),
+    blocks_pile: place(2.85, -1.65, -0.25, 2.2),
     // Legacy fence record kept near rear perimeter for compatibility
     fence: place(-1.85, -maxR * 0.94, 0, 3.0),
   };

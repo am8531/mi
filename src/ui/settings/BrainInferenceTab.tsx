@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { RotateCcw, Star } from 'lucide-react';
+import { Pencil, RotateCcw, Star } from 'lucide-react';
 import { miTuneStore, useMiTuneConfig } from '../../config/miTuneConfig';
 import { miBrainRuntime, useBrainSnapshot } from '../../brain/miBrainRuntime';
 import { EXPERT_META } from '../../brain/miNeuralBrain';
@@ -12,6 +12,9 @@ import {
   miDistillationStore,
   useDistillationSnapshot,
 } from '../../brain/miDistillationStore';
+import { useEmotionStateSnapshot } from '../../brain/miEmotionState';
+import { miAutonomousLife } from '../../brain/miAutonomousLife';
+import { miAutoSketcher } from '../../character/miAutoSketcher';
 import { worldStore, useWorldStore } from '../../store/worldStore';
 import type { DialogueStyleOption, MischiefLevel } from '../../types';
 import {
@@ -27,6 +30,7 @@ export function BrainInferenceTab() {
   const b = tune.brain;
   const brainSnap = useBrainSnapshot();
   const builtInCortex = useBuiltInCortexSnapshot();
+  const emotionSnap = useEmotionStateSnapshot();
   const settings = useWorldStore((s) => s.settings);
   const distillation = useDistillationSnapshot();
   const [weightsResetNote, setWeightsResetNote] = useState(false);
@@ -42,6 +46,93 @@ export function BrainInferenceTab() {
         resetTestId="reset-category-brain"
         onReset={() => miTuneStore.resetCategory('brain')}
       />
+
+      {/* Autonomy & Free-Play */}
+      <SectionCard
+        title="Autonomy & Free-Play"
+        subtitle="Solo meadow activities, mood-driven play & live autonomous sketching"
+      >
+        <TuneToggle
+          label="Free-Will Solo Activities"
+          subtitle="Mi wanders, kicks the ball, plays chimes, peers at stars & rests on her own"
+          checked={b.freeWillActivitiesEnabled}
+          testId="toggle-free-will-activities"
+          onToggle={() =>
+            miTuneStore.updateParam(
+              'brain',
+              'freeWillActivitiesEnabled',
+              !b.freeWillActivitiesEnabled,
+            )
+          }
+        />
+
+        <TuneSlider
+          id="tune-solo-activity-pace"
+          testId="slider-solo-activity-pace"
+          label="Solo Activity Pace"
+          value={b.soloActivityPace}
+          valueText={`${b.soloActivityPace.toFixed(2)}×`}
+          min={0.4}
+          max={2.0}
+          step={0.05}
+          onChange={(v) => miTuneStore.updateParam('brain', 'soloActivityPace', v)}
+        />
+
+        <div className="pt-1 border-t border-[#242329]/10 space-y-2.5">
+          <TuneToggle
+            label="Autonomous Drawing"
+            subtitle="Mi walks to the easel or floor paper and sketches her own doodles live"
+            checked={b.autonomousDrawingEnabled}
+            testId="toggle-autonomous-drawing"
+            onToggle={() =>
+              miTuneStore.updateParam(
+                'brain',
+                'autonomousDrawingEnabled',
+                !b.autonomousDrawingEnabled,
+              )
+            }
+          />
+
+          <TuneSlider
+            id="tune-auto-draw-freq"
+            testId="slider-auto-draw-frequency"
+            label="Auto-Draw Frequency"
+            value={b.autoDrawFrequency}
+            valueText={`${b.autoDrawFrequency.toFixed(2)}×`}
+            min={0.2}
+            max={2.0}
+            step={0.05}
+            onChange={(v) => miTuneStore.updateParam('brain', 'autoDrawFrequency', v)}
+          />
+
+          <TuneToggle
+            label="Allow Mi to Clear Old Sketches"
+            subtitle="When off, Mi finds open paper space instead of wiping drawings"
+            checked={b.allowMiClearOldSketches}
+            testId="toggle-allow-clear-old-sketches"
+            onToggle={() =>
+              miTuneStore.updateParam(
+                'brain',
+                'allowMiClearOldSketches',
+                !b.allowMiClearOldSketches,
+              )
+            }
+          />
+
+          <button
+            type="button"
+            data-testid="trigger-mi-draw-now-btn"
+            onClick={() => {
+              miAutonomousLife.yieldToUser('manual_draw_trigger');
+              miAutoSketcher.triggerMiDrawNow();
+            }}
+            className="w-full py-2 px-3 rounded-xl border border-[#27315A] bg-[#27315A] hover:bg-[#1f284b] text-[#FAF8F3] font-sketch-mono text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            <span>Trigger Mi to Draw Now</span>
+          </button>
+        </div>
+      </SectionCard>
 
       {/* Active Inference & Autonomy */}
       <SectionCard
@@ -456,6 +547,109 @@ export function BrainInferenceTab() {
               </button>
             </div>
           </div>
+        </div>
+      </SectionCard>
+
+      {/* Emotional Continuity, Escalation & Anti-Jitter Smoothing */}
+      <SectionCard
+        title="Emotional Continuity & Smoothing"
+        subtitle="Two-tier lingering mood/grudge memory, spring cross-fade & dwell hysteresis"
+      >
+        <div
+          data-testid="emotion-continuity-readout"
+          className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-center"
+        >
+          <div className="rounded-lg bg-[#FAF8F3] border border-[#242329]/15 px-2 py-1.5">
+            <div className="font-sketch-mono text-[9px] uppercase text-[#6c6a74]">Active Face</div>
+            <div
+              data-testid="emotion-readout-active-face"
+              className="font-sketch-mono text-[10.5px] font-semibold text-[#27315A] truncate"
+              title={emotionSnap.activeFace}
+            >
+              {emotionSnap.activeFace.replace(/_/g, ' ')}
+            </div>
+          </div>
+          <div className="rounded-lg bg-[#FAF8F3] border border-[#242329]/15 px-2 py-1.5">
+            <div className="font-sketch-mono text-[9px] uppercase text-[#6c6a74]">Lingering Mood</div>
+            <div
+              data-testid="emotion-readout-lingering-mood"
+              className="font-sketch-mono text-[10.5px] font-semibold text-[#27315A] truncate"
+              title={`${emotionSnap.lingeringMood} (${Math.round(emotionSnap.lingeringIntensity * 100)}%)`}
+            >
+              {emotionSnap.lingeringIntensity >= 0.12
+                ? `${emotionSnap.lingeringMood.replace(/_/g, ' ')}`
+                : 'calm'}
+            </div>
+          </div>
+          <div className="rounded-lg bg-[#FAF8F3] border border-[#242329]/15 px-2 py-1.5">
+            <div className="font-sketch-mono text-[9px] uppercase text-[#6c6a74]">Grudge</div>
+            <div
+              data-testid="emotion-readout-grudge"
+              className={`font-sketch-mono text-[11px] font-semibold tabular-nums ${
+                emotionSnap.grudgeScore >= 0.35 ? 'text-[#8c3c3c]' : 'text-[#27315A]'
+              }`}
+            >
+              {Math.round(emotionSnap.grudgeScore * 100)}%
+            </div>
+          </div>
+          <div className="rounded-lg bg-[#FAF8F3] border border-[#242329]/15 px-2 py-1.5">
+            <div className="font-sketch-mono text-[9px] uppercase text-[#6c6a74]">Recent Pokes</div>
+            <div
+              data-testid="emotion-readout-pokes"
+              className="font-sketch-mono text-[11px] font-semibold text-[#27315A] tabular-nums"
+            >
+              {emotionSnap.recentPokeCount}
+            </div>
+          </div>
+        </div>
+
+        <TuneSlider
+          id="tune-emotional-persistence"
+          testId="slider-emotional-persistence"
+          label="Emotional Persistence (Mood/Grudge Hold)"
+          value={b.emotionalPersistenceSec}
+          valueText={
+            b.emotionalPersistenceSec <= 25
+              ? `${b.emotionalPersistenceSec}s · Short`
+              : b.emotionalPersistenceSec >= 120
+                ? `${b.emotionalPersistenceSec}s · Stubborn`
+                : `${b.emotionalPersistenceSec}s · Natural`
+          }
+          min={15}
+          max={180}
+          step={5}
+          onChange={(v) => miTuneStore.updateParam('brain', 'emotionalPersistenceSec', v)}
+        />
+
+        <div className="grid grid-cols-2 gap-3">
+          <TuneSlider
+            id="tune-emotion-smoothing"
+            testId="slider-emotion-smoothing"
+            label="Transition Smoothing"
+            value={b.emotionTransitionSmoothing}
+            valueText={
+              b.emotionTransitionSmoothing <= 0.25
+                ? 'Snappy'
+                : b.emotionTransitionSmoothing >= 0.75
+                  ? 'Silky'
+                  : 'Balanced'
+            }
+            min={0.0}
+            max={1.0}
+            step={0.05}
+            onChange={(v) => miTuneStore.updateParam('brain', 'emotionTransitionSmoothing', v)}
+          />
+          <TuneSlider
+            id="tune-min-dwell-hysteresis"
+            testId="slider-min-dwell-hysteresis"
+            label="Min Dwell Hysteresis"
+            value={b.minDwellHysteresisSec}
+            valueText={`${b.minDwellHysteresisSec.toFixed(1)}s`}
+            min={1.0}
+            max={5.0}
+            step={0.1}
+            onChange={(v) => miTuneStore.updateParam('brain', 'minDwellHysteresisSec', v)}
+          />
         </div>
       </SectionCard>
 

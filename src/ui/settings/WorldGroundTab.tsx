@@ -499,6 +499,20 @@ export function WorldGroundTab() {
 
         <div className="pt-1 border-t border-[#242329]/10 space-y-2.5">
           <TuneToggle
+            label="Free-Will Solo Activities"
+            subtitle="Let Mi play chimes, spin pinwheels, sketch, kick the ball & stargaze solo"
+            checked={tune.brain.freeWillActivitiesEnabled}
+            testId="world-toggle-free-will-activities"
+            onToggle={() =>
+              miTuneStore.updateParam(
+                'brain',
+                'freeWillActivitiesEnabled',
+                !tune.brain.freeWillActivitiesEnabled,
+              )
+            }
+          />
+
+          <TuneToggle
             label="Lantern Gazebo Pavilion"
             subtitle="Octagonal paper lantern roof over the bench"
             checked={settings.gazeboEnabled}

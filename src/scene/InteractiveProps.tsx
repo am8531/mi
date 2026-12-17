@@ -466,6 +466,7 @@ function BouncyBallProp({ prop, selected, onTap }: SinglePropProps) {
   const ballRef = useRef<THREE.Group>(null);
   const velRef = useRef(new THREE.Vector3(0, 0, 0));
   const posRef = useRef(new THREE.Vector3(prop.position[0], 0.28, prop.position[2]));
+  const lastKickSeqRef = useRef<number>(worldStore.anim.ballKickSeq);
   const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
   const halftoneTex = useMemo(() => getHalftonePaperTexture(), []);
   const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
@@ -486,10 +487,13 @@ function BouncyBallProp({ prop, selected, onTap }: SinglePropProps) {
   );
 
   useEffect(() => {
+    if (!worldStore.anim.ballWorldPos) {
+      worldStore.anim.ballWorldPos = [posRef.current.x, posRef.current.y, posRef.current.z];
+    }
     const unsub = worldStore.subscribePropTrigger((id) => {
       if (id === prop.id) {
         const angle = Math.random() * Math.PI * 2;
-        velRef.current.set(Math.cos(angle) * 3.1, 3.3, Math.sin(angle) * 3.1);
+        velRef.current.set(Math.cos(angle) * 4.2, 3.5, Math.sin(angle) * 4.2);
       }
     });
     return () => {
@@ -503,6 +507,13 @@ function BouncyBallProp({ prop, selected, onTap }: SinglePropProps) {
     const dt = Math.min(rawDelta, 0.06);
     const p = posRef.current;
     const v = velRef.current;
+    const anim = worldStore.anim;
+
+    // Receive directional kick impulse from Mi or user (zero React re-renders)
+    if (anim.ballKickSeq !== lastKickSeqRef.current) {
+      lastKickSeqRef.current = anim.ballKickSeq;
+      v.set(anim.ballKickVel[0], anim.ballKickVel[1], anim.ballKickVel[2]);
+    }
 
     if (v.lengthSq() > 0.002 || p.y > 0.29) {
       v.y -= 9.8 * dt;
@@ -511,20 +522,20 @@ function BouncyBallProp({ prop, selected, onTap }: SinglePropProps) {
       if (p.y < 0.28) {
         p.y = 0.28;
         if (Math.abs(v.y) > 0.65) {
-          v.y = -v.y * 0.62;
+          v.y = -v.y * 0.64;
         } else {
           v.y = 0;
         }
-        v.x *= 0.86;
-        v.z *= 0.86;
+        v.x *= 0.91;
+        v.z *= 0.91;
       }
 
       const clamped = clampToIsland(p.x, p.z);
       if (clamped.x !== p.x || clamped.z !== p.z) {
         p.x = clamped.x;
         p.z = clamped.z;
-        v.x *= -0.7;
-        v.z *= -0.7;
+        v.x *= -0.72;
+        v.z *= -0.72;
       }
 
       if (ballRef.current) {
@@ -539,6 +550,14 @@ function BouncyBallProp({ prop, selected, onTap }: SinglePropProps) {
     if (ballRef.current) {
       ballRef.current.position.y = p.y;
     }
+
+    if (!anim.ballWorldPos) {
+      anim.ballWorldPos = [p.x, p.y, p.z];
+    } else {
+      anim.ballWorldPos[0] = p.x;
+      anim.ballWorldPos[1] = p.y;
+      anim.ballWorldPos[2] = p.z;
+    }
   });
 
   return (
@@ -549,7 +568,7 @@ function BouncyBallProp({ prop, selected, onTap }: SinglePropProps) {
         if (worldStore.getState().drawMode) return;
         e.stopPropagation();
         document.body.style.cursor = 'pointer';
-        worldStore.setHoveredLabel(`${prop.name} · tap to nudge`);
+        worldStore.setHoveredLabel(`${prop.name} · tap to kick`);
       }}
       onPointerOut={() => {
         document.body.style.cursor = 'auto';
@@ -558,6 +577,9 @@ function BouncyBallProp({ prop, selected, onTap }: SinglePropProps) {
       onClick={(e) => {
         if (worldStore.getState().drawMode || e.delta > 6) return;
         e.stopPropagation();
+        worldStore.onUserInterrupt?.('prop_tap');
+        const ang = Math.random() * Math.PI * 2;
+        worldStore.kickBall(Math.cos(ang), Math.sin(ang), 5.2);
         onTap(prop);
       }}
     >

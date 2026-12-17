@@ -28,6 +28,17 @@ import {
   type HopfieldRetrievalHit,
   type MiBuiltInCortex,
 } from './miBuiltInCortex';
+import {
+  miEmotionState,
+  type LingeringCategory,
+} from './miEmotionState';
+import {
+  pickApologyForgiveBundle,
+  pickFreshFromPool,
+  pickGrudgeChatBundle,
+  pickMoodChatBundle,
+  resetDialogueHistory,
+} from './miDialogueBank';
 
 export interface BuiltInSceneContext {
   userText: string;
@@ -44,10 +55,13 @@ export interface BuiltInSceneContext {
   butterflyOnMi?: boolean;
   currentMood?: CompanionMood;
   sulkyActive?: boolean;
+  grudgeScore?: number;
+  recentPokeCount?: number;
   recentTouch?: 'caress' | 'poke' | 'none';
   drives?: Partial<CortexLiveDrives>;
   slot2Embedding?: Float32Array | number[] | null;
   recalledMemories?: Array<{ text: string; score: number }>;
+  lastAutoDoodle?: { label: string; canvas: 'easel' | 'floor'; at: number } | null;
 }
 
 export interface BuiltInReplyResult {
@@ -55,9 +69,11 @@ export interface BuiltInReplyResult {
   mood: CompanionMood;
   rigEmotion: MiEmotionName;
   expressionPreset: MiExpressionPresetId;
+  secondaryTint: MiExpressionPresetId | null;
   handPose: MiHandPoseId;
   emoteCue: MiEmoteGlyphKind;
   heartsAllowed: boolean;
+  lingeringCategory: LingeringCategory;
   gesture: CompanionGesture;
   strategy: CortexDialogueStrategy;
   thought: string;
@@ -66,24 +82,12 @@ export interface BuiltInReplyResult {
   hopfieldHits: HopfieldRetrievalHit[];
 }
 
-const RECENT_REPLY_RING: string[] = [];
-const MAX_RECENT_REPLIES = 14;
-
 function pickFresh(candidates: readonly string[], seedHint = 0): string {
-  if (candidates.length === 0) return 'mm... i am right here.';
-  const fresh = candidates.filter((c) => !RECENT_REPLY_RING.includes(c));
-  const pool = fresh.length > 0 ? fresh : candidates;
-  const idx = Math.abs(Math.floor(seedHint * 97 + Date.now() / 37)) % pool.length;
-  const picked = pool[idx];
-  RECENT_REPLY_RING.push(picked);
-  if (RECENT_REPLY_RING.length > MAX_RECENT_REPLIES) {
-    RECENT_REPLY_RING.shift();
-  }
-  return picked;
+  return pickFreshFromPool(candidates, { seed: seedHint });
 }
 
 export function resetBuiltInResponderHistory(): void {
-  RECENT_REPLY_RING.length = 0;
+  resetDialogueHistory();
 }
 
 function toCompanionMood(rig: MiEmotionName, strategy: CortexDialogueStrategy): CompanionMood {
@@ -199,7 +203,7 @@ function detectExplicitFollowUp(
   if (/\b(do you remember|remember when|remember that|what do you remember)\b/.test(lower)) {
     return 'recall_memory';
   }
-  if (/\b(i'?m sorry|im sorry|sorry|my bad|forgive me|didn'?t mean to)\b/.test(lower)) {
+  if (/\b(i'?m sorry|im sorry|sorry|my bad|forgive me|apologize|apologies|didn'?t mean to|won'?t do it again|wont do it again)\b/.test(lower)) {
     return 'apology_forgive';
   }
   if (/\b(rain|drizzle|breeze|wind|petals|sky|stars|moon|dusk|dawn|sunset|night sky|weather)\b/.test(lower)) {
@@ -277,10 +281,135 @@ export function composeBuiltInReply(
     (h) => h.meta.snippet.toLowerCase() !== lower && h.cosineSimilarity >= 0.44,
   );
 
+  // Live emotional continuity & grudge state
+  const liveGrudge = ctx.grudgeScore ?? miEmotionState.getGrudgeScore();
+  const livePokeCount = Math.max(
+    1,
+    ctx.recentPokeCount ?? miEmotionState.getRecentPokeCount(),
+  );
+  const weaveCtx = {
+    prop: focusPhrase,
+    weather: ctx.weather,
+    timeOfDay: ctx.timeOfDay,
+    userName: knownName,
+    memoryTopic: topHopfield?.meta.topic ?? ctx.recentTopic ?? null,
+    pokeCount: livePokeCount,
+    seed: seedHint,
+  };
+
   let reply = '';
   let gesture: CompanionGesture = 'tilt';
   let rigEmotion: MiEmotionName = output.topRigEmotion;
   let thought = '';
+  let forcedPreset: MiExpressionPresetId | null = null;
+  let forcedSecondaryTint: MiExpressionPresetId | null = null;
+  let forcedPosture: MiHandPoseId | null = null;
+  let forcedEmote: MiEmoteGlyphKind | null = null;
+  let forcedLingeringCategory: LingeringCategory | null = null;
+
+  // Explicit recall of Mi's recent autonomous doodle ("what did you draw?")
+  if (
+    ctx.lastAutoDoodle &&
+    /\b(what\s+(?:did\s+you|are\s+you|have\s+you)\s+(?:draw|sketch|doodl)|your\s+(?:drawing|sketch|doodle)|show\s+me\s+(?:what\s+you\s+drew|your\s+drawing)|what\s+is\s+that\s+(?:drawing|sketch|doodle))\b/i.test(
+      lower,
+    )
+  ) {
+    const { label, canvas } = ctx.lastAutoDoodle;
+    const grumpy = liveGrudge >= 0.4;
+    const doodleReply = grumpy
+      ? pickFresh(
+          [
+            `...it's ${label} on the ${canvas}. don't stare too closely.`,
+            `just ${label} on the ${canvas}... hmph.`,
+          ],
+          seedHint,
+        )
+      : pickFresh(
+          [
+            `i sketched ${label} on the ${canvas}... want to look?`,
+            `oh, i drew ${label} over on the ${canvas}${nameTag}.`,
+            `it's ${label} on the ${canvas}... a little wobbly, maybe.`,
+          ],
+          seedHint,
+        );
+    const exprPreset: MiExpressionPresetId = grumpy
+      ? 'pouty_cheeks'
+      : Math.random() < 0.55
+        ? 'proud_puff'
+        : 'gentle_smile';
+    const handPose: MiHandPoseId = grumpy
+      ? 'hands_hips_pout'
+      : exprPreset === 'proud_puff'
+        ? 'hands_hips_pout'
+        : 'hands_rest';
+    miEmotionState.recordDialogueTurn({
+      acutePreset: exprPreset,
+      category: grumpy ? 'grudge' : 'warm',
+      handPose,
+      emoteGlyph: grumpy ? 'none' : 'sparkle',
+      acuteDurationMs: 3600,
+      intensity: grumpy ? Math.max(0.5, liveGrudge) : 0.65,
+    });
+    return {
+      reply: doodleReply,
+      mood: grumpy ? 'annoyed' : 'happy',
+      rigEmotion: grumpy ? 'pouty' : 'happy',
+      expressionPreset: exprPreset,
+      secondaryTint: null,
+      handPose,
+      emoteCue: grumpy ? 'none' : 'sparkle',
+      heartsAllowed: false,
+      lingeringCategory: grumpy ? 'grudge' : 'warm',
+      gesture: grumpy ? 'tilt' : 'hop',
+      strategy: 'react_drawing',
+      thought: `recalled autonomous doodle: ${label} on ${canvas}`,
+      actionSummary: `Built-In Cortex · recalled ${label}`,
+      cortexOutput: output,
+      hopfieldHits,
+    };
+  }
+
+  // CRITICAL FOR EMOTION SYNC: When grudgeScore >= 0.35, ALL normal greetings, status questions,
+  // and casual chat route through her sulky/pouty/tsundere voice until apologized to!
+  if (
+    liveGrudge >= 0.35 &&
+    strategy !== 'apology_forgive' &&
+    strategy !== 'remember_name' &&
+    strategy !== 'gentle_comfort'
+  ) {
+    const grudgeKind =
+      strategy === 'greeting_soft'
+        ? 'greeting'
+        : strategy === 'answer_feeling' || strategy === 'share_observation'
+          ? 'status'
+          : 'general';
+    const gBundle = pickGrudgeChatBundle(grudgeKind, liveGrudge, livePokeCount, weaveCtx);
+    miEmotionState.recordDialogueTurn({
+      acutePreset: gBundle.expression,
+      category: 'grudge',
+      handPose: gBundle.posture,
+      emoteGlyph: gBundle.emoteCue,
+      acuteDurationMs: 3600,
+      intensity: Math.max(0.5, liveGrudge),
+    });
+    return {
+      reply: gBundle.text,
+      mood: gBundle.mood,
+      rigEmotion: liveGrudge >= 0.72 ? 'sulky' : 'pouty',
+      expressionPreset: gBundle.expression,
+      secondaryTint: gBundle.secondaryTint,
+      handPose: gBundle.posture,
+      emoteCue: gBundle.emoteCue,
+      heartsAllowed: false,
+      lingeringCategory: 'grudge',
+      gesture: gBundle.gesture,
+      strategy,
+      thought: `grudge-synced ${grudgeKind} reply (grudge=${liveGrudge.toFixed(2)}, pokes=${livePokeCount})`,
+      actionSummary: `Built-In Cortex · grudge ${grudgeKind}`,
+      cortexOutput: output,
+      hopfieldHits,
+    };
+  }
 
   switch (strategy) {
     case 'remember_name': {
@@ -381,63 +510,59 @@ export function composeBuiltInReply(
     }
 
     case 'answer_feeling': {
-      if (ctx.sulkyActive || ctx.recentTouch === 'poke') {
-        reply = pickFresh(
-          [
-            `still a tiny bit pouty from being poked...`,
-            `hmph... my feathers are still slightly ruffled.`,
-            `mostly okay, just guarding my shoulders a little.`,
-          ],
-          seedHint,
-        );
+      if (ctx.sulkyActive || liveGrudge >= 0.18 || ctx.recentTouch === 'poke') {
+        const gBundle = pickGrudgeChatBundle('status', Math.max(0.32, liveGrudge), livePokeCount, weaveCtx);
+        reply = gBundle.text;
         rigEmotion = 'pouty';
         gesture = 'shrug';
-        thought = 'GRU mood inertia remembers recent poke/sulky state';
+        forcedPreset = gBundle.expression;
+        forcedSecondaryTint = gBundle.secondaryTint;
+        forcedPosture = gBundle.posture;
+        forcedLingeringCategory = 'grudge';
+        thought = `emotional continuity remembers recent poke/grudge (${livePokeCount} pokes)`;
       } else if (ctx.recentTouch === 'caress' || output.deltaValence > 0.08) {
-        reply = pickFresh(
-          [
-            `soft and warm... like sun on paper.`,
-            `really cozy right now${nameTag}.`,
-            `calm and a little floaty, honestly.`,
-          ],
-          seedHint,
-        );
+        const b = pickMoodChatBundle('soft_content', weaveCtx);
+        reply = b.text;
         rigEmotion = 'cozy';
-        gesture = 'tilt';
+        gesture = b.gesture;
+        forcedPreset = b.expression;
+        forcedSecondaryTint = b.secondaryTint;
+        forcedPosture = b.posture;
+        forcedLingeringCategory = 'warm';
         thought = `GRU valence +${output.deltaValence.toFixed(2)} (${dominantTrait} stance)`;
       } else if ((ctx.drives?.energy ?? 0.7) < 0.35 || ctx.timeOfDay === 'night') {
-        reply = pickFresh(
-          [
-            `a little sleepy, listening to the quiet air.`,
-            `slow and dreamy... my eyelids feel soft.`,
-          ],
-          seedHint,
-        );
+        const b = pickMoodChatBundle('sleepy_dreamy', weaveCtx);
+        reply = b.text;
         rigEmotion = 'sleepy';
-        gesture = 'tilt';
+        gesture = b.gesture;
+        forcedPreset = b.expression;
+        forcedSecondaryTint = b.secondaryTint;
+        forcedPosture = b.posture;
+        forcedLingeringCategory = 'sleepy';
         thought = 'low energy / night stillness reflected in GRU state';
       } else if (dominantTrait === 'lonely' || (ctx.drives?.loneliness ?? 0.3) > 0.65) {
-        reply = pickFresh(
-          [
-            `much better now that you're talking to me.`,
-            `a bit quiet earlier... warmer with you here.`,
-          ],
-          seedHint,
-        );
-        rigEmotion = 'tender';
-        gesture = 'tilt';
+        const b = pickMoodChatBundle('wistful_lonely', weaveCtx);
+        reply = b.text;
+        rigEmotion = 'wistful';
+        gesture = b.gesture;
+        forcedPreset = b.expression;
+        forcedPosture = b.posture;
+        forcedLingeringCategory = 'wistful';
         thought = 'loneliness softened by user presence';
       } else {
-        reply = pickFresh(
-          [
-            `feeling ${dominantTrait} and light around ${focusPhrase}.`,
-            `peaceful... just letting the ${ctx.weather} wander by.`,
-            `curious and cozy, all at once.`,
-          ],
-          seedHint,
+        const b = pickMoodChatBundle(
+          dominantTrait === 'playful' || dominantTrait === 'mischievous'
+            ? 'playful_smug'
+            : 'soft_content',
+          weaveCtx,
         );
-        rigEmotion = 'cozy';
-        gesture = 'tilt';
+        reply = b.text;
+        rigEmotion = dominantTrait === 'playful' ? 'smug' : 'cozy';
+        gesture = b.gesture;
+        forcedPreset = b.expression;
+        forcedSecondaryTint = b.secondaryTint;
+        forcedPosture = b.posture;
+        forcedLingeringCategory = b.lingeringCategory;
         thought = `synthesized feeling from GRU norm ${output.gruNorm.toFixed(2)} & ${dominantTrait}`;
       }
       break;
@@ -555,71 +680,69 @@ export function composeBuiltInReply(
     }
 
     case 'gentle_comfort': {
-      reply = pickFresh(
-        [
-          `hey... sit by me a minute${nameTag}. no rush.`,
-          `that sounds heavy... you can just rest here.`,
-          `i'm right beside you, quiet as you need.`,
-          `breathe easy... the meadow isn't going anywhere.`,
-        ],
-        seedHint,
-      );
+      const b = pickMoodChatBundle('wistful_lonely', weaveCtx);
+      reply = b.text;
       rigEmotion = 'tender';
       gesture = 'tilt';
+      forcedPreset = 'lonely_wistful';
+      forcedSecondaryTint = 'soft_content';
+      forcedPosture = 'hands_wistful_clutch';
+      forcedLingeringCategory = 'wistful';
       thought = 'activated gentle_comfort strategy for low user valence';
       break;
     }
 
     case 'apology_forgive': {
-      reply = pickFresh(
-        [
-          `mm... okay. i forgive you${nameTag}.`,
-          `alright, truce... just be gentle next time.`,
-          `it's okay... my pout already melted a little.`,
-        ],
-        seedHint,
+      const rec = miEmotionState.recordApology(Date.now());
+      const apBundle = pickApologyForgiveBundle(
+        Math.max(liveGrudge, rec.previousGrudge),
+        rec.fullyForgiven,
+        weaveCtx,
       );
-      rigEmotion = 'shy';
+      reply = apBundle.text;
+      rigEmotion = rec.fullyForgiven ? 'shy' : 'cozy';
       gesture = 'tilt';
-      thought = 'softened sulky/poke state via apology_forgive';
+      forcedPreset = apBundle.expression;
+      forcedSecondaryTint = apBundle.secondaryTint;
+      forcedPosture = apBundle.posture;
+      forcedEmote = 'none';
+      forcedLingeringCategory = apBundle.lingeringCategory;
+      thought = rec.wasGrudging
+        ? `apology melted grudge (${rec.previousGrudge.toFixed(2)} -> ${rec.remainingGrudge.toFixed(2)})`
+        : 'soft apology reassurance';
       break;
     }
 
     case 'shy_deflect': {
-      reply = pickFresh(
-        [
-          `h-hey... don't say that out of nowhere.`,
-          `mm... now my cheeks feel warm.`,
-          `you're making me hide behind my collar...`,
-        ],
-        seedHint,
-      );
+      const b = pickMoodChatBundle('shy_flustered', weaveCtx);
+      reply = b.text;
       rigEmotion = 'bashful_flustered';
       gesture = 'tilt';
+      forcedPreset = b.expression;
+      forcedSecondaryTint = b.secondaryTint;
+      forcedPosture = b.posture;
+      forcedLingeringCategory = 'shy';
       thought = 'shy MoE trait deflected compliment gently';
       break;
     }
 
     case 'warm_reciprocate': {
       if (dominantTrait === 'shy' || output.moeWeights.shy > 0.24) {
-        reply = pickFresh(
-          [
-            `m-mm... thank you${nameTag}. that's really sweet.`,
-            `you always make the clearing feel warmer...`,
-          ],
-          seedHint,
-        );
+        const b = pickMoodChatBundle('shy_flustered', weaveCtx);
+        reply = b.text;
         rigEmotion = 'shy';
+        forcedPreset = b.expression;
+        forcedSecondaryTint = b.secondaryTint;
+        forcedPosture = b.posture;
+        forcedLingeringCategory = 'shy';
       } else {
-        reply = pickFresh(
-          [
-            `that makes my heart do a little hop${nameTag}.`,
-            `stay close... i like having you here.`,
-            `you're so warm... i'm glad it's you.`,
-          ],
-          seedHint,
-        );
+        const b = pickMoodChatBundle('soft_content', weaveCtx);
+        reply = b.text;
         rigEmotion = 'tender';
+        forcedPreset = 'gentle_smile';
+        forcedSecondaryTint = 'soft_content';
+        forcedPosture = 'hands_rest';
+        forcedLingeringCategory = 'warm';
       }
       gesture = 'hop';
       thought = 'warm_reciprocate reinforced by affection/compliment anchor';
@@ -627,31 +750,29 @@ export function composeBuiltInReply(
     }
 
     case 'playful_tease': {
-      reply = pickFresh(
-        [
-          `heh... careful, i can be sneaky too.`,
-          `oh? bold words from someone within poking range.`,
-          `mhm, keep talking and i'll hide behind the tree.`,
-        ],
-        seedHint,
-      );
+      const b = pickMoodChatBundle('playful_smug', weaveCtx);
+      reply = b.text;
       rigEmotion = 'mischievous';
       gesture = 'spin';
+      forcedPreset = b.expression;
+      forcedSecondaryTint = b.secondaryTint;
+      forcedPosture = b.posture;
+      forcedEmote = b.emoteCue;
+      forcedLingeringCategory = 'playful';
       thought = 'mischievous/playful strategy selected';
       break;
     }
 
     case 'play_invite': {
-      reply = pickFresh(
-        [
-          `ooh, let's kick the ball or sketch together?`,
-          `we could chase a butterfly or play a quick game.`,
-          `yes! drop a toy or tap where we should go.`,
-        ],
-        seedHint,
-      );
+      const b = pickMoodChatBundle('proud_joy', weaveCtx);
+      reply = b.text;
       rigEmotion = 'joyful_giddy';
       gesture = 'hop';
+      forcedPreset = 'playful_spark';
+      forcedSecondaryTint = 'beaming_joy';
+      forcedPosture = 'hands_happy_clap';
+      forcedEmote = 'sparkle';
+      forcedLingeringCategory = 'playful';
       thought = 'play_invite triggered by game/boredom cue';
       break;
     }
@@ -692,15 +813,14 @@ export function composeBuiltInReply(
         rigEmotion = 'curious';
         thought = `Hopfield association (${Math.round(topHopfield.cosineSimilarity * 100)}%) guided curious follow-up`;
       } else {
-        reply = pickFresh(
-          [
-            `mm... i'm listening. what happened next?`,
-            `really? tell me the quiet part too.`,
-            `i wonder about that too... what do you think?`,
-          ],
-          seedHint,
-        );
+        const b = pickMoodChatBundle('curious_ponder', weaveCtx);
+        reply = b.text;
         rigEmotion = 'curious';
+        forcedPreset = b.expression;
+        forcedSecondaryTint = b.secondaryTint;
+        forcedPosture = b.posture;
+        forcedEmote = b.emoteCue;
+        forcedLingeringCategory = 'curious';
         thought = 'curious_followup strategy from residual MLP';
       }
       gesture = 'tilt';
@@ -713,19 +833,27 @@ export function composeBuiltInReply(
         reply = `that makes me think of ${topHopfield.meta.topic}...`;
         rigEmotion = 'wistful';
         gesture = 'tilt';
+        forcedLingeringCategory = 'wistful';
         thought = `Hopfield recall (${Math.round(topHopfield.attentionWeight * 100)}% attn) surfaced "${topHopfield.meta.topic}"`;
+      } else if (ctx.timeOfDay === 'night' || (ctx.drives?.energy ?? 0.7) < 0.35) {
+        const b = pickMoodChatBundle('sleepy_dreamy', weaveCtx);
+        reply = b.text;
+        rigEmotion = 'sleepy';
+        gesture = 'tilt';
+        forcedPreset = b.expression;
+        forcedSecondaryTint = b.secondaryTint;
+        forcedPosture = b.posture;
+        forcedLingeringCategory = 'sleepy';
+        thought = 'quiet night stillness synthesis';
       } else {
-        reply = pickFresh(
-          [
-            `mm... i'm listening${nameTag}, right here by ${focusPhrase}.`,
-            `oh... that feels quiet and nice to hear.`,
-            `mhm, keep telling me... i like your voice.`,
-            `the ${ctx.weather} slowed down while you said that.`,
-          ],
-          seedHint,
-        );
+        const b = pickMoodChatBundle('soft_content', weaveCtx);
+        reply = b.text;
         rigEmotion = 'cozy';
         gesture = 'tilt';
+        forcedPreset = b.expression;
+        forcedSecondaryTint = b.secondaryTint;
+        forcedPosture = b.posture;
+        forcedLingeringCategory = 'warm';
         thought = `quiet_presence synthesis (GRU norm ${output.gruNorm.toFixed(2)})`;
       }
       break;
@@ -740,14 +868,44 @@ export function composeBuiltInReply(
     moeWeights: output.moeWeights,
     timeOfDay: ctx.timeOfDay,
   });
+
+  const finalPreset = forcedPreset ?? exprCue.preset;
+  const finalHandPose = forcedPosture ?? exprCue.handPose;
+  const finalEmote = forcedEmote ?? exprCue.emoteCue;
+  const finalLingeringCategory: LingeringCategory =
+    forcedLingeringCategory ??
+    (mood === 'smug'
+      ? 'playful'
+      : mood === 'sad'
+        ? 'wistful'
+        : mood === 'sleepy'
+          ? 'sleepy'
+          : mood === 'annoyed'
+            ? 'grudge'
+            : mood === 'happy'
+              ? 'warm'
+              : 'curious');
+
+  if (strategy !== 'apology_forgive') {
+    miEmotionState.recordDialogueTurn({
+      acutePreset: finalPreset,
+      category: finalLingeringCategory,
+      handPose: finalHandPose,
+      emoteGlyph: finalEmote,
+      acuteDurationMs: 3400,
+    });
+  }
+
   return {
     reply,
     mood,
     rigEmotion,
-    expressionPreset: exprCue.preset,
-    handPose: exprCue.handPose,
-    emoteCue: exprCue.emoteCue,
+    expressionPreset: finalPreset,
+    secondaryTint: forcedSecondaryTint,
+    handPose: finalHandPose,
+    emoteCue: finalEmote,
     heartsAllowed: exprCue.heartsAllowed,
+    lingeringCategory: finalLingeringCategory,
     gesture,
     strategy,
     thought,

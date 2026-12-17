@@ -87,6 +87,11 @@ import {
   upsertDeduplicatedMemory,
 } from '../brain/miMemoryUtils';
 import { miActiveInference } from '../brain/miActiveInference';
+import { miEmotionState } from '../brain/miEmotionState';
+import {
+  pickCaressDialogueBundle,
+  pickPokeDialogueBundle,
+} from '../brain/miDialogueBank';
 import { renderSketchThumbnailDataUrl } from '../utils/inkEngine';
 
 const STORAGE_KEY = 'atelier_pip_world_v2';
@@ -109,6 +114,15 @@ export interface CanvasBridge {
   getInkStrokeCount: () => number;
   hasInk: () => boolean;
   getInkCentroidWorld: () => [number, number, number] | null;
+  beginAutoSketch?: (clearFirst?: boolean) => void;
+  drawAutoStrokeSegment?: (
+    from: [number, number],
+    to: [number, number],
+    color: string,
+    width: number,
+  ) => void;
+  finishAutoSketch?: () => void;
+  getLastUserDrawAt?: () => number;
 }
 
 export interface LocalRouteFeedback {
@@ -242,6 +256,7 @@ class WorldStore {
     | null = null;
   public onExportMindData: (() => unknown) | null = null;
   public onImportMindData: ((raw: unknown) => void) | null = null;
+  public onUserInterrupt: ((reason: string) => void) | null = null;
 
   // Mutable 60fps animation state read directly inside R3F useFrame (zero React re-renders per frame!)
   public anim: CompanionAnimationState = {
@@ -359,6 +374,12 @@ class WorldStore {
     reactionExpiresAt: 0,
     reactionEmoteGlyph: null,
     reactionHandPose: null,
+    soloActionPose: 'none',
+    autonomousActivityLabel: null,
+    autonomousActivityCategory: null,
+    ballWorldPos: null,
+    ballKickSeq: 0,
+    ballKickVel: [0, 0, 0],
   };
 
   private speechQueue: SpeechQueueState = createSpeechQueueState(Date.now());
@@ -555,6 +576,20 @@ class WorldStore {
     this.propTriggerListeners.forEach((fn) => fn(propId, action));
   }
 
+  /**
+   * Gives the bouncy ball a directional 3D kick impulse across the meadow clearing.
+   * Read directly inside BouncyBallProp's `useFrame` with zero React re-renders.
+   */
+  public kickBall(dirX: number, dirZ: number, power = 5.4): void {
+    const len = Math.hypot(dirX, dirZ) || 1;
+    const speed = Math.max(1.8, Math.min(11.5, power));
+    this.anim.ballKickVel[0] = (dirX / len) * speed;
+    this.anim.ballKickVel[1] = 2.6 + Math.min(2.4, speed * 0.28);
+    this.anim.ballKickVel[2] = (dirZ / len) * speed;
+    this.anim.ballKickSeq += 1;
+    soundEngine.playBallKick();
+  }
+
   public registerCanvas(target: CanvasTarget, bridge: CanvasBridge | null): void {
     this.canvases[target] = bridge;
     if (bridge) {
@@ -702,6 +737,9 @@ class WorldStore {
     this.anim.gazeQueue = [];
     this.anim.targetPosition = [px, 0, pz];
     this.anim.isMoving = false;
+    this.anim.soloActionPose = 'none';
+    this.anim.autonomousActivityLabel = null;
+    this.anim.autonomousActivityCategory = null;
 
     const patch: Partial<WorldStoreState> = {};
     let needsStateUpdate = false;
@@ -946,11 +984,12 @@ class WorldStore {
           ? Math.max(15, Math.round(configuredCharMs * 0.88))
           : configuredCharMs;
 
+    const voiceHint = this.anim.liveRigEmotion || miEmotionState.getActiveFace();
     this.anim.isTypingSpeech = true;
     this.anim.speechChar = full.charAt(0);
     this.anim.speechCharIndex = 1;
     if (/[a-z0-9]/i.test(full.charAt(0))) {
-      soundEngine.playVoiceBlip(reaction.mood, full.charCodeAt(0));
+      soundEngine.playVoiceBlip(reaction.mood, full.charCodeAt(0), voiceHint);
       letterStep = 1;
     }
 
@@ -978,7 +1017,7 @@ class WorldStore {
 
       if (stillTyping && /[a-z0-9]/i.test(ch)) {
         if (letterStep % 3 === 0) {
-          soundEngine.playVoiceBlip(reaction.mood, full.charCodeAt(idx - 1));
+          soundEngine.playVoiceBlip(reaction.mood, full.charCodeAt(idx - 1), voiceHint);
         }
         letterStep += 1;
       }
@@ -1159,17 +1198,22 @@ class WorldStore {
   public triggerMiPoke(): void {
     const now = Date.now();
     const nowPerf = typeof performance !== 'undefined' ? performance.now() : now;
-    if (now - this.lastPetAt > 7000) {
-      this.petStreak = 0;
-    }
-    this.lastPetAt = now;
-    this.petStreak += 1;
 
-    const reaction = selectMiPokeReaction(this.petStreak, this.pokeCursor++);
-    const escalated = selectEscalatingPokeExpression(this.petStreak);
+    // Two-tier emotional continuity: 4-stage poke escalation + lingering grudge memory
+    const outcome = miEmotionState.recordPoke(now);
+    this.lastPetAt = now;
+    this.petStreak = outcome.recentPokeCount;
+    this.pokeCursor += 1;
+
+    const bundle = pickPokeDialogueBundle(outcome.tier, outcome.recentPokeCount, {
+      prop: this.anim.focusTarget?.label ?? null,
+      weather: this.state.settings.weather,
+      timeOfDay: this.state.settings.timeOfDay,
+      seed: this.pokeCursor,
+    });
 
     // Strictly suppress any heart burst & clear any active caress or happy timed reaction
-    this.anim.suppressHeartsUntil = nowPerf + POKE_REACTION_TTL_MS + 350;
+    this.anim.suppressHeartsUntil = nowPerf + outcome.acuteDurationMs + 450;
     this.anim.caressLeanUntil = 0;
     this.anim.caressEmotionUntil = 0;
     this.anim.caressHeartUntil = 0;
@@ -1178,45 +1222,53 @@ class WorldStore {
     this.anim.reactionEmoteGlyph = null;
     this.anim.reactionHandPose = null;
 
-    // Escalating poke sequence: startled_pinprick -> pouty_cheeks -> huffy_glare -> tsundere_avert (ZERO hearts!)
+    // Escalating poke sequence: startled_pinprick -> pouty_cheeks -> huffy_glare -> tsundere_avert/gloomy_shadow (ZERO hearts!)
     this.anim.pokeReactionSeq += 1;
-    this.anim.pokeReactionUntil = nowPerf + POKE_REACTION_TTL_MS;
-    this.anim.pokeEmoteKind = escalated.emoteGlyph;
-    this.anim.pokeEmotionKind = escalated.preset;
-    this.anim.pokeHandPose = escalated.handPose;
-    this.anim.startledUntil = nowPerf + (this.petStreak >= 2 ? 420 : 650);
+    this.anim.pokeReactionUntil = nowPerf + outcome.acuteDurationMs;
+    this.anim.pokeEmoteKind = outcome.emoteGlyph;
+    this.anim.pokeEmotionKind = outcome.acutePreset;
+    this.anim.pokeHandPose = outcome.handPose;
+    this.anim.startledUntil = nowPerf + (outcome.tier >= 2 ? 420 : 650);
     this.anim.hopTriggerSeq += 1;
-    this.anim.hopTriggerStrength = this.petStreak >= 2 ? 0.85 : 0.68;
+    this.anim.hopTriggerStrength = outcome.tier >= 3 ? 0.92 : outcome.tier >= 2 ? 0.82 : 0.68;
 
-    // Look straight back at the user with a startled/annoyed glance
+    // Look back at the user with a startled/annoyed glance (or averted tsundere angle at tier 4)
     this.anim.lookTarget = null;
     this.anim.gazeQueue = [
-      { target: null, holdSec: 1.8, tilt: (this.petStreak % 2 === 0 ? -1 : 1) * 0.14 },
+      {
+        target: null,
+        holdSec: outcome.tier >= 3 ? 2.2 : 1.8,
+        tilt: (outcome.recentPokeCount % 2 === 0 ? -1 : 1) * (outcome.tier >= 3 ? 0.18 : 0.14),
+      },
     ];
 
-    soundEngine.playVoiceBlip(reaction.mood, this.petStreak >= 2 ? 114 : 108);
+    soundEngine.playVoiceBlip(
+      bundle.mood,
+      outcome.tier >= 2 ? 114 : 108,
+      outcome.acutePreset,
+    );
 
     this.markUserInteraction();
+    this.onUserInterrupt?.('poke');
     this.setState({
       petPipSeq: this.state.petPipSeq + 1,
-      mood: reaction.mood,
+      mood: bundle.mood,
       lastTouchInteraction: 'poke',
       lastActivityAt: now,
     });
-    this.setSpeech(reaction.text, reaction.text, 3400, 'user');
+    this.setSpeech(bundle.text, bundle.text, 3800, 'user');
     this.recordPhysicalEvent(
-      this.petStreak > 1
-        ? `[user poked Mi (${this.petStreak}x in a row)]`
+      outcome.recentPokeCount > 1
+        ? `[user poked Mi (${outcome.recentPokeCount}x, grudge ${outcome.grudgeScore.toFixed(2)})]`
         : '[user poked Mi]',
     );
   }
 
   /**
    * Strictly separated CARESS / PET pipeline (deliberate stroke/rub — warm / affectionate):
-   * - Expression: `happy`, `shy`, or `sleepy` (NEVER angry / pouty)
-   * - Particles & Emote: Soft floating sketchbook hearts (`♡`) rising above her head
-   * - Physics & Audio: Gentle cozy head-lean / soft squish into the stroke + soft warm voice blip
-   * - Speech & Brain Event: Warm affection lines (`>= 3.5s` cooldown) + explicit `[user caressed Mi]`
+   * - If grudgeScore > 0.6 on FIRST caress: brief tsundere resistance (`tsundere_avert`, no hearts yet)
+   * - Second caress softens grudge into `shy_avert` -> `soft_content` with hearts
+   * - Calm positive caresses build a 25s–50s soft afterglow (ZERO looping hearts!)
    */
   public triggerMiCaress(opts?: {
     allowSpeech?: boolean;
@@ -1226,50 +1278,73 @@ class WorldStore {
     const now = Date.now();
     const nowPerf = typeof performance !== 'undefined' ? performance.now() : now;
 
-    // Clear any lingering poke/startle state so caress is 100% warm
+    const previousPokes = miEmotionState.getRecentPokeCount();
+    const outcome = miEmotionState.recordCaress(now, opts?.emotionHint ?? null);
+    const bundle = pickCaressDialogueBundle({
+      resisted: outcome.resisted,
+      reconciled: outcome.reconciled,
+      acutePreset: outcome.acutePreset,
+      handPose: outcome.handPose,
+      pokeCount: Math.max(1, previousPokes),
+      ctx: {
+        prop: this.anim.focusTarget?.label ?? null,
+        weather: this.state.settings.weather,
+        timeOfDay: this.state.settings.timeOfDay,
+        seed: this.caressCursor,
+      },
+    });
+
+    // Clear poke acute reaction cleanly; only allow hearts when NOT resisting high grudge
     this.anim.pokeReactionUntil = 0;
     this.anim.startledUntil = 0;
-    this.anim.suppressHeartsUntil = 0;
-    this.petStreak = 0;
-
-    const reaction = selectMiCaressReaction(this.caressCursor, opts?.emotionHint ?? null);
-    const caressExpr = selectProgressingCaressExpression(this.caressCursor, opts?.emotionHint ?? null);
+    this.anim.suppressHeartsUntil = outcome.heartsAllowed ? 0 : nowPerf + 1800;
+    if (!outcome.resisted) {
+      this.petStreak = 0;
+    }
 
     // Stay cozy under the user's hand instead of walking away mid-caress
     this.markUserInteraction();
+    this.onUserInterrupt?.('caress');
     this.anim.isMoving = false;
     this.anim.targetPosition[0] = this.anim.position[0];
     this.anim.targetPosition[2] = this.anim.position[2];
 
-    // Gentle cozy head-lean & soft squish into the stroke (active stroke + 1.5s afterglow)
-    // Progresses gracefully: shy_avert -> gentle_smile -> cozy_warm -> brief flustered_blush
-    this.anim.caressLeanUntil = nowPerf + 900;
+    this.anim.caressLeanUntil = nowPerf + (outcome.resisted ? 550 : 900);
     this.anim.caressLeanDir = opts?.leanDir && opts.leanDir < 0 ? -1 : 1;
     this.anim.caressSquishSeq += 1;
-    this.anim.caressEmotionUntil = nowPerf + CARESS_AFTERGLOW_TTL_MS;
-    this.anim.caressHeartUntil = nowPerf + CARESS_HEART_GLYPH_TTL_MS;
-    this.anim.caressEmotionKind = caressExpr.preset;
-    this.anim.caressHandPose = caressExpr.handPose;
+    this.anim.caressEmotionUntil = nowPerf + Math.max(CARESS_AFTERGLOW_TTL_MS, outcome.acuteDurationMs);
+    this.anim.caressHeartUntil = outcome.heartsAllowed ? nowPerf + CARESS_HEART_GLYPH_TTL_MS : 0;
+    this.anim.caressEmotionKind = outcome.acutePreset;
+    this.anim.caressHandPose = outcome.handPose;
     this.anim.reactionEmotion = null;
     this.anim.reactionExpiresAt = 0;
     this.anim.reactionEmoteGlyph = null;
     this.anim.reactionHandPose = null;
 
-    soundEngine.playVoiceBlip('happy', 96);
+    soundEngine.playVoiceBlip(bundle.mood, outcome.resisted ? 112 : 96, outcome.acutePreset);
 
     this.setState({
-      heartBurstSeq: this.state.heartBurstSeq + 1,
-      mood: reaction.mood,
+      heartBurstSeq: outcome.heartsAllowed
+        ? this.state.heartBurstSeq + 1
+        : this.state.heartBurstSeq,
+      mood: bundle.mood,
       lastTouchInteraction: 'caress',
       lastActivityAt: now,
     });
 
     const allowSpeech = opts?.allowSpeech !== false;
-    if (allowSpeech && now - this.lastCaressSpeechAt >= MI_CARESS_SPEECH_COOLDOWN_MS) {
+    const bypassCooldown = outcome.resisted || outcome.reconciled;
+    if (allowSpeech && (bypassCooldown || now - this.lastCaressSpeechAt >= MI_CARESS_SPEECH_COOLDOWN_MS)) {
       this.lastCaressSpeechAt = now;
       this.caressCursor += 1;
-      this.setSpeech(reaction.text, reaction.text, 4000, 'user');
-      this.recordPhysicalEvent('[user caressed Mi]');
+      this.setSpeech(bundle.text, bundle.text, 4000, 'user');
+      this.recordPhysicalEvent(
+        outcome.resisted
+          ? '[user caressed Mi while grudging — brief tsundere resistance]'
+          : outcome.reconciled
+            ? '[user caressed Mi gently — grudge softened]'
+            : '[user caressed Mi]',
+      );
     }
   }
 
@@ -1760,10 +1835,28 @@ class WorldStore {
     this.anim.gazeQueue = buildPropDoubleTakeSequence(prop.position, false);
     if (source === 'user') {
       soundEngine.playPaperPop();
+      const giftOutcome = miEmotionState.recordGift(Date.now());
       if (existingCount === 0) {
         this.triggerQuestionEmote('unknown_object');
       }
-      this.speakReaction(getSpawnPropReaction(prop.name));
+      if (giftOutcome.wasGrudging) {
+        this.triggerTimedReaction(
+          giftOutcome.acutePreset,
+          3400,
+          'sparkle',
+          giftOutcome.handPose,
+        );
+        this.speakReaction({
+          text: giftOutcome.fullyForgiven
+            ? `...oh, a ${prop.name}? okay, truce.`
+            : `...hmph. bribing me with a ${prop.name} almost works.`,
+          mood: giftOutcome.fullyForgiven ? 'happy' : 'curious',
+          gesture: 'tilt',
+          durationMs: 4200,
+        });
+      } else {
+        this.speakReaction(getSpawnPropReaction(prop.name));
+      }
       this.recordPhysicalEvent(`[user placed ${prop.name} (id: ${prop.id})]`);
     }
     return prop;

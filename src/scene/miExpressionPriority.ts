@@ -51,6 +51,8 @@ export interface ExpressionPriorityInput {
   // Explicit transient glyphs
   isQuestionEmoteNow: boolean;
   showEmoteGlyphs: boolean;
+  // Layer B: optional lingering emotional state (grudge, warm afterglow, smug, wistful)
+  lingeringEmotion?: string | null;
   // Priority 2: calm resting context
   isNapping: boolean;
   isDrawing: boolean;
@@ -161,6 +163,19 @@ export function resolveExpressionPriority(
     } else {
       res.emoteOverride = undefined;
     }
+    return res;
+  }
+
+  // ============================================================================
+  // LAYER B: Lingering Emotional State (grudge sulk, warm afterglow, smug, wistful)
+  // Decays naturally over 25s–100s; NEVER spawns looping hearts.
+  // ============================================================================
+  const lingering = input.lingeringEmotion?.trim().toLowerCase();
+  if (lingering && lingering !== 'neutral' && !input.isNapping) {
+    res.emotion = lingering;
+    res.tier = 'resting';
+    res.immediate = false;
+    res.emoteOverride = input.isQuestionEmoteNow ? 'question' : undefined;
     return res;
   }
 

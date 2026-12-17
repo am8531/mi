@@ -11,6 +11,7 @@ import { LANDMARKS, clampToIsland, computeAvoidanceStep } from '../utils/navigat
 import { soundEngine } from '../audio/soundEngine';
 import { miBrainRuntime } from '../brain/miBrainRuntime';
 import { miCortexRuntime } from '../brain/miCortexRuntime';
+import { miEmotionState, type EffectiveEmotionResolution } from '../brain/miEmotionState';
 import { miWorldModel } from '../brain/miWorldModel';
 import { onnxSenses } from '../brain/onnxSenses';
 import {
@@ -388,6 +389,20 @@ export function ChibiCharacter() {
     blinkRateScale: 1.0,
     focusChangeSeq: 0,
     handPoseOverride: null,
+    transitionSmoothing: 0.55,
+    allowMicroHabits: true,
+    isSharpFlinch: false,
+  });
+  const emotionResRef = useRef<EffectiveEmotionResolution>({
+    preset: 'neutral',
+    layer: 'resting',
+    urgent: false,
+    handPose: null,
+    emoteGlyph: null,
+    secondaryTint: null,
+    secondaryWeight: 0,
+    allowMicroHabits: true,
+    isSharpFlinch: false,
   });
   const prevExprTierRef = useRef<'reaction' | 'resting'>('resting');
   const prevHeadYawRef = useRef(0);
@@ -1198,6 +1213,25 @@ export function ChibiCharacter() {
       (anim.circadianHour >= 22.0 || anim.circadianHour < 5.5) && anim.ambientLightLevel < 0.35;
     const isHurryingNow = walkingNow && walkSpeed > 2.35;
 
+    const restingBase = anim.isNapping
+      ? 'sleepy_heavy'
+      : anim.isDrawing || storeState.isThinking
+        ? 'listening_intently'
+        : isWatchingButterflyNow || isInspectingNow || anim.isSwingingNet || anim.isWindingCarousel
+          ? 'curious_headtilt'
+          : isLateNightLowEnergy
+            ? 'sleepy_heavy'
+            : 'neutral';
+
+    // Tick two-tier emotional continuity engine (Layer A acute + Layer B lingering grudge/afterglow + anti-jitter dwell)
+    const emoRes = miEmotionState.tick(
+      dt,
+      Date.now(),
+      restingBase,
+      isLateNightLowEnergy,
+      emotionResRef.current,
+    );
+
     const epIn = exprPriorityInRef.current;
     epIn.nowMs = nowPerfMs;
     epIn.manualOverride = manualOverride;
@@ -1214,6 +1248,8 @@ export function ChibiCharacter() {
     epIn.reactionEmoteGlyph = anim.reactionEmoteGlyph;
     epIn.isQuestionEmoteNow = isQuestionEmoteNow;
     epIn.showEmoteGlyphs = storeState.settings.showEmoteGlyphs;
+    epIn.lingeringEmotion =
+      emoRes.layer === 'lingering' || emoRes.layer === 'acute' ? emoRes.preset : null;
     epIn.isNapping = anim.isNapping;
     epIn.isDrawing = anim.isDrawing;
     epIn.isThinking = storeState.isThinking;
@@ -1236,11 +1272,13 @@ export function ChibiCharacter() {
       prevExprTierRef.current === 'reaction' && exprPriority.tier === 'resting';
     prevExprTierRef.current = exprPriority.tier;
 
+    const minDwellSec = tune.brain.minDwellHysteresisSec ?? 2.4;
     const transition = stepEmotionTransition(
       emotionTransitionRef.current,
       exprPriority.emotion,
       dt,
       exprPriority.immediate || manualChanged || exprPriority.reactionExpired || exitedReaction,
+      minDwellSec,
     );
     const liveEmotion = transition.emotion;
     anim.liveRigEmotion = liveEmotion;
@@ -1257,7 +1295,12 @@ export function ChibiCharacter() {
       rawExpr: expr,
     });
 
-    const faceDamp = exprPriority.tier === 'reaction' ? 18.0 : 9.5;
+    const smoothNorm = tune.brain.emotionTransitionSmoothing ?? 0.55;
+    const faceDamp = emoRes.isSharpFlinch
+      ? 20.0
+      : exprPriority.tier === 'reaction'
+        ? 11.5 - smoothNorm * 3.5
+        : 8.5 - smoothNorm * 2.8;
     const sf = smoothFaceRef.current;
     sf.eyelidDroop = THREE.MathUtils.damp(sf.eyelidDroop, faceTargets.eyelidDroop, faceDamp, dt);
     sf.eyeSquintHappy = THREE.MathUtils.damp(
@@ -1293,16 +1336,6 @@ export function ChibiCharacter() {
       Math.floor(anim.gestureStartedAt / 100);
 
     // 5b. Step Continuous Asymmetric 28-Channel Expression Rig (ZERO per-frame allocations!)
-    const restingBase = anim.isNapping
-      ? 'sleepy_heavy'
-      : anim.isDrawing || storeState.isThinking
-        ? 'listening_intently'
-        : isWatchingButterflyNow || isInspectingNow || anim.isSwingingNet || anim.isWindingCarousel
-          ? 'curious_headtilt'
-          : isLateNightLowEnergy
-            ? 'sleepy_heavy'
-            : 'neutral';
-
     let poseOverride: MiHandPoseId | null = null;
     if (waveAmount > 0) {
       poseOverride = 'hands_wave_greet';
@@ -1314,12 +1347,14 @@ export function ChibiCharacter() {
       poseOverride = anim.caressHandPose;
     } else if (exprPriority.tier === 'reaction' && !manualOverride && anim.reactionHandPose) {
       poseOverride = anim.reactionHandPose;
+    } else if (!manualOverride && emoRes.layer === 'lingering' && emoRes.handPose) {
+      poseOverride = emoRes.handPose;
     }
 
     const rIn = exprRigInputRef.current;
     rIn.dt = dt;
     rIn.elapsed = t;
-    rIn.baseExpression = restingBase;
+    rIn.baseExpression = emoRes.layer === 'lingering' ? emoRes.preset : restingBase;
     rIn.primaryReaction = exprPriority.tier === 'reaction' ? exprPriority.emotion : null;
     rIn.secondaryTint = anim.manualSecondaryEmotion;
     rIn.secondaryWeight = anim.manualSecondaryEmotion ? 0.45 : 0;
@@ -1343,6 +1378,9 @@ export function ChibiCharacter() {
     rIn.blinkRateScale = sf.blinkRateScale;
     rIn.focusChangeSeq = anim.focusUpdatedAt;
     rIn.handPoseOverride = poseOverride;
+    rIn.transitionSmoothing = smoothNorm;
+    rIn.allowMicroHabits = emoRes.allowMicroHabits;
+    rIn.isSharpFlinch = emoRes.isSharpFlinch;
 
     const rigView = expressionRigRef.current!.step(rIn);
 
@@ -1443,6 +1481,39 @@ export function ChibiCharacter() {
         handClampOutRef.current,
       );
       miRig.rightHand.position.set(clamped.x, clamped.y, clamped.z);
+    } else if (canOverrideRightHand && anim.soloActionPose !== 'none') {
+      if (anim.soloActionPose === 'chime_tap') {
+        const tap = Math.sin(t * 8.5);
+        const clamped = clampOrbHandPosition(
+          0.26 + Math.cos(t * 3.1) * 0.14,
+          0.74 + tap * 0.08,
+          0.38,
+          handClampOutRef.current,
+        );
+        miRig.rightHand.position.set(clamped.x, clamped.y, clamped.z);
+      } else if (anim.soloActionPose === 'kicking') {
+        const swing = Math.sin(t * 12) * 0.12;
+        const clamped = clampOrbHandPosition(
+          0.34,
+          0.56 + Math.abs(swing) * 0.5,
+          0.28 + swing,
+          handClampOutRef.current,
+        );
+        miRig.rightHand.position.set(clamped.x, clamped.y, clamped.z);
+      } else if (anim.soloActionPose === 'telescope_peer') {
+        // Gentle forward lean & hands resting near eyepiece while peering skyward
+        miRig.headPivot.rotation.x -= 0.18;
+        const clamped = clampOrbHandPosition(0.24, 0.72, 0.34, handClampOutRef.current);
+        miRig.rightHand.position.set(clamped.x, clamped.y, clamped.z);
+      } else if (anim.soloActionPose === 'cozy_sit') {
+        const clamped = clampOrbHandPosition(
+          0.24,
+          0.42 + Math.sin(t * 1.4) * 0.015,
+          0.24,
+          handClampOutRef.current,
+        );
+        miRig.rightHand.position.set(clamped.x, clamped.y, clamped.z);
+      }
     }
 
     // Export live world-space perch anchors & exact head gaze origin/target (zero allocations, zero setState)

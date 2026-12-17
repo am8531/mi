@@ -123,8 +123,12 @@ class SoundEngine {
   }
 
   /** Soft mood-modulated vocal synth blip delegated to miVoiceBlips */
-  public playVoiceBlip(mood: CompanionMood, charCode: number): void {
-    miVoiceBlips.playVoiceBlip(mood, charCode);
+  public playVoiceBlip(
+    mood: CompanionMood,
+    charCode: number,
+    expressionHint?: string | null,
+  ): void {
+    miVoiceBlips.playVoiceBlip(mood, charCode, expressionHint);
   }
 
   /** Soft stone block landing thud */
@@ -917,6 +921,102 @@ class SoundEngine {
     if (this.pianoTimer !== null) {
       clearInterval(this.pianoTimer);
       this.pianoTimer = null;
+    }
+  }
+
+  /**
+   * Gentle pentatonic kalimba / music-box note for the 5-bar Meadow Chimes stand.
+   * Bar indices 0..4 map to C5, D5, E5, G5, A5 (with subtle harmonic shimmer).
+   */
+  public playMeadowChimeNote(barIndex: number): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const pentatonic = [523.25, 587.33, 659.25, 783.99, 880.0];
+    const idx = ((Math.round(barIndex) % pentatonic.length) + pentatonic.length) % pentatonic.length;
+    const freq = pentatonic[idx];
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const overtone = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const ovGain = ctx.createGain();
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, now);
+    overtone.type = 'triangle';
+    overtone.frequency.setValueAtTime(freq * 2.0, now);
+
+    const scale = this.gainScale() * Math.max(0.25, miConfigRef.current.bodyAudio.carouselMusicVolume);
+    if (scale <= 0.001) return;
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.068 * scale, now + 0.007);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.05);
+
+    ovGain.gain.setValueAtTime(0.0001, now);
+    ovGain.gain.linearRampToValueAtTime(0.016 * scale, now + 0.005);
+    ovGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+
+    osc.connect(gain);
+    overtone.connect(ovGain);
+    gain.connect(ctx.destination);
+    ovGain.connect(ctx.destination);
+
+    osc.start(now);
+    overtone.start(now);
+    osc.stop(now + 1.1);
+    overtone.stop(now + 0.28);
+  }
+
+  /** Soft hollow sketchbook rubber-ball bounce / kick thump */
+  public playBallKick(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const scale = this.gainScale();
+    if (scale <= 0.001) return;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(165, now);
+    osc.frequency.exponentialRampToValueAtTime(68, now + 0.11);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.095 * scale, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.14);
+  }
+
+  /** Soft wooden toy-block tap / clatter when Mi stacks or topples blocks */
+  public playBlockTopple(count = 2): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const scale = this.gainScale();
+    if (scale <= 0.001) return;
+
+    const taps = Math.max(1, Math.min(4, count));
+    for (let i = 0; i < taps; i++) {
+      const t = ctx.currentTime + i * 0.055 + Math.random() * 0.015;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      const base = 310 + i * 52 + Math.random() * 35;
+      osc.frequency.setValueAtTime(base, t);
+      osc.frequency.exponentialRampToValueAtTime(base * 0.52, t + 0.048);
+
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.045 * scale, t + 0.004);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.06);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.07);
     }
   }
 }

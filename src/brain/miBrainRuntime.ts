@@ -8,6 +8,7 @@ import type {
   TouchGestureKind,
 } from '../types';
 import { worldStore } from '../store/worldStore';
+import { worldEditStore } from '../store/worldEditStore';
 import { LANDMARKS } from '../utils/navigation';
 import {
   computeCircadianHour,
@@ -16,6 +17,8 @@ import {
   sampleCircadianVisuals,
 } from '../utils/circadian';
 import { soundEngine } from '../audio/soundEngine';
+import { miEmotionState } from './miEmotionState';
+import { pickAmbientWhisperBundle } from './miDialogueBank';
 import {
   EMOTION_METADATA,
   emotionToCompanionMood,
@@ -59,6 +62,7 @@ import { miActiveInference } from './miActiveInference';
 import { miConfigRef } from '../config/miTuneConfig';
 import { miBuiltInCortex, type CortexLiveDrives } from './miBuiltInCortex';
 import { miMindStream } from './miMindStream';
+import { miAutonomousLife } from './miAutonomousLife';
 import {
   clampBootAffectiveState,
   decayRestingAffectiveCore,
@@ -301,6 +305,9 @@ class MiBrainRuntime {
     this.started = true;
     this.startEpochMs = Date.now();
     this.lastTickMs = Date.now();
+
+    worldStore.onUserInterrupt = (reason) => miAutonomousLife.yieldToUser(reason);
+    worldEditStore.onEnterEditMode = () => miAutonomousLife.yieldToUser('edit_mode');
 
     const saved = await loadMiMindFromStorage();
     if (saved && this.brain.deserializeMind(saved)) {
@@ -1563,12 +1570,19 @@ class MiBrainRuntime {
       }
     }
 
-    // 7. Action Policy Tick (scaled by live idlePauseMin/Max & wanderFrequency)
+    // 7. Free-Will Autonomous Activity Scheduler + Legacy Neural Policy Fallback
+    const runnerBusy = Boolean(this.isRunnerBusy?.());
+    const handledByFreeWill = brainTune.freeWillActivitiesEnabled
+      ? miAutonomousLife.tick(now, runnerBusy)
+      : false;
+
     if (
+      !handledByFreeWill &&
+      !miAutonomousLife.isRunning() &&
       st.settings.neuralAutonomyEnabled &&
       now >= this.nextActionAtMs &&
       !st.isThinking &&
-      !this.isRunnerBusy?.()
+      !runnerBusy
     ) {
       const minMs = brainTune.idlePauseMinSec * 1000;
       const maxMs = Math.max(minMs + 500, brainTune.idlePauseMaxSec * 1000);
@@ -1728,17 +1742,19 @@ class MiBrainRuntime {
       this.lastAutonomousWhisperAtMs = now;
       this.nextWhisperIntervalMs = cooldownMs + Math.floor(Math.random() * Math.round(cooldownMs * 0.35));
 
-      const raw = pickAttitudeActionMurmur(action, emo, att, 1.0);
-      const cleaned = (raw ?? '')
-        .replace(/!+/g, '.')
-        .toLowerCase()
-        .trim();
-      const wordCount = cleaned ? cleaned.split(/\s+/).length : 0;
-      const line =
-        cleaned && wordCount >= 1 && wordCount <= 6 && !cleaned.includes('!')
-          ? cleaned
-          : RARE_QUIET_WHISPERS[Math.floor(Math.random() * RARE_QUIET_WHISPERS.length)];
-      return [{ type: 'speak', text: line, emotion: mood }];
+      const emoSnap = miEmotionState.getSnapshot();
+      const stLive = worldStore.getState();
+      const whisperBundle = pickAmbientWhisperBundle(
+        emoSnap.lingeringCategory,
+        emoSnap.grudgeScore,
+        Math.max(1, emoSnap.recentPokeCount),
+        {
+          prop: worldStore.anim.focusTarget?.label ?? null,
+          weather: stLive.settings.weather,
+          timeOfDay: stLive.settings.timeOfDay,
+        },
+      );
+      return [{ type: 'speak', text: whisperBundle.text, emotion: whisperBundle.mood }];
     };
 
     if (action !== 'idle_rest_nap' && action !== 'sit_bench') {

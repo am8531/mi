@@ -33,6 +33,7 @@ export function computeVoiceBlipParams(
   mood: CompanionMood,
   charCode: number,
   voicePitch: VoicePitchOption = 'warm',
+  expressionHint?: string | null,
 ): VoiceBlipParams {
   const pitchMult = VOICE_PITCH_MULTIPLIER[voicePitch] ?? 1.0;
   // Deterministic per-character jitter strictly bounded to ±22Hz
@@ -87,6 +88,58 @@ export function computeVoiceBlipParams(
       durationSec = 0.036;
       gain = 0.044;
       break;
+  }
+
+  // Fine-grained expression shading (huffy/sulky, sleepy/dreamy, shy/flustered, playful/smug)
+  const hint = (expressionHint || '').trim().toLowerCase();
+  if (hint) {
+    if (
+      hint.includes('huffy') ||
+      hint.includes('pout') ||
+      hint.includes('tsundere') ||
+      hint.includes('sulky') ||
+      hint.includes('gloomy')
+    ) {
+      // Slightly sharper & curter cadence
+      moodOffsetHz = -6;
+      endMult = 0.968;
+      durationSec = 0.026;
+      gain = 0.044;
+    } else if (
+      hint.includes('sleepy') ||
+      hint.includes('dream') ||
+      hint.includes('zen') ||
+      hint.includes('wistful')
+    ) {
+      // Softer & slower lullaby tone
+      moodOffsetHz = -38;
+      endMult = 0.982;
+      durationSec = 0.044;
+      gain = 0.032;
+    } else if (
+      hint.includes('shy') ||
+      hint.includes('fluster') ||
+      hint.includes('embarrass') ||
+      hint.includes('awkward')
+    ) {
+      // Slightly higher & hesitant delicate whisper
+      moodOffsetHz = 22;
+      endMult = 1.015;
+      durationSec = 0.034;
+      gain = 0.035;
+    } else if (
+      hint.includes('smug') ||
+      hint.includes('playful') ||
+      hint.includes('teasing') ||
+      hint.includes('cheeky') ||
+      hint.includes('scheming')
+    ) {
+      // Lilting playful bounce
+      moodOffsetHz = 16;
+      endMult = 1.032;
+      durationSec = 0.033;
+      gain = 0.044;
+    }
   }
 
   const registerHz = Math.max(430, Math.min(510, baseHz + charHash));
@@ -171,19 +224,29 @@ class MiVoiceBlipsEngine {
     this.ensureContext();
   }
 
-  public playVoiceBlip(mood: CompanionMood, charCode: number): void {
+  public playVoiceBlip(
+    mood: CompanionMood,
+    charCode: number,
+    expressionHint?: string | null,
+  ): void {
     const ba = miConfigRef.current.bodyAudio;
     const effectiveMaster = ba.muted || this.muted ? 0 : this.masterVolume * ba.masterVolume;
     const effectiveVoiceVol = effectiveMaster * ba.voiceBlipsVolume;
     if (!this.enabled || effectiveVoiceVol <= 0.001) return;
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    if (nowMs - this.lastBlipAt < 52) return;
+    const minGapMs =
+      expressionHint && (expressionHint.includes('sleepy') || expressionHint.includes('dream'))
+        ? 68
+        : expressionHint && (expressionHint.includes('huffy') || expressionHint.includes('tsundere'))
+          ? 44
+          : 52;
+    if (nowMs - this.lastBlipAt < minGapMs) return;
     this.lastBlipAt = nowMs;
 
     const ctx = this.ensureContext();
     if (!ctx) return;
 
-    const p = computeVoiceBlipParams(mood, charCode, this.voicePitch);
+    const p = computeVoiceBlipParams(mood, charCode, this.voicePitch, expressionHint);
     // Apply live pitch register, variance, and low-pass warmth overrides from Deep Control Center
     const baseRatio = ba.baseVoicePitchHz / 470;
     const jitterRatio = ba.pitchVarianceHz / 22;

@@ -13,6 +13,13 @@ import {
   StackablePhysicsBlocks,
   WindUpCarouselMusicBox,
 } from './ProjectCarouselProps';
+import {
+  CozyPicnicBlanket,
+  MeadowChimesStand,
+  PaperPinwheelPatch,
+  StargazingTelescope,
+  ToyBlocksCluster,
+} from './MeadowPlayProps';
 import { CameraRig } from './CameraRig';
 import {
   ESPRESSO_INK,
@@ -1550,6 +1557,7 @@ function RainPuddleAndPaperBoat() {
   const splashSeq = useWorldStore((s) => s.birdbathSplashSeq);
   const boatRef = useRef<THREE.Group>(null);
   const rippleRef = useRef<THREE.Mesh>(null);
+  const ripple2Ref = useRef<THREE.Mesh>(null);
   const splashRef = useRef(0);
   const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
   const toonGrad = useMemo(() => getToonGradientMap(), []);
@@ -1582,14 +1590,14 @@ function RainPuddleAndPaperBoat() {
     const dt = Math.min(rawDelta, 0.05);
     const t = state.clock.elapsedTime;
     if (splashRef.current > 0.005) {
-      splashRef.current = Math.max(0, splashRef.current - dt * 1.1);
+      splashRef.current = Math.max(0, splashRef.current - dt * 0.95);
     }
     const burst = splashRef.current;
 
     if (boatRef.current) {
-      const rockZ = sampleAperiodicWave(t * 1.35, 3.1) * 0.09 + Math.sin(t * 14) * burst * 0.28;
-      const rockX = sampleAperiodicWave(t * 0.95, 8.4) * 0.06 + Math.cos(t * 11) * burst * 0.16;
-      const bobY = 0.04 + sampleAperiodicWave(t * 1.1, 1.2) * 0.014 + burst * 0.04;
+      const rockZ = sampleAperiodicWave(t * 1.35, 3.1) * 0.09 + Math.sin(t * 14) * burst * 0.3;
+      const rockX = sampleAperiodicWave(t * 0.95, 8.4) * 0.06 + Math.cos(t * 11) * burst * 0.18;
+      const bobY = 0.04 + sampleAperiodicWave(t * 1.1, 1.2) * 0.014 + burst * 0.045;
       boatRef.current.position.y = bobY;
       boatRef.current.rotation.z = rockZ;
       boatRef.current.rotation.x = rockX;
@@ -1601,11 +1609,25 @@ function RainPuddleAndPaperBoat() {
       if (burst > 0.01) {
         rippleRef.current.visible = true;
         const p = 1 - burst;
-        const s = 0.35 + p * 0.85;
+        const s = 0.35 + p * 0.95;
         rippleRef.current.scale.set(s, s, 1);
-        mat.opacity = burst * 0.55;
+        mat.opacity = burst * 0.58;
       } else {
         rippleRef.current.visible = false;
+      }
+    }
+
+    if (ripple2Ref.current) {
+      const mat2 = ripple2Ref.current.material as THREE.MeshBasicMaterial;
+      const delayed = Math.min(1, Math.max(0, burst * 1.15 - 0.12));
+      if (delayed > 0.01 && burst < 0.88) {
+        ripple2Ref.current.visible = true;
+        const p2 = 1 - delayed;
+        const s2 = 0.28 + p2 * 0.82;
+        ripple2Ref.current.scale.set(s2, s2, 1);
+        mat2.opacity = delayed * 0.42;
+      } else {
+        ripple2Ref.current.visible = false;
       }
     }
   });
@@ -1614,6 +1636,7 @@ function RainPuddleAndPaperBoat() {
     if (worldEditStore.isEditMode()) return;
     e.stopPropagation();
     if (worldStore.getState().drawMode) return;
+    worldStore.onUserInterrupt?.('prop_tap');
     worldStore.splashBirdbath();
   };
 
@@ -1652,9 +1675,13 @@ function RainPuddleAndPaperBoat() {
         <meshBasicMaterial color="#ffffff" transparent opacity={0.7} depthWrite={false} />
       </mesh>
 
-      {/* Expanding ripple ring on click */}
+      {/* Expanding double ink ripple rings on tap or Mi boat play */}
       <mesh ref={rippleRef} rotation={[-Math.PI / 2, 0, 0]} position={[0.06, 0.019, 0.04]} visible={false}>
         <ringGeometry args={[0.38, 0.42, 24]} />
+        <meshBasicMaterial color={ESPRESSO_INK} transparent opacity={0} depthWrite={false} />
+      </mesh>
+      <mesh ref={ripple2Ref} rotation={[-Math.PI / 2, 0, 0]} position={[0.06, 0.0195, 0.04]} visible={false}>
+        <ringGeometry args={[0.34, 0.375, 24]} />
         <meshBasicMaterial color={ESPRESSO_INK} transparent opacity={0} depthWrite={false} />
       </mesh>
 
@@ -2726,6 +2753,21 @@ export function SketchbookWorld() {
         <StackablePhysicsBlocks />
         <EditableWorldProp id="lantern" boundsIds={['lantern', 'portable_lantern']}>
           <PortableWarmLantern />
+        </EditableWorldProp>
+        <EditableWorldProp id="chimes" boundsIds={['chimes']} ringRadius={0.82}>
+          <MeadowChimesStand />
+        </EditableWorldProp>
+        <EditableWorldProp id="pinwheel" boundsIds={['pinwheel']} ringRadius={0.74}>
+          <PaperPinwheelPatch />
+        </EditableWorldProp>
+        <EditableWorldProp id="telescope" boundsIds={['telescope']} ringRadius={0.76}>
+          <StargazingTelescope />
+        </EditableWorldProp>
+        <EditableWorldProp id="picnic" boundsIds={['picnic']} ringRadius={1.22}>
+          <CozyPicnicBlanket />
+        </EditableWorldProp>
+        <EditableWorldProp id="blocks_pile" boundsIds={['blocks_pile']} ringRadius={0.68}>
+          <ToyBlocksCluster />
         </EditableWorldProp>
 
         <QuietAtmosphericParticles

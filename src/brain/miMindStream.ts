@@ -92,6 +92,8 @@ export interface GroundedPillInput {
   topClip: ClipInterpretationItem | null;
   perceivedObjects: WorldObjectPerception[];
   recentTaughtLabel: string | null;
+  autonomousActivityLabel?: string | null;
+  autonomousActivityCategory?: string | null;
 }
 
 export interface MindStreamSnapshot {
@@ -134,6 +136,13 @@ export function formatMinimalStatusPill(input: GroundedPillInput): MinimalStatus
   }
   if (input.isWindingCarousel) {
     return { label: 'Winding the carousel', category: 'Playing', active: true };
+  }
+  if (input.autonomousActivityLabel) {
+    return {
+      label: input.autonomousActivityLabel,
+      category: input.autonomousActivityCategory || 'Playing',
+      active: true,
+    };
   }
   if (input.isDrawing) {
     return {
@@ -243,6 +252,13 @@ export function buildGroundedStatusPill(input: GroundedPillInput): GroundedPillB
 
   if (input.isWindingCarousel) {
     return { category: 'Playing', detail: 'Winding the striped carousel crank' };
+  }
+
+  if (input.autonomousActivityLabel) {
+    return {
+      category: input.autonomousActivityCategory || 'Playing',
+      detail: input.autonomousActivityLabel,
+    };
   }
 
   if (input.isDrawing) {

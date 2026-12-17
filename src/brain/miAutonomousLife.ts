@@ -1,0 +1,755 @@
+/**
+ * Free-Will Autonomous Solo Activity Scheduler (`miAutonomousLife.ts`)
+ * --------------------------------------------------------------------
+ * Drives Mi's living daily life across the 30m Vast Meadow using utility scoring
+ * grounded in her built-in neural cortex (6 MoE traits + GRU mood), two-tier
+ * emotional continuity (`grudgeScore`), weather, time of day, and live Edit Mode
+ * prop visibility & coordinates.
+ *
+ * Pure helpers (`scoreAutonomousActivities`, `pickNextAutonomousActivity`) are
+ * deterministic and unit-tested without DOM/WebGL.
+ */
+
+import type { GardenWeather, TimeOfDay } from '../types';
+import type { CortexMoeTrait } from './miBuiltInCortex';
+import { worldStore } from '../store/worldStore';
+import { worldEditStore, type BuiltInGroundPropId } from '../store/worldEditStore';
+import { miConfigRef } from '../config/miTuneConfig';
+import { clampToIsland, resolveMoveTarget } from '../utils/navigation';
+import { meadowPropInteractions } from '../scene/MeadowPlayProps';
+import { soundEngine } from '../audio/soundEngine';
+import { miBuiltInCortex } from './miBuiltInCortex';
+import { miEmotionState } from './miEmotionState';
+import { miMindStream } from './miMindStream';
+import { pickFreshFromPool } from './miDialogueBank';
+import { miAutoSketcher } from '../character/miAutoSketcher';
+
+export type AutonomousActivityId =
+  | 'auto_draw_easel'
+  | 'auto_draw_floor'
+  | 'kick_and_chase_ball'
+  | 'play_chimes_melody'
+  | 'spin_pinwheel'
+  | 'peer_telescope'
+  | 'rest_picnic_blanket'
+  | 'play_toy_blocks'
+  | 'sail_paper_boat'
+  | 'spin_carousel_watch'
+  | 'check_mailbox'
+  | 'smell_garden_flower'
+  | 'sit_bench'
+  | 'follow_butterfly';
+
+export const ALL_AUTONOMOUS_ACTIVITIES: readonly AutonomousActivityId[] = [
+  'auto_draw_easel',
+  'auto_draw_floor',
+  'kick_and_chase_ball',
+  'play_chimes_melody',
+  'spin_pinwheel',
+  'peer_telescope',
+  'rest_picnic_blanket',
+  'play_toy_blocks',
+  'sail_paper_boat',
+  'spin_carousel_watch',
+  'check_mailbox',
+  'smell_garden_flower',
+  'sit_bench',
+  'follow_butterfly',
+];
+
+export interface AutonomousScoringContext {
+  moeTraits: Partial<Record<CortexMoeTrait, number>>;
+  gruValence: number; // -1..+1
+  gruArousal: number; // 0..1
+  grudgeScore: number; // 0..1
+  weather: GardenWeather;
+  timeOfDay: TimeOfDay | 'dawn' | 'day' | 'dusk' | 'night';
+  autonomousDrawingEnabled: boolean;
+  autoDrawFrequency: number; // 0.2..2.0
+  hasBall: boolean;
+  butterflyCount: number;
+  hiddenBuiltInProps: ReadonlySet<string>;
+  recentActivities: readonly AutonomousActivityId[];
+}
+
+export interface ScoredActivity {
+  id: AutonomousActivityId;
+  weight: number;
+}
+
+const ACTIVITY_REQUIRED_PROP: Partial<Record<AutonomousActivityId, BuiltInGroundPropId>> = {
+  auto_draw_easel: 'easel',
+  play_chimes_melody: 'chimes',
+  spin_pinwheel: 'pinwheel',
+  peer_telescope: 'telescope',
+  rest_picnic_blanket: 'picnic',
+  play_toy_blocks: 'blocks_pile',
+  sail_paper_boat: 'puddle',
+  spin_carousel_watch: 'carousel',
+  check_mailbox: 'mailbox',
+  smell_garden_flower: 'garden',
+  sit_bench: 'bench',
+};
+
+/**
+ * Pure utility scorer across all 14 solo activities:
+ * - Skips any prop hidden in Ground Edit Mode or missing ball.
+ * - Excludes the last 3 completed activities to avoid repetition.
+ * - Applies grudge-aware suppression of cheerful play when `grudgeScore > 0.45`.
+ * - Weights `follow_butterfly` down to ~10–14% so Mi spends most of her solo time
+ *   exploring the 30m meadow props, sketching, and playing.
+ */
+export function scoreAutonomousActivities(
+  ctx: AutonomousScoringContext,
+): ScoredActivity[] {
+  const recent3 = new Set(ctx.recentActivities.slice(-3));
+  const isNight = ctx.timeOfDay === 'twilight' || ctx.timeOfDay === 'night';
+  const isRain = ctx.weather === 'drizzle';
+  const isGrumpy = ctx.grudgeScore > 0.45;
+
+  const playful = ctx.moeTraits.playful ?? 0.2;
+  const curious = ctx.moeTraits.quirky ?? 0.2;
+  const dreamy = ctx.moeTraits.dreamy ?? 0.2;
+  const tender = ctx.moeTraits.shy ?? 0.15;
+  const mischievous = ctx.moeTraits.mischievous ?? 0.15;
+  const lonely = ctx.moeTraits.lonely ?? 0.1;
+
+  const scored: ScoredActivity[] = [];
+
+  for (const id of ALL_AUTONOMOUS_ACTIVITIES) {
+    if (recent3.has(id)) continue;
+
+    const reqProp = ACTIVITY_REQUIRED_PROP[id];
+    if (reqProp && ctx.hiddenBuiltInProps.has(reqProp)) continue;
+
+    if (id === 'kick_and_chase_ball' && !ctx.hasBall) continue;
+    if (id === 'follow_butterfly' && ctx.butterflyCount <= 0) continue;
+    if (
+      (id === 'auto_draw_easel' || id === 'auto_draw_floor') &&
+      !ctx.autonomousDrawingEnabled
+    ) {
+      continue;
+    }
+
+    let w = 1.0;
+
+    switch (id) {
+      case 'auto_draw_easel':
+        w = (1.15 + dreamy * 0.9 + curious * 0.6) * Math.max(0.2, ctx.autoDrawFrequency);
+        if (isRain) w *= 1.35;
+        if (isGrumpy) w *= 0.45;
+        break;
+      case 'auto_draw_floor':
+        w = (0.95 + playful * 0.7 + mischievous * 0.6) * Math.max(0.2, ctx.autoDrawFrequency);
+        if (isGrumpy) w *= 2.4; // Grumpy spiral cloud scribble on the floor!
+        break;
+      case 'kick_and_chase_ball':
+        w = 1.3 + playful * 1.6 + ctx.gruArousal * 0.65;
+        if (isNight) w *= 0.5;
+        if (isGrumpy) w = 0.04; // Skip cheerful ball play while holding a grudge
+        break;
+      case 'play_chimes_melody':
+        w = 1.35 + dreamy * 1.0 + tender * 0.8 + curious * 0.5;
+        if (isGrumpy) w *= 0.2;
+        break;
+      case 'spin_pinwheel':
+        w = 1.2 + playful * 1.1 + curious * 0.7;
+        if (ctx.weather === 'breeze') w *= 1.45;
+        if (isGrumpy) w = 0.04; // Skip cheerful pinwheel play while grumpy
+        break;
+      case 'peer_telescope':
+        w = 1.1 + curious * 1.2 + dreamy * 0.8;
+        if (isNight) w *= 2.9; // Stargazing strongly boosted at night!
+        if (isRain) w *= 0.45;
+        if (isGrumpy) w *= 0.35;
+        break;
+      case 'rest_picnic_blanket':
+        w = 1.05 + dreamy * 0.9 + tender * 0.8 + lonely * 0.6;
+        if (isNight) w *= 2.1;
+        if (isRain) w *= 0.4;
+        if (isGrumpy) w *= 0.75;
+        break;
+      case 'play_toy_blocks':
+        w = 1.2 + playful * 0.9 + mischievous * 1.1;
+        if (isGrumpy) w *= 2.5; // Grumpily toppling the toy blocks!
+        break;
+      case 'sail_paper_boat':
+        w = 1.15 + curious * 0.8 + dreamy * 0.7;
+        if (isRain) w *= 2.8; // Rain boosts puddle boat play!
+        if (isGrumpy) w *= 0.35;
+        break;
+      case 'spin_carousel_watch':
+        w = 1.05 + dreamy * 0.9 + tender * 0.7;
+        if (isGrumpy) w *= 0.25;
+        break;
+      case 'check_mailbox':
+        w = 0.95 + curious * 0.9 + lonely * 0.8;
+        if (isGrumpy) w *= 0.3;
+        break;
+      case 'smell_garden_flower':
+        w = 1.0 + tender * 1.1 + dreamy * 0.5;
+        if (isGrumpy) w *= 0.2;
+        break;
+      case 'sit_bench':
+        w = 0.85 + lonely * 1.1 + (1 - ctx.gruArousal) * 0.6;
+        if (isNight) w *= 1.5;
+        if (isGrumpy) w *= 2.8; // Sulking quietly on the bench!
+        break;
+      case 'follow_butterfly':
+        // Explicitly weighted down (~10-14% of non-grumpy probability mass)
+        w = 0.48 + playful * 0.25;
+        if (isNight || isRain) w *= 0.2;
+        if (isGrumpy) w = 0.02;
+        break;
+    }
+
+    if (w > 0.01) {
+      scored.push({ id, weight: w });
+    }
+  }
+
+  return scored;
+}
+
+export function pickNextAutonomousActivity(
+  ctx: AutonomousScoringContext,
+  rng: () => number = Math.random,
+): AutonomousActivityId | null {
+  const scored = scoreAutonomousActivities(ctx);
+  if (scored.length === 0) return null;
+  let total = 0;
+  for (const s of scored) total += s.weight;
+  let roll = rng() * total;
+  for (const s of scored) {
+    roll -= s.weight;
+    if (roll <= 0) return s.id;
+  }
+  return scored[scored.length - 1].id;
+}
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve(false);
+      return;
+    }
+    const id = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(id);
+      resolve(false);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+const CHIME_WHISPERS = [
+  'mm... a soft little melody.',
+  'the pastel bars sound like rain.',
+  'do re mi... quiet meadow chimes.',
+];
+const PINWHEEL_WHISPERS = [
+  'whee... look how fast the paper spins.',
+  'the breeze caught all three pinwheels.',
+];
+const TELESCOPE_WHISPERS_DAY = [
+  'the clouds look like folded paper up close.',
+  'peeking up past the meadow ridge...',
+];
+const TELESCOPE_WHISPERS_NIGHT = [
+  'there is a tiny bright star up there...',
+  'the night sky feels so wide from here.',
+];
+const PICNIC_WHISPERS = [
+  'this plaid blanket is so cozy...',
+  'resting my feet on the cushion for a bit.',
+];
+const BLOCKS_WHISPERS_HAPPY = [
+  'careful... one block on top of the next.',
+  'stacked them neat again.',
+];
+const BLOCKS_WHISPERS_GRUMPY = [
+  'hmph... knock them all down.',
+  '...did not want a neat tower anyway.',
+];
+const BOAT_WHISPERS = [
+  'sail carefully, little paper boat.',
+  'ripples across the puddle...',
+];
+const BALL_WHISPERS = [
+  'boop... roll across the meadow!',
+  'catch up to the ball...',
+];
+
+class MiAutonomousLife {
+  private running = false;
+  private controller: AbortController | null = null;
+  private recentActivities: AutonomousActivityId[] = [];
+  private nextScheduledAtMs = Date.now() + 9_000;
+  private pausedUntilMs = 0;
+
+  public isRunning(): boolean {
+    return this.running || miAutoSketcher.isSketching();
+  }
+
+  public getRecentActivities(): readonly AutonomousActivityId[] {
+    return this.recentActivities;
+  }
+
+  /**
+   * Instant user yield: immediately cancels any solo walk/activity/auto-sketch
+   * and pauses autonomous scheduling for 5.5s so Mi focuses 100% on the user.
+   */
+  public yieldToUser(_reason = 'user'): void {
+    this.pausedUntilMs = Math.max(this.pausedUntilMs, Date.now() + 5_500);
+    miAutoSketcher.cancel();
+    if (this.controller) {
+      this.controller.abort();
+      this.controller = null;
+    }
+    this.running = false;
+    worldStore.anim.soloActionPose = 'none';
+    worldStore.anim.autonomousActivityLabel = null;
+    worldStore.anim.autonomousActivityCategory = null;
+    if (worldStore.anim.isSittingOnGround) {
+      worldStore.anim.isSittingOnGround = false;
+    }
+  }
+
+  private maybeWhisper(pool: readonly string[], mood: 'curious' | 'happy' | 'annoyed' | 'sleepy'): void {
+    if (!miConfigRef.current.brain.unpromptedWhispersEnabled) return;
+    if (Math.random() > 0.38) return;
+    if (!worldStore.canAcceptSpeech('ambient')) return;
+    const text = pickFreshFromPool(pool);
+    worldStore.setSpeech(text, text, 4200, 'ambient');
+    soundEngine.playVoiceBlip(mood, 96);
+  }
+
+  private async walkTo(
+    x: number,
+    z: number,
+    lookAt: [number, number, number] | null,
+    signal: AbortSignal,
+    maxWaitMs = 24_000,
+    arrivalDist = 0.55,
+  ): Promise<boolean> {
+    worldStore.anim.isSitting = false;
+    worldStore.anim.isSittingOnGround = false;
+    worldStore.anim.isNapping = false;
+    worldStore.anim.soloActionPose = 'none';
+    const clamped = clampToIsland(x, z);
+    worldStore.anim.targetPosition = [clamped.x, 0, clamped.z];
+    worldStore.anim.isMoving = true;
+    if (lookAt) {
+      worldStore.anim.lookTarget = lookAt;
+    }
+    const start = Date.now();
+    while (!signal.aborted && Date.now() - start < maxWaitMs) {
+      const dx = clamped.x - worldStore.anim.position[0];
+      const dz = clamped.z - worldStore.anim.position[2];
+      if (Math.hypot(dx, dz) <= arrivalDist) {
+        worldStore.anim.isMoving = false;
+        return true;
+      }
+      const ok = await sleepAbortable(110, signal);
+      if (!ok) return false;
+    }
+    worldStore.anim.isMoving = false;
+    return false;
+  }
+
+  /**
+   * Called periodically (~2 Hz) by `miBrainRuntime` when autonomous mode is active.
+   * Returns `true` if `miAutonomousLife` owns Mi's current solo activity.
+   */
+  public tick(nowMs: number, isRunnerBusy: boolean): boolean {
+    const brainCfg = miConfigRef.current.brain;
+    if (!brainCfg.freeWillActivitiesEnabled) return false;
+    if (this.isRunning()) return true;
+
+    const st = worldStore.getState();
+    if (
+      !st.settings.neuralAutonomyEnabled ||
+      isRunnerBusy ||
+      st.isThinking ||
+      st.drawMode ||
+      st.isDraggingProp ||
+      worldEditStore.isEditMode() ||
+      worldStore.anim.caressOrbitLocked ||
+      nowMs < this.pausedUntilMs ||
+      nowMs < this.nextScheduledAtMs
+    ) {
+      return false;
+    }
+
+    // Build live context for utility scoring
+    const hiddenSet = new Set<string>();
+    const editSnap = worldEditStore.getSnapshot();
+    for (const [id, tr] of Object.entries(editSnap.builtIn)) {
+      if (tr?.hidden) hiddenSet.add(id);
+    }
+    const cortexSnap = miBuiltInCortex.getSnapshot();
+    const hasBall = st.props.some((p) => p.kind === 'ball');
+
+    const picked = pickNextAutonomousActivity({
+      moeTraits: cortexSnap.moeWeights,
+      gruValence: cortexSnap.moodDelta?.valence ?? 0,
+      gruArousal: cortexSnap.moodDelta?.arousal ?? 0.25,
+      grudgeScore: miEmotionState.getGrudgeScore(),
+      weather: st.settings.weather,
+      timeOfDay: st.settings.timeOfDay,
+      autonomousDrawingEnabled: brainCfg.autonomousDrawingEnabled,
+      autoDrawFrequency: brainCfg.autoDrawFrequency,
+      hasBall,
+      butterflyCount: miConfigRef.current.world.butterflyCount,
+      hiddenBuiltInProps: hiddenSet,
+      recentActivities: this.recentActivities,
+    });
+
+    if (!picked) {
+      this.scheduleNextCooldown(nowMs);
+      return false;
+    }
+
+    void this.executeActivity(picked);
+    return true;
+  }
+
+  private scheduleNextCooldown(nowMs: number): void {
+    const pace = Math.max(0.4, Math.min(2.0, miConfigRef.current.brain.soloActivityPace || 1.0));
+    const baseMs = 6_500 + Math.random() * 6_000;
+    this.nextScheduledAtMs = nowMs + Math.round(baseMs / pace);
+  }
+
+  private async executeActivity(activity: AutonomousActivityId): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    const controller = new AbortController();
+    this.controller = controller;
+    const signal = controller.signal;
+    const st = worldStore.getState();
+    const grudge = miEmotionState.getGrudgeScore();
+
+    this.recentActivities = [...this.recentActivities.slice(-5), activity];
+    miMindStream.pushThought('DECIDE', `Free-will activity: ${activity.replace(/_/g, ' ')}`);
+
+    try {
+      switch (activity) {
+        case 'auto_draw_easel': {
+          await miAutoSketcher.runAutoSketch({
+            preferredCanvas: 'easel',
+            externalSignal: signal,
+          });
+          break;
+        }
+
+        case 'auto_draw_floor': {
+          await miAutoSketcher.runAutoSketch({
+            preferredCanvas: 'floor',
+            externalSignal: signal,
+          });
+          break;
+        }
+
+        case 'kick_and_chase_ball': {
+          worldStore.anim.autonomousActivityLabel = 'Chasing the ball';
+          worldStore.anim.autonomousActivityCategory = 'Playing';
+          const kicks = 2 + (Math.random() < 0.45 ? 1 : 0);
+          for (let k = 0; k < kicks; k++) {
+            if (signal.aborted) break;
+            const bPos =
+              worldStore.anim.ballWorldPos ??
+              (() => {
+                const bp = worldStore.getState().props.find((p) => p.kind === 'ball');
+                return bp ? bp.position : null;
+              })();
+            if (!bPos) break;
+            const arrived = await this.walkTo(
+              bPos[0],
+              bPos[2],
+              [bPos[0], 0.3, bPos[2]],
+              signal,
+              9_500,
+              0.72,
+            );
+            if (!arrived || signal.aborted) break;
+
+            worldStore.anim.autonomousActivityLabel = 'Kicking the ball';
+            worldStore.anim.soloActionPose = 'kicking';
+            worldStore.triggerTimedReaction('playful_wink', 2800, 'sparkle', 'hands_happy_clap');
+
+            // Kick ball gently inward/across the clearing so it stays in an open play arc
+            const inwardAng = Math.atan2(-bPos[0], -bPos[2]) + (Math.random() - 0.5) * 1.4;
+            worldStore.kickBall(Math.cos(inwardAng), Math.sin(inwardAng), 5.6 + Math.random() * 2.2);
+            if (k === 0) this.maybeWhisper(BALL_WHISPERS, 'happy');
+
+            await sleepAbortable(650, signal);
+            worldStore.anim.soloActionPose = 'none';
+            // Watch the ball bounce & roll across the 30m meadow before chasing!
+            for (let w = 0; w < 6; w++) {
+              if (signal.aborted) break;
+              if (worldStore.anim.ballWorldPos) {
+                worldStore.anim.lookTarget = [
+                  worldStore.anim.ballWorldPos[0],
+                  worldStore.anim.ballWorldPos[1],
+                  worldStore.anim.ballWorldPos[2],
+                ];
+              }
+              await sleepAbortable(220, signal);
+            }
+          }
+          break;
+        }
+
+        case 'play_chimes_melody': {
+          const target = resolveMoveTarget('chimes', undefined, undefined, st.props);
+          worldStore.anim.autonomousActivityLabel = 'Walking to the chimes';
+          worldStore.anim.autonomousActivityCategory = 'Playing';
+          const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
+          if (!ok) break;
+
+          worldStore.anim.autonomousActivityLabel = 'Playing the chimes';
+          worldStore.anim.soloActionPose = 'chime_tap';
+          worldStore.triggerTimedReaction('gentle_smile', 5000, 'music', 'hands_happy_clap');
+          this.maybeWhisper(CHIME_WHISPERS, 'curious');
+
+          const melodies = [
+            [0, 2, 4, 3, 2],
+            [4, 3, 2, 0, 2, 4],
+            [1, 2, 4, 2, 0],
+            [0, 1, 2, 3, 4],
+          ];
+          const melody = melodies[Math.floor(Math.random() * melodies.length)];
+          for (const barIdx of melody) {
+            if (signal.aborted) break;
+            meadowPropInteractions.strikeChimeBar(barIdx, true);
+            await sleepAbortable(580 + Math.round(Math.random() * 240), signal);
+          }
+          await sleepAbortable(1400, signal);
+          break;
+        }
+
+        case 'spin_pinwheel': {
+          const target = resolveMoveTarget('pinwheel', undefined, undefined, st.props);
+          worldStore.anim.autonomousActivityLabel = 'Walking to the pinwheels';
+          worldStore.anim.autonomousActivityCategory = 'Playing';
+          const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
+          if (!ok) break;
+
+          worldStore.anim.autonomousActivityLabel = 'Spinning the pinwheels';
+          worldStore.anim.soloActionPose = 'chime_tap';
+          worldStore.triggerTimedReaction('fascinated_sparkle', 4200, 'sparkle', 'hands_happy_clap');
+          meadowPropInteractions.spinPinwheels(14.5);
+          soundEngine.playWindChimes();
+          this.maybeWhisper(PINWHEEL_WHISPERS, 'happy');
+          await sleepAbortable(3200, signal);
+          if (!signal.aborted) {
+            meadowPropInteractions.spinPinwheels(11.0);
+            await sleepAbortable(2600, signal);
+          }
+          break;
+        }
+
+        case 'peer_telescope': {
+          const target = resolveMoveTarget('telescope', undefined, undefined, st.props);
+          worldStore.anim.autonomousActivityLabel = 'Walking to the telescope';
+          worldStore.anim.autonomousActivityCategory = 'Watching';
+          const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
+          if (!ok) break;
+
+          const isNight = st.settings.timeOfDay === 'twilight';
+          worldStore.anim.autonomousActivityLabel = isNight
+            ? 'Stargazing through the telescope'
+            : 'Peering at the sky';
+          worldStore.anim.soloActionPose = 'telescope_peer';
+          meadowPropInteractions.setTelescopePeering(6800);
+          worldStore.triggerTimedReaction(
+            isNight ? 'fascinated_sparkle' : 'daydreaming',
+            5200,
+            'sparkle',
+            'hands_rest',
+          );
+          this.maybeWhisper(
+            isNight ? TELESCOPE_WHISPERS_NIGHT : TELESCOPE_WHISPERS_DAY,
+            'curious',
+          );
+          await sleepAbortable(6400, signal);
+          break;
+        }
+
+        case 'rest_picnic_blanket': {
+          const target = resolveMoveTarget('picnic', undefined, undefined, st.props);
+          worldStore.anim.autonomousActivityLabel = 'Walking to the picnic blanket';
+          worldStore.anim.autonomousActivityCategory = 'Resting';
+          const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal, 12_000, 0.35);
+          if (!ok) break;
+
+          const isNight = st.settings.timeOfDay === 'twilight';
+          worldStore.anim.autonomousActivityLabel = isNight
+            ? 'Dozing on the picnic blanket'
+            : 'Resting on the picnic blanket';
+          worldStore.anim.isSittingOnGround = true;
+          worldStore.anim.soloActionPose = 'cozy_sit';
+          worldStore.triggerTimedReaction(
+            isNight ? 'sleepy_blink' : 'daydreaming',
+            5400,
+            'none',
+            'hands_rest',
+          );
+          this.maybeWhisper(PICNIC_WHISPERS, isNight ? 'sleepy' : 'curious');
+          await sleepAbortable(8200, signal);
+          worldStore.anim.isSittingOnGround = false;
+          break;
+        }
+
+        case 'play_toy_blocks': {
+          const target = resolveMoveTarget('blocks_pile', undefined, undefined, st.props);
+          worldStore.anim.autonomousActivityLabel = 'Walking to the toy blocks';
+          worldStore.anim.autonomousActivityCategory = 'Playing';
+          const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
+          if (!ok) break;
+
+          if (grudge > 0.45) {
+            worldStore.anim.autonomousActivityLabel = 'Grumpily kicking the blocks';
+            worldStore.anim.soloActionPose = 'kicking';
+            worldStore.triggerTimedReaction('huffy_glare', 4200, 'none', 'hands_hips_pout');
+            meadowPropInteractions.nudgeToyBlocks('topple');
+            this.maybeWhisper(BLOCKS_WHISPERS_GRUMPY, 'annoyed');
+            await sleepAbortable(4200, signal);
+          } else {
+            worldStore.anim.autonomousActivityLabel = 'Stacking toy blocks';
+            worldStore.anim.soloActionPose = 'chime_tap';
+            worldStore.triggerTimedReaction('pondering_hmm', 4800, 'none', 'hands_chin_think');
+            meadowPropInteractions.nudgeToyBlocks('wobble');
+            await sleepAbortable(2200, signal);
+            if (!signal.aborted) {
+              meadowPropInteractions.nudgeToyBlocks('topple');
+              worldStore.triggerTimedReaction('startled_pinprick', 1600, 'exclaim', 'hands_startled_flinch');
+              await sleepAbortable(2000, signal);
+            }
+            if (!signal.aborted) {
+              meadowPropInteractions.nudgeToyBlocks('tidy');
+              worldStore.triggerTimedReaction('proud_puff', 2800, 'sparkle', 'hands_hips_pout');
+              this.maybeWhisper(BLOCKS_WHISPERS_HAPPY, 'happy');
+              await sleepAbortable(2400, signal);
+            }
+          }
+          break;
+        }
+
+        case 'sail_paper_boat': {
+          const target = resolveMoveTarget('puddle', undefined, undefined, st.props);
+          worldStore.anim.autonomousActivityLabel = 'Walking to the puddle';
+          worldStore.anim.autonomousActivityCategory = 'Playing';
+          const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
+          if (!ok) break;
+
+          worldStore.anim.autonomousActivityLabel = 'Sailing the paper boat';
+          worldStore.anim.soloActionPose = 'chime_tap';
+          worldStore.triggerTimedReaction('curious_headtilt', 4200, 'sparkle', 'hands_rest');
+          worldStore.splashBirdbath('companion');
+          this.maybeWhisper(BOAT_WHISPERS, 'curious');
+          await sleepAbortable(2800, signal);
+          if (!signal.aborted) {
+            worldStore.splashBirdbath('companion');
+            await sleepAbortable(2600, signal);
+          }
+          break;
+        }
+
+        case 'spin_carousel_watch': {
+          const target = resolveMoveTarget('carousel', undefined, undefined, st.props);
+          worldStore.anim.autonomousActivityLabel = 'Walking to the carousel';
+          worldStore.anim.autonomousActivityCategory = 'Listening';
+          const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
+          if (!ok) break;
+
+          worldStore.anim.autonomousActivityLabel = 'Listening to the carousel';
+          worldStore.triggerTimedReaction('daydreaming', 5000, 'music', 'hands_rest');
+          if (!worldStore.getState().carouselSpinning) {
+            worldStore.windCarousel('companion');
+          }
+          await sleepAbortable(5800, signal);
+          break;
+        }
+
+        case 'check_mailbox': {
+          const target = resolveMoveTarget('mailbox', undefined, undefined, st.props);
+          worldStore.anim.autonomousActivityLabel = 'Checking the mailbox';
+          worldStore.anim.autonomousActivityCategory = 'Watching';
+          const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
+          if (!ok) break;
+
+          worldStore.triggerTimedReaction('curious_headtilt', 3600, 'question', 'hands_chin_think');
+          soundEngine.playMailboxLatch();
+          await sleepAbortable(3800, signal);
+          break;
+        }
+
+        case 'smell_garden_flower': {
+          const target = resolveMoveTarget('garden', undefined, undefined, st.props);
+          worldStore.anim.autonomousActivityLabel = 'Smelling the wildflowers';
+          worldStore.anim.autonomousActivityCategory = 'Tending';
+          const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
+          if (!ok) break;
+
+          worldStore.anim.isCrouching = true;
+          worldStore.triggerTimedReaction('gentle_smile', 4200, 'sparkle', 'hands_rest');
+          await sleepAbortable(4600, signal);
+          worldStore.anim.isCrouching = false;
+          break;
+        }
+
+        case 'sit_bench': {
+          const target = resolveMoveTarget('bench', undefined, undefined, st.props);
+          worldStore.anim.autonomousActivityLabel =
+            grudge > 0.45 ? 'Sulking on the bench' : 'Resting on the bench';
+          worldStore.anim.autonomousActivityCategory = 'Resting';
+          const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
+          if (!ok) break;
+
+          worldStore.anim.isSitting = true;
+          worldStore.triggerTimedReaction(
+            grudge > 0.45 ? 'pouty_cheeks' : 'daydreaming',
+            5200,
+            'none',
+            grudge > 0.45 ? 'hands_hips_pout' : 'hands_rest',
+          );
+          await sleepAbortable(7200, signal);
+          worldStore.anim.isSitting = false;
+          break;
+        }
+
+        case 'follow_butterfly': {
+          worldStore.anim.autonomousActivityLabel = 'Watching a butterfly';
+          worldStore.anim.autonomousActivityCategory = 'Watching';
+          const bPos = worldStore.anim.butterflyFocusPos;
+          const clearing = miConfigRef.current.world.clearingRadius;
+          const destX = bPos ? bPos[0] : (Math.random() - 0.5) * Math.min(14, clearing * 0.5);
+          const destZ = bPos ? bPos[2] : (Math.random() - 0.5) * Math.min(14, clearing * 0.5);
+          await this.walkTo(destX, destZ, [destX, 1.35, destZ], signal, 7_500, 0.8);
+          if (!signal.aborted) {
+            worldStore.triggerTimedReaction('curious_headtilt', 3200, 'none', 'hands_rest');
+            await sleepAbortable(3400, signal);
+          }
+          break;
+        }
+      }
+    } finally {
+      if (this.controller === controller) {
+        this.controller = null;
+      }
+      this.running = false;
+      worldStore.anim.soloActionPose = 'none';
+      worldStore.anim.isCrouching = false;
+      worldStore.anim.isSittingOnGround = false;
+      worldStore.anim.autonomousActivityLabel = null;
+      worldStore.anim.autonomousActivityCategory = null;
+      this.scheduleNextCooldown(Date.now());
+    }
+  }
+}
+
+export const miAutonomousLife = new MiAutonomousLife();

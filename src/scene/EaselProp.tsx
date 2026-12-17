@@ -51,6 +51,7 @@ export function EaselProp() {
   const undoStackRef = useRef<ImageData[]>([]);
   const hasInkPixelsRef = useRef(false);
   const inkCentroidWorldRef = useRef<[number, number, number] | null>(null);
+  const lastUserDrawAtRef = useRef<number>(0);
 
   const halftoneTex = useMemo(() => getHalftonePaperTexture(), []);
   const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
@@ -285,6 +286,34 @@ export function EaselProp() {
         }
         recomputeInkMetrics();
       },
+      beginAutoSketch: (clearFirst = false) => {
+        pushUndo();
+        if (clearFirst) {
+          ctx.clearRect(0, 0, EASEL_CANVAS_SIZE, EASEL_CANVAS_SIZE);
+          recentUserStrokesRef.current = [];
+          lastStampRef.current = null;
+          hasInkPixelsRef.current = false;
+          inkCentroidWorldRef.current = null;
+          texture.needsUpdate = true;
+        }
+      },
+      drawAutoStrokeSegment: (from, to, color, width) => {
+        const p0: [number, number] = [from[0] * EASEL_CANVAS_SIZE, from[1] * EASEL_CANVAS_SIZE];
+        const p1: [number, number] = [to[0] * EASEL_CANVAS_SIZE, to[1] * EASEL_CANVAS_SIZE];
+        drawInkStroke(ctx, [p0, p1], {
+          color: color || ESPRESSO_INK,
+          baseWidth: Math.max(2.6, Math.min(8.5, 4.6 * (width || 1))),
+          jitter: 0.9,
+          seed: Math.round((from[0] + to[1]) * 10000),
+        });
+        hasInkPixelsRef.current = true;
+        texture.needsUpdate = true;
+      },
+      finishAutoSketch: () => {
+        recomputeInkMetrics();
+        texture.needsUpdate = true;
+      },
+      getLastUserDrawAt: () => lastUserDrawAtRef.current,
     };
 
     worldStore.registerCanvas('easel', bridge);
@@ -304,6 +333,8 @@ export function EaselProp() {
     if (!drawMode || activeCanvas !== 'easel' || !e.uv) return;
     e.stopPropagation();
     soundEngine.unlock();
+    worldStore.onUserInterrupt?.('draw');
+    lastUserDrawAtRef.current = Date.now();
     pushUndo();
     isDrawingRef.current = true;
     const pt = uvToPixel(e.uv);

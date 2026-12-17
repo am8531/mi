@@ -120,6 +120,8 @@ export function UserSubtitle() {
         topClip: vSnap.clipInterpretations[0] ?? null,
         perceivedObjects: perceived,
         recentTaughtLabel: taught.length > 0 ? taught[taught.length - 1].label : null,
+        autonomousActivityLabel: anim.autonomousActivityLabel,
+        autonomousActivityCategory: anim.autonomousActivityCategory,
       });
       setStatusPill((prev) =>
         prev.label === next.label && prev.active === next.active ? prev : next,

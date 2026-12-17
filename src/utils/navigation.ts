@@ -19,16 +19,24 @@ export const WALKABLE_RADIUS = 9.8;
 
 type LandmarkResolver = (id: string) => { x: number; z: number; hidden: boolean } | null;
 type DraggingIdGetter = () => string | null;
+type TransformResolver = (
+  id: string,
+) => { x: number; y: number; z: number; rotY: number; scale: number; hidden: boolean } | null;
 
 let dynamicLandmarkResolver: LandmarkResolver | null = null;
 let dynamicDraggingIdGetter: DraggingIdGetter | null = null;
+let dynamicTransformResolver: TransformResolver | null = null;
 
 export function registerWorldEditNavigationHooks(
   resolveLandmark: LandmarkResolver,
   getDraggingId: DraggingIdGetter,
+  resolveTransform?: TransformResolver,
 ): void {
   dynamicLandmarkResolver = resolveLandmark;
   dynamicDraggingIdGetter = getDraggingId;
+  if (resolveTransform) {
+    dynamicTransformResolver = resolveTransform;
+  }
 }
 
 function colliderIdToBuiltInId(colliderId: string): string | null {
@@ -41,6 +49,10 @@ function colliderIdToBuiltInId(colliderId: string): string | null {
     case 'tree':
     case 'puddle':
     case 'books':
+    case 'chimes':
+    case 'pinwheel':
+    case 'telescope':
+    case 'blocks_pile':
       return colliderId;
     case 'lamp':
       return 'streetlamp';
@@ -109,6 +121,15 @@ export const LANDMARKS = {
   carouselFront: { x: 1.75, z: -2.45 },
   garden: { x: -2.95, z: -0.35 },
   gardenFront: { x: -2.05, z: -0.35 },
+  chimes: { x: -2.65, z: 3.85 },
+  chimesFront: { x: -1.9, z: 3.25 },
+  pinwheel: { x: 3.6, z: 3.25 },
+  pinwheelFront: { x: 2.75, z: 2.7 },
+  telescope: { x: 2.15, z: -6.5 },
+  telescopeFront: { x: 1.85, z: -5.55 },
+  picnic: { x: -5.55, z: -5.25 },
+  blocks_pile: { x: 2.85, z: -1.65 },
+  blocksPileFront: { x: 2.05, z: -1.15 },
 } as const;
 
 export const STATIC_COLLIDERS: CircleCollider[] = [
@@ -122,6 +143,11 @@ export const STATIC_COLLIDERS: CircleCollider[] = [
   { id: 'puddle', x: -2.95, z: 1.65, radius: 0.9 },
   { id: 'pot', x: -2.55, z: -2.55, radius: 0.42 },
   { id: 'books', x: 2.95, z: 1.55, radius: 0.48 },
+  { id: 'chimes', x: -2.65, z: 3.85, radius: 0.64 },
+  { id: 'pinwheel', x: 3.6, z: 3.25, radius: 0.52 },
+  { id: 'telescope', x: 2.15, z: -6.5, radius: 0.55 },
+  { id: 'blocks_pile', x: 2.85, z: -1.65, radius: 0.52 },
+  // Note: `picnic` blanket is intentionally WALKABLE (no static collider) so Mi can sit right on it!
   { id: 'rock_1', x: -6.8, z: -4.2, radius: 1.15 },
   { id: 'rock_2', x: -7.6, z: 2.4, radius: 1.0 },
   { id: 'rock_3', x: 6.9, z: 3.1, radius: 1.1 },
@@ -250,10 +276,15 @@ export function resolveMoveTarget(
     };
   }
   if (key === 'easel' || key === 'easel_canvas') {
-    const a = getEffectiveLandmarkAnchor('easel', LANDMARKS.easelCenter, { x: 0.75, z: 0.55 });
+    const tr = dynamicTransformResolver ? dynamicTransformResolver('easel') : null;
+    const cx = tr ? tr.x : LANDMARKS.easelCenter.x;
+    const cz = tr ? tr.z : LANDMARKS.easelCenter.z;
+    const rotY = tr ? tr.rotY : 0.56;
+    const standDist = 0.96 * (tr ? tr.scale : 1);
+    const front = clampToIsland(cx + Math.sin(rotY) * standDist, cz + Math.cos(rotY) * standDist);
     return {
-      dest: a.front,
-      lookAt: [a.center.x, 1.35, a.center.z],
+      dest: front,
+      lookAt: [cx, 1.35 * (tr ? tr.scale : 1), cz],
       sitOnBench: false,
     };
   }
@@ -326,6 +357,55 @@ export function resolveMoveTarget(
     return {
       dest: a.front,
       lookAt: [a.center.x, 0.25, a.center.z],
+      sitOnBench: false,
+    };
+  }
+  if (key === 'chimes' || key === 'xylophone' || key === 'meadow_chimes') {
+    const tr = dynamicTransformResolver ? dynamicTransformResolver('chimes') : null;
+    const cx = tr ? tr.x : LANDMARKS.chimes.x;
+    const cz = tr ? tr.z : LANDMARKS.chimes.z;
+    const rotY = tr ? tr.rotY : 0.42;
+    const dest = clampToIsland(cx + Math.sin(rotY) * 0.92, cz + Math.cos(rotY) * 0.92);
+    return {
+      dest,
+      lookAt: [cx, 0.92, cz],
+      sitOnBench: false,
+    };
+  }
+  if (key === 'pinwheel' || key === 'pinwheels' || key === 'pinwheel_patch') {
+    const a = getEffectiveLandmarkAnchor('pinwheel', LANDMARKS.pinwheel, { x: -0.78, z: -0.52 });
+    return {
+      dest: a.front,
+      lookAt: [a.center.x, 0.75, a.center.z],
+      sitOnBench: false,
+    };
+  }
+  if (key === 'telescope' || key === 'spyglass' || key === 'stargaze') {
+    const tr = dynamicTransformResolver ? dynamicTransformResolver('telescope') : null;
+    const cx = tr ? tr.x : LANDMARKS.telescope.x;
+    const cz = tr ? tr.z : LANDMARKS.telescope.z;
+    const rotY = tr ? tr.rotY : 0.35;
+    // Stand behind the eyepiece (-localZ) facing along the barrel toward the sky
+    const dest = clampToIsland(cx - Math.sin(rotY) * 0.72, cz - Math.cos(rotY) * 0.72);
+    return {
+      dest,
+      lookAt: [cx + Math.sin(rotY) * 2.2, 2.8, cz + Math.cos(rotY) * 2.2],
+      sitOnBench: false,
+    };
+  }
+  if (key === 'picnic' || key === 'picnic_blanket' || key === 'blanket') {
+    const a = getEffectiveLandmarkAnchor('picnic', LANDMARKS.picnic, { x: 0.05, z: 0.08 });
+    return {
+      dest: a.front,
+      lookAt: [0, 0.9, 0],
+      sitOnBench: false,
+    };
+  }
+  if (key === 'blocks_pile' || key === 'toy_blocks' || key === 'wood_blocks') {
+    const a = getEffectiveLandmarkAnchor('blocks_pile', LANDMARKS.blocks_pile, { x: -0.76, z: 0.48 });
+    return {
+      dest: a.front,
+      lookAt: [a.center.x, 0.32, a.center.z],
       sitOnBench: false,
     };
   }
@@ -433,13 +513,16 @@ export function canvasNormToWorld(
     return [worldX, 0.08, worldZ];
   }
 
-  // Easel sits at (-3.85, 0, -2.1), rotated +0.62 rad around Y facing toward center
-  const easelX = -3.85;
-  const easelZ = -2.1;
-  const rotY = 0.62;
-  const localX = (u - 0.5) * 1.45;
-  const localY = 1.65 - (v - 0.5) * 1.45;
-  const localZ = 0.12;
+  // Easel uses live transform from worldEditStore so moved/rotated/30m easel strokes match 3D world coords
+  const tr = dynamicTransformResolver ? dynamicTransformResolver('easel') : null;
+  const easelX = tr ? tr.x : -3.85;
+  const easelY = tr ? tr.y : 0;
+  const easelZ = tr ? tr.z : -2.1;
+  const rotY = tr ? tr.rotY : 0.56;
+  const scale = tr ? tr.scale : 1;
+  const localX = (u - 0.5) * 1.45 * scale;
+  const localY = easelY + (1.65 - (v - 0.5) * 1.45) * scale;
+  const localZ = 0.14 * scale;
 
   const cos = Math.cos(rotY);
   const sin = Math.sin(rotY);

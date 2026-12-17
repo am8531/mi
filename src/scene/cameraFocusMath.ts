@@ -174,6 +174,46 @@ export const FOCUS_LANDMARK_SPECS: Record<string, FocusTargetInfo> = {
     footprintRadius: 0.68,
     inspected: false,
   },
+  chimes: {
+    id: 'chimes',
+    label: 'Meadow Chimes',
+    position: [LANDMARKS.chimes.x, 0, LANDMARKS.chimes.z],
+    lookHeight: 0.92,
+    footprintRadius: 0.78,
+    inspected: false,
+  },
+  pinwheel: {
+    id: 'pinwheel',
+    label: 'Paper Pinwheels',
+    position: [LANDMARKS.pinwheel.x, 0, LANDMARKS.pinwheel.z],
+    lookHeight: 0.72,
+    footprintRadius: 0.68,
+    inspected: false,
+  },
+  telescope: {
+    id: 'telescope',
+    label: 'Telescope',
+    position: [LANDMARKS.telescope.x, 0, LANDMARKS.telescope.z],
+    lookHeight: 1.05,
+    footprintRadius: 0.72,
+    inspected: false,
+  },
+  picnic: {
+    id: 'picnic',
+    label: 'Picnic Blanket',
+    position: [LANDMARKS.picnic.x, 0, LANDMARKS.picnic.z],
+    lookHeight: 0.25,
+    footprintRadius: 1.18,
+    inspected: false,
+  },
+  blocks_pile: {
+    id: 'blocks_pile',
+    label: 'Toy Blocks',
+    position: [LANDMARKS.blocks_pile.x, 0, LANDMARKS.blocks_pile.z],
+    lookHeight: 0.36,
+    footprintRadius: 0.64,
+    inspected: false,
+  },
 };
 
 export function createFocusTargetFromLandmark(

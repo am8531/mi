@@ -1418,6 +1418,12 @@ export interface ExpressionRigUpdateInput {
   focusChangeSeq?: number;
   /** Explicit pose override (e.g., wave/shrug/hop gesture) */
   handPoseOverride?: MiHandPoseId | null;
+  /** Emotional continuity spring smoothing (0=Snappy, 0.55=Natural 0.45-0.70s, 1=Silky) */
+  transitionSmoothing?: number;
+  /** Suppresses idle micro-habits while lingeringIntensity >= 0.25 or grudgeScore >= 0.2 */
+  allowMicroHabits?: boolean;
+  /** True only for sharp flinches (startled_pinprick / dramatic_gasp) to stay snappy (~0.15s) */
+  isSharpFlinch?: boolean;
 }
 
 export interface ExpressionRigRenderView {
@@ -1607,12 +1613,13 @@ export class MiExpressionRigEngine {
     const dt = clamp(Number.isFinite(input.dt) ? input.dt : 0.016, 0.001, 0.05);
     const hasPrimaryReaction = Boolean(input.primaryReaction && input.primaryReaction.trim().length > 0);
 
-    // 1. Update Quiet Idle Micro-Habits (ONLY when calm resting, never interrupting timed reactions)
+    // 1. Update Quiet Idle Micro-Habits (ONLY when calm resting & not sulking/lingering)
     if (
       hasPrimaryReaction ||
       input.isNapping ||
       input.isSpeaking ||
-      input.idleMicroHabitsFreq === 'off'
+      input.idleMicroHabitsFreq === 'off' ||
+      input.allowMicroHabits === false
     ) {
       this.microHabitRemainingSec = 0;
       this.activeMicroHabit = null;
@@ -1757,7 +1764,15 @@ export class MiExpressionRigEngine {
     tArr[CH_BROW_VISIBLE] = clamp(tArr[CH_BROW_VISIBLE], 0, 1);
 
     // 9. Critically-Damped Spring Integration across all 28 channels (zero allocations!)
-    const omega = hasPrimaryReaction ? 17.5 : 11.5;
+    // Mood transitions blend smoothly over ~0.45s-0.70s (scaled by transitionSmoothing),
+    // while sharp flinches (startled_pinprick / dramatic_gasp) snap crisply (~0.15s).
+    const smoothNorm = clamp(input.transitionSmoothing ?? 0.55, 0, 1);
+    const sharpNow =
+      Boolean(input.isSharpFlinch) ||
+      activeId === 'startled_pinprick' ||
+      activeId === 'dramatic_gasp';
+    const baseMoodOmega = 10.2 - smoothNorm * 4.2; // 10.2 (Snappy) -> ~7.9 (Natural 0.55s) -> 6.0 (Silky 0.72s)
+    const omega = sharpNow ? 22.0 : hasPrimaryReaction ? baseMoodOmega * 1.18 : baseMoodOmega;
     const cArr = this.current;
     const vArr = this.velocity;
     const expTerm = Math.exp(-omega * dt);

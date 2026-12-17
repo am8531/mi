@@ -92,7 +92,7 @@ export async function hasValidGeminiApiKey(): Promise<boolean> {
 export async function requestCompanionTurn(
   userInput: string,
   signal?: AbortSignal,
-  options?: { returnNote?: string | null },
+  options?: { returnNote?: string | null; emotionContext?: string | null },
 ): Promise<CompanionTurnResult> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return {
@@ -178,6 +178,7 @@ export async function requestCompanionTurn(
     changeDelta: miActiveInference.getActiveChangeDelta(),
     workingMemory: miWorkingMemory.formatForHeader(),
     returnNote: options?.returnNote ?? null,
+    emotionContext: options?.emotionContext ?? null,
   };
 
   // Up to 3 clean prior turns (strip any [Right now:] headers from older turns)

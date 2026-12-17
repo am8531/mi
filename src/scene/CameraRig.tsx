@@ -188,14 +188,21 @@ export function CameraRig() {
         _desiredPos.set(0, isPortrait ? 6.5 : 5.4, 3.05);
         targetFov = baseFov;
       } else {
-        // Perpendicular front view of the wooden easel at [-3.85, 0, -2.1], rotationY = 0.52
-        const ePos = worldEditStore.getEffectiveLandmarkXZ('easel');
-        _desiredTarget.set(ePos.x + 0.09, 1.56 + CAMERA_UI_SAFE_Y_OFFSET * 0.4, ePos.z + 0.14);
-        const dist = isPortrait ? 3.55 : 2.95;
+        // Perpendicular front view of the wooden easel respecting moved/rotated Edit Mode transform
+        const eTr = worldEditStore.getBuiltInTransform('easel');
+        const sinR = Math.sin(eTr.rotY);
+        const cosR = Math.cos(eTr.rotY);
+        const s = eTr.scale || 1;
+        _desiredTarget.set(
+          eTr.x + sinR * 0.14 * s,
+          eTr.y + (1.56 + CAMERA_UI_SAFE_Y_OFFSET * 0.4) * s,
+          eTr.z + cosR * 0.14 * s,
+        );
+        const dist = (isPortrait ? 3.55 : 2.95) * s;
         _desiredPos.set(
-          ePos.x + 0.09 + Math.sin(0.52) * dist,
-          1.72,
-          ePos.z + 0.14 + Math.cos(0.52) * dist,
+          eTr.x + sinR * (dist + 0.14 * s),
+          eTr.y + 1.72 * s,
+          eTr.z + cosR * (dist + 0.14 * s),
         );
         targetFov = 42;
       }
@@ -206,13 +213,20 @@ export function CameraRig() {
       targetFov = baseFov;
     } else if (cameraFocus === 'easel') {
       shouldDriveCamera = !isUserInteracting.current && nowPerfSec >= userOverrideUntil.current;
-      const ePos = worldEditStore.getEffectiveLandmarkXZ('easel');
-      _desiredTarget.set(ePos.x + 0.09, 1.52 + CAMERA_UI_SAFE_Y_OFFSET * 0.6, ePos.z + 0.14);
-      const dist = isPortrait ? 3.65 : 3.05;
+      const eTr = worldEditStore.getBuiltInTransform('easel');
+      const sinR = Math.sin(eTr.rotY);
+      const cosR = Math.cos(eTr.rotY);
+      const s = eTr.scale || 1;
+      _desiredTarget.set(
+        eTr.x + sinR * 0.14 * s,
+        eTr.y + (1.52 + CAMERA_UI_SAFE_Y_OFFSET * 0.6) * s,
+        eTr.z + cosR * 0.14 * s,
+      );
+      const dist = (isPortrait ? 3.65 : 3.05) * s;
       _desiredPos.set(
-        ePos.x + 0.09 + Math.sin(0.52) * dist,
-        1.7,
-        ePos.z + 0.14 + Math.cos(0.52) * dist,
+        eTr.x + sinR * (dist + 0.14 * s),
+        eTr.y + 1.7 * s,
+        eTr.z + cosR * (dist + 0.14 * s),
       );
       targetFov = 40;
     } else if (!isUserInteracting.current && nowPerfSec >= userOverrideUntil.current) {

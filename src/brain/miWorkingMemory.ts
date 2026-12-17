@@ -6,12 +6,19 @@
 
 import { useSyncExternalStore } from 'react';
 
+export interface AutoDoodleMemory {
+  label: string;
+  canvas: 'easel' | 'floor';
+  at: number;
+}
+
 export interface WorkingMemoryState {
   userName: string | null;
   activeGame: string | null;
   recentTopic: string | null;
   unresolvedPromise: string | null;
   lastUserMood: string | null;
+  lastAutoDoodle: AutoDoodleMemory | null;
   updatedAt: number;
 }
 
@@ -22,6 +29,7 @@ export function createInitialWorkingMemory(): WorkingMemoryState {
     recentTopic: null,
     unresolvedPromise: null,
     lastUserMood: null,
+    lastAutoDoodle: null,
     updatedAt: 0,
   };
 }
@@ -181,6 +189,7 @@ export function updateWorkingMemoryFromTurn(
     recentTopic: detectedTopic,
     unresolvedPromise: detectedPromise,
     lastUserMood: detectedMood ?? prev.lastUserMood,
+    lastAutoDoodle: prev.lastAutoDoodle,
     updatedAt: nowMs,
   };
 }
@@ -194,6 +203,9 @@ export function formatWorkingMemoryForHeader(state: WorkingMemoryState): string 
   if (state.activeGame) parts.push(`game:${state.activeGame}`);
   if (state.unresolvedPromise) parts.push(`pending:${state.unresolvedPromise.slice(0, 26)}`);
   if (state.lastUserMood) parts.push(`userMood:${state.lastUserMood}`);
+  if (state.lastAutoDoodle && parts.length < 3) {
+    parts.push(`drew:${state.lastAutoDoodle.label.slice(0, 24)} (${state.lastAutoDoodle.canvas})`);
+  }
   if (state.recentTopic && parts.length < 3) {
     parts.push(`topic:${state.recentTopic.slice(0, 28)}`);
   }
@@ -262,6 +274,19 @@ class MiWorkingMemoryStore {
       ...this.state,
       activeGame: game ? game.trim().slice(0, 28) : null,
       updatedAt: Date.now(),
+    };
+    this.emit();
+  }
+
+  public setLastAutoDoodle(label: string, canvas: 'easel' | 'floor'): void {
+    const clean = label.trim().slice(0, 48);
+    if (!clean) return;
+    const now = Date.now();
+    this.state = {
+      ...this.state,
+      lastAutoDoodle: { label: clean, canvas, at: now },
+      recentTopic: `drawing ${clean}`.slice(0, 40),
+      updatedAt: now,
     };
     this.emit();
   }

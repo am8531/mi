@@ -203,6 +203,7 @@ export function stepEmotionTransition(
   targetEmotion: string,
   dt: number,
   immediate: boolean,
+  minHoldSec = 0.65,
 ): { emotion: string; changed: boolean } {
   const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.25) : 0;
   const target = (targetEmotion || 'neutral').trim().toLowerCase();
@@ -230,7 +231,7 @@ export function stepEmotionTransition(
     state.pendingSec = safeDt;
   }
 
-  const MIN_HOLD_SEC = 0.65;
+  const MIN_HOLD_SEC = Number.isFinite(minHoldSec) ? Math.max(0.4, minHoldSec) : 0.65;
   const STABILITY_SEC = 0.26;
   if (state.heldSec >= MIN_HOLD_SEC && state.pendingSec >= STABILITY_SEC) {
     state.currentEmotion = target;
