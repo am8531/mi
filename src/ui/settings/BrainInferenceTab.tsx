@@ -15,6 +15,7 @@ import {
 import { useEmotionStateSnapshot } from '../../brain/miEmotionState';
 import { miAutonomousLife } from '../../brain/miAutonomousLife';
 import { miAutoSketcher } from '../../character/miAutoSketcher';
+import type { MiInitiativeLevel } from '../../brain/miAgencyEngine';
 import { worldStore, useWorldStore } from '../../store/worldStore';
 import type { DialogueStyleOption, MischiefLevel } from '../../types';
 import {
@@ -79,6 +80,22 @@ export function BrainInferenceTab() {
           step={0.05}
           onChange={(v) => miTuneStore.updateParam('brain', 'soloActivityPace', v)}
         />
+
+        <div data-testid="mi-initiative-level-control">
+          <TuneSegmented
+            label="Mi Autonomous Initiative"
+            subtitle="How often Mi initiates hugs, ball games, show-and-tell & sitting together"
+            value={b.miInitiativeLevel}
+            options={
+              [
+                { value: 'quiet', label: 'Quiet' },
+                { value: 'balanced', label: 'Balanced' },
+                { value: 'affectionate', label: 'Affectionate' },
+              ] as ReadonlyArray<{ value: MiInitiativeLevel; label: string }>
+            }
+            onChange={(next) => miTuneStore.updateParam('brain', 'miInitiativeLevel', next)}
+          />
+        </div>
 
         <div className="pt-1 border-t border-[#242329]/10 space-y-2.5">
           <TuneToggle

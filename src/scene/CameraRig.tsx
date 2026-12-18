@@ -44,6 +44,8 @@ import {
   TWO_FINGER_PINCH_UNLOCK_PX,
 } from './cameraNavMath';
 import type { FocusTargetInfo } from '../types';
+import { dampSpring } from '../world/miMeadowPolish';
+import { groundPatchPoolStore } from '../world/miGroundCanvasPool';
 
 // Pre-allocated scratch vectors & spring states outside useFrame (zero per-frame GC!)
 const _desiredPos = new THREE.Vector3(0, 2.42, 5.85);
@@ -98,6 +100,17 @@ export function CameraRig() {
     valid: false,
   });
   const avatarEntrySpringUntilRef = useRef<number>(0);
+  const avatarLookAheadRef = useRef({
+    x: 0,
+    z: 0,
+    vx: { value: 0 },
+    vz: { value: 0 },
+  });
+  const avatarTargetVelRef = useRef({
+    vx: { value: 0 },
+    vy: { value: 0 },
+    vz: { value: 0 },
+  });
   const fovSpringRef = useRef<{ value: number; velocity: number }>({
     value: settingsCameraFov || 46,
     velocity: 0,
@@ -741,20 +754,30 @@ export function CameraRig() {
           controls.target.x += avatarDx;
           controls.target.z += avatarDz;
         }
-        // Gently keep orbit target centered on the avatar's upper torso without fighting rotation
-        const followAlpha = 1 - Math.exp(-8.5 * dt);
+        // Gently keep orbit target critically-damped on the avatar's upper torso with
+        // subtle movement look-ahead (±0.38m) so walking feels silky without fighting 1-finger orbit
+        const la = avatarLookAheadRef.current;
+        const desiredLaX = THREE.MathUtils.clamp(userAvatarState.vx * 0.13, -0.38, 0.38);
+        const desiredLaZ = THREE.MathUtils.clamp(userAvatarState.vz * 0.13, -0.38, 0.38);
+        la.x = dampSpring(la.x, desiredLaX, la.vx, 0.24, dt);
+        la.z = dampSpring(la.z, desiredLaZ, la.vz, 0.24, dt);
+
+        const targetAimX = userAvatarState.x + la.x;
         const targetAimY =
           userAvatarState.y + 1.04 + CAMERA_UI_SAFE_Y_OFFSET * 0.7 + extraVertOffset;
-        controls.target.x += (userAvatarState.x - controls.target.x) * followAlpha;
-        controls.target.y += (targetAimY - controls.target.y) * followAlpha;
-        controls.target.z += (userAvatarState.z - controls.target.z) * followAlpha;
+        const targetAimZ = userAvatarState.z + la.z;
+        const tv = avatarTargetVelRef.current;
+        controls.target.x = dampSpring(controls.target.x, targetAimX, tv.vx, 0.14, dt);
+        controls.target.y = dampSpring(controls.target.y, targetAimY, tv.vy, 0.16, dt);
+        controls.target.z = dampSpring(controls.target.z, targetAimZ, tv.vz, 0.14, dt);
         targetFov = baseFov;
       }
     } else if (drawMode) {
       shouldDriveCamera = true;
       if (activeCanvas === 'floor') {
-        _desiredTarget.set(0, 0.08, 2.35);
-        _desiredPos.set(0, isPortrait ? 6.5 : 5.4, 3.05);
+        const patch = groundPatchPoolStore.getActivePatch();
+        _desiredTarget.set(patch.x, 0.08, patch.z);
+        _desiredPos.set(patch.x, isPortrait ? 4.35 : 3.55, patch.z + 0.65);
         targetFov = baseFov;
       } else {
         // Perpendicular front view of the wooden easel respecting moved/rotated Edit Mode transform
@@ -777,8 +800,9 @@ export function CameraRig() {
       }
     } else if (cameraFocus === 'floor') {
       shouldDriveCamera = !isUserInteracting.current && nowPerfSec >= userOverrideUntil.current;
-      _desiredTarget.set(0, 0.12 + CAMERA_UI_SAFE_Y_OFFSET, 2.2);
-      _desiredPos.set(0, isPortrait ? 6.6 : 5.5, 4.1);
+      const patch = groundPatchPoolStore.getActivePatch();
+      _desiredTarget.set(patch.x, 0.12 + CAMERA_UI_SAFE_Y_OFFSET, patch.z);
+      _desiredPos.set(patch.x, isPortrait ? 4.8 : 4.0, patch.z + 1.85);
       targetFov = baseFov;
     } else if (cameraFocus === 'easel') {
       shouldDriveCamera = !isUserInteracting.current && nowPerfSec >= userOverrideUntil.current;
@@ -848,6 +872,14 @@ export function CameraRig() {
           _desiredPos,
           _desiredTarget,
         );
+        // Subtle smoothed movement look-ahead when strolling alongside Mi
+        const la = avatarLookAheadRef.current;
+        const desiredLaX = THREE.MathUtils.clamp((userAvatarState.vx + anim.velocity[0]) * 0.07, -0.28, 0.28);
+        const desiredLaZ = THREE.MathUtils.clamp((userAvatarState.vz + anim.velocity[1]) * 0.07, -0.28, 0.28);
+        la.x = dampSpring(la.x, desiredLaX, la.vx, 0.28, dt);
+        la.z = dampSpring(la.z, desiredLaZ, la.vz, 0.28, dt);
+        _desiredTarget.x += la.x;
+        _desiredTarget.z += la.z;
       } else if (cameraFocus === 'wide') {
         targetFov = computeWideClearingFrame(
           isPortrait,

@@ -1,5 +1,9 @@
 import type { WorldProp } from '../types';
 import { miConfigRef } from '../config/miTuneConfig';
+import {
+  groundPatchNormToWorld,
+  groundPatchPoolStore,
+} from '../world/miGroundCanvasPool';
 import { computeWalkableRadius } from '../scene/worldSpaceMath';
 
 export interface Vec2 {
@@ -507,10 +511,8 @@ export function canvasNormToWorld(
   const v = Math.max(0, Math.min(1, ny));
 
   if (canvas === 'floor') {
-    // Floor canvas is 5x5 units centered at (0, 0.02, 2.35)
-    const worldX = (u - 0.5) * 5.0;
-    const worldZ = 2.35 + (v - 0.5) * 5.0;
-    return [worldX, 0.08, worldZ];
+    const activePatch = groundPatchPoolStore.getActivePatch();
+    return groundPatchNormToWorld(activePatch, u, v);
   }
 
   // Easel uses live transform from worldEditStore so moved/rotated/30m easel strokes match 3D world coords

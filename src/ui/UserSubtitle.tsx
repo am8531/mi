@@ -1,16 +1,21 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Brain,
+  Camera,
+  ChevronDown,
+  Clock,
   CloudFog,
   CloudRain,
   EyeOff,
   Gamepad2,
   Mail,
+  Menu,
   MessageSquareText,
   Moon,
   Music,
   Send,
   Settings,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Trash2,
@@ -19,7 +24,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import type { GardenWeather, TimeOfDay } from '../types';
+import type { CameraFocusMode, GardenWeather, TimeOfDay } from '../types';
 import { worldStore, useWorldStore } from '../store/worldStore';
 import { worldEditStore, useWorldEditStore } from '../store/worldEditStore';
 import { actionRunner } from '../ai/actionRunner';
@@ -50,8 +55,11 @@ import {
 } from '../character/userAvatarPresence';
 import { miEmotionState } from '../brain/miEmotionState';
 import { miBuiltInCortex } from '../brain/miBuiltInCortex';
+import { miAgencyEngine } from '../brain/miAgencyEngine';
 import { getEffectiveButterflyCount } from '../scene/raycastVisibility';
 import { setAvatarWalkModeEnabled } from './settings/AvatarCoPlayTab';
+import { openAvatarActionsPanel } from '../components/AvatarActionOverlay';
+import type { SkyThemePreset } from '../config/miTuneConfig';
 
 const TIME_OPTIONS: {
   id: TimeOfDay;
@@ -71,6 +79,26 @@ const WEATHER_META: Record<GardenWeather, { label: string; icon: typeof Wind }> 
   drizzle: { label: 'Rain', icon: CloudRain },
 };
 
+const SKY_PRESET_OPTIONS: { id: SkyThemePreset; label: string }[] = [
+  { id: 'paper_daylight', label: 'Auto' },
+  { id: 'overcast', label: 'Mist' },
+  { id: 'night', label: 'Night' },
+  { id: 'dream', label: 'Dream' },
+];
+
+const CAMERA_LABEL: Record<CameraFocusMode, string> = {
+  auto: 'Auto',
+  mi: 'Mi',
+  wide: 'Wide',
+  focus: 'Focus',
+  free: 'Free',
+  floor: 'Floor',
+  easel: 'Easel',
+  avatar: 'Avatar',
+  together: 'Pair',
+  first_person: '1st POV',
+};
+
 /**
  * Minimalist paper-and-ink top overlay layer:
  * 1. Top-left Paper / Mist / Dusk atmosphere toggle & Quiet / Flecks / Rain weather cycler.
@@ -81,13 +109,17 @@ const WEATHER_META: Record<GardenWeather, { label: string; icon: typeof Wind }> 
 export function UserSubtitle() {
   const [letterDraft, setLetterDraft] = useState('');
   const [localCaptureIds, setLocalCaptureIds] = useState<Record<string, string>>({});
+  const [openTopMenu, setOpenTopMenu] = useState<'none' | 'world' | 'menu'>('none');
+  const headerRef = useRef<HTMLDivElement | null>(null);
   const userSubtitle = useWorldStore((s) => s.userSubtitle);
   const activeDrawer = useWorldStore((s) => s.activeDrawer);
   const transcript = useWorldStore((s) => s.transcript);
   const selectedPropId = useWorldStore((s) => s.selectedPropId);
   const props = useWorldStore((s) => s.props);
   const drawMode = useWorldStore((s) => s.drawMode);
+  const cameraFocus = useWorldStore((s) => s.cameraFocus);
   const timeOfDay = useWorldStore((s) => s.settings.timeOfDay);
+  const clockMode = useWorldStore((s) => s.settings.clockMode);
   const weather = useWorldStore((s) => s.settings.weather);
   const ambientMusic = useWorldStore((s) => s.settings.ambientMusic);
   const muted = useWorldStore((s) => s.settings.muted);
@@ -101,7 +133,33 @@ export function UserSubtitle() {
   const tuneCfg = useMiTuneConfig();
   const showCameraJoystick = tuneCfg.camera.showCameraJoystick;
   const avatarEnabled = tuneCfg.avatar.avatarEnabled;
+  const skyPreset = tuneCfg.world.skyPreset;
   const avatarPresence = useUserAvatarPresence();
+
+  // Close open top HUD popovers on outside click, Escape, or when entering draw/drawer mode
+  useEffect(() => {
+    if (openTopMenu === 'none') return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
+        setOpenTopMenu('none');
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenTopMenu('none');
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openTopMenu]);
+
+  useEffect(() => {
+    if (drawMode || activeDrawer !== 'none' || visionSnap.inspectorOpen) {
+      setOpenTopMenu('none');
+    }
+  }, [drawMode, activeDrawer, visionSnap.inspectorOpen]);
 
   const [statusPill, setStatusPill] = useState<MinimalStatusPill>({
     label: 'Quiet in the clearing',
@@ -145,8 +203,11 @@ export function UserSubtitle() {
         topClip: vSnap.clipInterpretations[0] ?? null,
         perceivedObjects: perceived,
         recentTaughtLabel: taught.length > 0 ? taught[taught.length - 1].label : null,
-        autonomousActivityLabel: anim.autonomousActivityLabel,
-        autonomousActivityCategory: anim.autonomousActivityCategory,
+        autonomousActivityLabel:
+          miAgencyEngine.getSnapshot().hudLabel ?? anim.autonomousActivityLabel,
+        autonomousActivityCategory: miAgencyEngine.getSnapshot().hudLabel
+          ? 'Warmth'
+          : anim.autonomousActivityCategory,
         socialPresenceLabel: socialThought?.label ?? null,
         socialPresenceCategory:
           socialThought?.category === 'hug'
@@ -196,6 +257,23 @@ export function UserSubtitle() {
     soundEngine.playWindWhoosh();
   };
 
+  const handleCycleCameraMode = () => {
+    soundEngine.unlock();
+    const cycle: CameraFocusMode[] = avatarEnabled
+      ? ['avatar', 'together', 'first_person', 'mi', 'wide', 'free']
+      : ['auto', 'mi', 'wide', 'free'];
+    const idx = cycle.indexOf(cameraFocus);
+    const next = cycle[(idx + 1) % cycle.length];
+    if (next === 'first_person') {
+      miTuneStore.updateParam('avatar', 'firstPersonEnabled', true);
+    } else if (cameraFocus === 'first_person') {
+      miTuneStore.updateParam('avatar', 'firstPersonEnabled', false);
+    }
+    worldStore.setCameraFocus(next);
+  };
+
+  const ActiveTimeIcon = TIME_OPTIONS.find((t) => t.id === timeOfDay)?.icon ?? Sun;
+
   const handleSendLetter = (e: FormEvent) => {
     e.preventDefault();
     const clean = letterDraft.trim();
@@ -209,63 +287,439 @@ export function UserSubtitle() {
 
   return (
     <>
-      {/* Top-left Frosted-Paper Atmosphere & Weather switcher */}
+      {/* De-cramped Safe-Area Top HUD: two breathable clusters that never collide on 360px mobile or desktop */}
       {!drawMode && (
-        <div
-          role="group"
-          aria-label="Paper world atmosphere and weather"
-          className="fixed top-3 left-3 z-20 flex items-center gap-0.5 sm:gap-1 p-1 rounded-full frosted-paper-pill"
+        <header
+          ref={headerRef}
+          data-testid="top-hud-bar"
+          className="fixed top-0 inset-x-0 z-20 pt-[max(0.75rem,env(safe-area-inset-top))] px-3 pointer-events-none flex items-start justify-between gap-2"
         >
-          <span className="hidden md:inline font-sketch-mono text-[12px] font-medium tracking-[-0.01em] text-[#27315A] pl-2.5 pr-2 border-r border-[#27315A]/15 whitespace-nowrap">
-            mi
-          </span>
-          {TIME_OPTIONS.map((opt) => {
-            const Icon = opt.icon;
-            const active = timeOfDay === opt.id;
-            return (
+          {/* Top-Left Cluster: Camera Mode + Walk With Mi + World Popover */}
+          <div className="pointer-events-auto relative flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="top-camera-cycle-btn"
+              aria-label={`Camera view: ${CAMERA_LABEL[cameraFocus] ?? 'Auto'} (tap to cycle)`}
+              onClick={handleCycleCameraMode}
+              className="min-h-[36px] px-2.5 sm:px-3 rounded-full frosted-paper-btn flex items-center gap-1.5 text-[11.5px] font-medium text-[#27315A] whitespace-nowrap shrink-0 cursor-pointer"
+              title="Tap to cycle camera angle"
+            >
+              <Camera className="w-3.5 h-3.5 shrink-0" />
+              <span>{CAMERA_LABEL[cameraFocus] ?? 'Auto'}</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label={avatarEnabled ? 'Leave Walk With Mi Avatar Mode' : 'Walk With Mi (3D Avatar)'}
+              aria-pressed={avatarEnabled}
+              data-testid="toggle-avatar-btn"
+              onClick={() => {
+                soundEngine.unlock();
+                setAvatarWalkModeEnabled(!avatarEnabled);
+              }}
+              className={`min-h-[36px] min-w-[36px] sm:px-2.5 flex items-center justify-center gap-1.5 rounded-full frosted-paper-btn text-[11.5px] font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                avatarEnabled ? 'frosted-paper-btn-active' : 'text-[#27315A]'
+              }`}
+              title={avatarEnabled ? 'Walk With Mi: On' : 'Walk With Mi (spawn your 3D avatar)'}
+            >
+              <UserRound className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">{avatarEnabled ? 'Walking' : 'Walk'}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="top-world-menu-btn"
+              aria-expanded={openTopMenu === 'world'}
+              aria-label="World atmosphere, weather, clock, and ground edit"
+              onClick={() => {
+                soundEngine.unlock();
+                setOpenTopMenu((m) => (m === 'world' ? 'none' : 'world'));
+              }}
+              className={`min-h-[36px] px-2.5 rounded-full frosted-paper-btn flex items-center gap-1 text-[11.5px] font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                openTopMenu === 'world' ? 'frosted-paper-btn-active' : 'text-[#27315A]'
+              }`}
+              title="Sky, weather, clock sync & ground edit"
+            >
+              <ActiveTimeIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>World</span>
+              <ChevronDown
+                className={`w-3 h-3 shrink-0 transition-transform ${
+                  openTopMenu === 'world' ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {/* Tidy Collapsible World Popover */}
+            {openTopMenu === 'world' && (
+              <div
+                role="dialog"
+                aria-label="World atmosphere controls"
+                data-testid="top-world-popover"
+                className="absolute left-0 top-full mt-2 w-[min(288px,calc(100vw-24px))] rounded-2xl frosted-paper-surface p-3 space-y-3 shadow-lg animate-whisper-fade"
+              >
+                {/* Paper Time Presets */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-sketch-mono text-[10.5px] uppercase tracking-wider text-[#27315A]/65">
+                      Time of Day
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="world-clock-sync-btn"
+                      aria-pressed={clockMode === 'realtime'}
+                      onClick={() => {
+                        soundEngine.unlock();
+                        worldStore.updateSettings({
+                          clockMode: clockMode === 'realtime' ? 'accelerated' : 'realtime',
+                          sunHeight: null,
+                        });
+                      }}
+                      className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
+                        clockMode === 'realtime'
+                          ? 'bg-[#27315A] text-[#FAF8F3]'
+                          : 'bg-[#27315A]/8 text-[#27315A] hover:bg-[#27315A]/15'
+                      }`}
+                    >
+                      <Clock className="w-3 h-3" />
+                      <span>{clockMode === 'realtime' ? 'Real Clock' : 'Cozy Cycle'}</span>
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {TIME_OPTIONS.map((opt) => {
+                      const Icon = opt.icon;
+                      const active = timeOfDay === opt.id && skyPreset === 'paper_daylight';
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-label={`${opt.label} atmosphere`}
+                          aria-pressed={active}
+                          data-testid={`time-${opt.id}`}
+                          onClick={() => {
+                            soundEngine.unlock();
+                            miTuneStore.updateParam('world', 'skyPreset', 'paper_daylight');
+                            worldStore.updateSettings({ timeOfDay: opt.id });
+                            soundEngine.playWindWhoosh();
+                          }}
+                          className={`min-h-[34px] px-2 rounded-xl flex items-center justify-center gap-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#27315A] text-[#FAF8F3]'
+                              : 'bg-white/75 text-[#27315A] border border-[#27315A]/14 hover:bg-white'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5 shrink-0" />
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Sky Tone Presets */}
+                <div className="space-y-1.5">
+                  <span className="font-sketch-mono text-[10.5px] uppercase tracking-wider text-[#27315A]/65">
+                    Sky Mood
+                  </span>
+                  <div className="grid grid-cols-4 gap-1">
+                    {SKY_PRESET_OPTIONS.map((p) => {
+                      const active = skyPreset === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          data-testid={`sky-preset-${p.id}`}
+                          aria-pressed={active}
+                          onClick={() => {
+                            soundEngine.unlock();
+                            miTuneStore.updateParam('world', 'skyPreset', p.id);
+                          }}
+                          className={`min-h-[30px] rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#27315A] text-[#FAF8F3]'
+                              : 'bg-white/75 text-[#27315A] border border-[#27315A]/12 hover:bg-white'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Weather + Piano + Ground Edit */}
+                <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-[#27315A]/12">
+                  <button
+                    type="button"
+                    aria-label={`Weather: ${WEATHER_META[weather].label} (tap to cycle)`}
+                    data-testid="cycle-weather-btn"
+                    onClick={handleCycleWeather}
+                    className="min-h-[36px] px-2.5 rounded-xl bg-white/75 border border-[#27315A]/14 hover:bg-white flex items-center justify-center gap-1.5 text-xs font-medium text-[#27315A] cursor-pointer"
+                  >
+                    <WeatherIcon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{WEATHER_META[weather].label}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label={ambientMusic ? 'Pause ambient piano' : 'Play ambient piano'}
+                    aria-pressed={ambientMusic && !muted}
+                    data-testid="toggle-music-btn"
+                    onClick={() => {
+                      soundEngine.unlock();
+                      const nextMusic = !ambientMusic;
+                      worldStore.updateSettings({
+                        ambientMusic: nextMusic,
+                        ...(nextMusic && muted ? { muted: false } : {}),
+                      });
+                    }}
+                    className={`min-h-[36px] px-2.5 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer transition-colors ${
+                      ambientMusic && !muted
+                        ? 'bg-[#27315A] text-[#FAF8F3] border-[#27315A]'
+                        : 'bg-white/75 text-[#4d4c59] border-[#27315A]/14 hover:bg-white'
+                    }`}
+                  >
+                    <Music className="w-3.5 h-3.5 shrink-0" />
+                    <span>{ambientMusic && !muted ? 'Piano On' : 'Piano Off'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label="Enter World Edit Mode"
+                    aria-pressed={editMode}
+                    data-testid="toggle-edit-mode-btn"
+                    onClick={() => {
+                      soundEngine.unlock();
+                      setOpenTopMenu('none');
+                      if (visionSnap.inspectorOpen) miFirstPersonVision.setInspectorOpen(false);
+                      worldEditStore.toggleEditMode();
+                    }}
+                    className="col-span-2 min-h-[36px] px-3 rounded-xl bg-white/85 border border-[#27315A]/18 hover:bg-white flex items-center justify-center gap-1.5 text-xs font-medium text-[#27315A] cursor-pointer"
+                  >
+                    <Wrench className="w-3.5 h-3.5 shrink-0" />
+                    <span>Ground Edit Mode (Move / Add Props)</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Top-Right Cluster: Mi Live Thought Pill + Clean Spaced Desktop Controls + Compact Mobile Menu */}
+          <div className="pointer-events-auto relative flex items-center gap-1.5 sm:gap-2 min-w-0 justify-end">
+            {showAiStateCard && activeDrawer === 'none' && !visionSnap.inspectorOpen && (
               <button
-                key={opt.id}
                 type="button"
-                aria-label={`${opt.label} atmosphere`}
-                aria-pressed={active}
-                data-testid={`time-${opt.id}`}
+                data-testid="live-ai-state-card"
+                aria-expanded={visionSnap.inspectorOpen}
+                aria-label={`Mi's Mind — ${statusPill.label}`}
                 onClick={() => {
                   soundEngine.unlock();
-                  worldStore.updateSettings({ timeOfDay: opt.id });
-                  soundEngine.playWindWhoosh();
+                  setOpenTopMenu('none');
+                  miFirstPersonVision.setActiveTab('live');
+                  miFirstPersonVision.setInspectorOpen(true);
                 }}
-                className={`min-h-[32px] px-2 sm:px-2.5 rounded-full flex items-center justify-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-[#27315A] text-[#FAF8F3]'
-                    : 'text-[#43414c] hover:bg-[#27315A]/8 hover:text-[#242329]'
-                }`}
-                title={`${opt.label} paper tone`}
+                title={`Mi's Mind: ${statusPill.label}`}
+                className="min-h-[36px] px-2.5 sm:px-3 rounded-full frosted-paper-pill flex items-center gap-1.5 max-w-[104px] min-[400px]:max-w-[138px] sm:max-w-[195px] md:max-w-[220px] min-w-0 hover:border-[#27315A]/30 transition-colors cursor-pointer"
               >
-                <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">{opt.label}</span>
+                <span
+                  className={`w-2 h-2 rounded-full bg-[#27315A] shrink-0 ${
+                    statusPill.active ? 'observatory-pulse-dot' : 'opacity-65'
+                  }`}
+                />
+                <span className="text-[11px] sm:text-[11.5px] font-medium text-[#27315A]/90 truncate">
+                  {statusPill.label}
+                </span>
               </button>
-            );
-          })}
-          <span className="h-4 w-px bg-[#27315A]/14 mx-0.5 hidden sm:inline-block" />
-          <button
-            type="button"
-            aria-label={`Weather: ${WEATHER_META[weather].label} (tap to cycle)`}
-            data-testid="cycle-weather-btn"
-            onClick={handleCycleWeather}
-            className="min-h-[32px] px-2 sm:px-2.5 rounded-full flex items-center justify-center gap-1 text-xs font-medium text-[#27315A] hover:bg-[#27315A]/8 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-            title={`Weather: ${WEATHER_META[weather].label} (click to cycle)`}
-          >
-            <WeatherIcon className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden lg:inline">{WEATHER_META[weather].label}</span>
-          </button>
-        </div>
+            )}
+
+            {/* Wide-screen quick access (never crowds narrow mobile!) */}
+            <button
+              type="button"
+              aria-label="Toggle Mi's Mind Brain Observatory"
+              aria-expanded={visionSnap.inspectorOpen}
+              data-testid="top-observatory-btn"
+              onClick={() => {
+                soundEngine.unlock();
+                setOpenTopMenu('none');
+                if (activeDrawer !== 'none') worldStore.setActiveDrawer('none');
+                miFirstPersonVision.toggleInspector();
+              }}
+              className={`hidden md:flex min-h-[36px] min-w-[36px] items-center justify-center rounded-full frosted-paper-btn shrink-0 cursor-pointer ${
+                visionSnap.inspectorOpen ? 'frosted-paper-btn-active' : 'text-[#27315A]'
+              }`}
+              title="Mi's Mind Observatory"
+            >
+              <Brain className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              aria-label="Open Settings"
+              aria-expanded={activeDrawer === 'settings'}
+              data-testid="open-settings-btn"
+              onClick={() => {
+                soundEngine.unlock();
+                setOpenTopMenu('none');
+                if (visionSnap.inspectorOpen) miFirstPersonVision.setInspectorOpen(false);
+                worldStore.setActiveDrawer(
+                  activeDrawer === 'settings' ? 'none' : 'settings',
+                );
+              }}
+              className={`hidden md:flex min-h-[36px] px-3 items-center justify-center gap-1.5 rounded-full frosted-paper-btn text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                activeDrawer === 'settings' ? 'frosted-paper-btn-active' : 'text-[#27315A]'
+              }`}
+              title="Deep Control Center & Settings"
+            >
+              <Settings className="w-3.5 h-3.5 shrink-0" />
+              <span>Settings</span>
+            </button>
+
+            {/* Compact Menu (☰) Popover Trigger — always >= 36x36px */}
+            <button
+              type="button"
+              data-testid="top-more-menu-btn"
+              aria-label="Open menu"
+              aria-expanded={openTopMenu === 'menu'}
+              onClick={() => {
+                soundEngine.unlock();
+                setOpenTopMenu((m) => (m === 'menu' ? 'none' : 'menu'));
+              }}
+              className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full frosted-paper-btn shrink-0 cursor-pointer ${
+                openTopMenu === 'menu' ? 'frosted-paper-btn-active' : 'text-[#27315A]'
+              }`}
+              title="Menu (Brain, Settings, Notes, Joystick, Zen)"
+            >
+              {openTopMenu === 'menu' ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+            </button>
+
+            {/* Tidy Collapsible Top-Right Menu Popover */}
+            {openTopMenu === 'menu' && (
+              <div
+                role="menu"
+                aria-label="Quick menu"
+                data-testid="top-more-menu-popover"
+                className="absolute right-0 top-full mt-2 w-[236px] rounded-2xl frosted-paper-surface p-2 space-y-1 shadow-lg animate-whisper-fade"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="menu-observatory-btn"
+                  onClick={() => {
+                    soundEngine.unlock();
+                    setOpenTopMenu('none');
+                    if (activeDrawer !== 'none') worldStore.setActiveDrawer('none');
+                    miFirstPersonVision.toggleInspector();
+                  }}
+                  className="w-full min-h-[36px] px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-[#27315A] hover:bg-[#27315A]/8 cursor-pointer transition-colors"
+                >
+                  <Brain className="w-4 h-4 shrink-0" />
+                  <span>Mi&apos;s Mind Observatory</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="menu-settings-btn"
+                  onClick={() => {
+                    soundEngine.unlock();
+                    setOpenTopMenu('none');
+                    if (visionSnap.inspectorOpen) miFirstPersonVision.setInspectorOpen(false);
+                    worldStore.setActiveDrawer(
+                      activeDrawer === 'settings' ? 'none' : 'settings',
+                    );
+                  }}
+                  className="w-full min-h-[36px] px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-[#27315A] hover:bg-[#27315A]/8 cursor-pointer transition-colors"
+                >
+                  <Settings className="w-4 h-4 shrink-0" />
+                  <span>Settings &amp; Controls</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="menu-customize-buttons-btn"
+                  onClick={() => {
+                    soundEngine.unlock();
+                    setOpenTopMenu('none');
+                    openAvatarActionsPanel('shortcuts');
+                  }}
+                  className="w-full min-h-[36px] px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-[#27315A] hover:bg-[#27315A]/8 cursor-pointer transition-colors"
+                >
+                  <SlidersHorizontal className="w-4 h-4 shrink-0" />
+                  <span>Customize Mi Buttons</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="menu-transcript-btn"
+                  onClick={() => {
+                    soundEngine.unlock();
+                    setOpenTopMenu('none');
+                    if (visionSnap.inspectorOpen) miFirstPersonVision.setInspectorOpen(false);
+                    worldStore.setActiveDrawer(
+                      activeDrawer === 'transcript' ? 'none' : 'transcript',
+                    );
+                  }}
+                  className="w-full min-h-[36px] px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-[#27315A] hover:bg-[#27315A]/8 cursor-pointer transition-colors"
+                >
+                  <MessageSquareText className="w-4 h-4 shrink-0" />
+                  <span>Conversation Notes</span>
+                </button>
+
+                <div className="my-1 border-t border-[#27315A]/10" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="toggle-joystick-btn"
+                  aria-pressed={showCameraJoystick}
+                  onClick={() => {
+                    soundEngine.unlock();
+                    miTuneStore.updateParam('camera', 'showCameraJoystick', !showCameraJoystick);
+                    setOpenTopMenu('none');
+                  }}
+                  className="w-full min-h-[36px] px-2.5 rounded-xl flex items-center justify-between gap-2 text-xs font-medium text-[#27315A] hover:bg-[#27315A]/8 cursor-pointer transition-colors"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Gamepad2 className="w-4 h-4 shrink-0" />
+                    <span>Joystick</span>
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-sketch-mono ${
+                      showCameraJoystick
+                        ? 'bg-[#27315A] text-[#FAF8F3]'
+                        : 'bg-[#27315A]/10 text-[#27315A]/75'
+                    }`}
+                  >
+                    {showCameraJoystick ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="toggle-zen-btn"
+                  onClick={() => {
+                    soundEngine.unlock();
+                    setOpenTopMenu('none');
+                    worldStore.setZenMode(true);
+                  }}
+                  className="w-full min-h-[36px] px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-[#27315A] hover:bg-[#27315A]/8 cursor-pointer transition-colors"
+                >
+                  <EyeOff className="w-4 h-4 shrink-0" />
+                  <span>Photo / Zen View</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </header>
       )}
 
       {/* Borderless translucent paper whisper strip for user's spoken line */}
       {userSubtitle && !drawMode && (
         <div
           data-testid="user-subtitle"
-          className="fixed top-[60px] md:top-3.5 left-1/2 -translate-x-1/2 z-20 pointer-events-none max-w-[84vw] sm:max-w-md px-4 py-1.5 rounded-full frosted-paper-pill animate-whisper-fade"
+          className="fixed top-[60px] left-1/2 -translate-x-1/2 z-20 pointer-events-none max-w-[84vw] sm:max-w-md px-4 py-1.5 rounded-full frosted-paper-pill animate-whisper-fade"
         >
           <p className="font-sketch-mono text-[12px] leading-snug text-[#242329] text-center truncate">
             {userSubtitle}
@@ -273,189 +727,12 @@ export function UserSubtitle() {
         </div>
       )}
 
-      {/* Minimal top-right Brain Observatory, Piano, Settings, Zen & Transcript controls */}
-      <div
-        className={`fixed top-3 right-3 z-20 items-center gap-1.5 ${
-          drawMode ? 'hidden md:flex' : 'flex'
-        }`}
-      >
-        <button
-          type="button"
-          aria-label="Toggle Mi's Mind Brain Observatory"
-          aria-expanded={visionSnap.inspectorOpen}
-          data-testid="top-observatory-btn"
-          onClick={() => {
-            soundEngine.unlock();
-            if (activeDrawer !== 'none') worldStore.setActiveDrawer('none');
-            miFirstPersonVision.toggleInspector();
-          }}
-          className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full frosted-paper-btn shrink-0 cursor-pointer ${
-            visionSnap.inspectorOpen ? 'frosted-paper-btn-active' : 'text-[#27315A]'
-          }`}
-          title="Mi's Mind Observatory"
-        >
-          <Brain className="w-4 h-4" />
-        </button>
-
-        <button
-          type="button"
-          aria-label={ambientMusic ? 'Pause ambient piano' : 'Play ambient piano'}
-          aria-pressed={ambientMusic && !muted}
-          data-testid="toggle-music-btn"
-          onClick={() => {
-            soundEngine.unlock();
-            const nextMusic = !ambientMusic;
-            worldStore.updateSettings({
-              ambientMusic: nextMusic,
-              ...(nextMusic && muted ? { muted: false } : {}),
-            });
-          }}
-          className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full frosted-paper-btn shrink-0 cursor-pointer ${
-            ambientMusic && !muted ? 'text-[#27315A]' : 'text-[#8c8a94]'
-          }`}
-          title={ambientMusic ? 'Quiet piano: On' : 'Quiet piano: Off'}
-        >
-          <Music className="w-4 h-4" />
-        </button>
-
-        <button
-          type="button"
-          aria-label={avatarEnabled ? 'Leave Walk With Mi Avatar Mode' : 'Walk With Mi (3D Avatar)'}
-          aria-pressed={avatarEnabled}
-          data-testid="toggle-avatar-btn"
-          onClick={() => {
-            soundEngine.unlock();
-            setAvatarWalkModeEnabled(!avatarEnabled);
-          }}
-          className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full frosted-paper-btn shrink-0 cursor-pointer ${
-            avatarEnabled ? 'frosted-paper-btn-active' : 'text-[#27315A]'
-          }`}
-          title={avatarEnabled ? 'Walk With Mi: On' : 'Walk With Mi (spawn your 3D avatar)'}
-        >
-          <UserRound className="w-4 h-4" />
-        </button>
-
-        <button
-          type="button"
-          aria-label={showCameraJoystick ? 'Hide Camera Joystick' : 'Show Camera Joystick'}
-          aria-pressed={showCameraJoystick}
-          data-testid="toggle-joystick-btn"
-          onClick={() => {
-            soundEngine.unlock();
-            miTuneStore.updateParam('camera', 'showCameraJoystick', !showCameraJoystick);
-          }}
-          className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full frosted-paper-btn shrink-0 cursor-pointer ${
-            showCameraJoystick ? 'frosted-paper-btn-active' : 'text-[#27315A]'
-          }`}
-          title={showCameraJoystick ? 'Hide Camera Joystick' : 'Show Camera Joystick'}
-        >
-          <Gamepad2 className="w-4 h-4" />
-        </button>
-
-        <button
-          type="button"
-          aria-label="Enter World Edit Mode"
-          aria-pressed={editMode}
-          data-testid="toggle-edit-mode-btn"
-          onClick={() => {
-            soundEngine.unlock();
-            if (visionSnap.inspectorOpen) miFirstPersonVision.setInspectorOpen(false);
-            worldEditStore.toggleEditMode();
-          }}
-          className="min-h-[40px] px-3 flex items-center justify-center gap-1.5 rounded-full frosted-paper-btn text-xs font-medium text-[#27315A] whitespace-nowrap shrink-0 cursor-pointer"
-          title="Move, rotate, scale, add, or lock ground props"
-        >
-          <Wrench className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden sm:inline">Edit</span>
-        </button>
-
-        <button
-          type="button"
-          aria-label="Open Settings"
-          aria-expanded={activeDrawer === 'settings'}
-          data-testid="open-settings-btn"
-          onClick={() => {
-            soundEngine.unlock();
-            if (visionSnap.inspectorOpen) miFirstPersonVision.setInspectorOpen(false);
-            worldStore.setActiveDrawer(
-              activeDrawer === 'settings' ? 'none' : 'settings',
-            );
-          }}
-          className={`min-h-[40px] px-3 flex items-center justify-center gap-1.5 rounded-full frosted-paper-btn text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
-            activeDrawer === 'settings' ? 'frosted-paper-btn-active' : ''
-          }`}
-          title="Deep Control Center & Settings"
-        >
-          <Settings className="w-4 h-4 shrink-0" />
-          <span className="hidden sm:inline">Settings</span>
-        </button>
-
-        <button
-          type="button"
-          aria-label="Hide interface for photo view"
-          data-testid="toggle-zen-btn"
-          onClick={() => {
-            soundEngine.unlock();
-            worldStore.setZenMode(true);
-          }}
-          className="hidden sm:flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full frosted-paper-btn shrink-0 cursor-pointer"
-          title="Clean view (H)"
-        >
-          <EyeOff className="w-4 h-4" />
-        </button>
-
-        <button
-          type="button"
-          aria-label="Toggle conversation transcript"
-          aria-expanded={activeDrawer === 'transcript'}
-          onClick={() => {
-            soundEngine.unlock();
-            if (visionSnap.inspectorOpen) miFirstPersonVision.setInspectorOpen(false);
-            worldStore.setActiveDrawer(
-              activeDrawer === 'transcript' ? 'none' : 'transcript',
-            );
-          }}
-          className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full frosted-paper-btn shrink-0 cursor-pointer ${
-            activeDrawer === 'transcript' ? 'frosted-paper-btn-active' : ''
-          }`}
-          title="Recent words"
-        >
-          <MessageSquareText className="w-4 h-4" />
-        </button>
-      </div>
-
-      {/* Whisper-Soft Translucent Top Status Pill — tapping opens Mi's Mind Observatory */}
-      {showAiStateCard && !drawMode && activeDrawer === 'none' && !visionSnap.inspectorOpen && (
-        <button
-          type="button"
-          data-testid="live-ai-state-card"
-          aria-expanded={visionSnap.inspectorOpen}
-          aria-label={`Mi's Mind — ${statusPill.label}`}
-          onClick={() => {
-            soundEngine.unlock();
-            miFirstPersonVision.setActiveTab('live');
-            miFirstPersonVision.setInspectorOpen(true);
-          }}
-          title="Open Mi's Mind Observatory"
-          className="fixed top-[58px] right-3 z-20 px-3 py-1.5 rounded-full frosted-paper-pill flex items-center gap-2 max-w-[min(280px,calc(100vw-24px))] hover:border-[#27315A]/30 transition-colors cursor-pointer"
-        >
-          <span
-            className={`w-2 h-2 rounded-full bg-[#27315A] shrink-0 ${
-              statusPill.active ? 'observatory-pulse-dot' : 'opacity-65'
-            }`}
-          />
-          <span className="text-[11.5px] font-medium text-[#27315A]/90 truncate">
-            {statusPill.label}
-          </span>
-        </button>
-      )}
-
       {/* Tin Mailbox Postcard Card when user clicks the 3D mailbox */}
       {mailboxOpen && !selectedProp && !drawMode && activeDrawer === 'none' && (
         <aside
           aria-label="Tin mailbox letters"
           data-testid="mailbox-card"
-          className="fixed top-16 left-3 z-20 w-[min(312px,calc(100vw-24px))] rounded-xl ink-paper p-3.5 space-y-2.5 animate-whisper-fade"
+          className="fixed top-[64px] left-3 z-20 w-[min(312px,calc(100vw-24px))] rounded-xl ink-paper p-3.5 space-y-2.5 animate-whisper-fade"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-sketch-mono font-medium text-[#242329]">

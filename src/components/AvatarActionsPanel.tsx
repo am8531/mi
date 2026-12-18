@@ -5,11 +5,15 @@ import {
   Brush,
   Camera,
   Check,
+  CircleDot,
   Eye,
   Footprints,
   Gamepad2,
   Hand,
   Heart,
+  HeartHandshake,
+  MessageCircleHeart,
+  Move,
   Palette,
   Pin,
   PinOff,
@@ -27,10 +31,15 @@ import {
   AVATAR_ACTION_REGISTRY,
   DEFAULT_AVATAR_SHORTCUT_ANCHOR,
   DEFAULT_AVATAR_SHORTCUT_LAYOUT,
+  DEFAULT_AVATAR_SHORTCUT_OFFSET_X,
+  DEFAULT_AVATAR_SHORTCUT_OFFSET_Y,
+  DEFAULT_AVATAR_SHORTCUT_OPACITY,
   DEFAULT_AVATAR_SHORTCUT_SCALE,
   DEFAULT_AVATAR_SHORTCUT_STYLE,
   DEFAULT_PINNED_AVATAR_SHORTCUTS,
   MAX_PINNED_SHORTCUTS,
+  SHORTCUT_OFFSET_MAX,
+  SHORTCUT_OFFSET_MIN,
   reorderPinnedShortcut,
   togglePinShortcut,
   type AvatarActionId,
@@ -57,16 +66,19 @@ export const AVATAR_ACTION_ICONS: Record<
 > = {
   call_mi: UserPlus,
   hug: Heart,
+  pet_head: HeartHandshake,
   follow_me: Footprints,
   wave: Hand,
   sit: Armchair,
   sit_together: Users,
-  toggle_pov: Eye,
-  together_cam: Camera,
+  draw_here: Brush,
+  pass_ball: CircleDot,
+  compliment: MessageCircleHeart,
   clap: Sparkles,
   bow_nod: Smile,
   spin: RefreshCw,
-  ask_draw: Brush,
+  toggle_pov: Eye,
+  together_cam: Camera,
   toggle_joystick: Gamepad2,
   look_customize: Palette,
 };
@@ -81,21 +93,24 @@ const HAIR_STYLE_OPTIONS: ReadonlyArray<{ id: AvatarHairStyle; label: string }> 
 const LAYOUT_OPTIONS: ReadonlyArray<{ id: AvatarShortcutLayout; label: string }> = [
   { id: 'row', label: 'Row' },
   { id: 'column', label: 'Column' },
-  { id: 'grid2', label: '2-Col Grid' },
+  { id: 'grid2', label: '2-Col' },
+  { id: 'dock', label: 'Dock' },
 ];
 
 const ANCHOR_OPTIONS: ReadonlyArray<{ id: AvatarShortcutAnchor; label: string }> = [
-  { id: 'bottom_left', label: 'Bottom Left' },
-  { id: 'bottom_right', label: 'Bottom Right' },
+  { id: 'bottom_left', label: 'Bot Left' },
+  { id: 'bottom_center', label: 'Bot Center' },
+  { id: 'bottom_right', label: 'Bot Right' },
   { id: 'left_edge', label: 'Left Edge' },
   { id: 'right_edge', label: 'Right Edge' },
+  { id: 'top_left', label: 'Top Left' },
   { id: 'top_right', label: 'Top Right' },
 ];
 
 const STYLE_OPTIONS: ReadonlyArray<{ id: AvatarShortcutStyle; label: string }> = [
-  { id: 'icon_text', label: 'Icon + Text' },
+  { id: 'icon_text', label: 'Icon + Label' },
   { id: 'icon_only', label: 'Icon Only' },
-  { id: 'compact', label: 'Compact' },
+  { id: 'text_pills', label: 'Text Pills' },
 ];
 
 export interface AvatarActionsPanelProps {
@@ -106,6 +121,8 @@ export interface AvatarActionsPanelProps {
   activeStates: Partial<Record<AvatarActionId, boolean>>;
   hugCooldownSec: number;
   isHugging: boolean;
+  isDraggingLayout: boolean;
+  onToggleDragLayout: () => void;
 }
 
 export function AvatarActionsPanel({
@@ -116,6 +133,8 @@ export function AvatarActionsPanel({
   activeStates,
   hugCooldownSec,
   isHugging,
+  isDraggingLayout,
+  onToggleDragLayout,
 }: AvatarActionsPanelProps) {
   const tuneCfg = useMiTuneConfig();
   const av = tuneCfg.avatar;
@@ -144,6 +163,10 @@ export function AvatarActionsPanel({
       shortcutAnchor: DEFAULT_AVATAR_SHORTCUT_ANCHOR,
       shortcutStyle: DEFAULT_AVATAR_SHORTCUT_STYLE,
       shortcutScale: DEFAULT_AVATAR_SHORTCUT_SCALE,
+      shortcutOpacity: DEFAULT_AVATAR_SHORTCUT_OPACITY,
+      shortcutOffsetX: DEFAULT_AVATAR_SHORTCUT_OFFSET_X,
+      shortcutOffsetY: DEFAULT_AVATAR_SHORTCUT_OFFSET_Y,
+      showInteractionBarWhenAvatarOff: true,
     });
     soundEngine.playPaperPop();
   };
@@ -152,19 +175,19 @@ export function AvatarActionsPanel({
     <div
       data-testid="avatar-actions-panel"
       role="dialog"
-      aria-label="Avatar actions and shortcut customizer"
+      aria-label="Mi interactions and button layout customizer"
       onPointerDown={(e) => e.stopPropagation()}
-      className="w-[min(342px,calc(100vw-24px))] max-h-[min(510px,calc(100dvh-195px))] flex flex-col rounded-2xl bg-[#fffdf8]/95 backdrop-blur-md border-[1.5px] border-[#1E2442]/80 shadow-[0_14px_34px_rgba(30,36,66,0.22)] overflow-hidden animate-whisper-fade"
+      className="w-[min(352px,calc(100vw-24px))] max-h-[min(540px,calc(100dvh-190px))] flex flex-col rounded-2xl bg-[#fffdf8]/95 backdrop-blur-md border-[1.5px] border-[#1E2442]/80 shadow-[0_14px_34px_rgba(30,36,66,0.22)] overflow-hidden animate-whisper-fade"
     >
       {/* Header + 2-Tab Switcher */}
       <div className="px-3 pt-2.5 pb-2 border-b border-[#1E2442]/12 bg-[#FAF6EE]/90 shrink-0 space-y-2">
         <div className="flex items-center justify-between gap-2">
           <span className="font-sketch-mono text-[11px] font-bold tracking-tight text-[#1E2442]">
-            avatar actions &amp; shortcuts
+            mi interactions &amp; layout
           </span>
           <button
             type="button"
-            aria-label="Close avatar actions panel"
+            aria-label="Close interactions panel"
             data-testid="avatar-panel-close-btn"
             onClick={onClose}
             className="p-1 rounded-full hover:bg-[#1E2442]/10 text-[#1E2442]/75 cursor-pointer"
@@ -175,7 +198,7 @@ export function AvatarActionsPanel({
 
         <div
           role="tablist"
-          aria-label="Avatar panel tabs"
+          aria-label="Interaction panel tabs"
           className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-[#1E2442]/8 border border-[#1E2442]/10"
         >
           <button
@@ -191,7 +214,7 @@ export function AvatarActionsPanel({
             }`}
           >
             <Sparkles className="w-3 h-3" />
-            <span>Actions (14)</span>
+            <span>Actions ({AVATAR_ACTION_REGISTRY.length})</span>
           </button>
           <button
             type="button"
@@ -206,7 +229,7 @@ export function AvatarActionsPanel({
             }`}
           >
             <SlidersHorizontal className="w-3 h-3" />
-            <span>Shortcuts &amp; Layout</span>
+            <span>Customize Layout</span>
           </button>
         </div>
       </div>
@@ -215,7 +238,7 @@ export function AvatarActionsPanel({
       <div className="p-3 overflow-y-auto space-y-3">
         {activeTab === 'actions' ? (
           <>
-            {/* All 14 Actions Grid */}
+            {/* All 17 Mi Interaction Actions Grid */}
             <div
               data-testid="avatar-panel-actions-grid"
               className="grid grid-cols-2 gap-1.5"
@@ -257,7 +280,12 @@ export function AvatarActionsPanel({
                   >
                     <Icon
                       className={`w-3.5 h-3.5 shrink-0 ${
-                        isHugAction && !isHugging && !hugCooling ? 'text-[#b84c65]' : ''
+                        (isHugAction || action.id === 'pet_head' || action.id === 'compliment') &&
+                        !isHugging &&
+                        !hugCooling &&
+                        !isActive
+                          ? 'text-[#b84c65]'
+                          : ''
                       }`}
                     />
                     <span className="truncate flex-1">{displayLabel}</span>
@@ -427,8 +455,46 @@ export function AvatarActionsPanel({
             </div>
           </>
         ) : (
-          /* Tab 2: Shortcuts & Layout Customizer */
+          /* Tab 2: Full Interaction Button Layout Customizer */
           <div data-testid="avatar-panel-shortcuts-tab" className="space-y-3">
+            {/* Direct Drag-to-Move Bar + Always-Show Toggle */}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="shortcut-drag-move-btn"
+                aria-pressed={isDraggingLayout}
+                onClick={onToggleDragLayout}
+                className={`flex-1 py-1.5 px-2.5 rounded-xl border font-sketch-mono text-[10.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  isDraggingLayout
+                    ? 'bg-[#b84c65] text-[#fffdf8] border-[#8c3248]'
+                    : 'bg-[#1E2442] text-[#FAF8F3] border-[#1E2442] hover:bg-[#2b3460]'
+                }`}
+              >
+                <Move className="w-3.5 h-3.5" />
+                <span>{isDraggingLayout ? 'Lock Bar Position' : 'Drag to Move Bar'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="shortcut-show-when-off-btn"
+                aria-pressed={av.showInteractionBarWhenAvatarOff}
+                onClick={() =>
+                  miTuneStore.updateParam(
+                    'avatar',
+                    'showInteractionBarWhenAvatarOff',
+                    !av.showInteractionBarWhenAvatarOff,
+                  )
+                }
+                title="Keep Mi interaction buttons visible even when Walk With Mi avatar is off"
+                className={`py-1.5 px-2.5 rounded-xl border font-sketch-mono text-[10px] font-medium cursor-pointer transition-colors ${
+                  av.showInteractionBarWhenAvatarOff
+                    ? 'bg-[#eef3ec] text-[#274231] border-[#4f7259]/40'
+                    : 'bg-white text-[#555463] border-[#1E2442]/20'
+                }`}
+              >
+                {av.showInteractionBarWhenAvatarOff ? 'Always On' : 'Avatar Only'}
+              </button>
+            </div>
+
             {/* Pinned Order Reorder List */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
@@ -499,10 +565,10 @@ export function AvatarActionsPanel({
               )}
             </div>
 
-            {/* Pin / Unpin All 14 Actions */}
+            {/* Pin / Unpin All 17 Mi Interactions */}
             <div className="space-y-1.5 pt-2 border-t border-[#1E2442]/12">
               <span className="font-sketch-mono text-[10.5px] font-semibold text-[#1E2442]">
-                Choose Pinned Actions (0–{MAX_PINNED_SHORTCUTS})
+                Choose Pinned Interactions (0–{MAX_PINNED_SHORTCUTS})
               </span>
               <div className="grid grid-cols-2 gap-1">
                 {AVATAR_ACTION_REGISTRY.map((action) => {
@@ -536,12 +602,12 @@ export function AvatarActionsPanel({
               </div>
             </div>
 
-            {/* Layout Mode */}
+            {/* Layout Mode (4 options) */}
             <div className="space-y-1 pt-2 border-t border-[#1E2442]/12">
               <span className="font-sketch-mono text-[10px] font-semibold text-[#1E2442]">
-                Shortcut Layout
+                Bar Layout
               </span>
-              <div className="grid grid-cols-3 gap-1">
+              <div className="grid grid-cols-4 gap-1">
                 {LAYOUT_OPTIONS.map((opt) => {
                   const selected = av.shortcutLayout === opt.id;
                   return (
@@ -551,7 +617,7 @@ export function AvatarActionsPanel({
                       data-testid={`shortcut-layout-${opt.id}`}
                       aria-pressed={selected}
                       onClick={() => miTuneStore.updateParam('avatar', 'shortcutLayout', opt.id)}
-                      className={`py-1.5 px-1.5 rounded-lg font-sketch-mono text-[10px] border cursor-pointer ${
+                      className={`py-1.5 px-1 rounded-lg font-sketch-mono text-[10px] border cursor-pointer ${
                         selected
                           ? 'bg-[#1E2442] text-[#FAF8F3] border-[#1E2442]'
                           : 'bg-white text-[#1E2442] border-[#1E2442]/20 hover:bg-[#f2efe8]'
@@ -564,7 +630,7 @@ export function AvatarActionsPanel({
               </div>
             </div>
 
-            {/* Anchor Placement */}
+            {/* Screen Anchor (7 presets) */}
             <div className="space-y-1">
               <span className="font-sketch-mono text-[10px] font-semibold text-[#1E2442]">
                 Screen Anchor
@@ -578,7 +644,13 @@ export function AvatarActionsPanel({
                       type="button"
                       data-testid={`shortcut-anchor-${opt.id}`}
                       aria-pressed={selected}
-                      onClick={() => miTuneStore.updateParam('avatar', 'shortcutAnchor', opt.id)}
+                      onClick={() => {
+                        miTuneStore.updateCategory('avatar', {
+                          shortcutAnchor: opt.id,
+                          shortcutOffsetX: 0,
+                          shortcutOffsetY: 0,
+                        });
+                      }}
                       className={`py-1 px-2 rounded-lg font-sketch-mono text-[10px] border cursor-pointer ${
                         selected
                           ? 'bg-[#1E2442] text-[#FAF8F3] border-[#1E2442]'
@@ -592,10 +664,10 @@ export function AvatarActionsPanel({
               </div>
             </div>
 
-            {/* Button Style */}
+            {/* Button Style (3 styles) */}
             <div className="space-y-1">
               <span className="font-sketch-mono text-[10px] font-semibold text-[#1E2442]">
-                Button Style
+                Button Density &amp; Style
               </span>
               <div className="grid grid-cols-3 gap-1">
                 {STYLE_OPTIONS.map((opt) => {
@@ -620,27 +692,97 @@ export function AvatarActionsPanel({
               </div>
             </div>
 
-            {/* Scale Slider */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between font-sketch-mono text-[10px] text-[#555463]">
-                <label htmlFor="avatar-shortcut-scale">Button Size</label>
-                <span className="text-[#1E2442] font-semibold tabular-nums">
-                  {av.shortcutScale.toFixed(2)}×
-                </span>
+            {/* Size + Opacity + Fine X/Y Offset Sliders */}
+            <div className="space-y-2 pt-1 border-t border-[#1E2442]/12">
+              <div className="space-y-0.5">
+                <div className="flex items-center justify-between font-sketch-mono text-[10px] text-[#555463]">
+                  <label htmlFor="avatar-shortcut-scale">Button Size</label>
+                  <span className="text-[#1E2442] font-semibold tabular-nums">
+                    {av.shortcutScale.toFixed(2)}×
+                  </span>
+                </div>
+                <input
+                  id="avatar-shortcut-scale"
+                  data-testid="shortcut-scale-slider"
+                  type="range"
+                  min={0.8}
+                  max={1.25}
+                  step={0.05}
+                  value={av.shortcutScale}
+                  onChange={(e) =>
+                    miTuneStore.updateParam('avatar', 'shortcutScale', Number(e.target.value))
+                  }
+                  className="w-full accent-[#1E2442] cursor-pointer"
+                />
               </div>
-              <input
-                id="avatar-shortcut-scale"
-                data-testid="shortcut-scale-slider"
-                type="range"
-                min={0.85}
-                max={1.2}
-                step={0.05}
-                value={av.shortcutScale}
-                onChange={(e) =>
-                  miTuneStore.updateParam('avatar', 'shortcutScale', Number(e.target.value))
-                }
-                className="w-full accent-[#1E2442] cursor-pointer"
-              />
+
+              <div className="space-y-0.5">
+                <div className="flex items-center justify-between font-sketch-mono text-[10px] text-[#555463]">
+                  <label htmlFor="avatar-shortcut-opacity">Bar Opacity</label>
+                  <span className="text-[#1E2442] font-semibold tabular-nums">
+                    {Math.round(av.shortcutOpacity * 100)}%
+                  </span>
+                </div>
+                <input
+                  id="avatar-shortcut-opacity"
+                  data-testid="shortcut-opacity-slider"
+                  type="range"
+                  min={0.65}
+                  max={1.0}
+                  step={0.05}
+                  value={av.shortcutOpacity}
+                  onChange={(e) =>
+                    miTuneStore.updateParam('avatar', 'shortcutOpacity', Number(e.target.value))
+                  }
+                  className="w-full accent-[#1E2442] cursor-pointer"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-0.5">
+                  <div className="flex items-center justify-between font-sketch-mono text-[9.5px] text-[#555463]">
+                    <label htmlFor="avatar-shortcut-offset-x">Fine X</label>
+                    <span className="text-[#1E2442] font-semibold tabular-nums">
+                      {av.shortcutOffsetX > 0 ? `+${av.shortcutOffsetX}` : av.shortcutOffsetX}px
+                    </span>
+                  </div>
+                  <input
+                    id="avatar-shortcut-offset-x"
+                    data-testid="shortcut-offset-x-slider"
+                    type="range"
+                    min={SHORTCUT_OFFSET_MIN}
+                    max={SHORTCUT_OFFSET_MAX}
+                    step={4}
+                    value={av.shortcutOffsetX}
+                    onChange={(e) =>
+                      miTuneStore.updateParam('avatar', 'shortcutOffsetX', Number(e.target.value))
+                    }
+                    className="w-full accent-[#1E2442] cursor-pointer"
+                  />
+                </div>
+
+                <div className="space-y-0.5">
+                  <div className="flex items-center justify-between font-sketch-mono text-[9.5px] text-[#555463]">
+                    <label htmlFor="avatar-shortcut-offset-y">Fine Y</label>
+                    <span className="text-[#1E2442] font-semibold tabular-nums">
+                      {av.shortcutOffsetY > 0 ? `+${av.shortcutOffsetY}` : av.shortcutOffsetY}px
+                    </span>
+                  </div>
+                  <input
+                    id="avatar-shortcut-offset-y"
+                    data-testid="shortcut-offset-y-slider"
+                    type="range"
+                    min={SHORTCUT_OFFSET_MIN}
+                    max={SHORTCUT_OFFSET_MAX}
+                    step={4}
+                    value={av.shortcutOffsetY}
+                    onChange={(e) =>
+                      miTuneStore.updateParam('avatar', 'shortcutOffsetY', Number(e.target.value))
+                    }
+                    className="w-full accent-[#1E2442] cursor-pointer"
+                  />
+                </div>
+              </div>
             </div>
 
             {/* Reset Default Layout */}

@@ -7,6 +7,7 @@ import { MiCharacterRig } from '../components/MiCharacterModel';
 import { worldStore, useWorldStore } from '../store/worldStore';
 import { userAvatarState } from '../character/userAvatarState';
 import { avatarHugState } from '../character/avatarHugController';
+import { miAgencyEngine } from '../brain/miAgencyEngine';
 import {
   computeUserAvatarPresenceSnapshot,
   publishUserAvatarPresence,
@@ -103,6 +104,12 @@ import {
   type MiTouchMoveOutcome,
 } from './miTouchGesture';
 import { isMultiTouchNavigationActive } from './cameraNavMath';
+import {
+  computeVelocityTiltAndBank,
+  dampSpring,
+  dampSpringAngle,
+  footstepPuffBus,
+} from '../world/miMeadowPolish';
 
 const _vecA = new THREE.Vector3();
 const _gazeWorldTuple: [number, number, number] = [0, 0, 0];
@@ -327,6 +334,11 @@ export function ChibiCharacter() {
   const sparkTex = useMemo(() => getMoodSparkTexture(), []);
 
   const headingRef = useRef(0);
+  const prevHeadingRef = useRef(0);
+  const walkSpeedRampRef = useRef({ value: 0, vel: { value: 0 } });
+  const bankRollSpringRef = useRef({ value: 0, vel: { value: 0 } });
+  const headYawSpringRef = useRef({ value: 0, vel: { value: 0 } });
+  const headPitchSpringRef = useRef({ value: 0, vel: { value: 0 } });
   const bodyYawSpringRef = useRef(createSpring1D(0));
   const poutStateRef = useRef(createPoutTurnAwayState());
   const prevPoutSeqRef = useRef(0);
@@ -677,6 +689,9 @@ export function ChibiCharacter() {
     if (worldStore.getState().drawMode || worldEditStore.isEditMode()) return;
     e.stopPropagation();
     worldStore.lastCharacterPointerAt = performance.now();
+    if (miAgencyEngine.isOfferingHug()) {
+      miAgencyEngine.acceptHugOffer();
+    }
   };
 
   useFrame((state, rawDelta) => {
@@ -699,7 +714,13 @@ export function ChibiCharacter() {
     const hesWave = 0.5 + 0.5 * Math.sin(t * 1.15 + Math.sin(t * 0.43) * 2.1);
     const hesitationMult =
       hesitation > 0.48 && hesWave > 0.78 ? Math.max(0.28, 1 - hesitation * 0.72) : 1;
-    const walkSpeed = baseWalkSpeed * strideCadence * hesitationMult * (anim.isNapping ? 0.6 : 1);
+    const agencyBoost = miAgencyEngine.getSnapshot().speedBoostMultiplier;
+    const walkSpeed =
+      baseWalkSpeed *
+      strideCadence *
+      hesitationMult *
+      agencyBoost *
+      (anim.isNapping ? 0.6 : 1);
 
     // 1a. Direct WASD / Arrow-Key strolling
     let keyInputX = 0;
@@ -715,6 +736,27 @@ export function ChibiCharacter() {
     const isKeyWalking = keyInputX !== 0 || keyInputZ !== 0;
     let headLeadAngle = 0;
 
+    // Gentle critically-damped walk speed ramp (no robotic 0 -> max snap on start or stop)
+    const distToTarget = anim.isMoving
+      ? Math.hypot(anim.targetPosition[0] - anim.position[0], anim.targetPosition[2] - anim.position[2])
+      : 0;
+    const arriveEase =
+      anim.isMoving && distToTarget < 0.65 ? Math.max(0.32, distToTarget / 0.65) : 1.0;
+    const desiredWalkSpeed = isKeyWalking
+      ? walkSpeed
+      : anim.isMoving
+        ? walkSpeed * arriveEase
+        : 0;
+    const smoothWalkSpeed = dampSpring(
+      walkSpeedRampRef.current.value,
+      desiredWalkSpeed,
+      walkSpeedRampRef.current.vel,
+      desiredWalkSpeed > walkSpeedRampRef.current.value ? 0.16 : 0.13,
+      dt,
+    );
+    walkSpeedRampRef.current.value = Math.max(0, smoothWalkSpeed);
+    const activeStepSpeed = Math.max(0.28, walkSpeedRampRef.current.value);
+
     if (isKeyWalking) {
       camera.getWorldDirection(_camFwd);
       _camFwd.y = 0;
@@ -726,8 +768,8 @@ export function ChibiCharacter() {
       const dz = _camFwd.z * keyInputZ + _camRight.z * keyInputX;
       const len = Math.hypot(dx, dz) || 1;
       const clamped = clampToIsland(
-        anim.position[0] + (dx / len) * walkSpeed * dt,
-        anim.position[2] + (dz / len) * walkSpeed * dt,
+        anim.position[0] + (dx / len) * activeStepSpeed * dt,
+        anim.position[2] + (dz / len) * activeStepSpeed * dt,
       );
       anim.position[0] = clamped.x;
       anim.position[2] = clamped.z;
@@ -745,11 +787,14 @@ export function ChibiCharacter() {
       headLeadAngle = THREE.MathUtils.clamp(dAngle * 0.55, -0.35, 0.35);
       headingRef.current += dAngle * (1 - Math.exp(-5.4 * dt));
 
-      walkCycleRef.current += dt * (walkSpeed * 3.8);
+      walkCycleRef.current += dt * (activeStepSpeed * 3.8);
       const beat = Math.floor(walkCycleRef.current / Math.PI);
       if (beat !== lastStepBeatRef.current) {
         lastStepBeatRef.current = beat;
         soundEngine.playFootstep();
+        if (activeStepSpeed > 0.5) {
+          footstepPuffBus.emit(anim.position[0], anim.position[2], (dx / len) * activeStepSpeed, (dz / len) * activeStepSpeed, 0.9);
+        }
       }
     } else if (anim.isMoving) {
       // 1b. Deliberate waddle toward destination with obstacle avoidance
@@ -757,7 +802,7 @@ export function ChibiCharacter() {
       const step = computeAvoidanceStep(
         { x: anim.position[0], z: anim.position[2] },
         { x: anim.targetPosition[0], z: anim.targetPosition[2] },
-        walkSpeed * dt,
+        activeStepSpeed * dt,
         storeState.props,
         ignoreId,
       );
@@ -776,11 +821,20 @@ export function ChibiCharacter() {
         dt,
       );
 
-      walkCycleRef.current += dt * (walkSpeed * 3.8);
+      walkCycleRef.current += dt * (activeStepSpeed * 3.8);
       const beat = Math.floor(walkCycleRef.current / Math.PI);
       if (beat !== lastStepBeatRef.current) {
         lastStepBeatRef.current = beat;
         soundEngine.playFootstep();
+        if (activeStepSpeed > 0.55) {
+          footstepPuffBus.emit(
+            anim.position[0],
+            anim.position[2],
+            Math.sin(headingRef.current) * activeStepSpeed,
+            Math.cos(headingRef.current) * activeStepSpeed,
+            0.88,
+          );
+        }
       }
 
       if (step.arrived) {
@@ -792,6 +846,21 @@ export function ChibiCharacter() {
     anim.velocity[0] = (anim.position[0] - prevX) / safeDt;
     anim.velocity[1] = (anim.position[2] - prevZ) / safeDt;
     const horizSpeed = Math.hypot(anim.velocity[0], anim.velocity[1]);
+
+    // Compute subtle velocity-driven forward lean (±4°) and turn banking (±4°)
+    let dHeading = headingRef.current - prevHeadingRef.current;
+    while (dHeading > Math.PI) dHeading -= Math.PI * 2;
+    while (dHeading < -Math.PI) dHeading += Math.PI * 2;
+    prevHeadingRef.current = headingRef.current;
+    const headingRate = dHeading / safeDt;
+    const motionTilt = computeVelocityTiltAndBank(horizSpeed, baseWalkSpeed, headingRate);
+    bankRollSpringRef.current.value = dampSpring(
+      bankRollSpringRef.current.value,
+      motionTilt.bankRollRad,
+      bankRollSpringRef.current.vel,
+      0.16,
+      dt,
+    );
 
     const walkingNow = (anim.isMoving || isKeyWalking) && horizSpeed >= 0.05;
     const seatedNow = anim.isSitting && !walkingNow;
@@ -1143,6 +1212,7 @@ export function ChibiCharacter() {
         anim.position[2],
       );
       rootRef.current.rotation.y = headingRef.current + gestureSpin;
+      rootRef.current.rotation.z = walkingNow ? bankRollSpringRef.current.value : bankRollSpringRef.current.value * 0.25;
     }
 
     const rigHeadYaw = safeNum(rig.headYawOffset, 0, -0.45, 0.45);
@@ -1408,7 +1478,7 @@ export function ChibiCharacter() {
     // 5b. Step Continuous Asymmetric 28-Channel Expression Rig (ZERO per-frame allocations!)
     let poseOverride: MiHandPoseId | null = null;
     const activeHugPhase = avatarHugState.phase;
-    if (activeHugPhase === 'embrace') {
+    if (activeHugPhase === 'embrace' || miAgencyEngine.isOfferingHug()) {
       poseOverride = 'hands_hug_embrace';
     } else if (activeHugPhase === 'embrace_resist') {
       poseOverride = 'hands_shy_fidget';
@@ -1494,8 +1564,20 @@ export function ChibiCharacter() {
       outlineThickness: tune.world.inkOutlineThickness,
       nightFactor: computeNightFactor(anim.ambientLightLevel),
 
-      headYawOffset: targetHeadYaw,
-      headPitchOffset: clampedPitch,
+      headYawOffset: (headYawSpringRef.current.value = dampSpringAngle(
+        headYawSpringRef.current.value,
+        targetHeadYaw,
+        headYawSpringRef.current.vel,
+        0.11,
+        dt,
+      )),
+      headPitchOffset: (headPitchSpringRef.current.value = dampSpring(
+        headPitchSpringRef.current.value,
+        clampedPitch,
+        headPitchSpringRef.current.vel,
+        0.11,
+        dt,
+      )),
       headTiltRollZ: targetHeadRoll,
       eyeDartX: idleGlanceCurrentRef.current[0],
       eyeDartY: idleGlanceCurrentRef.current[1],
@@ -1509,6 +1591,7 @@ export function ChibiCharacter() {
 
       torsoLeanForward:
         safeNum(rig.torsoLeanForward, 0, -0.24, 0.28) +
+        motionTilt.forwardLeanRad +
         (anim.isCrouching ? 0.14 : anim.isNapping ? 0.12 : 0),
       torsoSlump: safeNum(rig.torsoSlump, 0, -0.12, 0.25),
       shoulderAngleAway: safeNum(rig.shoulderAngleAway, 0, -0.55, 0.55),

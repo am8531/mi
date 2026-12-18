@@ -100,7 +100,7 @@ export function computeShadowCameraFar(clearingRadius: number): number {
 /** Perspective camera far clip plane scaled with clearing radius */
 export function computeCameraFar(clearingRadius: number): number {
   const safeR = clampClearingRadius(clearingRadius);
-  return round3(Math.max(140.0, safeR * 8.0));
+  return round3(Math.max(260.0, safeR * 10.0));
 }
 
 /** OrbitControls maxDistance scaled proportionally with clearingRadius */

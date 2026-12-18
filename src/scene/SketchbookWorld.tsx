@@ -27,7 +27,6 @@ import {
   ESPRESSO_INK,
   getHalftonePaperTexture,
   getInkOutlineMaterial,
-  getMeadowCourtyardTextures,
   getSketchCloudTexture,
   getSketchMoonTexture,
   getSketchSunBoilFrames,
@@ -38,6 +37,10 @@ import {
 import { clampToIsland, ISLAND_RADIUS, LANDMARKS } from '../utils/navigation';
 import { sampleAperiodicWave } from '../utils/organicMotion';
 import { sampleCircadianVisuals } from '../utils/circadian';
+import {
+  computeDistantSkyArcPosition,
+  getSunGlowHaloTexture,
+} from '../world/miWorldTime';
 import { createTripleTapDetector } from '../utils/tripleTapDetector';
 import { useWorldStore, worldStore } from '../store/worldStore';
 import { miBrainRuntime } from '../brain/miBrainRuntime';
@@ -68,8 +71,10 @@ import { EditableWorldProp, WorldEditSceneController } from './EditableWorldProp
 import { useWorldEditStore, worldEditStore } from '../store/worldEditStore';
 import { miConfigRef, useMiTuneConfig } from '../config/miTuneConfig';
 import {
+  AmbientSunMotes,
   DistantHorizonSilhouettes,
   DynamicPerimeterFence,
+  FootstepDustPuffs,
   LivingMeadowFoliage,
 } from './MeadowDetails';
 import {
@@ -78,6 +83,7 @@ import {
   computeShadowCameraFar,
   computeShadowFrustumHalfSize,
 } from './worldSpaceMath';
+import { dampSpring, getWarmPaperGroundTexture } from '../world/miMeadowPolish';
 import {
   getEffectiveButterflyCount,
   isButterflyObject,
@@ -262,6 +268,7 @@ function AtmosphereLighting({ shadowsEnabled }: { shadowsEnabled: boolean }) {
   const tmpInkLight = useMemo(() => new THREE.Color('#787584'), []);
   const tmpInkDark = useMemo(() => new THREE.Color('#141318'), []);
   const lastShadowRadiusRef = useRef<number>(-1);
+  const shadowFocusRef = useRef({ x: 0, z: 0, vx: { value: 0 }, vz: { value: 0 } });
 
   useEffect(() => {
     scene.background = bgCol;
@@ -324,19 +331,38 @@ function AtmosphereLighting({ shadowsEnabled }: { shadowsEnabled: boolean }) {
         v.sunIntensity * exposure * worldCfg.directionalLightIntensity * presetSunMult,
         alpha,
       );
-      const sunDistScale = Math.max(1.0, worldCfg.clearingRadius / 13.0);
-      const sunLightY =
-        (manualSunHeight !== null
-          ? 5.2 + manualSunHeight * 9.5
-          : Math.max(5.5, v.sunPos[1] * 3.1)) * sunDistScale;
-      const sunLightX =
-        (manualSunHeight !== null ? -5.0 + manualSunHeight * 6.0 : v.sunPos[0] * 1.4) * sunDistScale;
-      sunRef.current.position.set(sunLightX, sunLightY, 8.2 * sunDistScale);
+      const skyArc = computeDistantSkyArcPosition(
+        effectiveHour,
+        worldCfg.clearingRadius,
+        manualSunHeight,
+      );
+      const useMoonDir = skyArc.sunOpacity <= 0.05 && skyArc.moonOpacity > 0.05;
+      const lightDir = useMoonDir ? skyArc.moonLightDir : skyArc.sunLightDir;
+      const sunDistScale = Math.max(1.0, Math.min(1.85, worldCfg.clearingRadius / 13.0));
+      const lightReach = 14.5 * sunDistScale;
+      const sunLightX = lightDir[0] * lightReach;
+      const sunLightY = Math.max(6.4, lightDir[1] * lightReach * 1.45);
+      // Keep directional light slightly forward-elevated so characters & meadow props catch warm modeling
+      const sunLightZ = Math.abs(lightDir[2]) * lightReach * 0.65;
 
-      // Dynamically resize orthographic shadow frustum ONLY when clearingRadius changes (zero per-frame projection rebuilds)
+      // Track the active meadow focal center (Mi or Mi+Avatar midpoint) so crisp shadows
+      // follow characters smoothly across the 30m Vast Meadow without shadow-map swimming.
+      const miPos = worldStore.anim.position;
+      const hasAvatar = miConfigRef.current.avatar.avatarEnabled && userAvatarState.active;
+      const goalFocusX = hasAvatar ? (miPos[0] + userAvatarState.x) * 0.5 : miPos[0];
+      const goalFocusZ = hasAvatar ? (miPos[2] + userAvatarState.z) * 0.5 : miPos[2];
+      const sf = shadowFocusRef.current;
+      sf.x = dampSpring(sf.x, goalFocusX, sf.vx, 0.35, dt);
+      sf.z = dampSpring(sf.z, goalFocusZ, sf.vz, 0.35, dt);
+
+      sunRef.current.position.set(sf.x + sunLightX, sunLightY, sf.z + sunLightZ);
+      sunRef.current.target.position.set(sf.x, 0, sf.z);
+      sunRef.current.target.updateMatrixWorld();
+
+      // Dynamically resize tight orthographic shadow frustum ONLY when clearingRadius changes
       if (Math.abs(worldCfg.clearingRadius - lastShadowRadiusRef.current) > 0.1) {
         lastShadowRadiusRef.current = worldCfg.clearingRadius;
-        const half = computeShadowFrustumHalfSize(worldCfg.clearingRadius);
+        const half = Math.min(16.5, computeShadowFrustumHalfSize(worldCfg.clearingRadius));
         const cam = sunRef.current.shadow.camera;
         cam.left = -half;
         cam.right = half;
@@ -374,6 +400,8 @@ function AtmosphereLighting({ shadowsEnabled }: { shadowsEnabled: boolean }) {
       );
     }
     if (scene.fog && scene.fog instanceof THREE.FogExp2) {
+      // Blend fog softly toward live background color for seamless horizon melting across all sky phases
+      tmpFogCol.lerp(tmpBgCol, 0.35);
       tmpFogCol.r = Math.min(1, tmpFogCol.r);
       tmpFogCol.g = Math.min(1, tmpFogCol.g);
       tmpFogCol.b = Math.min(1, tmpFogCol.b);
@@ -403,14 +431,15 @@ function AtmosphereLighting({ shadowsEnabled }: { shadowsEnabled: boolean }) {
         color={initial.sunColor}
         castShadow={shadowsEnabled}
         shadow-mapSize={[1024, 1024]}
-        shadow-camera-left={-16}
-        shadow-camera-right={16}
-        shadow-camera-top={16}
-        shadow-camera-bottom={-16}
+        shadow-radius={3.5}
+        shadow-camera-left={-15}
+        shadow-camera-right={15}
+        shadow-camera-top={15}
+        shadow-camera-bottom={-15}
         shadow-camera-near={1}
-        shadow-camera-far={46}
-        shadow-bias={-0.0005}
-        shadow-normalBias={0.025}
+        shadow-camera-far={48}
+        shadow-bias={-0.0004}
+        shadow-normalBias={0.018}
       />
       <directionalLight
         ref={rimRef}
@@ -423,13 +452,16 @@ function AtmosphereLighting({ shadowsEnabled }: { shadowsEnabled: boolean }) {
 }
 
 /**
- * Continuous 24-hour sky sun & crescent moon arcing gracefully over the sketchbook horizon.
+ * Continuous 24-hour sky sun, soft atmospheric halo & crescent moon arcing gracefully
+ * along a distant sky dome (>= 90m, well beyond the 30m meadow horizon, fence & trees).
  */
 function SketchyInkSunAndMoon() {
   const treeShakeSeq = useWorldStore((s) => s.treeShakeSeq);
+  const sunGlowRef = useRef<THREE.Sprite>(null);
   const sunRef = useRef<THREE.Sprite>(null);
   const moonRef = useRef<THREE.Sprite>(null);
   const sunFrames = useMemo(() => getSketchSunBoilFrames(), []);
+  const sunGlowTex = useMemo(() => getSunGlowHaloTexture(), []);
   const moonTex = useMemo(() => getSketchMoonTexture(), []);
   const pulseRef = useRef(0);
   const prevSeqRef = useRef(treeShakeSeq);
@@ -447,47 +479,95 @@ function SketchyInkSunAndMoon() {
     const manualSunHeight = worldStore.getState().settings.sunHeight;
     const effectiveHour =
       manualSunHeight !== null ? 6.5 + manualSunHeight * 6.5 : worldStore.anim.circadianHour;
-    const v = sampleCircadianVisuals(effectiveHour);
-    const driftY = sampleAperiodicWave(t * 0.55, 1.3) * 0.09;
-    const driftX = sampleAperiodicWave(t * 0.42, 4.1) * 0.07;
+    const clearingRadius = miConfigRef.current.world.clearingRadius;
+    const skyPreset = miConfigRef.current.world.skyPreset;
+    const skyArc = computeDistantSkyArcPosition(effectiveHour, clearingRadius, manualSunHeight);
+
+    const driftScale = skyArc.skyRadius / 90.0;
+    const driftY = sampleAperiodicWave(t * 0.45, 1.3) * 0.42 * driftScale;
+    const driftX = sampleAperiodicWave(t * 0.34, 4.1) * 0.32 * driftScale;
     // 6 FPS hand-drawn line boil frame stepping for the wobbly sky sun rays
     const boilFrame = Math.floor(t * 6) % sunFrames.length;
 
-    if (sunRef.current) {
-      const sunOpacity = manualSunHeight !== null ? 0.98 : v.sunOpacity;
-      const sunX = manualSunHeight !== null ? -3.8 + manualSunHeight * 4.4 : v.sunPos[0];
-      const sunY = manualSunHeight !== null ? 1.55 + manualSunHeight * 3.65 : v.sunPos[1];
-      sunRef.current.visible = sunOpacity > 0.02;
-      sunRef.current.position.set(sunX + driftX, sunY + driftY, v.sunPos[2]);
-      const sc = 1.65 + Math.sin(pulseRef.current * Math.PI) * 0.24;
-      sunRef.current.scale.set(sc, sc, 1);
-      if (boilFrame !== lastBoilFrameRef.current) {
-        lastBoilFrameRef.current = boilFrame;
-        sunRef.current.material.map = sunFrames[boilFrame];
-        sunRef.current.material.needsUpdate = true;
+    const effectiveSunOpacity = skyPreset === 'night' ? 0 : skyArc.sunOpacity;
+    const effectiveMoonOpacity =
+      skyPreset === 'night' ? Math.max(0.88, skyArc.moonOpacity) : skyArc.moonOpacity;
+
+    const sunX = skyArc.sunPos[0] + driftX;
+    const sunY = skyArc.sunPos[1] + driftY;
+    const sunZ = skyArc.sunPos[2];
+
+    if (sunGlowRef.current) {
+      const showGlow = effectiveSunOpacity > 0.02;
+      sunGlowRef.current.visible = showGlow;
+      if (showGlow) {
+        // Place halo slightly behind the sun disk on the distant sky dome
+        sunGlowRef.current.position.set(sunX, sunY, sunZ - 0.8);
+        const haloPulse = 1 + Math.sin(t * 0.85) * 0.03 + Math.sin(pulseRef.current * Math.PI) * 0.14;
+        const glowSc = skyArc.sunGlowScale * haloPulse;
+        sunGlowRef.current.scale.set(glowSc, glowSc, 1);
+        sunGlowRef.current.material.opacity = effectiveSunOpacity * 0.62;
       }
-      sunRef.current.material.rotation =
-        sampleAperiodicWave(t * 0.35, 2.7) * 0.14 +
-        (boilFrame - 1) * 0.025 +
-        pulseRef.current * 0.4;
-      sunRef.current.material.opacity = sunOpacity * 0.96;
+    }
+
+    if (sunRef.current) {
+      const showSun = effectiveSunOpacity > 0.02;
+      sunRef.current.visible = showSun;
+      if (showSun) {
+        sunRef.current.position.set(sunX, sunY, sunZ);
+        const sc = skyArc.sunScale * (1 + Math.sin(pulseRef.current * Math.PI) * 0.14);
+        sunRef.current.scale.set(sc, sc, 1);
+        if (boilFrame !== lastBoilFrameRef.current) {
+          lastBoilFrameRef.current = boilFrame;
+          sunRef.current.material.map = sunFrames[boilFrame];
+          sunRef.current.material.needsUpdate = true;
+        }
+        sunRef.current.material.rotation =
+          sampleAperiodicWave(t * 0.35, 2.7) * 0.14 +
+          (boilFrame - 1) * 0.025 +
+          pulseRef.current * 0.4;
+        sunRef.current.material.opacity = effectiveSunOpacity * 0.96;
+      }
     }
 
     if (moonRef.current) {
-      const moonOpacity = manualSunHeight !== null ? 0 : v.moonOpacity;
-      moonRef.current.visible = moonOpacity > 0.02;
-      moonRef.current.position.set(v.moonPos[0] - driftX, v.moonPos[1] + driftY, v.moonPos[2]);
-      moonRef.current.scale.set(1.42, 1.42, 1);
-      moonRef.current.material.opacity = moonOpacity * 0.92;
+      const showMoon = effectiveMoonOpacity > 0.02;
+      moonRef.current.visible = showMoon;
+      if (showMoon) {
+        moonRef.current.position.set(
+          skyArc.moonPos[0] - driftX,
+          skyArc.moonPos[1] + driftY,
+          skyArc.moonPos[2],
+        );
+        moonRef.current.scale.set(skyArc.moonScale, skyArc.moonScale, 1);
+        moonRef.current.material.opacity = effectiveMoonOpacity * 0.94;
+      }
     }
   });
 
   return (
     <group>
       <sprite
+        ref={sunGlowRef}
+        position={[-16, 26, -86]}
+        scale={[32, 32, 1]}
+        renderOrder={-3}
+        raycast={NOOP_RAYCAST}
+      >
+        <spriteMaterial
+          map={sunGlowTex}
+          transparent
+          fog={false}
+          depthWrite={false}
+          color="#fff3d6"
+          toneMapped={false}
+        />
+      </sprite>
+      <sprite
         ref={sunRef}
-        position={[-1.85, 2.95, -7.2]}
-        scale={[1.65, 1.65, 1]}
+        position={[-16, 26, -85]}
+        scale={[13, 13, 1]}
+        renderOrder={-2}
         onPointerOver={(e) => {
           e.stopPropagation();
           setHoverCursor(true, 'paper sun · tap');
@@ -501,10 +581,30 @@ function SketchyInkSunAndMoon() {
           worldStore.shakeBlossomTree();
         }}
       >
-        <spriteMaterial map={sunFrames[0]} transparent depthWrite={false} color="#ffffff" toneMapped={false} />
+        <spriteMaterial
+          map={sunFrames[0]}
+          transparent
+          fog={false}
+          depthWrite={false}
+          color="#ffffff"
+          toneMapped={false}
+        />
       </sprite>
-      <sprite ref={moonRef} position={[2.2, 2.8, -7.6]} scale={[1.42, 1.42, 1]} visible={false}>
-        <spriteMaterial map={moonTex} transparent depthWrite={false} color="#eef1ff" toneMapped={false} />
+      <sprite
+        ref={moonRef}
+        position={[18, 28, -86]}
+        scale={[10.6, 10.6, 1]}
+        renderOrder={-2}
+        visible={false}
+      >
+        <spriteMaterial
+          map={moonTex}
+          transparent
+          fog={false}
+          depthWrite={false}
+          color="#eef1ff"
+          toneMapped={false}
+        />
       </sprite>
     </group>
   );
@@ -567,12 +667,13 @@ function WalkRippleIndicator() {
  * Tapping open paper registers a tactile `floor_tap` cue so Mi's neural policy can trot over!
  */
 function FloatingPaperIsland() {
-  const islandTex = useMemo(() => getMeadowCourtyardTextures(), []);
+  const warmPaperTex = useMemo(() => getWarmPaperGroundTexture(), []);
   const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
   const islandRootRef = useRef<THREE.Group>(null);
-  const floorMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const floorMatRef = useRef<THREE.MeshLambertMaterial>(null);
   const underMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const tmpCol = useMemo(() => new THREE.Color(), []);
+  const tmpEmissive = useMemo(() => new THREE.Color(), []);
   const tmpDreamCol = useMemo(() => new THREE.Color('#f7eef8'), []);
   const lastUvRadiusRef = useRef<number>(-1);
 
@@ -589,25 +690,31 @@ function FloatingPaperIsland() {
     }
     if (Math.abs(worldCfg.clearingRadius - lastUvRadiusRef.current) > 0.2) {
       lastUvRadiusRef.current = worldCfg.clearingRadius;
-      const uvRep = computeGroundUvRepeat(worldCfg.clearingRadius);
-      islandTex.map.repeat.set(uvRep, uvRep);
-      islandTex.bumpMap.repeat.set(uvRep, uvRep);
+      const uvRep = computeGroundUvRepeat(worldCfg.clearingRadius) * 1.15;
+      warmPaperTex.repeat.set(uvRep, uvRep);
     }
     const effectiveHour = resolveEffectiveCircadianHour(
       worldStore.anim.circadianHour,
       stSettings.sunHeight,
     );
     const exposure = THREE.MathUtils.clamp(stSettings.exposure || 1.0, 0.85, 1.35);
-    const paperBrightness = 0.9 + (exposure - 0.85) * 0.2;
+    const paperBrightness = 0.88 + (exposure - 0.85) * 0.2;
     const v = sampleCircadianVisuals(effectiveHour);
     if (floorMatRef.current) {
+      const isNightLike = v.isNight || worldCfg.skyPreset === 'night';
       tmpCol.set(v.paperTint).multiplyScalar(paperBrightness);
-      if (worldCfg.skyPreset === 'night') tmpCol.multiplyScalar(0.68);
+      if (worldCfg.skyPreset === 'night') tmpCol.multiplyScalar(0.62);
       else if (worldCfg.skyPreset === 'dream') tmpCol.lerp(tmpDreamCol, 0.25);
       tmpCol.r = Math.min(1, tmpCol.r);
       tmpCol.g = Math.min(1, tmpCol.g);
       tmpCol.b = Math.min(1, tmpCol.b);
       floorMatRef.current.color.lerp(tmpCol, alpha);
+      // Soft self-lit warm paper floor lift keeps shadows crisp and soft without muddying paper white
+      tmpEmissive.copy(tmpCol);
+      floorMatRef.current.emissive.lerp(tmpEmissive, alpha);
+      const targetEmissive = isNightLike ? 0.16 : 0.42;
+      floorMatRef.current.emissiveIntensity +=
+        (targetEmissive - floorMatRef.current.emissiveIntensity) * alpha;
     }
     if (underMatRef.current) {
       tmpCol.set(v.undersideTint);
@@ -650,7 +757,7 @@ function FloatingPaperIsland() {
 
   return (
     <group ref={islandRootRef}>
-      {/* Crisp paper circular floor flush at y = 0 */}
+      {/* Warm cold-press watercolor paper circular floor flush at y = 0 with soft shadow reception */}
       <mesh
         position={[0, 0.0, 0]}
         rotation={[-Math.PI / 2, 0, 0]}
@@ -658,7 +765,14 @@ function FloatingPaperIsland() {
         onClick={handleGroundClick}
       >
         <circleGeometry args={[ISLAND_RADIUS, 72]} />
-        <meshBasicMaterial ref={floorMatRef} map={islandTex.map} color="#f8f7f3" toneMapped={false} />
+        <meshLambertMaterial
+          ref={floorMatRef}
+          map={warmPaperTex}
+          color="#f6f3eb"
+          emissive="#f6f3eb"
+          emissiveIntensity={0.42}
+          toneMapped={false}
+        />
       </mesh>
 
       {/* Crisp black-ink horizon rim ring right around the paper circle */}
@@ -2667,12 +2781,14 @@ export function SketchbookWorld() {
   const pointerDownRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const lastSkyWhisperAtRef = useRef(0);
   const skyTapCountRef = useRef(0);
+  const warmPaperVignette = tuneCfg.world.warmPaperVignette;
   const focusVignettePct = tuneCfg.camera.focusVignettePct;
   const { focusLineEnabled } = useFirstPersonVision();
   const baseVignette = resolveFocusVignetteOpacity(cameraFocus);
+  const focusBoost = Math.min(0.55, baseVignette * (focusVignettePct / 18));
   const vignetteOpacity = editMode
     ? 0
-    : Math.min(0.65, baseVignette * (focusVignettePct / 18));
+    : Math.min(0.62, (warmPaperVignette ? 0.16 : 0) + focusBoost);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -2708,6 +2824,7 @@ export function SketchbookWorld() {
       data-prop-spread={tuneCfg.world.propSpread}
       data-fence-style={tuneCfg.world.fenceStyle}
       data-foliage-density={tuneCfg.world.foliageDensity}
+      data-meadow-grass={tuneCfg.world.meadowGrassDensity}
       onPointerDownCapture={(e) => {
         pointerDownRef.current.x = e.clientX;
         pointerDownRef.current.y = e.clientY;
@@ -2720,7 +2837,7 @@ export function SketchbookWorld() {
         dpr={swWebGL ? 1 : [1, 2.5]}
         frameloop={activeFrameloop}
         resize={{ debounce: { scroll: 50, resize: 45 } }}
-        camera={{ position: [0.3, 4.35, 9.6], fov: cameraFov, near: 0.1, far: 140 }}
+        camera={{ position: [0.3, 4.35, 9.6], fov: cameraFov, near: 0.1, far: 300 }}
         gl={{
           antialias: true,
           preserveDrawingBuffer: true,
@@ -2798,6 +2915,8 @@ export function SketchbookWorld() {
         <FloatingPaperIsland />
         <DistantHorizonSilhouettes />
         <LivingMeadowFoliage />
+        <FootstepDustPuffs />
+        <AmbientSunMotes />
         <DynamicPerimeterFence />
         <WalkRippleIndicator />
         <Sketchbook3DFocusIndicator />
@@ -2874,7 +2993,7 @@ export function SketchbookWorld() {
         <CameraRig />
       </Canvas>
 
-      {/* Subtle radial focus vignette overlay drawing the eye to the 3D focal subject */}
+      {/* Subtle warm paper & focus vignette overlay framing the sketchbook meadow */}
       <div
         aria-hidden="true"
         data-testid="focus-vignette-overlay"
@@ -2883,7 +3002,9 @@ export function SketchbookWorld() {
         style={{
           opacity: vignetteOpacity,
           background:
-            'radial-gradient(ellipse 68% 62% at 50% 45%, rgba(28, 33, 56, 0) 56%, rgba(28, 33, 56, 0.55) 100%)',
+            focusBoost > 0.04
+              ? 'radial-gradient(ellipse 68% 62% at 50% 45%, rgba(28, 33, 56, 0) 56%, rgba(28, 33, 56, 0.52) 100%)'
+              : 'radial-gradient(ellipse 76% 72% at 50% 48%, rgba(62, 52, 38, 0) 64%, rgba(62, 52, 38, 0.24) 100%)',
         }}
       />
     </div>

@@ -1,5 +1,5 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
-import { MoreHorizontal, X } from 'lucide-react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Check, MoreHorizontal, Move, X } from 'lucide-react';
 import {
   AVATAR_COAT_PALETTES,
   AVATAR_HAIR_PALETTES,
@@ -23,6 +23,7 @@ import {
 } from '../character/userAvatarState';
 import {
   AVATAR_ACTION_BY_ID,
+  clampShortcutOffset,
   type AvatarActionId,
   type AvatarShortcutAnchor,
   type AvatarShortcutLayout,
@@ -35,12 +36,25 @@ import {
 } from '../character/avatarHugController';
 import { useWorldStore, worldStore } from '../store/worldStore';
 import { useWorldEditStore, worldEditStore } from '../store/worldEditStore';
-import { setFirstPersonPovEnabled } from '../ui/settings/AvatarCoPlayTab';
+import {
+  setAvatarWalkModeEnabled,
+  setFirstPersonPovEnabled,
+} from '../ui/settings/AvatarCoPlayTab';
 import { LANDMARKS } from '../utils/navigation';
 import { soundEngine } from '../audio/soundEngine';
 import { miEmotionState } from '../brain/miEmotionState';
 import { miBuiltInCortex } from '../brain/miBuiltInCortex';
-import { miAutonomousLife } from '../brain/miAutonomousLife';
+import { miBrainRuntime } from '../brain/miBrainRuntime';
+import { miAutoSketcher } from '../character/miAutoSketcher';
+import {
+  MI_HUG_ACCEPT_RELIEF_LINES,
+  evaluateMiConsentDecision,
+  miAgencyEngine,
+  type UserInitiatedRequestKind,
+} from '../brain/miAgencyEngine';
+import { pickFreshFromPool } from '../brain/miDialogueBank';
+import { miBrainWorker } from '../brain/miBrainWorker';
+import { clampToIsland } from '../utils/navigation';
 import {
   AVATAR_ACTION_ICONS,
   AvatarActionsPanel,
@@ -54,7 +68,33 @@ const HAIR_STYLE_OPTIONS: ReadonlyArray<{ id: AvatarHairStyle; label: string }> 
   { id: 'ponytail', label: 'Ponytail' },
 ];
 
-// Lightweight event bus so Settings -> Avatar & Co-Play can open the panel directly
+const WARM_COMPLIMENTS = [
+  {
+    user: 'You always make this meadow feel cozy, Mi.',
+    mi: 'ehh— really? …thank you. I like having you right here.',
+  },
+  {
+    user: 'Your sketchbook drawings are really sweet.',
+    mi: 'mhm! I’ll draw an extra nice one for you next.',
+  },
+  {
+    user: 'I’m really glad we’re hanging out today.',
+    mi: 'me too… the paper sky feels warmer when you’re around.',
+  },
+  {
+    user: 'You’re doing wonderfully, Mi.',
+    mi: 'o-oh! …that made my cloak feel all fluttery.',
+  },
+] as const;
+
+const GENTLE_PAT_LINES = [
+  'mhm… warm hand. thank you.',
+  'oh— soft pat… I feel calm already.',
+  'hehe… okay, maybe just a little longer.',
+  'that’s really gentle… thank you.',
+] as const;
+
+// Lightweight event bus so Top Menu / Settings can open the panel directly
 type OpenPanelListener = (tab: AvatarPanelTab) => void;
 const openPanelListeners = new Set<OpenPanelListener>();
 
@@ -71,19 +111,34 @@ const LEGACY_TEST_ID_MAP: Partial<Record<AvatarActionId, string>> = {
   look_customize: 'avatar-look-btn',
 };
 
-function getAnchorPositionClasses(anchor: AvatarShortcutAnchor): string {
+function getAnchorPositionClasses(
+  anchor: AvatarShortcutAnchor,
+  layout: AvatarShortcutLayout,
+  showJoystick: boolean,
+): string {
+  const isRowMobileStrip = layout === 'row';
   switch (anchor) {
     case 'bottom_left':
-      return 'bottom-[152px] sm:bottom-[168px] lg:bottom-6 left-4 sm:left-5 items-start';
+      return isRowMobileStrip
+        ? 'bottom-[132px] sm:bottom-[156px] lg:bottom-6 left-3 right-3 sm:right-auto sm:left-5 items-start'
+        : 'bottom-[136px] sm:bottom-[156px] lg:bottom-6 left-3 sm:left-5 items-start';
+    case 'bottom_center':
+      return isRowMobileStrip
+        ? 'bottom-[132px] sm:bottom-[156px] left-3 right-3 sm:right-auto sm:left-1/2 sm:-translate-x-1/2 items-center'
+        : 'bottom-[136px] sm:bottom-[156px] left-1/2 -translate-x-1/2 items-center';
     case 'left_edge':
       return 'top-1/2 -translate-y-1/2 left-3 sm:left-4 items-start';
     case 'right_edge':
       return 'top-1/2 -translate-y-1/2 right-3 sm:right-4 items-end';
+    case 'top_left':
+      return 'top-[62px] sm:top-[68px] left-3 sm:left-5 items-start';
     case 'top_right':
       return 'top-[62px] sm:top-[68px] right-3 sm:right-5 items-end';
     case 'bottom_right':
     default:
-      return 'bottom-[152px] sm:bottom-[164px] lg:bottom-6 right-4 sm:right-5 items-end';
+      return isRowMobileStrip
+        ? `bottom-[132px] sm:bottom-[156px] lg:bottom-6 ${showJoystick ? 'left-[136px]' : 'left-3'} right-3 sm:left-auto sm:right-5 items-end`
+        : 'bottom-[136px] sm:bottom-[156px] lg:bottom-6 right-3 sm:right-5 items-end';
   }
 }
 
@@ -97,19 +152,28 @@ function getLayoutContainerClasses(
   if (layout === 'grid2') {
     return 'grid grid-cols-2 gap-1.5';
   }
+  if (layout === 'dock') {
+    return 'flex flex-nowrap items-center gap-1 p-1.5 rounded-full bg-[#fffdf8]/82 backdrop-blur-md border-[1.25px] border-[#1E2442]/35 shadow-[0_8px_22px_rgba(30,36,66,0.16)] max-w-[calc(100vw-24px)] overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden';
+  }
   const justifyCls =
-    anchor === 'bottom_left' || anchor === 'left_edge' ? 'justify-start' : 'justify-end';
+    anchor === 'bottom_center'
+      ? 'sm:justify-center'
+      : anchor === 'bottom_left' || anchor === 'left_edge' || anchor === 'top_left'
+        ? 'justify-start'
+        : 'sm:justify-end';
   const widthCls =
-    anchor === 'bottom_right'
-      ? 'max-w-[min(calc(100vw-140px),340px)] sm:max-w-[340px] xl:max-w-[376px]'
-      : 'max-w-[min(calc(100vw-24px),340px)] xl:max-w-[376px]';
-  return `flex flex-wrap ${justifyCls} items-center gap-1.5 ${widthCls}`;
+    anchor === 'bottom_right' || anchor === 'bottom_left' || anchor === 'bottom_center'
+      ? 'w-full sm:w-auto max-w-full sm:max-w-[356px] xl:max-w-[400px]'
+      : 'max-w-[min(calc(100vw-24px),356px)] xl:max-w-[400px]';
+  return `flex flex-nowrap sm:flex-wrap ${justifyCls} items-center gap-1.5 overflow-x-auto sm:overflow-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${widthCls}`;
 }
 
 function getTransformOrigin(anchor: AvatarShortcutAnchor): string {
   if (anchor === 'bottom_left') return 'bottom left';
+  if (anchor === 'bottom_center') return 'bottom center';
   if (anchor === 'left_edge') return 'center left';
   if (anchor === 'right_edge') return 'center right';
+  if (anchor === 'top_left') return 'top left';
   if (anchor === 'top_right') return 'top right';
   return 'bottom right';
 }
@@ -133,14 +197,34 @@ function resolveBenchAndPicnicCoords(): {
 }
 
 /**
- * Customizable Sketchbook Avatar Shortcut Bar + expandable AvatarActionsPanel +
- * quick Look popover. Preserves all default shortcuts (`Call Mi`, `Hug`, `Wave`,
- * `Sit`, `1st Person`, `Look`) plus a crisp `More (⋯)` button.
+ * Full Customizable Mi Interaction Bar + expandable Mi Actions & Layout Customizer +
+ * Drag-to-Move Bar mode + Quick Avatar Look popover.
  */
 export function AvatarActionOverlay() {
   const [lookOpen, setLookOpen] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
   const [panelTab, setPanelTab] = useState<AvatarPanelTab>('actions');
+  const [isDraggingLayout, setIsDraggingLayout] = useState(false);
+  const complimentIdxRef = useRef(0);
+  const patIdxRef = useRef(0);
+  const barWrapRef = useRef<HTMLDivElement | null>(null);
+  const dragSessionRef = useRef<{
+    pointerId: number | null;
+    startClientX: number;
+    startClientY: number;
+    baseOffsetX: number;
+    baseOffsetY: number;
+    liveX: number;
+    liveY: number;
+  }>({
+    pointerId: null,
+    startClientX: 0,
+    startClientY: 0,
+    baseOffsetX: 0,
+    baseOffsetY: 0,
+    liveX: 0,
+    liveY: 0,
+  });
 
   const tuneCfg = useMiTuneConfig();
   const avatarCfg = tuneCfg.avatar;
@@ -166,6 +250,7 @@ export function AvatarActionOverlay() {
   useEffect(() => {
     const listener: OpenPanelListener = (tab) => {
       setLookOpen(false);
+      setIsDraggingLayout(false);
       setPanelTab(tab);
       setPanelOpen(true);
     };
@@ -175,61 +260,327 @@ export function AvatarActionOverlay() {
     };
   }, []);
 
-  const visible =
-    avatarCfg.avatarEnabled && !editMode && !drawMode && activeDrawer === 'none';
-
-  if (!visible) return null;
-
-  const hugCooldownSec = Math.ceil(hugUi.cooldownRemainingMs / 1000);
-
-  const executeAvatarAction = (actionId: AvatarActionId) => {
-    soundEngine.unlock();
-    switch (actionId) {
-      case 'call_mi':
-        triggerAvatarCallMi();
-        soundEngine.playPaperPop();
-        break;
-      case 'hug': {
+  // Register live accept/decline handlers for Mi's autonomous 8s Hug Offer prompt
+  useEffect(() => {
+    miAgencyEngine.registerHugHandlers({
+      onAccept: () => {
+        if (!miConfigRef.current.avatar.avatarEnabled) {
+          setAvatarWalkModeEnabled(true);
+        }
         const miPos = worldStore.anim.position;
         const dist = Math.hypot(userAvatarState.x - miPos[0], userAvatarState.z - miPos[2]);
         const cortexSnap = miBuiltInCortex.getSnapshot();
         const st = worldStore.getState();
-        const res = requestAvatarHug(
+        const line = pickFreshFromPool(MI_HUG_ACCEPT_RELIEF_LINES);
+        worldStore.triggerHeartBurst();
+        soundEngine.playSoftChime(560);
+        requestAvatarHug(
           {
             grudgeScore: miEmotionState.getGrudgeScore(),
             loneliness: cortexSnap.moeWeights.lonely ?? 0.15,
             shyness: cortexSnap.moeWeights.shy ?? 0.25,
-            isFirstPerson,
-            isNightOrSleepy:
-              st.settings.timeOfDay === 'twilight' ||
-              st.mood === 'sleepy',
-            recentHugCount: hugUi.recentHugCount,
+            isFirstPerson: st.cameraFocus === 'first_person',
+            isNightOrSleepy: st.settings.timeOfDay === 'twilight' || st.mood === 'sleepy',
+            recentHugCount: getHugUiSnapshot().recentHugCount,
           },
           dist,
         );
-        if (res.started) {
-          soundEngine.playSoftChime(520);
+        worldStore.setSpeech(line, line, 4200, 'user');
+        miBrainWorker.applyPlasticity(0.65, 'mi_hug_offer_accepted');
+      },
+      onDecline: (line, expr) => {
+        worldStore.triggerTimedReaction(expr, 3400, 'none', 'hands_shy_fidget');
+        worldStore.setSpeech(line, line, 3600, 'ambient');
+        soundEngine.playVoiceBlip('curious', 92, expr);
+      },
+    });
+    return () => {
+      miAgencyEngine.registerHugHandlers({
+        onAccept: () => undefined,
+        onDecline: () => undefined,
+      });
+    };
+  }, []);
+
+  useEffect(() => {
+    if (drawMode || editMode || activeDrawer !== 'none') {
+      setIsDraggingLayout(false);
+    }
+  }, [drawMode, editMode, activeDrawer]);
+
+  const showBar =
+    (avatarCfg.avatarEnabled || avatarCfg.showInteractionBarWhenAvatarOff || panelOpen) &&
+    !editMode &&
+    !drawMode &&
+    activeDrawer === 'none';
+
+  if (!showBar) return null;
+
+  const hugCooldownSec = Math.ceil(hugUi.cooldownRemainingMs / 1000);
+
+  const ensureAvatarIfNeeded = (): boolean => {
+    if (!miConfigRef.current.avatar.avatarEnabled) {
+      setAvatarWalkModeEnabled(true);
+      return true;
+    }
+    return false;
+  };
+
+  const runWithMiConsent = (
+    requestKind: UserInitiatedRequestKind,
+    performNow: () => void,
+  ): void => {
+    const workerDrives = miBrainWorker.getSnapshot().drives;
+    const nowMs = Date.now();
+    const decision = evaluateMiConsentDecision({
+      request: requestKind,
+      grudgeScore: miEmotionState.getGrudgeScore(),
+      drives: workerDrives,
+      isDrawing: miAutoSketcher.isSketching() || worldStore.anim.isDrawing,
+      recentGrudgeRefusalAtMs: miAgencyEngine.getRecentGrudgeRefusalAtMs(),
+      nowMs,
+    });
+
+    if (decision.outcome === 'grudge_refuse') {
+      miEmotionState.softenGrudge(Math.abs(decision.grudgeDelta), nowMs);
+      miAgencyEngine.recordGrudgeRefusal(nowMs);
+      worldStore.triggerTimedReaction(decision.expression, 3600, 'none', 'hands_hips_pout');
+      if (decision.speechLine) {
+        worldStore.setSpeech(decision.speechLine, decision.speechLine, 4000, 'user');
+        soundEngine.playVoiceBlip('annoyed', 94, decision.expression);
+      }
+      return;
+    }
+
+    if (decision.outcome === 'finish_stroke_first') {
+      miAgencyEngine.setTransientAgencyStatus(
+        decision.hudLabel || 'Finishing her doodle first',
+        'Finishing one last sketchbook stroke before coming over',
+        1.0,
+      );
+      worldStore.triggerTimedReaction(decision.expression, decision.delayMs, 'none');
+      if (decision.speechLine) {
+        worldStore.setSpeech(decision.speechLine, decision.speechLine, 3200, 'user');
+        soundEngine.playVoiceBlip('curious', 100, decision.expression);
+      }
+      miAgencyEngine.scheduleDelayedConsentAction(decision.delayMs, () => {
+        performNow();
+      });
+      return;
+    }
+
+    if (decision.outcome === 'playful_tease_then_accept') {
+      const miPos = worldStore.anim.position;
+      const sideAng = worldStore.anim.facingAngle + Math.PI * 0.5;
+      const sidestep = clampToIsland(
+        miPos[0] + Math.sin(sideAng) * 0.85,
+        miPos[2] + Math.cos(sideAng) * 0.85,
+      );
+      worldStore.anim.targetPosition = [sidestep.x, 0, sidestep.z];
+      worldStore.anim.isMoving = true;
+      worldStore.triggerTimedReaction('playful_wink', 2400, 'sparkle', 'hands_happy_clap');
+      if (decision.speechLine) {
+        worldStore.setSpeech(decision.speechLine, decision.speechLine, 3400, 'user');
+        soundEngine.playVoiceBlip('happy', 106, 'playful_wink');
+      }
+      miAgencyEngine.scheduleDelayedConsentAction(decision.delayMs, () => {
+        performNow();
+      });
+      return;
+    }
+
+    if (decision.outcome === 'enthusiastic_accept') {
+      miAgencyEngine.setTransientAgencyStatus(
+        decision.hudLabel || 'Coming right over!',
+        'Eager to be close to you',
+        decision.speedMultiplier,
+      );
+      worldStore.triggerTimedReaction(decision.expression, 3200, 'sparkle', 'hands_happy_clap');
+      if (decision.speechLine) {
+        worldStore.setSpeech(decision.speechLine, decision.speechLine, 3400, 'user');
+      }
+      window.setTimeout(() => miAgencyEngine.clearInitiativeState(), 3200);
+    } else if (decision.outcome === 'grudge_reluctant_accept') {
+      miAgencyEngine.clearGrudgeRefusal();
+      if (decision.grudgeDelta < 0) {
+        miEmotionState.softenGrudge(Math.abs(decision.grudgeDelta), nowMs);
+      }
+      if (decision.speechLine) {
+        worldStore.setSpeech(decision.speechLine, decision.speechLine, 3600, 'user');
+      }
+    }
+
+    performNow();
+  };
+
+  const executeAvatarAction = (actionId: AvatarActionId) => {
+    if (isDraggingLayout) return;
+    soundEngine.unlock();
+    const avatarOn = miConfigRef.current.avatar.avatarEnabled && userAvatarState.active;
+
+    switch (actionId) {
+      case 'call_mi': {
+        runWithMiConsent('call_mi', () => {
+          if (avatarOn) {
+            triggerAvatarCallMi();
+          } else {
+            // Beckon Mi forward to the center greeting spot cleanly even when Avatar is off
+            worldStore.pokeGround(0.2, 1.35);
+            worldStore.triggerTimedReaction('gentle_smile', 3200, 'sparkle', 'hands_happy_clap');
+            worldStore.setSpeech('coming right over!', 'coming right over!', 3200, 'user');
+          }
+          soundEngine.playPaperPop();
+        });
+        break;
+      }
+      case 'hug': {
+        // If Mi is actively offering a hug right now, pressing Hug accepts immediately!
+        if (miAgencyEngine.isOfferingHug()) {
+          miAgencyEngine.acceptHugOffer();
+          break;
+        }
+        runWithMiConsent('hug', () => {
+          if (!avatarOn) {
+            ensureAvatarIfNeeded();
+          }
+          const miPos = worldStore.anim.position;
+          const dist = Math.hypot(userAvatarState.x - miPos[0], userAvatarState.z - miPos[2]);
+          const cortexSnap = miBuiltInCortex.getSnapshot();
+          const st = worldStore.getState();
+          const res = requestAvatarHug(
+            {
+              grudgeScore: miEmotionState.getGrudgeScore(),
+              loneliness: cortexSnap.moeWeights.lonely ?? 0.15,
+              shyness: cortexSnap.moeWeights.shy ?? 0.25,
+              isFirstPerson,
+              isNightOrSleepy:
+                st.settings.timeOfDay === 'twilight' || st.mood === 'sleepy',
+              recentHugCount: hugUi.recentHugCount,
+            },
+            dist,
+          );
+          if (res.started) {
+            soundEngine.playSoftChime(520);
+          }
+        });
+        break;
+      }
+      case 'pet_head': {
+        const outcome = miEmotionState.recordCaress(Date.now());
+        if (miEmotionState.getGrudgeScore() >= 0.45) {
+          miAgencyEngine.recordGrudgeRefusal();
+        }
+        miBrainRuntime.recordTouchGesture('head_pat', {
+          worldPos: [
+            worldStore.anim.position[0],
+            worldStore.anim.position[1] + 1.05,
+            worldStore.anim.position[2],
+          ],
+        });
+        if (outcome.resisted) {
+          worldStore.triggerTimedReaction('tsundere_avert', 3000, 'none', 'hands_tsundere_turn');
+          worldStore.setSpeech(
+            'h-hey, don’t just pat my head like that…!',
+            'h-hey, don’t just pat my head like that…!',
+            3400,
+            'user',
+          );
+          soundEngine.playVoiceBlip('annoyed', 98, 'tsundere_avert');
+        } else {
+          const line = GENTLE_PAT_LINES[patIdxRef.current % GENTLE_PAT_LINES.length];
+          patIdxRef.current += 1;
+          worldStore.triggerTimedReaction('blush_shy', 3400, 'sparkle', 'hands_happy_clap');
+          worldStore.setSpeech(line, line, 3600, 'user');
+          soundEngine.playSoftChime(600);
         }
         break;
       }
       case 'follow_me':
-        toggleAvatarFollowMe();
-        soundEngine.playPaperPop();
+        if (userAvatarState.followMeActive) {
+          toggleAvatarFollowMe();
+          soundEngine.playPaperPop();
+        } else {
+          runWithMiConsent('follow_me', () => {
+            ensureAvatarIfNeeded();
+            toggleAvatarFollowMe();
+            soundEngine.playPaperPop();
+          });
+        }
         break;
       case 'wave':
-        triggerAvatarWave();
+        if (avatarOn) {
+          triggerAvatarWave();
+        } else {
+          worldStore.triggerTimedReaction('gentle_smile', 3200, 'sparkle', 'hands_happy_clap');
+          worldStore.setSpeech('hello there! *waves back*', 'hello there!', 3200, 'user');
+        }
         soundEngine.playPaperPop();
         break;
       case 'sit': {
+        ensureAvatarIfNeeded();
         const { bench, picnic } = resolveBenchAndPicnicCoords();
         toggleAvatarSit(bench, picnic);
         soundEngine.playPaperPop();
         break;
       }
       case 'sit_together': {
-        const { bench, picnic } = resolveBenchAndPicnicCoords();
-        triggerAvatarSitTogether(bench, picnic);
+        runWithMiConsent('sit_together', () => {
+          ensureAvatarIfNeeded();
+          const { bench, picnic } = resolveBenchAndPicnicCoords();
+          triggerAvatarSitTogether(bench, picnic);
+          soundEngine.playPaperPop();
+        });
+        break;
+      }
+      case 'draw_here': {
+        // Pick a fresh meadow spot right near the user's avatar (or Mi) and invite Mi to sketch there!
+        const preferNear: [number, number] = avatarOn
+          ? [
+              userAvatarState.x + Math.sin(userAvatarState.heading) * 1.65,
+              userAvatarState.z + Math.cos(userAvatarState.heading) * 1.65,
+            ]
+          : [worldStore.anim.position[0] + 1.2, worldStore.anim.position[2] + 1.4];
+        setPanelOpen(false);
+        miAutoSketcher.triggerMiDrawNow('floor', preferNear);
         soundEngine.playPaperPop();
+        break;
+      }
+      case 'pass_ball': {
+        const miPos = worldStore.anim.position;
+        const ballPos = worldStore.anim.ballWorldPos;
+        let dirX = 0.6;
+        let dirZ = 0.8;
+        if (ballPos) {
+          const dx = miPos[0] - ballPos[0];
+          const dz = miPos[2] - ballPos[2];
+          const len = Math.hypot(dx, dz);
+          if (len > 0.2) {
+            dirX = dx / len;
+            dirZ = dz / len;
+          }
+        } else if (avatarOn) {
+          const dx = miPos[0] - userAvatarState.x;
+          const dz = miPos[2] - userAvatarState.z;
+          const len = Math.hypot(dx, dz);
+          if (len > 0.1) {
+            dirX = dx / len;
+            dirZ = dz / len;
+          }
+        }
+        worldStore.kickBall(dirX, dirZ, 6.2);
+        worldStore.triggerTimedReaction('playful_wink', 2800, 'sparkle', 'hands_happy_clap');
+        worldStore.setSpeech('ooh, pass it here!', 'ooh, pass it here!', 3000, 'user');
+        soundEngine.playPaperPop();
+        break;
+      }
+      case 'compliment': {
+        const pick = WARM_COMPLIMENTS[complimentIdxRef.current % WARM_COMPLIMENTS.length];
+        complimentIdxRef.current += 1;
+        worldStore.showUserSubtitle(pick.user);
+        miEmotionState.recordCaress(Date.now(), 'shy');
+        worldStore.triggerTimedReaction('blush_shy', 3800, 'sparkle', 'hands_happy_clap');
+        worldStore.setSpeech(pick.mi, pick.mi, 4000, 'user');
+        soundEngine.playSoftChime(660);
         break;
       }
       case 'toggle_pov':
@@ -237,6 +588,7 @@ export function AvatarActionOverlay() {
         soundEngine.playPaperPop();
         break;
       case 'together_cam':
+        ensureAvatarIfNeeded();
         if (isFirstPerson) {
           setFirstPersonPovEnabled(false);
         }
@@ -244,26 +596,36 @@ export function AvatarActionOverlay() {
         soundEngine.playPaperPop();
         break;
       case 'clap':
-        triggerAvatarGesture('clap');
+        if (avatarOn) {
+          triggerAvatarGesture('clap');
+        } else {
+          worldStore.triggerTimedReaction('playful_wink', 2800, 'sparkle', 'hands_happy_clap');
+        }
         soundEngine.playPaperPop();
         break;
       case 'bow_nod':
-        triggerAvatarGesture('nod');
+        if (avatarOn) {
+          triggerAvatarGesture('nod');
+        } else {
+          worldStore.triggerTimedReaction('gentle_smile', 2600, 'none', 'hands_rest');
+        }
         soundEngine.playPaperPop();
         break;
       case 'spin':
+        ensureAvatarIfNeeded();
         triggerAvatarGesture('spin');
         soundEngine.playPaperPop();
         break;
-      case 'ask_draw':
-        miAutonomousLife.requestAutoDrawNow();
-        soundEngine.playPaperPop();
-        break;
       case 'toggle_joystick':
-        miTuneStore.updateParam('camera', 'showCameraJoystick', !miConfigRef.current.camera.showCameraJoystick);
+        miTuneStore.updateParam(
+          'camera',
+          'showCameraJoystick',
+          !miConfigRef.current.camera.showCameraJoystick,
+        );
         soundEngine.playPaperPop();
         break;
       case 'look_customize':
+        ensureAvatarIfNeeded();
         setPanelOpen(false);
         setLookOpen((v) => !v);
         soundEngine.playPaperPop();
@@ -273,8 +635,8 @@ export function AvatarActionOverlay() {
 
   const activeStates: Partial<Record<AvatarActionId, boolean>> = {
     hug: hugUi.isHugging,
-    follow_me: avatarUi.followMeActive,
-    sit: avatarUi.isSitting,
+    follow_me: avatarUi.followMeActive && avatarCfg.avatarEnabled,
+    sit: avatarUi.isSitting && avatarCfg.avatarEnabled,
     toggle_pov: isFirstPerson,
     together_cam: isTogetherCam,
     toggle_joystick: showJoystick,
@@ -285,20 +647,96 @@ export function AvatarActionOverlay() {
   const layout = avatarCfg.shortcutLayout;
   const style: AvatarShortcutStyle = avatarCfg.shortcutStyle;
   const scale = avatarCfg.shortcutScale;
-  const isTopAnchor = anchor === 'top_right';
+  const opacity = avatarCfg.shortcutOpacity;
+  const offsetX = avatarCfg.shortcutOffsetX;
+  const offsetY = avatarCfg.shortcutOffsetY;
+  const isTopAnchor = anchor === 'top_right' || anchor === 'top_left';
 
   const buttonHeightCls =
-    style === 'compact' ? 'h-8 px-2.5 text-[10.5px]' : style === 'icon_only' ? 'h-9 w-9 justify-center px-0' : 'h-9 px-3 text-[11px]';
+    style === 'text_pills'
+      ? 'h-8 px-2.5 text-[10.5px]'
+      : style === 'icon_only'
+        ? 'h-9 w-9 justify-center px-0'
+        : 'h-9 px-3 text-[11px]';
+
+  // Direct DOM 60 FPS pointer drag for repositioning the Interaction Bar anywhere on screen
+  const handleBarDragPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDraggingLayout) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragSessionRef.current = {
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      baseOffsetX: offsetX,
+      baseOffsetY: offsetY,
+      liveX: offsetX,
+      liveY: offsetY,
+    };
+  };
+
+  const handleBarDragPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const sess = dragSessionRef.current;
+    if (!isDraggingLayout || sess.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    const nextX = clampShortcutOffset(sess.baseOffsetX + (e.clientX - sess.startClientX));
+    const nextY = clampShortcutOffset(sess.baseOffsetY + (e.clientY - sess.startClientY));
+    sess.liveX = nextX;
+    sess.liveY = nextY;
+    if (barWrapRef.current) {
+      barWrapRef.current.style.transform = `translate3d(${nextX}px, ${nextY}px, 0) scale(${scale})`;
+    }
+  };
+
+  const handleBarDragPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const sess = dragSessionRef.current;
+    if (sess.pointerId !== e.pointerId) return;
+    sess.pointerId = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore if already released
+    }
+    miTuneStore.updateCategory('avatar', {
+      shortcutOffsetX: sess.liveX,
+      shortcutOffsetY: sess.liveY,
+    });
+  };
 
   const pinnedBar = (
     <div
+      ref={barWrapRef}
       data-testid="avatar-shortcut-bar"
+      onPointerDown={handleBarDragPointerDown}
+      onPointerMove={handleBarDragPointerMove}
+      onPointerUp={handleBarDragPointerUp}
+      onPointerCancel={handleBarDragPointerUp}
       style={{
-        transform: `scale(${scale})`,
+        transform: `translate3d(${offsetX}px, ${offsetY}px, 0) scale(${scale})`,
         transformOrigin: getTransformOrigin(anchor),
+        opacity,
+        touchAction: isDraggingLayout ? 'none' : undefined,
       }}
-      className={getLayoutContainerClasses(layout, anchor)}
+      className={`${getLayoutContainerClasses(layout, anchor)} ${
+        isDraggingLayout
+          ? 'cursor-grab active:cursor-grabbing ring-2 ring-[#b84c65] ring-offset-2 rounded-2xl p-1.5 bg-[#fffdf8]/75'
+          : ''
+      }`}
     >
+      {isDraggingLayout && (
+        <button
+          type="button"
+          data-testid="shortcut-drag-done-btn"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => setIsDraggingLayout(false)}
+          className="h-8 px-2.5 rounded-full bg-[#b84c65] text-[#fffdf8] border border-[#8c3248] font-sketch-mono text-[10.5px] font-semibold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer shadow-sm"
+        >
+          <Move className="w-3 h-3" />
+          <span>Drag bar · Done</span>
+          <Check className="w-3 h-3" />
+        </button>
+      )}
+
       {avatarCfg.pinnedShortcuts.map((id) => {
         const meta = AVATAR_ACTION_BY_ID[id];
         if (!meta) return null;
@@ -313,12 +751,12 @@ export function AvatarActionOverlay() {
             : hugCooling
               ? `${hugCooldownSec}s`
               : id === 'toggle_pov' && isFirstPerson
-                ? style === 'compact'
+                ? style === 'text_pills'
                   ? '3rd POV'
                   : '3rd Person'
-                : id === 'sit' && avatarUi.isSitting
+                : id === 'sit' && avatarUi.isSitting && avatarCfg.avatarEnabled
                   ? 'Stand'
-                  : style === 'compact'
+                  : style === 'text_pills'
                     ? meta.shortLabel
                     : meta.label;
 
@@ -335,7 +773,9 @@ export function AvatarActionOverlay() {
             disabled={hugCooling}
             title={meta.description}
             onClick={() => executeAvatarAction(id)}
-            className={`${buttonHeightCls} rounded-full backdrop-blur-md border-[1.25px] shadow-[0_4px_14px_rgba(30,36,66,0.14)] inline-flex items-center gap-1.5 font-sketch-mono font-medium whitespace-nowrap cursor-pointer transition-colors ${
+            className={`${buttonHeightCls} rounded-full backdrop-blur-md border-[1.25px] shadow-[0_4px_14px_rgba(30,36,66,0.14)] inline-flex items-center gap-1.5 font-sketch-mono font-medium whitespace-nowrap transition-colors ${
+              isDraggingLayout ? 'pointer-events-none' : 'cursor-pointer'
+            } ${
               isHug && hugUi.isHugging
                 ? 'bg-[#b84c65] text-[#fffdf8] border-[#8c3248] shadow-[0_0_14px_rgba(184,76,101,0.4)]'
                 : isActive
@@ -345,36 +785,46 @@ export function AvatarActionOverlay() {
                     : 'bg-[#fffdf8]/88 hover:bg-[#fffdf8] text-[#1E2442] border-[#1E2442]/65'
             }`}
           >
-            <Icon
-              className={`w-3.5 h-3.5 shrink-0 ${
-                isHug && !hugUi.isHugging && !hugCooling ? 'text-[#b84c65]' : ''
-              }`}
-            />
+            {style !== 'text_pills' && (
+              <Icon
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  (isHug || id === 'pet_head' || id === 'compliment') &&
+                  !hugUi.isHugging &&
+                  !hugCooling &&
+                  !isActive
+                    ? 'text-[#b84c65]'
+                    : ''
+                }`}
+              />
+            )}
             {style !== 'icon_only' && <span>{labelText}</span>}
           </button>
         );
       })}
 
-      {/* Permanent More (⋯) Button opening AvatarActionsPanel */}
+      {/* Permanent More (⋯) Button opening Mi Interactions & Layout Customizer */}
       <button
         type="button"
         data-testid="avatar-more-btn"
-        aria-label="More avatar actions and shortcut customizer"
+        aria-label="More Mi interactions and layout customizer"
         aria-expanded={panelOpen}
-        title="All 14 avatar actions & shortcut layout customizer"
+        title="All 17 Mi interactions & button layout customizer"
         onClick={() => {
+          if (isDraggingLayout) return;
           soundEngine.unlock();
           setLookOpen(false);
           setPanelOpen((v) => !v);
           soundEngine.playPaperPop();
         }}
-        className={`${buttonHeightCls} rounded-full backdrop-blur-md border-[1.25px] shadow-[0_4px_14px_rgba(30,36,66,0.14)] inline-flex items-center gap-1.5 font-sketch-mono font-medium whitespace-nowrap cursor-pointer transition-colors ${
+        className={`${buttonHeightCls} rounded-full backdrop-blur-md border-[1.25px] shadow-[0_4px_14px_rgba(30,36,66,0.14)] inline-flex items-center gap-1.5 font-sketch-mono font-medium whitespace-nowrap transition-colors ${
+          isDraggingLayout ? 'pointer-events-none' : 'cursor-pointer'
+        } ${
           panelOpen
             ? 'bg-[#1E2442] text-[#FAF8F3] border-[#1E2442]'
             : 'bg-[#fffdf8]/88 hover:bg-[#fffdf8] text-[#1E2442] border-[#1E2442]/65'
         }`}
       >
-        <MoreHorizontal className="w-3.5 h-3.5 shrink-0" />
+        {style !== 'text_pills' && <MoreHorizontal className="w-3.5 h-3.5 shrink-0" />}
         {style !== 'icon_only' && <span>More</span>}
       </button>
     </div>
@@ -391,6 +841,14 @@ export function AvatarActionOverlay() {
           activeStates={activeStates}
           hugCooldownSec={hugCooldownSec}
           isHugging={hugUi.isHugging}
+          isDraggingLayout={isDraggingLayout}
+          onToggleDragLayout={() => {
+            setIsDraggingLayout((v) => {
+              const next = !v;
+              if (next) setPanelOpen(false);
+              return next;
+            });
+          }}
         />
       )}
 
@@ -588,9 +1046,9 @@ export function AvatarActionOverlay() {
   return (
     <aside
       data-testid="avatar-action-overlay"
-      aria-label="Avatar actions and appearance"
+      aria-label="Mi interaction buttons and customizer"
       onPointerDown={(e) => e.stopPropagation()}
-      className={`fixed ${panelOpen || lookOpen ? 'z-40' : 'z-20'} flex flex-col gap-2 select-none pointer-events-auto ${getAnchorPositionClasses(anchor)}`}
+      className={`fixed ${panelOpen || lookOpen || isDraggingLayout ? 'z-40' : 'z-20'} flex flex-col gap-2 select-none pointer-events-auto ${getAnchorPositionClasses(anchor, layout, showJoystick)}`}
     >
       {isTopAnchor ? (
         <>

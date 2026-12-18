@@ -52,6 +52,11 @@ import {
   useBuiltInCortexSnapshot,
 } from '../brain/miBuiltInCortex';
 import {
+  useBrainWorkerSnapshot,
+  useSemanticMemorySnapshot,
+} from '../brain/miBrainWorker';
+import { useAgencySnapshot } from '../brain/miAgencyEngine';
+import {
   MOE_REACTOR_COLORS,
   buildNamedLandmarkExpectations,
   formatLandmarkTacticalStatus,
@@ -393,6 +398,9 @@ export function MiBrainObservatory() {
   const nativeSenses = useNativeSensesSnapshot();
   const distill = useDistillationSnapshot();
   const builtInCortex = useBuiltInCortexSnapshot();
+  const workerSnap = useBrainWorkerSnapshot();
+  const semanticMem = useSemanticMemorySnapshot();
+  const agencySnap = useAgencySnapshot();
   const avatarPresence = useUserAvatarPresence();
   const memories = useWorldStore((s) => s.memories);
   const easelDataUrl = useWorldStore((s) => s.easelDataUrl);
@@ -542,6 +550,21 @@ export function MiBrainObservatory() {
               >
                 Built-In Cortex · {formatCortexParamBadge(builtInCortex.paramCount)}
               </span>
+              <span
+                data-testid="worker-status-badge"
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border font-sketch-mono text-[9px] font-semibold whitespace-nowrap tabular-nums ${
+                  workerSnap.mode === 'off_thread_active'
+                    ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
+                    : 'border-amber-400/45 bg-amber-500/15 text-amber-200'
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    workerSnap.mode === 'off_thread_active' ? 'bg-emerald-300' : 'bg-amber-300'
+                  }`}
+                />
+                {workerSnap.statusLabel}
+              </span>
               {avatarPresence.active && (
                 <span
                   data-testid="observatory-avatar-presence-badge"
@@ -669,6 +692,51 @@ export function MiBrainObservatory() {
                 </span>
               </div>
             </section>
+
+            {/* Module 4: Active Agency Desire & 7 Homeostatic Drives (Off-Thread Worker) */}
+            <section
+              aria-label="Active Agency Desire and Homeostatic Drives"
+              data-testid="active-agency-desire"
+              className="obsidian-hud-card rounded-xl p-3 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-sketch-mono text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                  ACTIVE AGENCY DESIRE
+                </span>
+                <span className="px-2 py-0.5 rounded border border-emerald-400/35 bg-emerald-500/12 font-sketch-mono text-[9.5px] font-semibold text-emerald-200 whitespace-nowrap truncate max-w-[260px]">
+                  {agencySnap.activeDesire}
+                </span>
+              </div>
+              <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5 font-sketch-mono text-[9px]">
+                {(
+                  [
+                    ['LONE', workerSnap.drives.loneliness, 'bg-indigo-400'],
+                    ['WARM', workerSnap.drives.warmth, 'bg-rose-400'],
+                    ['CURI', workerSnap.drives.curiosity, 'bg-sky-400'],
+                    ['PLAY', workerSnap.drives.playfulness, 'bg-amber-400'],
+                    ['ENER', workerSnap.drives.energy, 'bg-emerald-400'],
+                    ['TRST', workerSnap.drives.trust, 'bg-cyan-400'],
+                    ['GRDG', workerSnap.drives.grudge, 'bg-red-400'],
+                  ] as const
+                ).map(([lbl, val, barColor]) => (
+                  <div
+                    key={lbl}
+                    className="rounded-md bg-[#050812] border border-sky-400/15 px-1.5 py-1 space-y-1"
+                  >
+                    <div className="flex items-center justify-between text-[8.5px] text-slate-400">
+                      <span>{lbl}</span>
+                      <span className="text-slate-200 tabular-nums">{Math.round(val * 100)}</span>
+                    </div>
+                    <div className="h-1 w-full rounded-full bg-slate-800 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${barColor}`}
+                        style={{ width: `${Math.round(val * 100)}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
           </>
         )}
 
@@ -746,6 +814,55 @@ export function MiBrainObservatory() {
               ) : (
                 <p className="font-sketch-mono text-[11px] text-slate-400">
                   Chat or teach Mi something new to encode neural engrams here.
+                </p>
+              )}
+            </section>
+
+            {/* Hybrid Semantic Concept-Cluster & TF-IDF Recalled Memories */}
+            <section
+              data-testid="observatory-semantic-engrams"
+              className="obsidian-hud-card rounded-xl p-3 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-sketch-mono text-[10.5px] font-semibold uppercase tracking-wider text-emerald-300">
+                  TOP RECALLED SEMANTIC MEMORIES
+                </h3>
+                <span className="font-sketch-mono text-[9.5px] text-emerald-200/85 tabular-nums">
+                  {semanticMem.topHits.length > 0
+                    ? `${semanticMem.topHits.length} MATCHED`
+                    : `${workerSnap.memoryCount} INDEXED`}
+                </span>
+              </div>
+              {semanticMem.topHits.length > 0 ? (
+                <div className="space-y-1.5">
+                  {semanticMem.topHits.slice(0, 4).map((hit) => (
+                    <div
+                      key={hit.id}
+                      className="rounded-lg bg-[#060B18] border border-emerald-400/25 px-2.5 py-2 space-y-1"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-xs text-slate-200 leading-snug">{hit.text}</p>
+                        <span className="px-1.5 py-0.5 rounded border border-emerald-400/35 bg-emerald-500/15 text-emerald-200 font-sketch-mono text-[9.5px] tabular-nums shrink-0">
+                          {hit.scorePct}%
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap font-sketch-mono text-[9px] text-slate-400">
+                        <span className="uppercase text-sky-300">{hit.tier}</span>
+                        {hit.clusters.map((c) => (
+                          <span
+                            key={c}
+                            className="px-1.5 py-0.5 rounded bg-emerald-500/12 border border-emerald-400/25 text-emerald-200"
+                          >
+                            #{c}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="font-sketch-mono text-[10.5px] text-slate-400">
+                  Chat with Mi to activate 7-cluster semantic &amp; TF-IDF concept recall (0.55 semantic · 0.25 salience · 0.20 recency).
                 </p>
               )}
             </section>
@@ -1087,10 +1204,23 @@ export function MiBrainObservatory() {
                 </div>
               </div>
 
-              <p className="font-sketch-mono text-[9.5px] text-slate-400 leading-snug">
-                128-D semantic encoder · 64-D temporal GRU · 96→128→96 residual MLP · strategy:{' '}
-                <span className="text-violet-200">{builtInCortex.topStrategy.replace(/_/g, ' ')}</span>
-              </p>
+              <div className="flex items-center justify-between gap-2 font-sketch-mono text-[9.5px] text-slate-400 pt-1 border-t border-violet-400/15">
+                <span>
+                  NEURAL WORKER:{' '}
+                  <strong
+                    className={
+                      workerSnap.mode === 'off_thread_active'
+                        ? 'text-emerald-300'
+                        : 'text-amber-300'
+                    }
+                  >
+                    {workerSnap.statusLabel.toUpperCase()}
+                  </strong>
+                </span>
+                <span className="tabular-nums text-sky-200">
+                  {workerSnap.tickCount} ticks · {workerSnap.lastStepMs.toFixed(1)}ms step
+                </span>
+              </div>
             </section>
 
             {/* Expandable Monospace System Telemetry Log */}

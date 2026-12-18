@@ -48,8 +48,8 @@ describe('worldSpaceMath', () => {
     assert.equal(computeShadowFrustumHalfSize(30.0), 33.0);
     assert.ok(computeShadowCameraFar(30.0) >= 105);
 
-    assert.equal(computeCameraFar(13.0), 140.0);
-    assert.equal(computeCameraFar(30.0), 240.0);
+    assert.equal(computeCameraFar(13.0), 260.0);
+    assert.equal(computeCameraFar(30.0), 300.0);
 
     assert.ok(computeOrbitMaxDistance(30.0, 18.5) >= 63.0);
     assert.ok(computeGroundUvRepeat(30.0) > computeGroundUvRepeat(13.0));

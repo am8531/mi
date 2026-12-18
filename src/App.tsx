@@ -20,6 +20,9 @@ import { miCortexRuntime } from './brain/miCortexRuntime';
 import { miEmotionState } from './brain/miEmotionState';
 import { miFirstPersonVision, useFirstPersonVision } from './brain/miFirstPersonVision';
 import { miPresence } from './brain/miPresence';
+import { miBrainWorker } from './brain/miBrainWorker';
+import { miAgencyEngine } from './brain/miAgencyEngine';
+import { normalizeMemoryItemsToRecords } from './brain/miSemanticMemory';
 import { soundEngine } from './audio/soundEngine';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { useWorldStore, worldStore } from './store/worldStore';
@@ -115,6 +118,8 @@ export default function App() {
   useEffect(() => {
     idleController.start();
     miPresence.start();
+    miBrainWorker.start();
+    miBrainWorker.syncMemories(normalizeMemoryItemsToRecords(worldStore.getState().memories));
     if (import.meta.env.DEV) {
       (window as unknown as { __worldStore?: typeof worldStore }).__worldStore =
         worldStore;
@@ -130,6 +135,12 @@ export default function App() {
       (
         window as unknown as { __userAvatarState?: typeof userAvatarState }
       ).__userAvatarState = userAvatarState;
+      (
+        window as unknown as { __miAgencyEngine?: typeof miAgencyEngine }
+      ).__miAgencyEngine = miAgencyEngine;
+      (
+        window as unknown as { __miBrainWorker?: typeof miBrainWorker }
+      ).__miBrainWorker = miBrainWorker;
     }
     const unlockAudio = () => soundEngine.unlock();
     const onKeyDown = (e: KeyboardEvent) => {

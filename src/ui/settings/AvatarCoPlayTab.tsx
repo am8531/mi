@@ -110,29 +110,40 @@ export function AvatarCoPlayTab() {
           onToggle={() => setAvatarWalkModeEnabled(!av.avatarEnabled)}
         />
 
+        <TuneToggle
+          testId="settings-show-interaction-bar-toggle"
+          label="Always Show Mi Interaction Bar"
+          subtitle="Keep your customized Hug, Pat, Call Mi, Draw Here & Play Ball buttons visible even when not walking"
+          checked={av.showInteractionBarWhenAvatarOff}
+          onToggle={() =>
+            miTuneStore.updateParam(
+              'avatar',
+              'showInteractionBarWhenAvatarOff',
+              !av.showInteractionBarWhenAvatarOff,
+            )
+          }
+        />
+
         <div className="pt-1 flex items-center justify-between gap-2 border-t border-[#1E2442]/10">
           <div className="min-w-0">
             <div className="font-sketch-mono text-[11px] font-medium text-[#242329]">
-              Actions &amp; On-Screen Shortcuts
+              Mi Interaction Buttons &amp; Layout
             </div>
             <div className="font-sketch-mono text-[10px] text-[#555463]">
-              Pin, reorder, resize, or reposition Hug, Call Mi, Follow Me, Wave, Sit &amp; more
+              Pin up to 10 of 17 actions, reorder, drag anywhere, change layout, anchor, scale &amp; opacity
             </div>
           </div>
           <button
             type="button"
             data-testid="settings-customize-avatar-shortcuts-btn"
             onClick={() => {
-              if (!av.avatarEnabled) {
-                setAvatarWalkModeEnabled(true);
-              }
               worldStore.setActiveDrawer('none');
               window.setTimeout(() => openAvatarActionsPanel('shortcuts'), 40);
             }}
             className="shrink-0 px-3 py-1.5 rounded-xl bg-[#1E2442] text-[#FAF8F3] hover:bg-[#2a325c] font-sketch-mono text-[10.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>Customize Actions &amp; Shortcuts</span>
+            <span>Customize Layout</span>
           </button>
         </div>
       </SectionCard>

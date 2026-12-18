@@ -8,6 +8,7 @@ import {
   Gift,
   Grid3X3,
   Hand,
+  Heart,
   PenTool,
   SlidersHorizontal,
   Sparkles,
@@ -31,6 +32,7 @@ import {
   EARS_INTENT_LABELS,
   type EarsIntentId,
 } from '../brain/miEarsBrain';
+import { miAgencyEngine, useAgencySnapshot } from '../brain/miAgencyEngine';
 
 const CAMERA_LABELS = {
   auto: 'Auto',
@@ -74,6 +76,7 @@ export function InputDock() {
   const floorDataUrl = useWorldStore((s) => s.floorDataUrl);
   const easelDataUrl = useWorldStore((s) => s.easelDataUrl);
   const lastActiveCanvas = useWorldStore((s) => s.lastActiveCanvas);
+  const agency = useAgencySnapshot();
 
   const prevDrawModeRef = useRef(drawMode);
   const prevPromptRef = useRef(doodlePrompt);
@@ -154,8 +157,54 @@ export function InputDock() {
     setQuickTeachDismissedAt(Date.now());
   };
 
+  const showHugOfferPrompt =
+    Boolean(agency.pendingHugOffer) &&
+    !drawMode &&
+    activeDrawer === 'none' &&
+    !statusError;
+
   return (
     <div className="fixed bottom-3 sm:bottom-5 left-1/2 -translate-x-1/2 z-20 w-[min(452px,calc(100vw-24px))] flex flex-col gap-2 pointer-events-auto">
+      {/* Subtle 8-second Sketchbook Hug Offer Prompt when Mi asks for a hug */}
+      {showHugOfferPrompt && agency.pendingHugOffer && (
+        <div
+          role="dialog"
+          aria-label="Mi is asking for a hug"
+          data-testid="mi-hug-offer-prompt"
+          className="self-center max-w-full px-3 sm:px-3.5 py-2 rounded-2xl bg-[#fffdf8]/95 backdrop-blur-md border-[1.5px] border-[#1E2442]/75 shadow-[0_10px_26px_rgba(30,36,66,0.18)] flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5 animate-whisper-fade"
+        >
+          <div className="flex items-center gap-1.5 min-w-0 max-w-full">
+            <Heart className="w-3.5 h-3.5 text-[#b84c65] fill-[#b84c65]/25 shrink-0" />
+            <span className="font-sketch-mono text-[11px] text-[#1E2442] truncate max-w-[230px] sm:max-w-[245px]">
+              {agency.pendingHugOffer.speechLine}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-testid="mi-hug-offer-accept"
+              onClick={() => {
+                soundEngine.unlock();
+                miAgencyEngine.acceptHugOffer();
+              }}
+              className="px-2.5 py-1 rounded-full bg-[#b84c65] hover:bg-[#9f3d55] text-[#fffdf8] border border-[#8c3248] font-sketch-mono text-[10.5px] font-semibold whitespace-nowrap transition-colors cursor-pointer"
+            >
+              Hug Back
+            </button>
+            <button
+              type="button"
+              data-testid="mi-hug-offer-decline"
+              onClick={() => {
+                soundEngine.unlock();
+                miAgencyEngine.declineHugOffer('not_now');
+              }}
+              className="px-2.5 py-1 rounded-full bg-[#f4f0e6] hover:bg-[#eae3d3] text-[#1E2442] border border-[#1E2442]/30 font-sketch-mono text-[10.5px] font-medium whitespace-nowrap transition-colors cursor-pointer"
+            >
+              Not Now
+            </button>
+          </div>
+        </div>
+      )}
       {statusError && (
         <div
           role="alert"

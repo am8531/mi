@@ -26,6 +26,11 @@ import { miBuiltInCortex } from '../brain/miBuiltInCortex';
 import { miMindStream } from '../brain/miMindStream';
 import { miAutonomousLife } from '../brain/miAutonomousLife';
 import { pickHugDialogueBundle } from '../brain/miAvatarDialogueBank';
+import {
+  computeVelocityTiltAndBank,
+  dampSpring,
+  footstepPuffBus,
+} from '../world/miMeadowPolish';
 
 // Pre-allocated scratch vectors outside useFrame (zero per-frame GC!)
 const _camForward = new THREE.Vector3();
@@ -44,6 +49,8 @@ export function UserAvatar() {
   const lastSpawnSeqRef = useRef<number>(0);
   const spawnRingStartedAtRef = useRef<number>(-10);
   const lastHugUiEmitRef = useRef<number>(0);
+  const prevHeadingRef = useRef<number>(0);
+  const bankRollSpringRef = useRef({ value: 0, vel: { value: 0 } });
 
   const rig = useMemo(() => new UserAvatarRig(miConfigRef.current.avatar), []);
 
@@ -333,12 +340,21 @@ export function UserAvatar() {
     activeRig.root.position.set(userAvatarState.x, userAvatarState.y, userAvatarState.z);
     activeRig.root.rotation.y = userAvatarState.heading;
 
-    // Soft footstep audio ticks synced to walk distance
+    // Soft footstep audio ticks + pooled pastel dust puffs synced to walk distance
     if (step.moving) {
       footstepDistRef.current += Math.hypot(step.dx, step.dz);
       if (footstepDistRef.current >= 0.72) {
         footstepDistRef.current = 0;
         soundEngine.playFootstep();
+        if (userAvatarState.speed > 0.65) {
+          footstepPuffBus.emit(
+            userAvatarState.x,
+            userAvatarState.z,
+            userAvatarState.vx,
+            userAvatarState.vz,
+            0.95,
+          );
+        }
       }
     } else {
       footstepDistRef.current = 0.25;
@@ -361,11 +377,28 @@ export function UserAvatar() {
           }
         }
         worldStore.kickBall(dirX, dirZ, 5.8 + Math.min(2.2, userAvatarState.speed * 0.7));
+        footstepPuffBus.emit(ballPos[0], ballPos[2], dirX * 2.4, dirZ * 2.4, 1.45);
         soundEngine.playPaperPop();
         userAvatarState.lastBallKickAt = nowMs;
         userAvatarState.lastBallKickSeq += 1;
       }
     }
+
+    // Velocity-driven subtle forward lean & turn banking (±4° max)
+    const dHeading = normalizeAngleDelta(userAvatarState.heading - prevHeadingRef.current);
+    prevHeadingRef.current = userAvatarState.heading;
+    const motionTilt = computeVelocityTiltAndBank(
+      userAvatarState.speed,
+      3.25 * Math.max(0.45, moveSpeedScale),
+      dHeading / Math.max(dt, 0.001),
+    );
+    bankRollSpringRef.current.value = dampSpring(
+      bankRollSpringRef.current.value,
+      motionTilt.bankRollRad,
+      bankRollSpringRef.current.vel,
+      0.14,
+      dt,
+    );
 
     // Track spawn ink ring animation
     if (userAvatarState.spawnRingSeq !== lastSpawnSeqRef.current) {
@@ -398,6 +431,8 @@ export function UserAvatar() {
       activeGesture: userAvatarState.activeGesture,
       gestureProgress,
       hugBlend: userAvatarState.hugBlend,
+      forwardLeanRad: motionTilt.forwardLeanRad * 0.65,
+      bankRollRad: bankRollSpringRef.current.value,
     });
   });
 

@@ -727,6 +727,8 @@ export interface AvatarFrameUpdate {
   activeGesture?: 'none' | 'wave' | 'clap' | 'nod' | 'spin' | 'beckon' | 'hug';
   gestureProgress?: number; // 0..1 normalized duration of active gesture
   hugBlend?: number; // 0..1 smooth hug embrace blend
+  forwardLeanRad?: number; // subtle velocity forward lean (±4° max)
+  bankRollRad?: number; // subtle velocity turn bank (±4° max)
 }
 
 export class UserAvatarRig {
@@ -1313,16 +1315,19 @@ export class UserAvatarRig {
         : 0;
     const hugSwayZ = Math.sin(t * 1.9) * 0.024 * hugBlend;
 
+    const extraLean = THREE.MathUtils.clamp(frame.forwardLeanRad ?? 0, -0.075, 0.075);
+    const extraBank = THREE.MathUtils.clamp(frame.bankRollRad ?? 0, -0.075, 0.075);
+
     this.bodyPivot.position.y =
       stepBounce + breath * (1 - this.sitBlend * 0.5) + sitDrop * this.sitBlend + clapBounce + nodDip;
     this.bodyPivot.rotation.x =
-      this.strideLean * (1 - this.sitBlend) -
+      (this.strideLean + extraLean) * (1 - this.sitBlend) -
       0.04 * this.sitBlend +
       0.085 * hugBlend +
       (activeGesture === 'nod' ? 0.14 * gestureEnv : 0);
     this.bodyPivot.rotation.y = spinYaw;
     this.bodyPivot.rotation.z =
-      Math.sin(this.walkPhase) * 0.036 * walkFactor * (1 - this.sitBlend) + hugSwayZ;
+      (Math.sin(this.walkPhase) * 0.036 * walkFactor + extraBank) * (1 - this.sitBlend) + hugSwayZ;
 
     // 4. Feet alternation (tucked neatly forward when sitting)
     const swingL = Math.sin(this.walkPhase) * 0.105 * walkFactor * (1 - this.sitBlend);

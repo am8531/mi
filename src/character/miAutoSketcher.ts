@@ -11,8 +11,13 @@
 
 import type { CanvasTarget, GardenWeather, TimeOfDay } from '../types';
 import { worldStore } from '../store/worldStore';
-import { worldEditStore } from '../store/worldEditStore';
+import { worldEditStore, type BuiltInGroundPropId } from '../store/worldEditStore';
 import { miConfigRef } from '../config/miTuneConfig';
+import {
+  computeGroundPatchStandPoint,
+  groundPatchPoolStore,
+  type MeadowObstacleFootprint,
+} from '../world/miGroundCanvasPool';
 import { canvasNormToWorld, resolveMoveTarget } from '../utils/navigation';
 import { soundEngine } from '../audio/soundEngine';
 import { miBuiltInCortex } from '../brain/miBuiltInCortex';
@@ -20,6 +25,7 @@ import { miEmotionState } from '../brain/miEmotionState';
 import { miWorkingMemory } from '../brain/miWorkingMemory';
 import { miMindStream } from '../brain/miMindStream';
 import { pickFreshFromPool } from '../brain/miDialogueBank';
+import { miAgencyEngine } from '../brain/miAgencyEngine';
 
 const INK_DARK = '#1E2442';
 const INK_WARM_CORAL = '#c45335';
@@ -824,6 +830,7 @@ class MiAutoSketcher {
     preferredCanvas?: CanvasTarget;
     forced?: boolean;
     externalSignal?: AbortSignal;
+    preferNear?: readonly [number, number] | null;
   }): Promise<{ completed: boolean; doodleLabel: string | null; canvas: CanvasTarget | null }> {
     if (this.sketching) {
       this.cancel();
@@ -881,31 +888,84 @@ class MiAutoSketcher {
       recentDoodleIds: this.recentDoodleIds,
     });
 
+    // When sketching on the meadow ground, allocate a fresh clear patch anywhere in the 30m meadow
+    // (or right near `options.preferNear` when the user tapped "Draw Here")!
+    let targetPatchSlotIndex: number | null = null;
+    let moveDestX = 0;
+    let moveDestZ = 0;
+    let moveLookAt: [number, number, number] | null = null;
+
+    if (canvas === 'floor') {
+      const obstacles: MeadowObstacleFootprint[] = [];
+      const builtIns: ReadonlyArray<readonly [BuiltInGroundPropId, number]> = [
+        ['bench', 1.35],
+        ['gazebo', 1.6],
+        ['tree', 1.45],
+        ['puddle', 1.35],
+        ['easel', 1.15],
+        ['carousel', 1.1],
+        ['garden', 1.15],
+        ['picnic', 1.45],
+        ['chimes', 0.95],
+        ['pinwheel', 0.85],
+        ['telescope', 0.95],
+        ['blocks_pile', 0.9],
+      ];
+      for (const [id, radius] of builtIns) {
+        const tr = worldEditStore.getBuiltInTransform(id);
+        if (!tr.hidden) obstacles.push({ x: tr.x, z: tr.z, radius });
+      }
+      for (const p of st.props) {
+        obstacles.push({ x: p.position[0], z: p.position[2], radius: 0.75 });
+      }
+      const allocated = groundPatchPoolStore.spawnFreshMeadowPatch({
+        clearingRadius: miConfigRef.current.world.clearingRadius,
+        obstacles,
+        owner: 'mi',
+        preferNear: options?.preferNear ?? null,
+        label: doodle.shortName,
+        forceFresh: true,
+      });
+      targetPatchSlotIndex = allocated.slot.slotIndex;
+      const stand = computeGroundPatchStandPoint(
+        allocated.slot,
+        worldStore.anim.position[0],
+        worldStore.anim.position[2],
+      );
+      moveDestX = stand.standX;
+      moveDestZ = stand.standZ;
+      moveLookAt = stand.lookAt;
+    } else {
+      const moveTarget = resolveMoveTarget(canvas, undefined, undefined, st.props);
+      moveDestX = moveTarget.dest.x;
+      moveDestZ = moveTarget.dest.z;
+      moveLookAt = moveTarget.lookAt ?? null;
+    }
+
     this.sketching = true;
-    const surfaceName = canvas === 'easel' ? 'easel' : 'floor';
+    const surfaceName = canvas === 'easel' ? 'easel' : 'meadow';
     worldStore.anim.autonomousActivityLabel =
-      canvas === 'easel' ? 'Walking to the easel' : 'Walking to the floor';
+      canvas === 'easel' ? 'Walking to the easel' : 'Finding a fresh spot to sketch';
     worldStore.anim.autonomousActivityCategory = 'Drawing';
 
     try {
-      // Phase 1: Walk cleanly to the live easel front or floor canvas edge
-      const moveTarget = resolveMoveTarget(canvas, undefined, undefined, st.props);
+      // Phase 1: Walk cleanly to the live easel front or fresh meadow sketch patch edge
       worldStore.anim.isSitting = false;
       worldStore.anim.isSittingOnGround = false;
       worldStore.anim.isNapping = false;
-      worldStore.anim.targetPosition = [moveTarget.dest.x, 0, moveTarget.dest.z];
+      worldStore.anim.targetPosition = [moveDestX, 0, moveDestZ];
       worldStore.anim.isMoving = true;
-      if (moveTarget.lookAt) {
-        worldStore.anim.lookTarget = moveTarget.lookAt;
+      if (moveLookAt) {
+        worldStore.anim.lookTarget = moveLookAt;
       }
 
       // Wait until arrived (up to 24s so Mi can walk across the full 30m Vast Meadow)
       const walkStart = Date.now();
       let arrived = false;
       while (!controller.signal.aborted && Date.now() - walkStart < 24_000) {
-        const dx = moveTarget.dest.x - worldStore.anim.position[0];
-        const dz = moveTarget.dest.z - worldStore.anim.position[2];
-        if (Math.hypot(dx, dz) < 0.55) {
+        const dx = moveDestX - worldStore.anim.position[0];
+        const dz = moveDestZ - worldStore.anim.position[2];
+        if (Math.hypot(dx, dz) < 0.62) {
           arrived = true;
           break;
         }
@@ -917,6 +977,11 @@ class MiAutoSketcher {
         return { completed: false, doodleLabel: null, canvas };
       }
 
+      // Ensure our allocated meadow slot stays active when sketching begins
+      if (canvas === 'floor' && targetPatchSlotIndex !== null) {
+        groundPatchPoolStore.focusSlot(targetPatchSlotIndex);
+      }
+
       // Phase 2: Begin real-time progressive sketching!
       worldStore.anim.isMoving = false;
       worldStore.anim.isDrawing = true;
@@ -925,7 +990,7 @@ class MiAutoSketcher {
       worldStore.anim.heldProp = 'brush';
       worldStore.equipHeldProp('brush', 'companion');
       worldStore.anim.autonomousActivityLabel =
-        canvas === 'easel' ? 'Sketching on the easel' : 'Doodling on the floor';
+        canvas === 'easel' ? 'Sketching on the easel' : 'Sketching on the meadow';
       worldStore.anim.autonomousActivityCategory = 'Drawing';
 
       // Sync focused / grumpy expression while sketching
@@ -933,13 +998,16 @@ class MiAutoSketcher {
         grudge > 0.4 ? 'pouty_cheeks' : Math.random() < 0.5 ? 'pondering_hmm' : 'curious_headtilt';
       worldStore.triggerTimedReaction(drawExpr, 5500, 'none', 'hands_chin_think');
 
+      // On fresh meadow patches, use the full clean center of the patch so each spot has a crisp illustration!
+      const sketchRegion: SketchRegion =
+        canvas === 'floor' ? { x0: 0.14, y0: 0.14, size: 0.72 } : placement.region;
       const strokes = buildDoodleStrokesInRegion(
         doodle.id,
-        placement.region,
+        sketchRegion,
         this.seedCounter++,
       );
 
-      bridge.beginAutoSketch?.(placement.clearFirst);
+      bridge.beginAutoSketch?.(canvas === 'floor' ? false : placement.clearFirst);
 
       // Distribute strokes smoothly across ~4.6s–7.6s
       let totalSegments = 0;
@@ -1022,6 +1090,12 @@ class MiAutoSketcher {
         },
       );
       miMindStream.pushThought('DECIDE', `Sketched ${doodle.label} on the ${surfaceName}`);
+      if (canvas === 'floor') {
+        const activePatch = groundPatchPoolStore.getActivePatch();
+        miAgencyEngine.notifyAutoFloorSketchCompleted(
+          activePatch ? [activePatch.x, activePatch.z] : [0.35, 1.35],
+        );
+      }
 
       const allowRemark =
         options?.forced ||
@@ -1055,14 +1129,17 @@ class MiAutoSketcher {
   }
 
   /**
-   * Immediately triggers Mi to walk to the easel (or floor) and sketch a doodle right now.
-   * Wired to the "Trigger Mi to Draw Now" button in Settings -> Brain.
+   * Immediately triggers Mi to walk to the easel (or a fresh meadow ground patch)
+   * and sketch a doodle right now.
    */
-  public triggerMiDrawNow(preferredCanvas?: CanvasTarget): void {
+  public triggerMiDrawNow(
+    preferredCanvas?: CanvasTarget,
+    preferNear?: readonly [number, number] | null,
+  ): void {
     worldStore.setActiveDrawer('none');
     worldStore.setDrawMode(false);
     worldStore.interruptCurrentAction();
-    void this.runAutoSketch({ preferredCanvas, forced: true });
+    void this.runAutoSketch({ preferredCanvas, forced: true, preferNear });
   }
 }
 

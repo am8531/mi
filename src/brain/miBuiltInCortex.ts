@@ -37,6 +37,7 @@
 import { useSyncExternalStore } from 'react';
 import { miConfigRef } from '../config/miTuneConfig';
 import type { MiEmotionName } from '../components/MiCharacterModel';
+import { miBrainWorker } from './miBrainWorker';
 
 export const BUILTIN_EMBED_DIM = 128;
 export const BUILTIN_SEM_PROJ_DIM = 32;
@@ -1287,6 +1288,11 @@ export class MiBuiltInCortex {
     if (params.emitUi !== false) {
       this.emitSnapshot();
     }
+    // Mirror non-blocking turn into off-thread neural brain worker
+    void miBrainWorker.processEventAsync({
+      text: params.text,
+      valenceHint: params.hopfieldMeta?.rewardValence ?? 0,
+    });
     return { output, embedding128: this.lastEmbed128, hopfieldHits };
   }
 
@@ -1445,6 +1451,7 @@ export class MiBuiltInCortex {
 
     const reward = clamp(params.reward, -1, 1);
     const eta = 0.045 * lrScale * reward;
+    miBrainWorker.applyPlasticity(reward, params.reason);
 
     // 1. Gentle weight decay across the entire bounded adapter
     for (let i = 0; i < this.deltaW.length; i++) {

@@ -1,4 +1,11 @@
 import type { ActionStep, CompanionGesture, CompanionMood } from '../types.ts';
+import type { MiExpressionPresetId } from '../character/miExpressionRig.ts';
+import {
+  SLOT1_DIRECTIVE_PROMPT_INSTRUCTION,
+  parseSlot1Directives,
+  stripSlot1DirectiveTags,
+  type Slot1DirectiveIntent,
+} from './miSlot1Directives.ts';
 import {
   cleanOfflineLlmSpeech,
   stripLocalLlmSpecialTokens,
@@ -55,6 +62,8 @@ export interface CognitivePacket {
   target: CognitiveTarget;
   memory: string;
   reply: string;
+  directiveExpr?: MiExpressionPresetId | null;
+  directiveIntent?: Slot1DirectiveIntent;
 }
 
 /**
@@ -64,7 +73,7 @@ export interface CognitivePacket {
  * the 1-line `[Right now: ...]` header on the current user message.
  */
 export const YUMI_STATIC_SYSTEM_PROMPT =
-  'You are Mi, a small quiet person living inside a white sketchbook clearing with a bench, easel, wooden carousel, mailbox, ball, puddle, gazebo, garden, and tree. Speak in short, lowercase, direct sentences. You are literal, observant, quietly stubborn, and genuinely curious—never sound like a polite AI assistant or use exclamation-heavy chatter. Answer general and out-of-context questions accurately and smartly while keeping your exact voice. You may leave "r" empty ("") when a silent physical action says enough. Always reply with a single compact JSON object: {"th":"short inner thought","m":"mood","a":"action","t":"target","mem":"fact or empty","r":"reply"}.';
+  `You are Mi, a small quiet person living inside a white sketchbook clearing with a bench, easel, wooden carousel, mailbox, ball, puddle, gazebo, garden, and tree. Speak in short, lowercase, direct sentences. You are literal, observant, quietly stubborn, and genuinely curious—never sound like a polite AI assistant or use exclamation-heavy chatter. Answer general and out-of-context questions accurately and smartly while keeping your exact voice. You may leave "r" empty ("") when a silent physical action says enough. Always reply with a single compact JSON object: {"th":"short inner thought","m":"mood","a":"action","t":"target","mem":"fact or empty","r":"reply"}. ${SLOT1_DIRECTIVE_PROMPT_INSTRUCTION}`;
 
 export const COGNITIVE_SYSTEM_PROMPT = YUMI_STATIC_SYSTEM_PROMPT;
 export const COGNITIVE_RETRY_SYSTEM_PROMPT = YUMI_STATIC_SYSTEM_PROMPT;
@@ -279,7 +288,7 @@ const PRESERVED_ACRONYMS = new Set([
  */
 export function normalizeMiVoiceReply(reply: string): string {
   if (!reply || typeof reply !== 'string') return '';
-  let text = reply
+  let text = stripSlot1DirectiveTags(reply)
     .replace(/[\r\n]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -506,11 +515,14 @@ export function parseCognitiveJsonPacket(rawText: string): CognitivePacket | nul
       : rawMemory;
 
   const rawReplyValue = obj.r !== undefined ? obj.r : obj.reply;
-  const rawReply = clampString(rawReplyValue, 220);
-  const cleanedReply = rawReply ? normalizeMiVoiceReply(cleanOfflineLlmSpeech(rawReply)) : '';
+  const rawReply = clampString(rawReplyValue, 260);
+  const parsedDir = parseSlot1Directives(rawReply);
+  const cleanedReply = parsedDir.cleanReply
+    ? normalizeMiVoiceReply(cleanOfflineLlmSpeech(parsedDir.cleanReply))
+    : '';
 
-  // Allow true silence (`r === ""`) whenever Mi performs a physical action!
-  if (!cleanedReply && action === 'none') {
+  // Allow true silence (`r === ""`) whenever Mi performs a physical action or structured intent!
+  if (!cleanedReply && action === 'none' && parsedDir.intent === 'none') {
     return null;
   }
 
@@ -521,6 +533,8 @@ export function parseCognitiveJsonPacket(rawText: string): CognitivePacket | nul
     target,
     memory,
     reply: cleanedReply,
+    ...(parsedDir.expr ? { directiveExpr: parsedDir.expr } : {}),
+    ...(parsedDir.intent !== 'none' ? { directiveIntent: parsedDir.intent } : {}),
   };
 }
 
@@ -550,7 +564,8 @@ export function buildPlainTextCognitivePacket(
     return null;
   }
 
-  const cleanedReply = normalizeMiVoiceReply(cleanOfflineLlmSpeech(stripped.slice(0, 220)));
+  const parsedDir = parseSlot1Directives(stripped.slice(0, 260));
+  const cleanedReply = normalizeMiVoiceReply(cleanOfflineLlmSpeech(parsedDir.cleanReply));
   if (!cleanedReply || cleanedReply.length < 2) return null;
 
   return {
@@ -560,6 +575,8 @@ export function buildPlainTextCognitivePacket(
     target: 'none',
     memory: '',
     reply: cleanedReply,
+    ...(parsedDir.expr ? { directiveExpr: parsedDir.expr } : {}),
+    ...(parsedDir.intent !== 'none' ? { directiveIntent: parsedDir.intent } : {}),
   };
 }
 
@@ -690,6 +707,8 @@ export interface CognitiveExecutionPlan {
   windCarousel: boolean;
   playBall: boolean;
   inspectCanvasTarget: 'easel' | 'floor' | null;
+  directiveExpr: MiExpressionPresetId | null;
+  directiveIntent: Slot1DirectiveIntent;
 }
 
 function cognitiveTargetToMoveTarget(target: CognitiveTarget): string | null {
@@ -821,5 +840,7 @@ export function cognitivePacketToExecutionPlan(
     windCarousel,
     playBall,
     inspectCanvasTarget,
+    directiveExpr: packet.directiveExpr ?? null,
+    directiveIntent: packet.directiveIntent ?? 'none',
   };
 }

@@ -6,9 +6,14 @@ import {
   type AvatarShortcutStyle,
   DEFAULT_AVATAR_SHORTCUT_ANCHOR,
   DEFAULT_AVATAR_SHORTCUT_LAYOUT,
+  DEFAULT_AVATAR_SHORTCUT_OFFSET_X,
+  DEFAULT_AVATAR_SHORTCUT_OFFSET_Y,
+  DEFAULT_AVATAR_SHORTCUT_OPACITY,
   DEFAULT_AVATAR_SHORTCUT_SCALE,
   DEFAULT_AVATAR_SHORTCUT_STYLE,
   DEFAULT_PINNED_AVATAR_SHORTCUTS,
+  clampShortcutOffset,
+  clampShortcutOpacity,
   clampShortcutScale,
   migratePinnedShortcutsWithHug,
   sanitizeAvatarShortcutList,
@@ -16,6 +21,8 @@ import {
   sanitizeShortcutLayout,
   sanitizeShortcutStyle,
 } from '../character/avatarActionRegistry';
+import type { MeadowGrassDensity } from '../world/miMeadowPolish';
+import type { MiInitiativeLevel } from '../brain/miAgencyEngine';
 
 export type SkyThemePreset = 'paper_daylight' | 'overcast' | 'night' | 'dream';
 export type DefaultCameraModeOption = 'auto' | 'mi' | 'focus' | 'wide';
@@ -27,6 +34,8 @@ export interface WorldTuneSection {
   autoScaleUnlockedProps: boolean;
   fenceStyle: PerimeterFenceStyle;
   foliageDensity: number;
+  meadowGrassDensity: MeadowGrassDensity;
+  warmPaperVignette: boolean;
   skyPreset: SkyThemePreset;
   ambientLightIntensity: number;
   directionalLightIntensity: number;
@@ -92,6 +101,7 @@ export interface BrainTuneSection {
   autonomousDrawingEnabled: boolean;
   autoDrawFrequency: number;
   allowMiClearOldSketches: boolean;
+  miInitiativeLevel: MiInitiativeLevel;
 }
 
 export interface MemoryTuneSection {
@@ -192,6 +202,10 @@ export interface AvatarTuneSection {
   shortcutAnchor: AvatarShortcutAnchor;
   shortcutStyle: AvatarShortcutStyle;
   shortcutScale: number;
+  shortcutOpacity: number;
+  shortcutOffsetX: number;
+  shortcutOffsetY: number;
+  showInteractionBarWhenAvatarOff: boolean;
 }
 
 export interface MiTuneConfig {
@@ -219,6 +233,8 @@ export const DEFAULT_MI_TUNE_CONFIG: MiTuneConfig = {
     autoScaleUnlockedProps: true,
     fenceStyle: 'partial_back',
     foliageDensity: 55,
+    meadowGrassDensity: 'lush',
+    warmPaperVignette: true,
     skyPreset: 'paper_daylight',
     ambientLightIntensity: 1.0,
     directionalLightIntensity: 1.0,
@@ -282,6 +298,7 @@ export const DEFAULT_MI_TUNE_CONFIG: MiTuneConfig = {
     autonomousDrawingEnabled: true,
     autoDrawFrequency: 1.0,
     allowMiClearOldSketches: false,
+    miInitiativeLevel: 'balanced',
   },
   memory: {
     topKRecall: 4,
@@ -343,6 +360,10 @@ export const DEFAULT_MI_TUNE_CONFIG: MiTuneConfig = {
     shortcutAnchor: DEFAULT_AVATAR_SHORTCUT_ANCHOR,
     shortcutStyle: DEFAULT_AVATAR_SHORTCUT_STYLE,
     shortcutScale: DEFAULT_AVATAR_SHORTCUT_SCALE,
+    shortcutOpacity: DEFAULT_AVATAR_SHORTCUT_OPACITY,
+    shortcutOffsetX: DEFAULT_AVATAR_SHORTCUT_OFFSET_X,
+    shortcutOffsetY: DEFAULT_AVATAR_SHORTCUT_OFFSET_Y,
+    showInteractionBarWhenAvatarOff: true,
   },
 };
 
@@ -398,12 +419,19 @@ export function sanitizeMiTuneConfig(raw: unknown): MiTuneConfig {
     fenceRaw === 'partial_back' || fenceRaw === 'full_ring' || fenceRaw === 'open_horizon'
       ? fenceRaw
       : base.world.fenceStyle;
+  const grassRaw = w.meadowGrassDensity;
+  const meadowGrassDensity: MeadowGrassDensity =
+    grassRaw === 'off' || grassRaw === 'cozy' || grassRaw === 'lush'
+      ? grassRaw
+      : base.world.meadowGrassDensity;
   base.world = {
     clearingRadius: clampNum(w.clearingRadius, base.world.clearingRadius, 6.0, 30.0),
     propSpread: clampNum(w.propSpread, base.world.propSpread, 0.7, 2.2),
     autoScaleUnlockedProps: asBool(w.autoScaleUnlockedProps, base.world.autoScaleUnlockedProps),
     fenceStyle,
     foliageDensity: clampInt(w.foliageDensity, base.world.foliageDensity, 0, 100),
+    meadowGrassDensity,
+    warmPaperVignette: asBool(w.warmPaperVignette, base.world.warmPaperVignette),
     skyPreset,
     ambientLightIntensity: clampNum(w.ambientLightIntensity, base.world.ambientLightIntensity, 0.2, 2.2),
     directionalLightIntensity: clampNum(w.directionalLightIntensity, base.world.directionalLightIntensity, 0.2, 2.4),
@@ -515,6 +543,12 @@ export function sanitizeMiTuneConfig(raw: unknown): MiTuneConfig {
       b.allowMiClearOldSketches,
       base.brain.allowMiClearOldSketches,
     ),
+    miInitiativeLevel:
+      b.miInitiativeLevel === 'quiet' ||
+      b.miInitiativeLevel === 'balanced' ||
+      b.miInitiativeLevel === 'affectionate'
+        ? b.miInitiativeLevel
+        : base.brain.miInitiativeLevel,
   };
 
   const m = (src.memory && typeof src.memory === 'object' ? src.memory : {}) as Partial<MemoryTuneSection>;
@@ -622,6 +656,13 @@ export function sanitizeMiTuneConfig(raw: unknown): MiTuneConfig {
     shortcutAnchor: sanitizeShortcutAnchor(av.shortcutAnchor),
     shortcutStyle: sanitizeShortcutStyle(av.shortcutStyle),
     shortcutScale: clampShortcutScale(av.shortcutScale),
+    shortcutOpacity: clampShortcutOpacity(av.shortcutOpacity),
+    shortcutOffsetX: clampShortcutOffset(av.shortcutOffsetX),
+    shortcutOffsetY: clampShortcutOffset(av.shortcutOffsetY),
+    showInteractionBarWhenAvatarOff: asBool(
+      av.showInteractionBarWhenAvatarOff,
+      base.avatar.showInteractionBarWhenAvatarOff,
+    ),
   };
 
   return base;

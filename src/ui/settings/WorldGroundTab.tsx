@@ -22,6 +22,7 @@ import {
   SPACE_SIZE_PRESETS,
   matchSpaceSizePreset,
 } from '../../scene/worldSpaceMath';
+import type { MeadowGrassDensity } from '../../world/miMeadowPolish';
 import { getEffectiveButterflyCount } from '../../scene/raycastVisibility';
 import { worldEditStore } from '../../store/worldEditStore';
 import { worldStore, useWorldStore } from '../../store/worldStore';
@@ -61,6 +62,12 @@ const FENCE_STYLE_OPTIONS: ReadonlyArray<{ value: PerimeterFenceStyle; label: st
   { value: 'partial_back', label: 'Partial Back' },
   { value: 'full_ring', label: 'Full Ring' },
   { value: 'open_horizon', label: 'Open Horizon' },
+];
+
+const MEADOW_GRASS_OPTIONS: ReadonlyArray<{ value: MeadowGrassDensity; label: string }> = [
+  { value: 'off', label: 'Off' },
+  { value: 'cozy', label: 'Cozy' },
+  { value: 'lush', label: 'Lush' },
 ];
 
 export function WorldGroundTab() {
@@ -242,6 +249,14 @@ export function WorldGroundTab() {
             onChange={(next) => miTuneStore.updateParam('world', 'fenceStyle', next)}
           />
 
+          <TuneSegmented
+            label="Meadow Grass Density"
+            value={w.meadowGrassDensity}
+            options={MEADOW_GRASS_OPTIONS}
+            testIdPrefix="meadow-grass-density"
+            onChange={(next) => miTuneStore.updateParam('world', 'meadowGrassDensity', next)}
+          />
+
           <TuneSlider
             id="tune-foliage-density"
             testId="slider-foliage-density"
@@ -382,10 +397,19 @@ export function WorldGroundTab() {
           />
           <TuneToggle
             label="Floating Dust & Petals"
-            subtitle="Soft sketchbook flecks drifting through the clearing"
+            subtitle="Soft sketchbook flecks & sun motes drifting through the clearing"
             checked={w.floatingDustEnabled}
             onToggle={() =>
               miTuneStore.updateParam('world', 'floatingDustEnabled', !w.floatingDustEnabled)
+            }
+          />
+          <TuneToggle
+            label="Warm Paper Vignette"
+            subtitle="Soft watercolor edge framing for gentle sketchbook depth"
+            checked={w.warmPaperVignette}
+            testId="toggle-warm-paper-vignette"
+            onToggle={() =>
+              miTuneStore.updateParam('world', 'warmPaperVignette', !w.warmPaperVignette)
             }
           />
         </div>

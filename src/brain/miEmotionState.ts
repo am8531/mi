@@ -266,6 +266,23 @@ export class MiEmotionStateEngine {
     return this.grudgeScore;
   }
 
+  /**
+   * Gently softens active grudge (used when Mi exercises a boundary refusal or receives warmth)
+   * without touching the poke/caress state machine.
+   */
+  public softenGrudge(amount: number, nowMs = Date.now()): number {
+    if (this.grudgeScore <= 0 || amount <= 0) return this.grudgeScore;
+    this.grudgeScore = clamp(this.grudgeScore - amount, 0, 1);
+    if (this.grudgeScore < 0.04) {
+      this.grudgeScore = 0;
+    }
+    if (this.lingeringCategory === 'grudge') {
+      this.lingeringIntensity = clamp(this.grudgeScore, 0, 1);
+    }
+    this.emit(nowMs, true);
+    return this.grudgeScore;
+  }
+
   public getRecentPokeCount(): number {
     return this.recentPokeCount;
   }

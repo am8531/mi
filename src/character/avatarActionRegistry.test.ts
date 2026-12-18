@@ -4,6 +4,11 @@ import {
   AVATAR_ACTION_REGISTRY,
   DEFAULT_PINNED_AVATAR_SHORTCUTS,
   MAX_PINNED_SHORTCUTS,
+  VALID_SHORTCUT_ANCHORS,
+  VALID_SHORTCUT_LAYOUTS,
+  VALID_SHORTCUT_STYLES,
+  clampShortcutOffset,
+  clampShortcutOpacity,
   clampShortcutScale,
   migratePinnedShortcutsWithHug,
   reorderPinnedShortcut,
@@ -15,8 +20,8 @@ import {
 } from './avatarActionRegistry';
 import { sanitizeMiTuneConfig } from '../config/miTuneConfig';
 
-test('AVATAR_ACTION_REGISTRY exposes all 14 actions and default pins include Call Mi, Hug, Wave, Sit, 1st Person, Look', () => {
-  assert.equal(AVATAR_ACTION_REGISTRY.length, 14);
+test('AVATAR_ACTION_REGISTRY exposes all 17 Mi interactions and preserves default pins', () => {
+  assert.equal(AVATAR_ACTION_REGISTRY.length, 17);
   assert.deepEqual(DEFAULT_PINNED_AVATAR_SHORTCUTS, [
     'call_mi',
     'hug',
@@ -25,6 +30,15 @@ test('AVATAR_ACTION_REGISTRY exposes all 14 actions and default pins include Cal
     'toggle_pov',
     'look_customize',
   ]);
+  for (const required of ['pet_head', 'draw_here', 'pass_ball', 'compliment'] as const) {
+    assert.ok(
+      AVATAR_ACTION_REGISTRY.some((a) => a.id === required),
+      `missing interaction ${required}`,
+    );
+  }
+  assert.equal(VALID_SHORTCUT_LAYOUTS.length, 4);
+  assert.equal(VALID_SHORTCUT_ANCHORS.length, 7);
+  assert.equal(VALID_SHORTCUT_STYLES.length, 3);
 });
 
 test('migratePinnedShortcutsWithHug appends hug once without removing any pre-existing user pins', () => {
@@ -43,13 +57,16 @@ test('migratePinnedShortcutsWithHug appends hug once without removing any pre-ex
   assert.ok(!second.list.includes('hug'));
 });
 
-test('togglePinShortcut enforces 0..8 bounds and reorderPinnedShortcut swaps cleanly', () => {
+test('togglePinShortcut enforces 0..10 bounds and reorderPinnedShortcut swaps cleanly', () => {
   let list = [...DEFAULT_PINNED_AVATAR_SHORTCUTS];
   list = togglePinShortcut(list, 'follow_me');
-  list = togglePinShortcut(list, 'clap');
+  list = togglePinShortcut(list, 'pet_head');
+  list = togglePinShortcut(list, 'draw_here');
+  list = togglePinShortcut(list, 'pass_ball');
   assert.equal(list.length, MAX_PINNED_SHORTCUTS);
+  assert.equal(MAX_PINNED_SHORTCUTS, 10);
 
-  // Adding a 9th pin is ignored cleanly
+  // Adding an 11th pin is ignored cleanly
   const over = togglePinShortcut(list, 'spin');
   assert.equal(over.length, MAX_PINNED_SHORTCUTS);
   assert.ok(!over.includes('spin'));
@@ -71,29 +88,41 @@ test('togglePinShortcut enforces 0..8 bounds and reorderPinnedShortcut swaps cle
   assert.equal(empty.length, 0);
 });
 
-test('sanitizeMiTuneConfig migrates legacy pinnedShortcuts with hug and clamps layout/anchor/style/scale', () => {
+test('sanitizeMiTuneConfig migrates legacy aliases (ask_draw, compact) and clamps layout/anchor/style/scale/opacity/offsets', () => {
   const clean = sanitizeMiTuneConfig({
     avatar: {
-      pinnedShortcuts: ['call_mi', 'wave', 'sit'],
-      shortcutLayout: 'grid2',
-      shortcutAnchor: 'left_edge',
-      shortcutStyle: 'compact',
+      pinnedShortcuts: ['call_mi', 'wave', 'ask_draw'],
+      shortcutLayout: 'dock',
+      shortcutAnchor: 'bottom_center',
+      shortcutStyle: 'compact' as unknown as 'text_pills',
       shortcutScale: 1.5,
+      shortcutOpacity: 0.2,
+      shortcutOffsetX: 999,
+      shortcutOffsetY: -999,
+      showInteractionBarWhenAvatarOff: false,
     },
   });
   assert.ok(clean.avatar.pinnedShortcuts.includes('hug'));
-  assert.ok(clean.avatar.pinnedShortcuts.includes('call_mi'));
-  assert.ok(clean.avatar.pinnedShortcuts.includes('wave'));
-  assert.ok(clean.avatar.pinnedShortcuts.includes('sit'));
+  assert.ok(clean.avatar.pinnedShortcuts.includes('draw_here'));
   assert.equal(clean.avatar.hugShortcutMigrated, true);
-  assert.equal(clean.avatar.shortcutLayout, 'grid2');
-  assert.equal(clean.avatar.shortcutAnchor, 'left_edge');
-  assert.equal(clean.avatar.shortcutStyle, 'compact');
-  assert.equal(clean.avatar.shortcutScale, 1.2);
+  assert.equal(clean.avatar.shortcutLayout, 'dock');
+  assert.equal(clean.avatar.shortcutAnchor, 'bottom_center');
+  assert.equal(clean.avatar.shortcutStyle, 'text_pills');
+  assert.equal(clean.avatar.shortcutScale, 1.25);
+  assert.equal(clean.avatar.shortcutOpacity, 0.65);
+  assert.equal(clean.avatar.shortcutOffsetX, 240);
+  assert.equal(clean.avatar.shortcutOffsetY, -240);
+  assert.equal(clean.avatar.showInteractionBarWhenAvatarOff, false);
 
-  assert.equal(clampShortcutScale(0.5), 0.85);
+  assert.equal(clampShortcutScale(0.5), 0.8);
+  assert.equal(clampShortcutOpacity(1.4), 1.0);
+  assert.equal(clampShortcutOffset(42.6), 43);
   assert.equal(sanitizeShortcutLayout('invalid'), 'row');
   assert.equal(sanitizeShortcutAnchor('invalid'), 'bottom_right');
   assert.equal(sanitizeShortcutStyle('invalid'), 'icon_text');
-  assert.deepEqual(sanitizeAvatarShortcutList(['hug', 'bogus', 'hug', 'wave']), ['hug', 'wave']);
+  assert.deepEqual(sanitizeAvatarShortcutList(['hug', 'ask_draw', 'bogus', 'hug', 'wave']), [
+    'hug',
+    'draw_here',
+    'wave',
+  ]);
 });

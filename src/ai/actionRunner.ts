@@ -71,6 +71,12 @@ import {
   YUMI_STATIC_SYSTEM_PROMPT,
   type CognitiveExecutionPlan,
 } from '../brain/cognitiveJsonSchema';
+import { miBrainWorker } from '../brain/miBrainWorker';
+import {
+  mergeCoreAndEpisodicRecall,
+  miSemanticMemoryStore,
+  normalizeMemoryItemsToRecords,
+} from '../brain/miSemanticMemory';
 import {
   buildBoardVerifiedFact,
   estimateTokenCount,
@@ -625,6 +631,14 @@ class ActionRunner {
       worldStore.addDiaryEntry(plan.diaryNoteToAdd, plan.mood);
     }
 
+    // Structured Slot 1 expression & physical intent directives (fallback mapper stays intact when omitted)
+    if (plan.directiveExpr) {
+      worldStore.triggerTimedReaction(plan.directiveExpr, 4200, 'none');
+    }
+    if (options.allowWorldActions && plan.directiveIntent && plan.directiveIntent !== 'none') {
+      miAutonomousLife.executeSlot1DirectiveIntent(plan.directiveIntent);
+    }
+
     const extraSteps: ActionStep[] = [];
     if (options.allowWorldActions) {
       extraSteps.push(...plan.stepsBeforeSpeak);
@@ -883,26 +897,51 @@ class ActionRunner {
         ? miWorldModel.getDrawingPerception(activeDrawingSurface)
         : null;
 
+      // Hybrid semantic concept + TF-IDF recall off main thread (Core + Episodic merged)
+      const memRecordsSlot1 = normalizeMemoryItemsToRecords(stNow.memories);
+      miBrainWorker.syncMemories(memRecordsSlot1);
+      const semanticResSlot1 = await miBrainWorker.queryMemoriesAsync(cleanInput, 4);
+      const semanticHitsSlot1 = semanticResSlot1.hits;
+      if (semanticHitsSlot1.length > 0) {
+        miSemanticMemoryStore.recordRecall(cleanInput, semanticHitsSlot1);
+      }
       const recalledHits = queryVec
         ? miWorldModel.retrieveRelevantMemories(queryVec, 3, 0.55)
         : [];
       const recalledMem = recalledHits[0] && recalledHits[0].similarity >= 0.62
         ? recalledHits[0].memory
         : null;
-      if (recalledHits.length > 0) {
-        miMindStream.recordRecalledMemories(
-          recalledHits.map((h) => ({
-            id: h.memory.id,
-            label: h.memory.kind || 'memory',
-            text: h.memory.text,
-            relevancePct: Math.round(h.similarity * 100),
-          })),
-        );
+      const mergedRecalledCards = [
+        ...semanticHitsSlot1.slice(0, 3).map((h) => ({
+          id: `sem_${h.record.id}`,
+          label:
+            h.matchedClusters.length > 0
+              ? `semantic · ${h.matchedClusters[0]}`
+              : h.record.tier,
+          text: h.record.text,
+          relevancePct: Math.max(1, Math.min(99, Math.round(h.score * 100))),
+        })),
+        ...recalledHits.map((h) => ({
+          id: h.memory.id,
+          label: h.memory.kind || 'memory',
+          text: h.memory.text,
+          relevancePct: Math.round(h.similarity * 100),
+        })),
+      ].slice(0, 4);
+      if (mergedRecalledCards.length > 0) {
+        miMindStream.recordRecalledMemories(mergedRecalledCards);
       }
+      const semanticPromptSummary =
+        semanticHitsSlot1.length > 0
+          ? semanticHitsSlot1
+              .slice(0, 2)
+              .map((h) => h.record.text)
+              .join('; ')
+          : null;
       const topMemories = formatTopMemoriesForHeader(
         stNow.memories,
         cleanInput,
-        recalledMem?.text ?? null,
+        semanticPromptSummary ?? recalledMem?.text ?? null,
         3,
       );
 
@@ -1100,12 +1139,29 @@ class ActionRunner {
     const workMem = miWorkingMemory.getState();
     const activeInfNow = miActiveInference.getSnapshot();
 
-    const recalledExternal = queryVec
-      ? miWorldModel.retrieveRelevantMemories(queryVec, 3, 0.3).map((m) => ({
-          text: m.memory.text,
-          score: m.similarity,
-        }))
-      : [];
+    const memRecordsBuiltIn = normalizeMemoryItemsToRecords(st.memories);
+    miBrainWorker.syncMemories(memRecordsBuiltIn);
+    const semanticHitsBuiltIn = mergeCoreAndEpisodicRecall(
+      cleanInput,
+      memRecordsBuiltIn,
+      { limit: 4 },
+    ).hits;
+    if (semanticHitsBuiltIn.length > 0) {
+      miSemanticMemoryStore.recordRecall(cleanInput, semanticHitsBuiltIn);
+    }
+
+    const recalledExternal = [
+      ...semanticHitsBuiltIn.slice(0, 3).map((h) => ({
+        text: h.record.text,
+        score: h.score,
+      })),
+      ...(queryVec
+        ? miWorldModel.retrieveRelevantMemories(queryVec, 3, 0.3).map((m) => ({
+            text: m.memory.text,
+            score: m.similarity,
+          }))
+        : []),
+    ].slice(0, 4);
 
     const todNorm =
       st.settings.timeOfDay === 'morning'

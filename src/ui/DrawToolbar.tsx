@@ -5,6 +5,7 @@ import {
   Eraser,
   Grid3x3,
   LayoutGrid,
+  MapPin,
   RotateCcw,
   Sparkles,
   Star,
@@ -16,6 +17,9 @@ import type { BrushSize, InkColor } from '../types';
 import { worldStore, useWorldStore } from '../store/worldStore';
 import { miCortexRuntime, useCortexSnapshot } from '../brain/miCortexRuntime';
 import { soundEngine } from '../audio/soundEngine';
+import { miConfigRef } from '../config/miTuneConfig';
+import { groundPatchPoolStore } from '../world/miGroundCanvasPool';
+import { collectMeadowSketchObstacles } from '../scene/FloorCanvas';
 
 const INK_SWATCHES: { color: InkColor; label: string }[] = [
   { color: '#2a231d', label: 'Charcoal ink' },
@@ -100,6 +104,28 @@ export function DrawToolbar() {
             Easel
           </button>
         </div>
+
+        {activeCanvas === 'floor' && (
+          <button
+            type="button"
+            data-testid="draw-new-meadow-spot-btn"
+            onClick={() => {
+              soundEngine.unlock();
+              groundPatchPoolStore.spawnFreshMeadowPatch({
+                clearingRadius: miConfigRef.current.world.clearingRadius,
+                obstacles: collectMeadowSketchObstacles(),
+                owner: 'user',
+                forceFresh: true,
+              });
+              soundEngine.playPaperPop();
+            }}
+            className="h-7 px-2.5 rounded-full bg-white/80 border border-[#27315A]/18 text-[#27315A] hover:bg-white text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+            title="Move to a fresh clear spot anywhere on the 30m meadow"
+          >
+            <MapPin className="w-3.5 h-3.5 shrink-0" />
+            <span>New Spot</span>
+          </button>
+        )}
 
         <span className="h-4 w-px bg-[#27315A]/15 shrink-0" />
 
