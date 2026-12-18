@@ -2808,13 +2808,16 @@ export class MiCharacterRig {
     const exprPitchBias = rigCh ? clamp(rigCh[CH_HEAD_PITCH_BIAS], -1, 1) * 0.12 : 0;
     const activeHandPose: MiHandPoseId = input.handPose ?? input.expressionRig?.handPose ?? 'hands_rest';
     const tsundereYawBias = activeHandPose === 'hands_tsundere_turn' ? 0.34 : 0;
+    const isHugging = activeHandPose === 'hands_hug_embrace';
+    const hugPitchBias = isHugging ? 0.055 + Math.sin(this.breathPhase * 0.9) * 0.014 : 0;
+    const hugRollBias = isHugging ? 0.115 + Math.sin(this.breathPhase * 0.7) * 0.018 : 0;
 
     const targetHeadYaw = clamp((input.headYawOffset ?? 0) + tsundereYawBias, -0.95, 0.95);
     const isSadHead =
       emoLower === 'sad' || emoLower === 'lonely' || emoLower === 'wistful' || emoLower === 'lonely_wistful' || emoLower === 'gloomy_shadow';
     const targetHeadPitch =
-      clamp((input.headPitchOffset ?? 0) + exprPitchBias, -0.32, 0.36) + slump * 0.05 + (isSadHead ? 0.08 : 0);
-    const targetHeadRoll = clamp((input.headTiltRollZ ?? 0) + exprTiltRoll, -0.28, 0.28);
+      clamp((input.headPitchOffset ?? 0) + exprPitchBias + hugPitchBias, -0.32, 0.36) + slump * 0.05 + (isSadHead ? 0.08 : 0);
+    const targetHeadRoll = clamp((input.headTiltRollZ ?? 0) + exprTiltRoll + hugRollBias, -0.28, 0.28);
     const targetShoulderYaw = clamp(
       (input.shoulderAngleAway ?? 0) + (activeHandPose === 'hands_tsundere_turn' ? -0.18 : 0),
       -0.32,
@@ -3040,6 +3043,15 @@ export class MiCharacterRig {
       rx = 0.20;
       ry = 0.46 + bobR * 0.35;
       rz = 0.28;
+    } else if (activeHandPose === 'hands_hug_embrace') {
+      // Soft affectionate embrace: orb hands reach gently forward and inward around the user
+      const hugSway = Math.sin(this.breathPhase * 0.95) * 0.015;
+      lx = -0.25 - hugSway * 0.4;
+      ly = 0.56 + bobL * 0.55;
+      lz = 0.44 + hugSway * 0.3;
+      rx = 0.25 + hugSway * 0.4;
+      ry = 0.56 + bobR * 0.55;
+      rz = 0.44 - hugSway * 0.3;
     } else if (isShyOrSad && !input.expressionRig) {
       lx = -0.25;
       ly = 0.40 + bobL * 0.5;

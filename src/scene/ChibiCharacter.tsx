@@ -5,6 +5,15 @@ import type { WalkSpeedOption } from '../types';
 import type { MiEmotionId } from '../brain/miEmotions';
 import { MiCharacterRig } from '../components/MiCharacterModel';
 import { worldStore, useWorldStore } from '../store/worldStore';
+import { userAvatarState } from '../character/userAvatarState';
+import { avatarHugState } from '../character/avatarHugController';
+import {
+  computeUserAvatarPresenceSnapshot,
+  publishUserAvatarPresence,
+  type ActiveUserGesture,
+  type SharedPropKind,
+} from '../character/userAvatarPresence';
+import { miBuiltInCortex } from '../brain/miBuiltInCortex';
 import { worldEditStore, useWorldEditStore } from '../store/worldEditStore';
 import { miConfigRef } from '../config/miTuneConfig';
 import { LANDMARKS, clampToIsland, computeAvoidanceStep } from '../utils/navigation';
@@ -219,6 +228,7 @@ export function ChibiCharacter() {
     () => new Uint8Array(FIRST_PERSON_CAPTURE_SIZE * FIRST_PERSON_CAPTURE_SIZE * 4),
     [],
   );
+  const lastSocialCortexNudgeRef = useRef<number>(0);
   const eyeFlippedPixels = useMemo(
     () => new Uint8ClampedArray(FIRST_PERSON_CAPTURE_SIZE * FIRST_PERSON_CAPTURE_SIZE * 4),
     [],
@@ -892,7 +902,20 @@ export function ChibiCharacter() {
     let rawWaypointTilt = 0;
     let immediateGaze = false;
 
-    if (anim.gazeQueue.length > 0) {
+    let miGazeIsOnAvatar = false;
+    if (
+      tune.avatar.avatarEnabled &&
+      userAvatarState.active &&
+      avatarHugState.phase !== 'none'
+    ) {
+      // Active Hug: keep Mi's gaze gently anchored on your avatar's face/eyes
+      _gazeWorldTuple[0] = userAvatarState.headPos[0];
+      _gazeWorldTuple[1] = userAvatarState.headPos[1];
+      _gazeWorldTuple[2] = userAvatarState.headPos[2];
+      rawLookPoint = _gazeWorldTuple;
+      immediateGaze = true;
+      miGazeIsOnAvatar = true;
+    } else if (anim.gazeQueue.length > 0) {
       const res = advanceGazeQueue(anim.gazeQueue, animGazeElapsedRef.current, dt);
       animGazeElapsedRef.current = res.nextElapsed;
       if (res.active) {
@@ -903,17 +926,35 @@ export function ChibiCharacter() {
     } else if (anim.lookTarget) {
       rawLookPoint = anim.lookTarget;
       immediateGaze = true;
-    } else if (!walkingNow && anim.butterflyFocusPos) {
+      if (
+        tune.avatar.avatarEnabled &&
+        userAvatarState.active &&
+        Math.hypot(
+          anim.lookTarget[0] - userAvatarState.headPos[0],
+          anim.lookTarget[2] - userAvatarState.headPos[2],
+        ) < 0.75
+      ) {
+        miGazeIsOnAvatar = true;
+      }
+    } else if (!walkingNow && anim.butterflyFocusPos && anim.butterflyPerchOnMi) {
       rawLookPoint = anim.butterflyFocusPos;
     } else if (
       tune.senses.lookAtUserWhileChatting &&
       (anim.isTypingSpeech || storeState.isThinking) &&
       !anim.isDrawing
     ) {
-      // Pinpoint 3D world eye contact directly with the user's camera when speaking
-      _gazeWorldTuple[0] = camera.position.x;
-      _gazeWorldTuple[1] = Math.max(0.85, camera.position.y);
-      _gazeWorldTuple[2] = camera.position.z;
+      // Pinpoint 3D world eye contact: look directly at the playable User Avatar's head when active,
+      // otherwise look directly into the user's camera.
+      if (tune.avatar.avatarEnabled && userAvatarState.active) {
+        _gazeWorldTuple[0] = userAvatarState.headPos[0];
+        _gazeWorldTuple[1] = userAvatarState.headPos[1];
+        _gazeWorldTuple[2] = userAvatarState.headPos[2];
+        miGazeIsOnAvatar = true;
+      } else {
+        _gazeWorldTuple[0] = camera.position.x;
+        _gazeWorldTuple[1] = Math.max(0.85, camera.position.y);
+        _gazeWorldTuple[2] = camera.position.z;
+      }
       rawLookPoint = _gazeWorldTuple;
       immediateGaze = true;
     } else if (
@@ -933,6 +974,24 @@ export function ChibiCharacter() {
       }
       rawLookPoint = _gazeWorldTuple;
       immediateGaze = true;
+    } else if (
+      tune.avatar.avatarEnabled &&
+      userAvatarState.active &&
+      !anim.isDrawing &&
+      !anim.isNapping &&
+      Math.hypot(
+        userAvatarState.x - anim.position[0],
+        userAvatarState.z - anim.position[2],
+      ) <= 5.2
+    ) {
+      // Natural social presence: when your avatar strolls within 5.2m of Mi, she meets your eyes
+      _gazeWorldTuple[0] = userAvatarState.headPos[0];
+      _gazeWorldTuple[1] = userAvatarState.headPos[1];
+      _gazeWorldTuple[2] = userAvatarState.headPos[2];
+      rawLookPoint = _gazeWorldTuple;
+      miGazeIsOnAvatar = true;
+    } else if (!walkingNow && anim.butterflyFocusPos) {
+      rawLookPoint = anim.butterflyFocusPos;
     } else if (!walkingNow) {
       if (idleGazeQueueRef.current.length > 0) {
         const res = advanceGazeQueue(idleGazeQueueRef.current, idleGazeElapsedRef.current, dt);
@@ -1348,7 +1407,12 @@ export function ChibiCharacter() {
 
     // 5b. Step Continuous Asymmetric 28-Channel Expression Rig (ZERO per-frame allocations!)
     let poseOverride: MiHandPoseId | null = null;
-    if (waveAmount > 0) {
+    const activeHugPhase = avatarHugState.phase;
+    if (activeHugPhase === 'embrace') {
+      poseOverride = 'hands_hug_embrace';
+    } else if (activeHugPhase === 'embrace_resist') {
+      poseOverride = 'hands_shy_fidget';
+    } else if (waveAmount > 0) {
       poseOverride = 'hands_wave_greet';
     } else if (shrugAmount > 0.1) {
       poseOverride = 'hands_shrug_idk';
@@ -1366,7 +1430,12 @@ export function ChibiCharacter() {
     rIn.dt = dt;
     rIn.elapsed = t;
     rIn.baseExpression = emoRes.layer === 'lingering' ? emoRes.preset : restingBase;
-    rIn.primaryReaction = exprPriority.tier === 'reaction' ? exprPriority.emotion : null;
+    rIn.primaryReaction =
+      activeHugPhase !== 'none' && avatarHugState.activeExpression
+        ? avatarHugState.activeExpression
+        : exprPriority.tier === 'reaction'
+          ? exprPriority.emotion
+          : null;
     rIn.secondaryTint = anim.manualSecondaryEmotion;
     rIn.secondaryWeight = anim.manualSecondaryEmotion ? 0.45 : 0;
     rIn.moeWeights = miBrainRuntime.getExpertWeightsRef();
@@ -1463,6 +1532,94 @@ export function ChibiCharacter() {
     if (sitLift > 0.05) {
       const sh = Math.max(0.62, 1 - sitLift * 0.35);
       miRig.contactShadow.scale.set(sh, sh, 1);
+    }
+
+    // 5c. Publish live throttled (~4 Hz or on transition) UserAvatarPresence snapshot
+    const nowPresenceMs = performance.now();
+    const avatarLive = tune.avatar.avatarEnabled && userAvatarState.active;
+    let sharedPropNearby: SharedPropKind = null;
+    if (avatarLive) {
+      const ax = userAvatarState.x;
+      const az = userAvatarState.z;
+      const propChecks: ReadonlyArray<[SharedPropKind, number, number]> = [
+        ['picnic', LANDMARKS.picnic.x, LANDMARKS.picnic.z],
+        ['bench', LANDMARKS.benchSeat.x, LANDMARKS.benchSeat.z],
+        ['easel', LANDMARKS.easelFront.x, LANDMARKS.easelFront.z],
+        ['chimes', LANDMARKS.chimes.x, LANDMARKS.chimes.z],
+        ['telescope', LANDMARKS.telescope.x, LANDMARKS.telescope.z],
+        ['carousel', LANDMARKS.carousel.x, LANDMARKS.carousel.z],
+        ['puddle', LANDMARKS.puddle.x, LANDMARKS.puddle.z],
+      ];
+      let bestPropDist = 3.2;
+      for (let i = 0; i < propChecks.length; i++) {
+        const [kind, px, pz] = propChecks[i];
+        const d = Math.hypot(ax - px, az - pz);
+        if (d < bestPropDist) {
+          bestPropDist = d;
+          sharedPropNearby = kind;
+        }
+      }
+      if (anim.ballWorldPos) {
+        const bd = Math.hypot(ax - anim.ballWorldPos[0], az - anim.ballWorldPos[2]);
+        if (bd < bestPropDist) {
+          sharedPropNearby = 'ball';
+        }
+      }
+    }
+
+    const activeUserGesture: ActiveUserGesture =
+      avatarHugState.phase !== 'none'
+        ? 'hug'
+        : userAvatarState.posture === 'sit'
+          ? 'sit'
+          : userAvatarState.activeGesture === 'none'
+            ? 'idle'
+            : userAvatarState.activeGesture;
+
+    const presenceSnap = computeUserAvatarPresenceSnapshot({
+      avatarActive: avatarLive,
+      avatarX: userAvatarState.x,
+      avatarZ: userAvatarState.z,
+      avatarFacingYaw: userAvatarState.heading,
+      avatarSpeed: userAvatarState.speed,
+      isUserSitting: userAvatarState.posture === 'sit',
+      isFirstPerson: userAvatarState.firstPerson,
+      fpYaw: userAvatarState.fpYaw,
+      miX: anim.position[0],
+      miZ: anim.position[2],
+      miFacingYaw: anim.facingAngle,
+      miGazeAtUser: miGazeIsOnAvatar,
+      isMiSitting: seatedNow || sittingOnGroundNow,
+      isMiMoving: walkingNow,
+      activeUserGesture,
+      hugPhase: avatarHugState.phase,
+      hugHudLabel: avatarHugState.hudLabel,
+      sharedPropNearby,
+      followMeActive: userAvatarState.followMeActive,
+      isMiDrawing: anim.isDrawing,
+      isNightSky: storeState.settings.timeOfDay === 'twilight',
+      recentHugCount: avatarHugState.recentHugCount,
+      lastHugAtMs: avatarHugState.lastHugAtMs,
+      nowMs: nowPresenceMs,
+    });
+    publishUserAvatarPresence(presenceSnap);
+
+    // Gentle periodic social warmth nudge to built-in neural cortex while walking/sitting close
+    if (
+      avatarLive &&
+      presenceSnap.distanceToMi <= 3.6 &&
+      nowPresenceMs - lastSocialCortexNudgeRef.current > 15_000
+    ) {
+      lastSocialCortexNudgeRef.current = nowPresenceMs;
+      miBuiltInCortex.processEvent({
+        text: presenceSnap.isUserSitting && presenceSnap.isMiSitting
+          ? 'sitting peacefully beside each other in the meadow'
+          : 'walking together close in the meadow',
+        eventLabel: 'avatar_social_presence',
+        drives: { affection: 0.78, curiosity: 0.45 },
+        storeInHopfield: false,
+        emitUi: false,
+      });
     }
 
     // Expressive right-hand overrides only when v6 isn't driving carousel cranking, net swing, tea, or watering can

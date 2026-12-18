@@ -43,6 +43,7 @@ import { useMindStream, type ThoughtTag } from '../brain/miMindStream';
 import { miCortexRuntime, useCortexSnapshot } from '../brain/miCortexRuntime';
 import { miNativeLlm, useNativeLlmSnapshot } from '../brain/miNativeLlm';
 import { miNativeSenses, useNativeSensesSnapshot } from '../brain/miNativeSenses';
+import { useUserAvatarPresence } from '../character/userAvatarPresence';
 import { useDistillationSnapshot } from '../brain/miDistillationStore';
 import { miWorkingMemory } from '../brain/miWorkingMemory';
 import { onnxSenses } from '../brain/onnxSenses';
@@ -392,6 +393,7 @@ export function MiBrainObservatory() {
   const nativeSenses = useNativeSensesSnapshot();
   const distill = useDistillationSnapshot();
   const builtInCortex = useBuiltInCortexSnapshot();
+  const avatarPresence = useUserAvatarPresence();
   const memories = useWorldStore((s) => s.memories);
   const easelDataUrl = useWorldStore((s) => s.easelDataUrl);
   const floorDataUrl = useWorldStore((s) => s.floorDataUrl);
@@ -540,6 +542,21 @@ export function MiBrainObservatory() {
               >
                 Built-In Cortex · {formatCortexParamBadge(builtInCortex.paramCount)}
               </span>
+              {avatarPresence.active && (
+                <span
+                  data-testid="observatory-avatar-presence-badge"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-400/40 bg-emerald-500/15 font-sketch-mono text-[9px] font-semibold text-emerald-200 whitespace-nowrap tabular-nums"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-300" />
+                  Presence: With You ({avatarPresence.distanceToMi.toFixed(1)}m ·{' '}
+                  {avatarPresence.hugPhase !== 'none'
+                    ? 'Hugging'
+                    : avatarPresence.isFirstPerson
+                      ? '1st Person'
+                      : '3rd Person'}
+                  )
+                </span>
+              )}
             </div>
           </div>
         </div>

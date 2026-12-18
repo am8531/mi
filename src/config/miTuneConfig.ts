@@ -1,4 +1,21 @@
 import { useSyncExternalStore } from 'react';
+import {
+  type AvatarActionId,
+  type AvatarShortcutAnchor,
+  type AvatarShortcutLayout,
+  type AvatarShortcutStyle,
+  DEFAULT_AVATAR_SHORTCUT_ANCHOR,
+  DEFAULT_AVATAR_SHORTCUT_LAYOUT,
+  DEFAULT_AVATAR_SHORTCUT_SCALE,
+  DEFAULT_AVATAR_SHORTCUT_STYLE,
+  DEFAULT_PINNED_AVATAR_SHORTCUTS,
+  clampShortcutScale,
+  migratePinnedShortcutsWithHug,
+  sanitizeAvatarShortcutList,
+  sanitizeShortcutAnchor,
+  sanitizeShortcutLayout,
+  sanitizeShortcutStyle,
+} from '../character/avatarActionRegistry';
 
 export type SkyThemePreset = 'paper_daylight' | 'overcast' | 'night' | 'dream';
 export type DefaultCameraModeOption = 'auto' | 'mi' | 'focus' | 'wide';
@@ -124,6 +141,59 @@ export interface BodyAudioTuneSection {
   sketchbookFaceFxEnabled: boolean;
 }
 
+export type AvatarHairStyle = 'short_cropped' | 'messy_bob' | 'long_wavy' | 'ponytail';
+
+export interface AvatarPaletteOption {
+  id: string;
+  label: string;
+  hex: string;
+}
+
+export const AVATAR_COAT_PALETTES: readonly AvatarPaletteOption[] = [
+  { id: 'charcoal_slate', label: 'Charcoal Slate', hex: '#4a5263' },
+  { id: 'forest_sage', label: 'Forest Sage', hex: '#5c7a67' },
+  { id: 'warm_ochre', label: 'Warm Ochre', hex: '#c8944c' },
+  { id: 'dusty_rose', label: 'Dusty Rose', hex: '#b87680' },
+  { id: 'midnight_ink', label: 'Midnight Ink', hex: '#2b3354' },
+  { id: 'cream_linen', label: 'Cream Linen', hex: '#ded6c5' },
+] as const;
+
+export const AVATAR_HAIR_PALETTES: readonly AvatarPaletteOption[] = [
+  { id: 'ink_navy', label: 'Ink Navy', hex: '#232946' },
+  { id: 'espresso', label: 'Espresso', hex: '#3c2b24' },
+  { id: 'warm_chestnut', label: 'Warm Chestnut', hex: '#7a4b32' },
+  { id: 'ash_silver', label: 'Ash Silver', hex: '#9ea3ad' },
+  { id: 'soft_blonde', label: 'Soft Blonde', hex: '#d7b97a' },
+] as const;
+
+export const AVATAR_SCARF_PALETTES: readonly AvatarPaletteOption[] = [
+  { id: 'terracotta', label: 'Terracotta', hex: '#c6674c' },
+  { id: 'cream_wool', label: 'Cream Wool', hex: '#f2ece1' },
+  { id: 'meadow_sage', label: 'Meadow Sage', hex: '#6b8a78' },
+  { id: 'dusty_blue', label: 'Dusty Blue', hex: '#607c9e' },
+  { id: 'warm_ochre', label: 'Ochre', hex: '#d4a253' },
+  { id: 'plum_berry', label: 'Plum Berry', hex: '#9e536b' },
+] as const;
+
+export interface AvatarTuneSection {
+  avatarEnabled: boolean;
+  coatColor: string;
+  hairStyle: AvatarHairStyle;
+  hairColor: string;
+  scarfEnabled: boolean;
+  scarfColor: string;
+  avatarScale: number;
+  firstPersonEnabled: boolean;
+  firstPersonLookSensitivity: number;
+  firstPersonHeadBob: boolean;
+  pinnedShortcuts: AvatarActionId[];
+  hugShortcutMigrated: boolean;
+  shortcutLayout: AvatarShortcutLayout;
+  shortcutAnchor: AvatarShortcutAnchor;
+  shortcutStyle: AvatarShortcutStyle;
+  shortcutScale: number;
+}
+
 export interface MiTuneConfig {
   version: 1;
   vastMeadowMigrated?: boolean;
@@ -133,6 +203,7 @@ export interface MiTuneConfig {
   memory: MemoryTuneSection;
   senses: SensesTuneSection;
   bodyAudio: BodyAudioTuneSection;
+  avatar: AvatarTuneSection;
 }
 
 export type MiTuneCategoryKey = Exclude<keyof MiTuneConfig, 'version' | 'vastMeadowMigrated'>;
@@ -255,6 +326,24 @@ export const DEFAULT_MI_TUNE_CONFIG: MiTuneConfig = {
     speechLipSyncEnabled: true,
     sketchbookFaceFxEnabled: true,
   },
+  avatar: {
+    avatarEnabled: false,
+    coatColor: '#5c7a67',
+    hairStyle: 'messy_bob',
+    hairColor: '#232946',
+    scarfEnabled: true,
+    scarfColor: '#c6674c',
+    avatarScale: 1.08,
+    firstPersonEnabled: false,
+    firstPersonLookSensitivity: 1.0,
+    firstPersonHeadBob: true,
+    pinnedShortcuts: [...DEFAULT_PINNED_AVATAR_SHORTCUTS],
+    hugShortcutMigrated: true,
+    shortcutLayout: DEFAULT_AVATAR_SHORTCUT_LAYOUT,
+    shortcutAnchor: DEFAULT_AVATAR_SHORTCUT_ANCHOR,
+    shortcutStyle: DEFAULT_AVATAR_SHORTCUT_STYLE,
+    shortcutScale: DEFAULT_AVATAR_SHORTCUT_SCALE,
+  },
 };
 
 function clampNum(val: unknown, fallback: number, min: number, max: number): number {
@@ -271,6 +360,11 @@ function asBool(val: unknown, fallback: boolean): boolean {
   return typeof val === 'boolean' ? val : fallback;
 }
 
+function asHexColor(val: unknown, fallback: string): string {
+  if (typeof val !== 'string') return fallback;
+  return /^#[0-9a-fA-F]{6}$/.test(val.trim()) ? val.trim().toLowerCase() : fallback;
+}
+
 function cloneConfig(cfg: MiTuneConfig): MiTuneConfig {
   return {
     version: 1,
@@ -281,6 +375,10 @@ function cloneConfig(cfg: MiTuneConfig): MiTuneConfig {
     memory: { ...cfg.memory },
     senses: { ...cfg.senses },
     bodyAudio: { ...cfg.bodyAudio },
+    avatar: {
+      ...cfg.avatar,
+      pinnedShortcuts: [...cfg.avatar.pinnedShortcuts],
+    },
   };
 }
 
@@ -483,6 +581,49 @@ export function sanitizeMiTuneConfig(raw: unknown): MiTuneConfig {
     ),
   };
 
+  const av = (src.avatar && typeof src.avatar === 'object'
+    ? src.avatar
+    : {}) as Partial<AvatarTuneSection>;
+  const hsRaw = av.hairStyle;
+  const hairStyle: AvatarHairStyle =
+    hsRaw === 'short_cropped' ||
+    hsRaw === 'messy_bob' ||
+    hsRaw === 'long_wavy' ||
+    hsRaw === 'ponytail'
+      ? hsRaw
+      : base.avatar.hairStyle;
+  const rawPinned = Array.isArray(av.pinnedShortcuts)
+    ? sanitizeAvatarShortcutList(av.pinnedShortcuts)
+    : [...base.avatar.pinnedShortcuts];
+  const hadExplicitLegacyPins = Array.isArray(av.pinnedShortcuts);
+  const hugMigration = migratePinnedShortcutsWithHug(
+    rawPinned,
+    hadExplicitLegacyPins ? av.hugShortcutMigrated === true : true,
+  );
+  base.avatar = {
+    avatarEnabled: asBool(av.avatarEnabled, base.avatar.avatarEnabled),
+    coatColor: asHexColor(av.coatColor, base.avatar.coatColor),
+    hairStyle,
+    hairColor: asHexColor(av.hairColor, base.avatar.hairColor),
+    scarfEnabled: asBool(av.scarfEnabled, base.avatar.scarfEnabled),
+    scarfColor: asHexColor(av.scarfColor, base.avatar.scarfColor),
+    avatarScale: clampNum(av.avatarScale, base.avatar.avatarScale, 0.95, 1.25),
+    firstPersonEnabled: asBool(av.firstPersonEnabled, base.avatar.firstPersonEnabled),
+    firstPersonLookSensitivity: clampNum(
+      av.firstPersonLookSensitivity,
+      base.avatar.firstPersonLookSensitivity,
+      0.4,
+      2.2,
+    ),
+    firstPersonHeadBob: asBool(av.firstPersonHeadBob, base.avatar.firstPersonHeadBob),
+    pinnedShortcuts: hugMigration.list,
+    hugShortcutMigrated: hugMigration.migrated,
+    shortcutLayout: sanitizeShortcutLayout(av.shortcutLayout),
+    shortcutAnchor: sanitizeShortcutAnchor(av.shortcutAnchor),
+    shortcutStyle: sanitizeShortcutStyle(av.shortcutStyle),
+    shortcutScale: clampShortcutScale(av.shortcutScale),
+  };
+
   return base;
 }
 
@@ -561,6 +702,9 @@ function syncMutableRefInPlace(next: MiTuneConfig): void {
   Object.assign(miConfigRef.current.memory, next.memory);
   Object.assign(miConfigRef.current.senses, next.senses);
   Object.assign(miConfigRef.current.bodyAudio, next.bodyAudio);
+  Object.assign(miConfigRef.current.avatar, next.avatar, {
+    pinnedShortcuts: [...next.avatar.pinnedShortcuts],
+  });
 }
 
 class MiTuneConfigStore {
@@ -645,7 +789,8 @@ class MiTuneConfigStore {
         'brain' in parsed ||
         'memory' in parsed ||
         'senses' in parsed ||
-        'bodyAudio' in parsed;
+        'bodyAudio' in parsed ||
+        'avatar' in parsed;
       if (!hasKnownSection) {
         return { ok: false, error: 'JSON does not match Mi Deep Control settings.' };
       }

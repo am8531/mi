@@ -44,9 +44,9 @@ export interface DialogueWeaveContext {
 }
 
 // ============================================================================
-// Anti-Repetition Ring Buffer (last 30 spoken lines + last 8 openings)
+// Anti-Repetition Ring Buffer (last 45 spoken lines + last 8 openings)
 // ============================================================================
-export const RECENT_UTTERANCE_LIMIT = 30;
+export const RECENT_UTTERANCE_LIMIT = 45;
 const recentUtterances: string[] = [];
 const recentOpenings: string[] = [];
 let globalPickCursor = 0;

@@ -14,6 +14,7 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  UserRound,
   Wind,
   Wrench,
   X,
@@ -42,7 +43,15 @@ import {
 } from '../brain/cognitiveJsonSchema';
 import { soundEngine } from '../audio/soundEngine';
 import { miConfigRef, miTuneStore, useMiTuneConfig } from '../config/miTuneConfig';
+import {
+  resolveSocialThoughtLabel,
+  userAvatarPresence,
+  useUserAvatarPresence,
+} from '../character/userAvatarPresence';
+import { miEmotionState } from '../brain/miEmotionState';
+import { miBuiltInCortex } from '../brain/miBuiltInCortex';
 import { getEffectiveButterflyCount } from '../scene/raycastVisibility';
+import { setAvatarWalkModeEnabled } from './settings/AvatarCoPlayTab';
 
 const TIME_OPTIONS: {
   id: TimeOfDay;
@@ -89,7 +98,10 @@ export function UserSubtitle() {
   const visionSnap = useFirstPersonVision();
   const distillation = useDistillationSnapshot();
   const editMode = useWorldEditStore().editMode;
-  const showCameraJoystick = useMiTuneConfig().camera.showCameraJoystick;
+  const tuneCfg = useMiTuneConfig();
+  const showCameraJoystick = tuneCfg.camera.showCameraJoystick;
+  const avatarEnabled = tuneCfg.avatar.avatarEnabled;
+  const avatarPresence = useUserAvatarPresence();
 
   const [statusPill, setStatusPill] = useState<MinimalStatusPill>({
     label: 'Quiet in the clearing',
@@ -105,6 +117,15 @@ export function UserSubtitle() {
       const vSnap = miFirstPersonVision.getSnapshot();
       const perceived = miWorldModel.getPerceivedObjects();
       const taught = miWorldModel.getTaughtMemories();
+      const cortexSnap = miBuiltInCortex.getSnapshot();
+      const socialThought = resolveSocialThoughtLabel(userAvatarPresence, {
+        grudgeScore: miEmotionState.getGrudgeScore(),
+        shyness: cortexSnap.moeWeights.shy ?? 0.25,
+        isListening: st.isThinking,
+        isPlayingBallWithUser:
+          anim.autonomousActivityLabel === 'Catching your pass!' ||
+          anim.autonomousActivityLabel === 'Passing the ball back!',
+      });
       const next = formatMinimalStatusPill({
         isThinking: st.isThinking,
         isDrawing: anim.isDrawing,
@@ -126,6 +147,17 @@ export function UserSubtitle() {
         recentTaughtLabel: taught.length > 0 ? taught[taught.length - 1].label : null,
         autonomousActivityLabel: anim.autonomousActivityLabel,
         autonomousActivityCategory: anim.autonomousActivityCategory,
+        socialPresenceLabel: socialThought?.label ?? null,
+        socialPresenceCategory:
+          socialThought?.category === 'hug'
+            ? 'Warmth'
+            : socialThought?.category === 'walk'
+              ? 'Together'
+              : socialThought?.category === 'gaze'
+                ? 'Watching'
+                : socialThought
+                  ? 'Together'
+                  : null,
         butterfliesPresent:
           getEffectiveButterflyCount(
             miConfigRef.current.world.butterflyCount,
@@ -139,7 +171,19 @@ export function UserSubtitle() {
     sync();
     const id = window.setInterval(sync, 500);
     return () => clearInterval(id);
-  }, [showAiStateCard]);
+  }, [
+    showAiStateCard,
+    avatarPresence.active,
+    avatarPresence.hugPhase,
+    avatarPresence.hugHudLabel,
+    avatarPresence.isMiLookingAtUser,
+    avatarPresence.isUserLookingAtMi,
+    avatarPresence.isFirstPerson,
+    avatarPresence.isUserSitting,
+    avatarPresence.isMiSitting,
+    avatarPresence.followMeActive,
+    avatarPresence.activeUserGesture,
+  ]);
 
   const selectedProp = props.find((p) => p.id === selectedPropId) ?? null;
   const WeatherIcon = WEATHER_META[weather].icon;
@@ -272,6 +316,23 @@ export function UserSubtitle() {
           title={ambientMusic ? 'Quiet piano: On' : 'Quiet piano: Off'}
         >
           <Music className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          aria-label={avatarEnabled ? 'Leave Walk With Mi Avatar Mode' : 'Walk With Mi (3D Avatar)'}
+          aria-pressed={avatarEnabled}
+          data-testid="toggle-avatar-btn"
+          onClick={() => {
+            soundEngine.unlock();
+            setAvatarWalkModeEnabled(!avatarEnabled);
+          }}
+          className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full frosted-paper-btn shrink-0 cursor-pointer ${
+            avatarEnabled ? 'frosted-paper-btn-active' : 'text-[#27315A]'
+          }`}
+          title={avatarEnabled ? 'Walk With Mi: On' : 'Walk With Mi (spawn your 3D avatar)'}
+        >
+          <UserRound className="w-4 h-4" />
         </button>
 
         <button

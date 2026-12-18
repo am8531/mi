@@ -428,8 +428,94 @@ export function resolveFogExp2Density(opts: {
 }
 
 /**
- * Cycles the 4 primary user-facing camera focus modes in order:
- * Auto -> Mi -> Focus -> Wide -> Auto.
+ * `Avatar` (Third-Person Walk) initial framing:
+ * Smoothly frames behind the user's avatar looking forward across the meadow.
+ */
+export function computeAvatarThirdPersonFrame(
+  avatarPos: readonly [number, number, number],
+  avatarHeading: number,
+  isPortrait: boolean,
+  baseFov: number,
+  outCamPos: Vec3Like,
+  outLookAt: Vec3Like,
+): number {
+  const [ax, ay, az] = avatarPos;
+  const dist = isPortrait ? 5.95 : 4.95;
+  const height = isPortrait ? 2.55 : 2.28;
+  const backX = -Math.sin(avatarHeading);
+  const backZ = -Math.cos(avatarHeading);
+
+  outLookAt.x = ax;
+  outLookAt.y = ay + 1.04 + CAMERA_UI_SAFE_Y_OFFSET * 0.7;
+  outLookAt.z = az;
+
+  outCamPos.x = ax + backX * dist;
+  outCamPos.y = ay + height;
+  outCamPos.z = az + backZ * dist;
+  clampCameraGroundClearance(outCamPos);
+
+  return Math.max(42, Math.min(54, baseFov));
+}
+
+/**
+ * `Together` (Avatar + Mi Side-by-Side) framing:
+ * Smoothly centers the midpoint between the user's avatar and Mi and pulls back
+ * dynamically with their separation so both stay comfortably in frame.
+ */
+export function computeTogetherFrame(
+  avatarPos: readonly [number, number, number],
+  miPos: readonly [number, number, number],
+  baseFov: number,
+  isPortrait: boolean,
+  outCamPos: Vec3Like,
+  outLookAt: Vec3Like,
+): number {
+  const [ax, ay, az] = avatarPos;
+  const [mx, my, mz] = miPos;
+  const midX = (ax + mx) * 0.5;
+  const midY = (ay + my) * 0.5;
+  const midZ = (az + mz) * 0.5;
+
+  const dx = mx - ax;
+  const dz = mz - az;
+  const sep = Math.hypot(dx, dz);
+
+  // Choose a perpendicular camera direction favoring the +Z (front-of-meadow) side so both are side-by-side
+  let sideX = 0;
+  let sideZ = 1;
+  if (sep > 0.25) {
+    let perpX = -dz / sep;
+    let perpZ = dx / sep;
+    if (perpZ < 0) {
+      perpX = -perpX;
+      perpZ = -perpZ;
+    }
+    sideX = perpX * 0.72;
+    sideZ = perpZ * 0.72 + 0.28;
+    const norm = Math.hypot(sideX, sideZ) || 1;
+    sideX /= norm;
+    sideZ /= norm;
+  }
+
+  const dist = (isPortrait ? 5.9 : 4.75) + Math.min(sep, 16) * (isPortrait ? 0.92 : 0.74);
+  const height = (isPortrait ? 2.65 : 2.25) + Math.min(sep, 16) * 0.16;
+
+  outLookAt.x = midX;
+  outLookAt.y = midY + 0.96 + CAMERA_UI_SAFE_Y_OFFSET * 0.75;
+  outLookAt.z = midZ;
+
+  outCamPos.x = midX + sideX * dist;
+  outCamPos.y = midY + height;
+  outCamPos.z = midZ + sideZ * dist;
+  clampCameraGroundClearance(outCamPos);
+
+  return Math.max(44, Math.min(54, baseFov + (sep > 5 ? 2 : 0)));
+}
+
+/**
+ * Cycles the primary user-facing camera focus modes in order:
+ * Standard: Auto -> Mi -> Focus -> Wide -> Auto.
+ * Avatar Mode: Avatar -> Together -> 1st Person -> Mi -> Wide -> Avatar.
  */
 export const USER_CAMERA_FOCUS_ORDER: readonly CameraFocusMode[] = [
   'auto',
@@ -438,8 +524,20 @@ export const USER_CAMERA_FOCUS_ORDER: readonly CameraFocusMode[] = [
   'wide',
 ] as const;
 
-export function nextUserCameraFocusMode(current: CameraFocusMode): CameraFocusMode {
-  const idx = USER_CAMERA_FOCUS_ORDER.indexOf(current);
-  if (idx < 0) return 'auto';
-  return USER_CAMERA_FOCUS_ORDER[(idx + 1) % USER_CAMERA_FOCUS_ORDER.length];
+export const AVATAR_CAMERA_FOCUS_ORDER: readonly CameraFocusMode[] = [
+  'avatar',
+  'together',
+  'first_person',
+  'mi',
+  'wide',
+] as const;
+
+export function nextUserCameraFocusMode(
+  current: CameraFocusMode,
+  avatarEnabled = false,
+): CameraFocusMode {
+  const order = avatarEnabled ? AVATAR_CAMERA_FOCUS_ORDER : USER_CAMERA_FOCUS_ORDER;
+  const idx = order.indexOf(current);
+  if (idx < 0) return order[0];
+  return order[(idx + 1) % order.length];
 }

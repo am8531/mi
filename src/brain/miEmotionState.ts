@@ -902,9 +902,50 @@ export class MiEmotionStateEngine {
     return res;
   }
 
+  private lastHugAtMs = 0;
+
+  /**
+   * Records a physical 3D Hug in Avatar Mode:
+   * - If grudgeSoftened is true, softens grudgeScore by 0.45 and transitions cleanly into shy_avert afterglow.
+   * - Otherwise builds a calm, decaying warm/shy lingering afterglow (no expression lock-in, no looping hearts).
+   */
+  public recordHug(opts: {
+    grudgeSoftened?: boolean;
+    isShyOrFirstPerson?: boolean;
+    nowMs?: number;
+  }): void {
+    const nowMs = opts.nowMs ?? performance.now();
+    this.lastHugAtMs = nowMs;
+
+    if (opts.grudgeSoftened && this.grudgeScore > 0) {
+      this.grudgeScore = clamp(this.grudgeScore - 0.45, 0, 1);
+      this.lingeringMood = 'shy_avert';
+      this.lingeringCategory = 'shy';
+      this.lingeringIntensity = Math.max(this.lingeringIntensity, 0.58);
+      this.acutePreset = 'shy_avert';
+      this.acuteHandPose = 'hands_hug_embrace';
+      this.acuteEmoteGlyph = null;
+      this.acuteUrgent = true;
+      this.acuteExpiresAt = nowMs + 2200;
+      this.emit(nowMs, true);
+      return;
+    }
+
+    const afterglow: MiExpressionPresetId = opts.isShyOrFirstPerson ? 'shy_avert' : 'soft_content';
+    this.lingeringMood = afterglow;
+    this.lingeringCategory = opts.isShyOrFirstPerson ? 'shy' : 'warm';
+    this.lingeringIntensity = Math.max(this.lingeringIntensity, 0.62);
+    this.grudgeScore = clamp(this.grudgeScore - 0.18, 0, 1);
+    this.emit(nowMs, true);
+  }
+
+  public getLastHugAtMs(): number {
+    return this.lastHugAtMs;
+  }
+
   /**
    * Concise structured live emotional header injected into Slot 1 LLM (`llama.cpp` & `LiteRT-LM`)
-   * so Slot 1 stays strictly in character with Mi's live lingering mood, grudge, and poke memory.
+   * so Slot 1 stays strictly in character with Mi's live lingering mood, grudge, poke & hug memory.
    */
   public formatSlot1EmotionHeader(ctx: {
     affection: number;
@@ -931,7 +972,13 @@ export class MiEmotionStateEngine {
       directive = ' Speak softly and a little wistfully.';
     }
 
-    return `Current mood: ${moodName} (intensity ${intensityStr}), Face: ${this.displayedPreset}, Grudge/Pokes: ${grudgeStr} (${this.recentPokeCount} recent pokes), Affection: ${affStr}, Looking at: ${focus}, Weather: ${weather}.${directive}`;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const hugSnippet =
+      this.lastHugAtMs > 0 && nowMs - this.lastHugAtMs <= 90_000
+        ? ` Just shared a warm hug (${Math.max(1, Math.round((nowMs - this.lastHugAtMs) / 1000))}s ago).`
+        : '';
+
+    return `Current mood: ${moodName} (intensity ${intensityStr}), Face: ${this.displayedPreset}, Grudge/Pokes: ${grudgeStr} (${this.recentPokeCount} recent pokes), Affection: ${affStr}, Looking at: ${focus}, Weather: ${weather}.${hugSnippet}${directive}`;
   }
 }
 

@@ -39,6 +39,11 @@ import {
   pickMoodChatBundle,
   resetDialogueHistory,
 } from './miDialogueBank';
+import {
+  pickAvatarDialogueBundle,
+  pickHugDialogueBundle,
+} from './miAvatarDialogueBank';
+import type { UserAvatarPresenceSnapshot } from '../character/userAvatarPresence';
 
 export interface BuiltInSceneContext {
   userText: string;
@@ -62,6 +67,7 @@ export interface BuiltInSceneContext {
   slot2Embedding?: Float32Array | number[] | null;
   recalledMemories?: Array<{ text: string; score: number }>;
   lastAutoDoodle?: { label: string; canvas: 'easel' | 'floor'; at: number } | null;
+  avatarPresence?: UserAvatarPresenceSnapshot | null;
 }
 
 export interface BuiltInReplyResult {
@@ -328,8 +334,100 @@ export function composeBuiltInReply(
   let forcedEmote: MiEmoteGlyphKind | null = null;
   let forcedLingeringCategory: LingeringCategory | null = null;
 
-  // Explicit recall of Mi's recent autonomous doodle ("what did you draw?")
-  if (
+  // Explicit Avatar-Aware & Hug-Aware chat responses
+  const av = ctx.avatarPresence;
+  const isHugPrompt =
+    /\b(hug\s+me|can\s+i\s+hug\s+you|give\s+me\s+a\s+hug|want\s+a\s+hug|need\s+a\s+hug|come\s+hug|let\s+me\s+hug|^hug!?$)\b/i.test(
+      lower,
+    );
+  const isLookingAtWhatPrompt =
+    /\b(what\s+are\s+you\s+looking\s+at|who\s+are\s+you\s+looking\s+at|why\s+are\s+you\s+staring|staring\s+at\s+me)\b/i.test(
+      lower,
+    );
+  const isFollowMePrompt =
+    /\b(follow\s+me|come\s+walk\s+with\s+me|walk\s+with\s+me|walk\s+beside\s+me)\b/i.test(lower);
+  const isSitWithMePrompt = /\b(sit\s+with\s+me|sit\s+beside\s+me|come\s+sit\s+here)\b/i.test(lower);
+  const isStayHerePrompt = /\b(stay\s+here|wait\s+here|stop\s+following)\b/i.test(lower);
+  const isLookAtMePrompt = /\b(look\s+at\s+me|look\s+over\s+here|eyes\s+on\s+me)\b/i.test(lower);
+
+  if (isHugPrompt) {
+    const hugBundle = pickHugDialogueBundle({
+      grudgeScore: liveGrudge,
+      loneliness: ctx.drives?.loneliness ?? 0.2,
+      shyness: output.moeWeights.shy ?? 0.25,
+      isFirstPerson: av?.isFirstPerson ?? false,
+      isNightOrSleepy: ctx.timeOfDay === 'night' || ctx.timeOfDay === 'twilight',
+      recentHugCount: av?.recentHugCount ?? 0,
+    });
+    reply = av?.active
+      ? hugBundle.text
+      : liveGrudge >= 0.45
+        ? 'h-hey, asking for a hug from behind the glass is cheating...'
+        : 'o-oh... step into the meadow with me if you want a real hug, okay?';
+    forcedPreset = hugBundle.expression;
+    forcedSecondaryTint = hugBundle.secondaryTint;
+    forcedPosture = av?.active ? 'hands_hug_embrace' : 'hands_shy_fidget';
+    forcedEmote = av?.active ? 'heart' : 'none';
+    forcedLingeringCategory = hugBundle.lingeringCategory;
+    gesture = 'none';
+    thought = av?.active ? 'Stepping in for a warm hug' : 'Flustered by a hug request';
+  } else if (isLookingAtWhatPrompt && av?.active && av.isMiLookingAtUser) {
+    reply =
+      liveGrudge >= 0.45
+        ? '...not looking at you. just checking the grass behind your boots.'
+        : av.isFirstPerson && av.distanceToMi <= 2.4
+          ? '...looking right at you, obviously. you are kind of close.'
+          : '...looking at you, obviously.';
+    forcedPreset = liveGrudge >= 0.45 ? 'tsundere_avert' : av.isFirstPerson ? 'flustered_blush' : 'shy_avert';
+    forcedPosture = liveGrudge >= 0.45 ? 'hands_tsundere_turn' : 'hands_shy_fidget';
+    forcedLingeringCategory = liveGrudge >= 0.45 ? 'grudge' : 'shy';
+    gesture = 'tilt';
+    thought = 'Caught looking right at you';
+  } else if (isFollowMePrompt && av?.active) {
+    const walkBundle = pickAvatarDialogueBundle('walking_alongside', {
+      grudgeScore: liveGrudge,
+      isFirstPerson: av.isFirstPerson,
+    });
+    reply = walkBundle.text;
+    forcedPreset = walkBundle.expression;
+    forcedPosture = walkBundle.posture;
+    forcedLingeringCategory = walkBundle.lingeringCategory;
+    gesture = 'tilt';
+    thought = 'Walking alongside you across the meadow';
+  } else if (isSitWithMePrompt && av?.active) {
+    const sitBundle = pickAvatarDialogueBundle('sitting_together', {
+      grudgeScore: liveGrudge,
+      isFirstPerson: av.isFirstPerson,
+    });
+    reply = sitBundle.text;
+    forcedPreset = sitBundle.expression;
+    forcedPosture = 'hands_rest';
+    forcedLingeringCategory = sitBundle.lingeringCategory;
+    gesture = 'tilt';
+    thought = 'Heading over to sit beside you';
+  } else if (isStayHerePrompt && av?.active) {
+    reply =
+      liveGrudge >= 0.45
+        ? 'fine, i was going to stay right here anyway.'
+        : 'okay, i will wait right here in this patch of grass.';
+    forcedPreset = liveGrudge >= 0.45 ? 'tsundere_avert' : 'soft_content';
+    forcedPosture = 'hands_rest';
+    forcedLingeringCategory = liveGrudge >= 0.45 ? 'grudge' : 'warm';
+    gesture = 'tilt';
+    thought = 'Staying put while you explore';
+  } else if (isLookAtMePrompt && av?.active) {
+    const lookBundle = pickAvatarDialogueBundle(
+      av.isFirstPerson || av.distanceToMi <= 1.5 ? 'very_close_or_1p' : 'looking_at_you',
+      { grudgeScore: liveGrudge, isFirstPerson: av.isFirstPerson },
+    );
+    reply = lookBundle.text;
+    forcedPreset = lookBundle.expression;
+    forcedPosture = lookBundle.posture;
+    forcedLingeringCategory = lookBundle.lingeringCategory;
+    gesture = 'tilt';
+    thought = 'Turning to meet your eyes';
+  } else if (
+    // Explicit recall of Mi's recent autonomous doodle ("what did you draw?")
     ctx.lastAutoDoodle &&
     /\b(what\s+(?:did\s+you|are\s+you|have\s+you)\s+(?:draw|sketch|doodl)|your\s+(?:drawing|sketch|doodle)|show\s+me\s+(?:what\s+you\s+drew|your\s+drawing)|what\s+is\s+that\s+(?:drawing|sketch|doodle))\b/i.test(
       lower,
@@ -393,6 +491,7 @@ export function composeBuiltInReply(
   // CRITICAL FOR EMOTION SYNC: When grudgeScore >= 0.35, ALL normal greetings, status questions,
   // and casual chat route through her sulky/pouty/tsundere voice until apologized to!
   if (
+    !reply &&
     liveGrudge >= 0.35 &&
     strategy !== 'apology_forgive' &&
     strategy !== 'remember_name' &&
@@ -432,7 +531,7 @@ export function composeBuiltInReply(
     };
   }
 
-  switch (strategy) {
+  if (!reply) switch (strategy) {
     case 'remember_name': {
       if (inlineName) {
         cortex.storeHopfieldMemory(`my name is ${inlineName}`, {

@@ -24,6 +24,15 @@ import { miMindStream } from './miMindStream';
 import { pickFreshFromPool } from './miDialogueBank';
 import { miAutoSketcher } from '../character/miAutoSketcher';
 import { getEffectiveButterflyCount } from '../scene/raycastVisibility';
+import {
+  computeMiSideCompanionTarget,
+  userAvatarState,
+} from '../character/userAvatarState';
+import { avatarHugState } from '../character/avatarHugController';
+import {
+  pickAvatarDialogueBundle,
+  type AvatarDialogueEvent,
+} from './miAvatarDialogueBank';
 
 export type AutonomousActivityId =
   | 'auto_draw_easel'
@@ -292,12 +301,36 @@ class MiAutonomousLife {
   private nextScheduledAtMs = Date.now() + 9_000;
   private pausedUntilMs = 0;
 
+  // Co-play social awareness trackers for playable User Avatar
+  private activeCoPlayMode: 'none' | 'walk_alongside' | 'sit_together' | 'pass_ball' = 'none';
+  private lastSeenWaveSeq = 0;
+  private lastSeenCallMiSeq = 0;
+  private lastSeenBallKickSeq = 0;
+  private lastSeenClapSeq = 0;
+  private lastSeenNodSeq = 0;
+  private lastSeenSpinSeq = 0;
+  private lastSeenSitTogetherSeq = 0;
+  private lastSeenLookChangedSeq = 0;
+  private lastSeenSpawnSeq = 0;
+  private lastSeenDespawnSeq = 0;
+  private lastDrawPeekWhisperAt = 0;
+  private lastSitTogetherAt = 0;
+  private lastAutoFollowAt = 0;
+  private lastSocialAmbientWhisperAt = 0;
+
   public isRunning(): boolean {
     return this.running || miAutoSketcher.isSketching();
   }
 
   public getCurrentActivity(): AutonomousActivityId | null {
     return this.currentActivity;
+  }
+
+  public requestAutoDrawNow(): void {
+    this.cancelCurrentForCoPlay();
+    const editSnap = worldEditStore.getSnapshot();
+    const easelHidden = Boolean(editSnap.builtIn.easel?.hidden);
+    void this.executeActivity(easelHidden ? 'auto_draw_floor' : 'auto_draw_easel');
   }
 
   public abortIfActivityMatches(
@@ -408,14 +441,43 @@ class MiAutonomousLife {
 
   /**
    * Called periodically (~2 Hz) by `miBrainRuntime` when autonomous mode is active.
-   * Returns `true` if `miAutonomousLife` owns Mi's current solo activity.
+   * Returns `true` if `miAutonomousLife` owns Mi's current solo or co-play activity.
    */
   public tick(nowMs: number, isRunnerBusy: boolean): boolean {
+    const st = worldStore.getState();
+
+    // 0. Responsive Avatar Co-Play checks (Wave Back, Call Mi, Pass Ball, Sit Together, Peek Drawing)
+    // Always check avatar despawn farewell even right after avatar turns off
+    if (userAvatarState.avatarDespawnSeq !== this.lastSeenDespawnSeq) {
+      this.lastSeenDespawnSeq = userAvatarState.avatarDespawnSeq;
+      if (this.activeCoPlayMode !== 'none') {
+        this.cancelCurrentForCoPlay();
+      }
+      this.speakAvatarEvent('despawn', 'ambient');
+    }
+
+    // Never interrupt an active physical Hug!
+    if (avatarHugState.phase !== 'none') {
+      return true;
+    }
+
+    if (
+      miConfigRef.current.avatar.avatarEnabled &&
+      userAvatarState.active &&
+      !isRunnerBusy &&
+      !st.isThinking &&
+      !st.drawMode &&
+      !st.isDraggingProp &&
+      !worldEditStore.isEditMode()
+    ) {
+      const handledCoPlay = this.checkAvatarCoPlayTriggers(nowMs);
+      if (handledCoPlay) return true;
+    }
+
     const brainCfg = miConfigRef.current.brain;
     if (!brainCfg.freeWillActivitiesEnabled) return false;
     if (this.isRunning()) return true;
 
-    const st = worldStore.getState();
     if (
       !st.settings.neuralAutonomyEnabled ||
       isRunnerBusy ||
@@ -793,9 +855,505 @@ class MiAutonomousLife {
       }
       this.running = false;
       this.currentActivity = null;
+      this.activeCoPlayMode = 'none';
       worldStore.anim.soloActionPose = 'none';
       worldStore.anim.isCrouching = false;
       worldStore.anim.isSittingOnGround = false;
+      worldStore.anim.autonomousActivityLabel = null;
+      worldStore.anim.autonomousActivityCategory = null;
+      this.scheduleNextCooldown(Date.now());
+    }
+  }
+
+  private cancelCurrentForCoPlay(): void {
+    miAutoSketcher.cancel();
+    if (this.controller) {
+      this.controller.abort();
+      this.controller = null;
+    }
+    this.running = false;
+    this.currentActivity = null;
+    this.activeCoPlayMode = 'none';
+    worldStore.anim.soloActionPose = 'none';
+    worldStore.anim.isCrouching = false;
+    worldStore.anim.isSitting = false;
+    worldStore.anim.isSittingOnGround = false;
+  }
+
+  private speakCoPlay(
+    pool: readonly string[],
+    mood: 'curious' | 'happy' | 'annoyed' | 'sleepy',
+  ): void {
+    if (!worldStore.canAcceptSpeech('ambient')) return;
+    const text = pickFreshFromPool(pool);
+    worldStore.setSpeech(text, text, 4200, 'ambient');
+    soundEngine.playVoiceBlip(mood, 94);
+  }
+
+  private speakAvatarEvent(
+    event: AvatarDialogueEvent,
+    priority: 'ambient' | 'user' = 'ambient',
+  ): void {
+    if (!worldStore.canAcceptSpeech(priority)) return;
+    const st = worldStore.getState();
+    const cortexSnap = miBuiltInCortex.getSnapshot();
+    const bundle = pickAvatarDialogueBundle(event, {
+      grudgeScore: miEmotionState.getGrudgeScore(),
+      shyness: cortexSnap.moeWeights.shy ?? 0.25,
+      loneliness: cortexSnap.moeWeights.lonely ?? 0.15,
+      isFirstPerson: userAvatarState.firstPerson,
+      isNightOrSleepy: st.settings.timeOfDay === 'twilight',
+      isRaining: st.settings.weather === 'drizzle',
+      lookChangedKind: userAvatarState.lookChangedKind,
+    });
+    worldStore.setSpeech(bundle.text, bundle.text, 4400, priority);
+    const voiceMood: 'curious' | 'happy' | 'annoyed' | 'sleepy' =
+      bundle.mood === 'annoyed'
+        ? 'annoyed'
+        : bundle.mood === 'sleepy'
+          ? 'sleepy'
+          : bundle.mood === 'curious' || bundle.mood === 'neutral'
+            ? 'curious'
+            : 'happy';
+    soundEngine.playVoiceBlip(voiceMood, 94);
+    worldStore.triggerTimedReaction(
+      bundle.expression,
+      2400,
+      bundle.emoteCue,
+      bundle.posture,
+    );
+  }
+
+  private checkAvatarCoPlayTriggers(nowMs: number): boolean {
+    const grudge = miEmotionState.getGrudgeScore();
+    const miPos = worldStore.anim.position;
+    const distToAvatar = Math.hypot(
+      userAvatarState.x - miPos[0],
+      userAvatarState.z - miPos[2],
+    );
+
+    // 0. Avatar just stepped into the meadow -> warm spawn greeting!
+    if (userAvatarState.avatarSpawnSeq !== this.lastSeenSpawnSeq) {
+      this.lastSeenSpawnSeq = userAvatarState.avatarSpawnSeq;
+      worldStore.anim.lookTarget = [
+        userAvatarState.headPos[0],
+        userAvatarState.headPos[1],
+        userAvatarState.headPos[2],
+      ];
+      miMindStream.pushThought('SEE', 'You stepped into the meadow');
+      this.speakAvatarEvent('spawn', 'ambient');
+    }
+
+    // 1. User waved -> Mi turns, smiles, and waves back using expanded bank
+    if (userAvatarState.waveSeq !== this.lastSeenWaveSeq) {
+      this.lastSeenWaveSeq = userAvatarState.waveSeq;
+      worldStore.anim.lookTarget = [
+        userAvatarState.headPos[0],
+        userAvatarState.headPos[1],
+        userAvatarState.headPos[2],
+      ];
+      if (!worldStore.anim.isMoving) {
+        worldStore.anim.facingAngle = Math.atan2(
+          userAvatarState.x - miPos[0],
+          userAvatarState.z - miPos[2],
+        );
+      }
+      miMindStream.pushThought('FEEL', 'Noticed you waving across the meadow');
+      this.speakAvatarEvent('wave', 'ambient');
+    }
+
+    // 1b. User clapped -> shy/delighted applause reaction
+    if (userAvatarState.clapSeq !== this.lastSeenClapSeq) {
+      this.lastSeenClapSeq = userAvatarState.clapSeq;
+      worldStore.anim.lookTarget = [
+        userAvatarState.headPos[0],
+        userAvatarState.headPos[1],
+        userAvatarState.headPos[2],
+      ];
+      miMindStream.pushThought('FEEL', 'Smiling at your applause');
+      this.speakAvatarEvent('clap', 'ambient');
+    }
+
+    // 1c. User nodded / bowed -> polite returning nod
+    if (userAvatarState.nodSeq !== this.lastSeenNodSeq) {
+      this.lastSeenNodSeq = userAvatarState.nodSeq;
+      worldStore.anim.lookTarget = [
+        userAvatarState.headPos[0],
+        userAvatarState.headPos[1],
+        userAvatarState.headPos[2],
+      ];
+      miMindStream.pushThought('FEEL', 'Noticed your polite nod');
+      this.speakAvatarEvent('nod_bow', 'ambient');
+    }
+
+    // 1d. User did a playful spin -> amused reaction
+    if (userAvatarState.spinSeq !== this.lastSeenSpinSeq) {
+      this.lastSeenSpinSeq = userAvatarState.spinSeq;
+      worldStore.anim.lookTarget = [
+        userAvatarState.headPos[0],
+        userAvatarState.headPos[1],
+        userAvatarState.headPos[2],
+      ];
+      miMindStream.pushThought('FEEL', 'Watching you twirl in the grass');
+      this.speakAvatarEvent('spin', 'ambient');
+    }
+
+    // 1e. User customized their coat/hair/scarf -> fresh compliment!
+    if (userAvatarState.lookChangedSeq !== this.lastSeenLookChangedSeq) {
+      this.lastSeenLookChangedSeq = userAvatarState.lookChangedSeq;
+      worldStore.anim.lookTarget = [
+        userAvatarState.headPos[0],
+        userAvatarState.headPos[1],
+        userAvatarState.headPos[2],
+      ];
+      this.speakAvatarEvent('look_changed', 'ambient');
+    }
+
+    // 2. User walks up to watch Mi draw -> shy glance + whisper without breaking her sketch
+    if (
+      miAutoSketcher.isSketching() &&
+      distToAvatar <= 2.8 &&
+      nowMs - this.lastDrawPeekWhisperAt > 18_000
+    ) {
+      this.lastDrawPeekWhisperAt = nowMs;
+      worldStore.anim.lookTarget = [
+        userAvatarState.headPos[0],
+        userAvatarState.headPos[1],
+        userAvatarState.headPos[2],
+      ];
+      this.speakAvatarEvent('watching_me_draw', 'ambient');
+      return true;
+    }
+
+    // 3. Explicit "Call Mi" button -> immediately walk alongside the user
+    if (userAvatarState.callMiSeq !== this.lastSeenCallMiSeq) {
+      this.lastSeenCallMiSeq = userAvatarState.callMiSeq;
+      this.cancelCurrentForCoPlay();
+      void this.runWalkAlongsideUser(true);
+      return true;
+    }
+
+    // 3b. Explicit "Sit Together" button -> immediately walk over & sit beside user
+    if (userAvatarState.sitTogetherSeq !== this.lastSeenSitTogetherSeq) {
+      this.lastSeenSitTogetherSeq = userAvatarState.sitTogetherSeq;
+      this.cancelCurrentForCoPlay();
+      const surf = userAvatarState.sitSurface === 'bench' ? 'bench' : 'picnic';
+      void this.runSitTogetherUser(surf);
+      return true;
+    }
+
+    // 4. Pass the bouncy ball together: user kicked the ball!
+    if (userAvatarState.lastBallKickSeq !== this.lastSeenBallKickSeq) {
+      this.lastSeenBallKickSeq = userAvatarState.lastBallKickSeq;
+      const ballPos = worldStore.anim.ballWorldPos;
+      if (ballPos && grudge < 0.45 && !miAutoSketcher.isSketching()) {
+        const ballDistToMi = Math.hypot(ballPos[0] - miPos[0], ballPos[2] - miPos[2]);
+        if (ballDistToMi < 8.5 || distToAvatar < 9.5) {
+          this.cancelCurrentForCoPlay();
+          void this.runPassBallUser();
+          return true;
+        }
+      }
+    }
+
+    // 5. Sit Together: user sat on the picnic blanket or bench for >= 2.2s
+    if (
+      userAvatarState.posture === 'sit' &&
+      (userAvatarState.sitSurface === 'picnic' || userAvatarState.sitSurface === 'bench') &&
+      grudge < 0.45 &&
+      !miAutoSketcher.isSketching() &&
+      this.activeCoPlayMode !== 'sit_together' &&
+      nowMs - userAvatarState.sitStartedAt >= 2200 &&
+      nowMs - this.lastSitTogetherAt > 12_000
+    ) {
+      this.lastSitTogetherAt = nowMs;
+      this.cancelCurrentForCoPlay();
+      void this.runSitTogetherUser(userAvatarState.sitSurface);
+      return true;
+    }
+
+    // 5b. Follow-Me toggle is ON -> keep Mi smoothly walking alongside you
+    if (
+      userAvatarState.followMeActive &&
+      !this.isRunning() &&
+      !miAutoSketcher.isSketching() &&
+      distToAvatar > 2.2
+    ) {
+      void this.runWalkAlongsideUser(false);
+      return true;
+    }
+
+    // 6. Natural "Walk Alongside" when user strolls > 5.5m away while Mi is free
+    if (
+      !this.isRunning() &&
+      !miAutoSketcher.isSketching() &&
+      distToAvatar > 5.5 &&
+      nowMs - userAvatarState.lastMovedAt < 3500 &&
+      nowMs - this.lastAutoFollowAt > 8_000
+    ) {
+      this.lastAutoFollowAt = nowMs;
+      if (distToAvatar > 7.5 && nowMs - this.lastSocialAmbientWhisperAt > 18_000) {
+        this.lastSocialAmbientWhisperAt = nowMs;
+        this.speakAvatarEvent('running_far_ahead', 'ambient');
+      }
+      void this.runWalkAlongsideUser(false);
+      return true;
+    }
+
+    // 7. Gentle organic social whispers when standing close, eye-level 1st Person, night/rain, or quiet together
+    if (
+      !this.isRunning() &&
+      !miAutoSketcher.isSketching() &&
+      miConfigRef.current.brain.unpromptedWhispersEnabled &&
+      nowMs - this.lastSocialAmbientWhisperAt > 24_000
+    ) {
+      const st = worldStore.getState();
+      const isNightOrRain =
+        st.settings.timeOfDay === 'twilight' ||
+        st.settings.weather === 'drizzle';
+
+      if (distToAvatar <= 1.35 || (userAvatarState.firstPerson && distToAvatar <= 2.15)) {
+        this.lastSocialAmbientWhisperAt = nowMs;
+        this.speakAvatarEvent('very_close_or_1p', 'ambient');
+      } else if (isNightOrRain && distToAvatar <= 4.2) {
+        this.lastSocialAmbientWhisperAt = nowMs;
+        this.speakAvatarEvent('shared_night_rain', 'ambient');
+      } else if (distToAvatar <= 3.0 && userAvatarState.speed < 0.08 && nowMs - userAvatarState.lastMovedAt > 5_000) {
+        this.lastSocialAmbientWhisperAt = nowMs;
+        this.speakAvatarEvent(
+          Math.random() < 0.5 ? 'stopping_silently_nearby' : 'looking_at_you',
+          'ambient',
+        );
+      }
+    }
+
+    return this.activeCoPlayMode !== 'none';
+  }
+
+  private async runWalkAlongsideUser(explicitCall: boolean): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    this.activeCoPlayMode = 'walk_alongside';
+    const controller = new AbortController();
+    this.controller = controller;
+    const { signal } = controller;
+
+    try {
+      const grudge = miEmotionState.getGrudgeScore();
+      worldStore.anim.autonomousActivityLabel =
+        grudge >= 0.45 ? 'Keeping a sulky distance' : 'Walking alongside you';
+      worldStore.anim.autonomousActivityCategory = 'Together';
+
+      if (explicitCall) {
+        this.speakAvatarEvent('call_mi', 'ambient');
+      } else if (userAvatarState.followMeActive) {
+        this.speakAvatarEvent('walking_alongside', 'ambient');
+      }
+
+      const startedAt = performance.now();
+      let stillSince = performance.now();
+      let lastGlanceAt = 0;
+
+      while (
+        !signal.aborted &&
+        miConfigRef.current.avatar.avatarEnabled &&
+        userAvatarState.active &&
+        avatarHugState.phase === 'none'
+      ) {
+        const now = performance.now();
+        const liveGrudge = miEmotionState.getGrudgeScore();
+        const clearing = miConfigRef.current.world.clearingRadius;
+
+        const target = computeMiSideCompanionTarget(
+          userAvatarState.x,
+          userAvatarState.z,
+          userAvatarState.heading,
+          liveGrudge,
+          clearing,
+        );
+
+        const miPos = worldStore.anim.position;
+        const dx = target.x - miPos[0];
+        const dz = target.z - miPos[2];
+        const dist = Math.hypot(dx, dz);
+
+        worldStore.anim.autonomousActivityLabel = target.sulky
+          ? 'Keeping a sulky distance'
+          : 'Walking alongside you';
+
+        if (userAvatarState.speed > 0.16) {
+          stillSince = now;
+        }
+
+        if (dist > 0.55) {
+          worldStore.anim.isSitting = false;
+          worldStore.anim.isSittingOnGround = false;
+          worldStore.anim.targetPosition = [target.x, 0, target.z];
+          worldStore.anim.isMoving = true;
+        } else {
+          worldStore.anim.isMoving = false;
+          // Face softly toward the user's avatar when arriving beside them
+          if (now - lastGlanceAt > 3600) {
+            lastGlanceAt = now;
+            worldStore.anim.lookTarget = [
+              userAvatarState.headPos[0],
+              userAvatarState.headPos[1],
+              userAvatarState.headPos[2],
+            ];
+            worldStore.triggerTimedReaction(
+              target.sulky ? 'tsundere_avert' : 'curious_headtilt',
+              2200,
+              'none',
+              target.sulky ? 'hands_hips_pout' : 'hands_rest',
+            );
+          }
+        }
+
+        // If Follow-Me is OFF and user pauses walking for > 10s, drift back gently to solo curiosity
+        if (!userAvatarState.followMeActive && dist <= 1.25 && now - stillSince > 10_000) {
+          break;
+        }
+        // Hard safety cap of 45s per continuous walk-alongside session unless Follow-Me is actively ON
+        if (!userAvatarState.followMeActive && now - startedAt > 45_000) {
+          break;
+        }
+
+        const ok = await sleepAbortable(180, signal);
+        if (!ok) break;
+      }
+      worldStore.anim.isMoving = false;
+    } finally {
+      if (this.controller === controller) {
+        this.controller = null;
+      }
+      this.running = false;
+      this.activeCoPlayMode = 'none';
+      worldStore.anim.autonomousActivityLabel = null;
+      worldStore.anim.autonomousActivityCategory = null;
+      this.scheduleNextCooldown(Date.now());
+    }
+  }
+
+  private async runSitTogetherUser(surface: 'bench' | 'picnic'): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    this.activeCoPlayMode = 'sit_together';
+    const controller = new AbortController();
+    this.controller = controller;
+    const { signal } = controller;
+
+    try {
+      worldStore.anim.autonomousActivityLabel =
+        surface === 'bench' ? 'Joining you on the bench' : 'Joining you on the blanket';
+      worldStore.anim.autonomousActivityCategory = 'Together';
+
+      const seatX = surface === 'bench' ? userAvatarState.x + 0.84 : userAvatarState.x + 0.92;
+      const seatZ = surface === 'bench' ? userAvatarState.z : userAvatarState.z - 0.08;
+
+      const arrived = await this.walkTo(
+        seatX,
+        seatZ,
+        [userAvatarState.headPos[0], userAvatarState.headPos[1], userAvatarState.headPos[2]],
+        signal,
+        14_000,
+        0.42,
+      );
+      if (!arrived || signal.aborted || userAvatarState.posture !== 'sit') return;
+
+      worldStore.anim.autonomousActivityLabel = 'Sitting beside you';
+      if (surface === 'bench') {
+        worldStore.anim.isSitting = true;
+      } else {
+        worldStore.anim.isSittingOnGround = true;
+        worldStore.anim.soloActionPose = 'cozy_sit';
+      }
+      worldStore.anim.lookTarget = [
+        userAvatarState.headPos[0],
+        userAvatarState.headPos[1],
+        userAvatarState.headPos[2],
+      ];
+      this.speakAvatarEvent('sitting_together', 'ambient');
+
+      const sitStart = performance.now();
+      while (
+        !signal.aborted &&
+        userAvatarState.active &&
+        userAvatarState.posture === 'sit' &&
+        avatarHugState.phase === 'none' &&
+        performance.now() - sitStart < 18_000
+      ) {
+        const ok = await sleepAbortable(350, signal);
+        if (!ok) break;
+      }
+    } finally {
+      if (this.controller === controller) {
+        this.controller = null;
+      }
+      this.running = false;
+      this.activeCoPlayMode = 'none';
+      worldStore.anim.isSitting = false;
+      worldStore.anim.isSittingOnGround = false;
+      worldStore.anim.soloActionPose = 'none';
+      worldStore.anim.autonomousActivityLabel = null;
+      worldStore.anim.autonomousActivityCategory = null;
+      this.scheduleNextCooldown(Date.now());
+    }
+  }
+
+  private async runPassBallUser(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    this.activeCoPlayMode = 'pass_ball';
+    const controller = new AbortController();
+    this.controller = controller;
+    const { signal } = controller;
+
+    try {
+      // Wait briefly so the ball rolls into its natural arc
+      const okWait = await sleepAbortable(420, signal);
+      if (!okWait) return;
+
+      const ballPos = worldStore.anim.ballWorldPos;
+      if (!ballPos || !userAvatarState.active) return;
+
+      worldStore.anim.autonomousActivityLabel = 'Catching your pass!';
+      worldStore.anim.autonomousActivityCategory = 'Together';
+
+      const arrived = await this.walkTo(
+        ballPos[0],
+        ballPos[2],
+        [ballPos[0], 0.35, ballPos[2]],
+        signal,
+        9_000,
+        0.72,
+      );
+      if (!arrived || signal.aborted) return;
+
+      const latestBall = worldStore.anim.ballWorldPos ?? ballPos;
+      const toUserX = userAvatarState.x - latestBall[0];
+      const toUserZ = userAvatarState.z - latestBall[2];
+      const dist = Math.hypot(toUserX, toUserZ) || 1;
+      const dirX = toUserX / dist;
+      const dirZ = toUserZ / dist;
+
+      worldStore.anim.soloActionPose = 'kicking';
+      worldStore.anim.autonomousActivityLabel = 'Passing the ball back!';
+      worldStore.anim.lookTarget = [
+        userAvatarState.headPos[0],
+        userAvatarState.headPos[1],
+        userAvatarState.headPos[2],
+      ];
+      worldStore.kickBall(dirX, dirZ, Math.min(7.8, Math.max(4.8, dist * 1.1)));
+      soundEngine.playPaperPop();
+      this.speakAvatarEvent('passing_ball', 'ambient');
+      await sleepAbortable(1500, signal);
+    } finally {
+      if (this.controller === controller) {
+        this.controller = null;
+      }
+      this.running = false;
+      this.activeCoPlayMode = 'none';
+      worldStore.anim.soloActionPose = 'none';
       worldStore.anim.autonomousActivityLabel = null;
       worldStore.anim.autonomousActivityCategory = null;
       this.scheduleNextCooldown(Date.now());

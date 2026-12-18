@@ -17,11 +17,13 @@ import { BrainInferenceTab } from './settings/BrainInferenceTab';
 import { MemoryLearningTab } from './settings/MemoryLearningTab';
 import { SensesTab } from './settings/SensesTab';
 import { BodyAudioTab } from './settings/BodyAudioTab';
+import { AvatarCoPlayTab } from './settings/AvatarCoPlayTab';
 import { EnginesDevTab } from './settings/EnginesDevTab';
 
 type SettingsTab =
   | 'world'
   | 'camera'
+  | 'avatar'
   | 'brain'
   | 'memory'
   | 'senses'
@@ -31,6 +33,7 @@ type SettingsTab =
 const TAB_ITEMS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: 'world', label: 'World' },
   { id: 'camera', label: 'Camera' },
+  { id: 'avatar', label: 'Avatar' },
   { id: 'brain', label: 'Brain' },
   { id: 'memory', label: 'Memory' },
   { id: 'senses', label: 'Senses' },
@@ -106,7 +109,7 @@ function SettingsModalContent() {
                 deep control center
               </h2>
               <p className="font-sketch-mono text-[10.5px] text-[#6c6a74] truncate">
-                world · camera · brain · memory · senses · body · engines
+                world · camera · avatar · brain · memory · senses · body · engines
               </p>
             </div>
           </div>
@@ -121,11 +124,11 @@ function SettingsModalContent() {
           </button>
         </div>
 
-        {/* 7-Category Scannable Tab Bar */}
+        {/* 8-Category Scannable Tab Bar (2 clean rows of 4) */}
         <div
           role="tablist"
           aria-label="Deep Control Categories"
-          className="grid grid-cols-4 sm:grid-cols-7 gap-1 p-2 border-b border-[#242329]/16 bg-[#f1efe9] shrink-0"
+          className="grid grid-cols-4 gap-1 p-2 border-b border-[#242329]/16 bg-[#f1efe9] shrink-0"
         >
           {TAB_ITEMS.map(({ id, label }) => {
             const active = tab === id;
@@ -153,6 +156,7 @@ function SettingsModalContent() {
         <div className="flex-1 overflow-y-auto sketch-scroll p-3.5">
           {tab === 'world' && <WorldGroundTab />}
           {tab === 'camera' && <CameraFocusTab />}
+          {tab === 'avatar' && <AvatarCoPlayTab />}
           {tab === 'brain' && <BrainInferenceTab />}
           {tab === 'memory' && <MemoryLearningTab />}
           {tab === 'senses' && <SensesTab />}
@@ -214,7 +218,7 @@ function SettingsModalContent() {
               className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#fef2f2] border border-[#962f26]/40"
             >
               <span className="font-sketch-mono text-[10.5px] text-[#962f26]">
-                Reset all 7 categories to default?
+                Reset all 8 categories to default?
               </span>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button

@@ -94,6 +94,9 @@ export interface GroundedPillInput {
   recentTaughtLabel: string | null;
   autonomousActivityLabel?: string | null;
   autonomousActivityCategory?: string | null;
+  /** Live Avatar/Hug social presence override (e.g. "Hugging you", "Making eye contact", "Looking at you"). */
+  socialPresenceLabel?: string | null;
+  socialPresenceCategory?: string | null;
   /** When explicitly `false`, all butterfly-related status pills are suppressed. */
   butterfliesPresent?: boolean;
 }
@@ -135,6 +138,13 @@ function formatDistDir(distance: number, dir: string): string {
 export function formatMinimalStatusPill(input: GroundedPillInput): MinimalStatusPill {
   if (input.isThinking) {
     return { label: 'Thinking quietly', category: 'Thinking', active: true };
+  }
+  if (input.socialPresenceLabel) {
+    return {
+      label: input.socialPresenceLabel,
+      category: input.socialPresenceCategory || 'Together',
+      active: true,
+    };
   }
   if (input.isWindingCarousel) {
     return { label: 'Winding the carousel', category: 'Playing', active: true };
@@ -257,6 +267,13 @@ export function buildGroundedStatusPill(input: GroundedPillInput): GroundedPillB
       };
     }
     return { category: 'Thinking', detail: 'Weighing what to say next' };
+  }
+
+  if (input.socialPresenceLabel) {
+    return {
+      category: input.socialPresenceCategory || 'Together',
+      detail: input.socialPresenceLabel,
+    };
   }
 
   if (input.isWindingCarousel) {

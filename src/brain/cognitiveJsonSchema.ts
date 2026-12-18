@@ -120,6 +120,7 @@ export interface DynamicStateHeaderInput {
   returnNote?: string | null;
   verifiedFact?: string | null;
   emotionContext?: string | null;
+  avatarPresence?: string | null;
 }
 
 export interface CognitivePromptInput {
@@ -134,6 +135,7 @@ export interface CognitivePromptInput {
   workingMemory?: string | null;
   returnNote?: string | null;
   emotionContext?: string | null;
+  avatarPresence?: string | null;
   recentExchanges?: ReadonlyArray<VoiceExchangeTurn> | null;
   mode?: 'inspect' | 'chat';
 }
@@ -164,6 +166,7 @@ export function formatDynamicStateHeader(input: DynamicStateHeaderInput): string
   const workingMemory = input.workingMemory ? sanitizeLine(input.workingMemory, 96) : '';
   const returnNote = input.returnNote ? sanitizeLine(input.returnNote, 84) : '';
   const emotionContext = input.emotionContext ? sanitizeLine(input.emotionContext, 240) : '';
+  const avatarPresence = input.avatarPresence ? sanitizeLine(input.avatarPresence, 220) : '';
 
   if (near) {
     parts.push(near.toLowerCase().startsWith('near ') ? near : `near ${near}`);
@@ -173,6 +176,9 @@ export function formatDynamicStateHeader(input: DynamicStateHeaderInput): string
   }
   if (emotionContext) {
     parts.push(emotionContext);
+  }
+  if (avatarPresence) {
+    parts.push(avatarPresence);
   }
   if (sees) {
     parts.push(`sees: ${sees}`);
@@ -359,6 +365,7 @@ export function buildCognitiveMessages(
     returnNote: input.returnNote,
     verifiedFact: input.verifiedFact,
     emotionContext: input.emotionContext,
+    avatarPresence: input.avatarPresence,
   });
 
   messages.push({

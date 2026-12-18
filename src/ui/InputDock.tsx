@@ -37,6 +37,9 @@ const CAMERA_LABELS = {
   mi: 'Mi',
   focus: 'Focus',
   wide: 'Wide',
+  avatar: 'Avatar',
+  together: 'Together',
+  first_person: '1st POV',
   free: 'Free',
   floor: 'Floor',
   easel: 'Easel',
@@ -506,12 +509,17 @@ export function InputDock() {
               worldStore.cycleCameraFocus();
             }}
             className={`min-h-[40px] px-2.5 rounded-full frosted-paper-btn flex items-center justify-center gap-1 text-[11px] sm:text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
-              cameraFocus === 'free' ? 'frosted-paper-btn-active' : ''
+              cameraFocus === 'free' ||
+              cameraFocus === 'avatar' ||
+              cameraFocus === 'together' ||
+              cameraFocus === 'first_person'
+                ? 'frosted-paper-btn-active'
+                : ''
             }`}
             title={
               cameraFocus === 'free'
-                ? 'Free-roam camera active — tap to smoothly re-center on Mi'
-                : 'Cycle camera focus (Auto / Mi / Focus / Wide)'
+                ? 'Free-roam camera active — tap to smoothly re-center'
+                : 'Cycle camera focus'
             }
           >
             <Camera className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />

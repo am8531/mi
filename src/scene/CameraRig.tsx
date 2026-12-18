@@ -11,13 +11,23 @@ import {
   CAMERA_UI_SAFE_Y_OFFSET,
   clampCameraGroundClearance,
   computeAutoTwoShotFrame,
+  computeAvatarThirdPersonFrame,
   computeMiPortraitFrame,
   computePropFocusFrame,
+  computeTogetherFrame,
   computeWideClearingFrame,
   FOCUS_LANDMARK_SPECS,
   stepDampedSpring1D,
   stepDampedSpring3D,
 } from './cameraFocusMath';
+import {
+  applyFirstPersonLookDelta,
+  computeFirstPersonEyeY,
+  initFirstPersonYawPitch,
+  normalizeAngleDelta,
+  userAvatarState,
+} from '../character/userAvatarState';
+import { avatarHugState } from '../character/avatarHugController';
 import { getCachedPropBounds } from './propBoundsRegistry';
 import { computeCameraFar, computeOrbitMaxDistance } from './worldSpaceMath';
 import {
@@ -50,6 +60,7 @@ const _camScreenUp = new THREE.Vector3(0, 1, 0);
 const _camToTarget = new THREE.Vector3();
 const _toMi = new THREE.Vector3();
 const _activeTargetTuple: [number, number, number] = [0, 0, 0];
+const _avatarPosTuple: [number, number, number] = [0, 0, 0];
 const _focusTargetScratch: FocusTargetInfo = {
   id: 'carousel',
   label: 'carousel',
@@ -80,6 +91,13 @@ export function CameraRig() {
   const isUserInteracting = useRef<boolean>(false);
   const initializedRef = useRef<boolean>(false);
   const prevFocusUpdatedAtRef = useRef<number>(0);
+  const prevAvatarPosRef = useRef<{ x: number; y: number; z: number; valid: boolean }>({
+    x: 0,
+    y: 0,
+    z: 0,
+    valid: false,
+  });
+  const avatarEntrySpringUntilRef = useRef<number>(0);
   const fovSpringRef = useRef<{ value: number; velocity: number }>({
     value: settingsCameraFov || 46,
     velocity: 0,
@@ -87,6 +105,11 @@ export function CameraRig() {
 
   // Apply configured default camera mode once on mount if non-default
   useEffect(() => {
+    const avCfg = miConfigRef.current.avatar;
+    if (avCfg.avatarEnabled && avCfg.firstPersonEnabled) {
+      worldStore.setCameraFocus('first_person');
+      return;
+    }
     const defMode = miConfigRef.current.camera.defaultMode;
     if (defMode && defMode !== 'auto') {
       worldStore.setCameraFocus(defMode);
@@ -94,13 +117,146 @@ export function CameraRig() {
   }, []);
 
   // Immediately clear orbit pause whenever user switches focus mode, draw target, or enables auto-follow;
-  // when entering `'free'` mode, capture the live 3D OrbitControls target so there is zero jump.
+  // when entering `'free'` mode, capture the live 3D OrbitControls target so there is zero jump;
+  // when entering `'first_person'`, initialize fpYaw/fpPitch directly from live camera direction.
   useEffect(() => {
     userOverrideUntil.current = 0;
     if (cameraFocus === 'free' && controlsRef.current) {
       _freeTarget.copy(controlsRef.current.target);
     }
-  }, [cameraFocus, drawMode, activeCanvas, autoCameraFollow]);
+    if (cameraFocus === 'first_person') {
+      camera.getWorldDirection(_camForward);
+      const initAngles = initFirstPersonYawPitch(_camForward.x, _camForward.y, _camForward.z);
+      userAvatarState.fpYaw = initAngles.yaw;
+      userAvatarState.fpPitch = initAngles.pitch;
+      userAvatarState.fpEyeY = computeFirstPersonEyeY(
+        userAvatarState.posture,
+        userAvatarState.sitSurface,
+        miConfigRef.current.avatar.avatarScale,
+        userAvatarState.fpBobPhase,
+        userAvatarState.speed,
+        miConfigRef.current.avatar.firstPersonHeadBob,
+      );
+      _posVel.set(0, 0, 0);
+      _targetVel.set(0, 0, 0);
+    }
+    if (cameraFocus === 'avatar') {
+      // Brief initial smooth glide behind the avatar, then switch to orbit-friendly carry-follow
+      avatarEntrySpringUntilRef.current = performance.now() + 850;
+      prevAvatarPosRef.current.x = userAvatarState.x;
+      prevAvatarPosRef.current.y = userAvatarState.y;
+      prevAvatarPosRef.current.z = userAvatarState.z;
+      prevAvatarPosRef.current.valid = userAvatarState.active;
+    }
+  }, [cameraFocus, drawMode, activeCanvas, autoCameraFollow, camera]);
+
+  // First-Person 1-finger / mouse drag look-around on empty canvas space:
+  // Never calls stopPropagation on pointerdown so quick taps on Mi (poke), head/cheek rubs
+  // (caress), and 3D prop taps (chimes, pinwheel, mailbox, easel, blocks) keep working cleanly!
+  useEffect(() => {
+    const dom = gl.domElement;
+    if (!dom) return;
+
+    let lookPointerId: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    let lastX = 0;
+    let lastY = 0;
+    let dragEngaged = false;
+
+    const isFpLookAllowed = (): boolean => {
+      const st = worldStore.getState();
+      return (
+        st.cameraFocus === 'first_person' &&
+        miConfigRef.current.avatar.avatarEnabled &&
+        userAvatarState.active &&
+        !st.drawMode &&
+        !worldEditStore.isEditMode()
+      );
+    };
+
+    const onFpPointerDown = (e: PointerEvent) => {
+      if (!isFpLookAllowed()) return;
+      if (e.target !== dom) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (isMultiTouchNavigationActive() || worldStore.anim.caressOrbitLocked) return;
+      if (lookPointerId !== null) return;
+
+      lookPointerId = e.pointerId;
+      startX = e.clientX;
+      startY = e.clientY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      dragEngaged = false;
+    };
+
+    const onFpPointerMove = (e: PointerEvent) => {
+      if (lookPointerId !== e.pointerId) return;
+      if (
+        !isFpLookAllowed() ||
+        isMultiTouchNavigationActive() ||
+        worldStore.anim.caressOrbitLocked
+      ) {
+        if (dragEngaged) {
+          dragEngaged = false;
+          worldStore.setUserOrbitingCamera(false);
+        }
+        lookPointerId = null;
+        return;
+      }
+
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+
+      if (!dragEngaged) {
+        const travel = Math.hypot(e.clientX - startX, e.clientY - startY);
+        if (travel < 5) return;
+        dragEngaged = true;
+        worldStore.setUserOrbitingCamera(true);
+      }
+
+      applyFirstPersonLookDelta(
+        userAvatarState,
+        dx,
+        dy,
+        miConfigRef.current.avatar.firstPersonLookSensitivity,
+      );
+      worldStore.anim.cameraMovingAt = performance.now();
+    };
+
+    const onFpPointerEnd = (e: PointerEvent) => {
+      if (lookPointerId !== e.pointerId) return;
+      if (dragEngaged) {
+        worldStore.setUserOrbitingCamera(false);
+      }
+      lookPointerId = null;
+      dragEngaged = false;
+    };
+
+    const onFpBlur = () => {
+      if (dragEngaged) {
+        worldStore.setUserOrbitingCamera(false);
+      }
+      lookPointerId = null;
+      dragEngaged = false;
+    };
+
+    dom.addEventListener('pointerdown', onFpPointerDown);
+    window.addEventListener('pointermove', onFpPointerMove);
+    window.addEventListener('pointerup', onFpPointerEnd);
+    window.addEventListener('pointercancel', onFpPointerEnd);
+    window.addEventListener('blur', onFpBlur);
+
+    return () => {
+      dom.removeEventListener('pointerdown', onFpPointerDown);
+      window.removeEventListener('pointermove', onFpPointerMove);
+      window.removeEventListener('pointerup', onFpPointerEnd);
+      window.removeEventListener('pointercancel', onFpPointerEnd);
+      window.removeEventListener('blur', onFpBlur);
+    };
+  }, [gl]);
 
   // Two-finger swipe camera panning with strict rotation lock, simultaneous pinch-to-zoom,
   // and 140ms lift-off anti-spin grace window (works in normal play AND Ground Edit Mode).
@@ -349,11 +505,17 @@ export function CameraRig() {
     const portraitFov = THREE.MathUtils.clamp(camCfg.portraitFov || 36, 26, 48);
     const extraVertOffset = (camCfg.verticalOffset ?? 0.14) - CAMERA_UI_SAFE_Y_OFFSET;
 
-    // Live-sync OrbitControls feel, caress orbit lock & 2-finger pan rotation lock (zero allocations)
+    const avatarActiveNow = miConfigRef.current.avatar.avatarEnabled && userAvatarState.active;
+    const isEditModeNow = worldEditStore.isEditMode();
+    const isFirstPersonNow =
+      cameraFocus === 'first_person' && avatarActiveNow && !drawMode && !isEditModeNow;
+
+    // Live-sync OrbitControls feel, caress orbit lock, 2-finger pan lock & 1st-person lock (zero allocations)
     const multiTouchLocked = isMultiTouchNavigationActive(nowPerf);
-    controls.enableRotate = !multiTouchLocked;
-    controls.enabled = !drawMode && !isDraggingProp && !anim.caressOrbitLocked && !multiTouchLocked;
-    if ((anim.caressOrbitLocked || multiTouchLocked) && isUserInteracting.current) {
+    controls.enableRotate = !multiTouchLocked && !isFirstPersonNow;
+    controls.enabled =
+      !drawMode && !isDraggingProp && !anim.caressOrbitLocked && !multiTouchLocked && !isFirstPersonNow;
+    if ((anim.caressOrbitLocked || multiTouchLocked || isFirstPersonNow) && isUserInteracting.current) {
       isUserInteracting.current = false;
       worldStore.setUserOrbitingCamera(false);
     }
@@ -435,11 +597,15 @@ export function CameraRig() {
     let shouldDriveCamera = false;
     const isEditMode = worldEditStore.isEditMode();
 
-    // Camera-relative digital joystick XZ ground navigation (zero React setState, 60 FPS)
+    // Camera-relative digital joystick XZ ground navigation (zero React setState, 60 FPS).
+    // When Walk With Mi avatar mode is active (outside Edit Mode), the joystick steers the user's avatar instead!
+    const avatarActive = miConfigRef.current.avatar.avatarEnabled && userAvatarState.active;
+    const avatarSteersJoystick = avatarActive && !isEditMode;
     const joyMagSq =
       cameraJoystickState.x * cameraJoystickState.x +
       cameraJoystickState.y * cameraJoystickState.y;
-    const joystickMoving = !drawMode && (cameraJoystickState.active || joyMagSq > 1e-6);
+    const joystickMoving =
+      !drawMode && !avatarSteersJoystick && (cameraJoystickState.active || joyMagSq > 1e-6);
     if (joystickMoving && joyMagSq > 1e-6) {
       computeCameraXZBasis(_camForward.x, _camForward.z, _camForwardXZ, _camRightXZ);
       const zoomDist = camera.position.distanceTo(controls.target);
@@ -468,11 +634,122 @@ export function CameraRig() {
       }
     }
 
+    // Track avatar frame-to-frame delta for orbit-friendly third-person follow
+    let avatarDx = 0;
+    let avatarDz = 0;
+    if (avatarActive) {
+      if (prevAvatarPosRef.current.valid) {
+        avatarDx = userAvatarState.x - prevAvatarPosRef.current.x;
+        avatarDz = userAvatarState.z - prevAvatarPosRef.current.z;
+      }
+      prevAvatarPosRef.current.x = userAvatarState.x;
+      prevAvatarPosRef.current.y = userAvatarState.y;
+      prevAvatarPosRef.current.z = userAvatarState.z;
+      prevAvatarPosRef.current.valid = true;
+    } else {
+      prevAvatarPosRef.current.valid = false;
+    }
+
+    if (isFirstPersonNow) {
+      // Seamless eye-level First-Person POV: place camera directly at avatar eye position,
+      // orient via fpYaw & clamped fpPitch, and skip OrbitControls update so it never fights.
+      const hugLeanDip = 0.28 * Math.min(1, Math.max(0, userAvatarState.hugBlend));
+      const eyeY = Math.max(0.45, userAvatarState.fpEyeY - hugLeanDip);
+
+      if (
+        avatarHugState.phase === 'approach' ||
+        avatarHugState.phase === 'embrace_resist' ||
+        avatarHugState.phase === 'embrace'
+      ) {
+        const miPos = worldStore.anim.position;
+        const dxToMi = miPos[0] - userAvatarState.x;
+        const dzToMi = miPos[2] - userAvatarState.z;
+        const horizDist = Math.hypot(dxToMi, dzToMi);
+        if (horizDist > 0.08) {
+          const desiredYaw = Math.atan2(dxToMi, dzToMi);
+          const miFaceY = miPos[1] + 0.86;
+          const desiredPitch = THREE.MathUtils.clamp(
+            Math.atan2(miFaceY - eyeY, horizDist),
+            -0.68,
+            0.22,
+          );
+          const yawDiff = normalizeAngleDelta(desiredYaw - userAvatarState.fpYaw);
+          const easeAlpha = 1 - Math.exp(-11.5 * dt);
+          userAvatarState.fpYaw += yawDiff * easeAlpha;
+          userAvatarState.fpPitch += (desiredPitch - userAvatarState.fpPitch) * easeAlpha;
+        }
+      }
+
+      const cosPitch = Math.cos(userAvatarState.fpPitch);
+      const lookX = Math.sin(userAvatarState.fpYaw) * cosPitch;
+      const lookY = Math.sin(userAvatarState.fpPitch);
+      const lookZ = Math.cos(userAvatarState.fpYaw) * cosPitch;
+
+      camera.position.set(userAvatarState.x, eyeY, userAvatarState.z);
+      controls.target.set(
+        userAvatarState.x + lookX * 2.5,
+        eyeY + lookY * 2.5,
+        userAvatarState.z + lookZ * 2.5,
+      );
+      camera.lookAt(controls.target);
+      _posVel.set(0, 0, 0);
+      _targetVel.set(0, 0, 0);
+
+      if (camera instanceof THREE.PerspectiveCamera) {
+        const fpFov = THREE.MathUtils.clamp(baseFov + 8, 50, 62);
+        const nextFov = stepDampedSpring1D(fovSpringRef.current, fpFov, 20, 1.0, dt);
+        if (Math.abs(camera.fov - nextFov) > 0.005) {
+          camera.fov = nextFov;
+          camera.updateProjectionMatrix();
+        }
+      }
+      return;
+    }
+
     if (isEditMode || cameraFocus === 'free' || joystickMoving || multiTouchLocked) {
       // Full manual free-roam / orbit control while in Free mode, Edit Mode, Joystick, or 2-finger pan;
       // preserve full 3D target (X, Y, Z) elevation without resetting targetY back to Mi's height.
       shouldDriveCamera = false;
       _freeTarget.copy(controls.target);
+    } else if (cameraFocus === 'avatar' && avatarActive && !drawMode) {
+      // Third-person Avatar follow:
+      // - Initial entry (~850ms) glides smoothly behind the avatar unless user immediately orbits.
+      // - During normal play, carries BOTH camera.position & controls.target by avatar (dx, dz) so
+      //   1-finger orbit works smoothly at ANY angle around your avatar while walking!
+      if (isUserInteracting.current) {
+        avatarEntrySpringUntilRef.current = 0;
+      }
+      if (nowPerf < avatarEntrySpringUntilRef.current && !isUserInteracting.current) {
+        shouldDriveCamera = true;
+        _avatarPosTuple[0] = userAvatarState.x;
+        _avatarPosTuple[1] = userAvatarState.y;
+        _avatarPosTuple[2] = userAvatarState.z;
+        targetFov = computeAvatarThirdPersonFrame(
+          _avatarPosTuple,
+          userAvatarState.heading,
+          isPortrait,
+          baseFov,
+          _desiredPos,
+          _desiredTarget,
+        );
+      } else {
+        shouldDriveCamera = false;
+        // Carry camera + target smoothly with avatar movement
+        if (Math.abs(avatarDx) > 1e-6 || Math.abs(avatarDz) > 1e-6) {
+          camera.position.x += avatarDx;
+          camera.position.z += avatarDz;
+          controls.target.x += avatarDx;
+          controls.target.z += avatarDz;
+        }
+        // Gently keep orbit target centered on the avatar's upper torso without fighting rotation
+        const followAlpha = 1 - Math.exp(-8.5 * dt);
+        const targetAimY =
+          userAvatarState.y + 1.04 + CAMERA_UI_SAFE_Y_OFFSET * 0.7 + extraVertOffset;
+        controls.target.x += (userAvatarState.x - controls.target.x) * followAlpha;
+        controls.target.y += (targetAimY - controls.target.y) * followAlpha;
+        controls.target.z += (userAvatarState.z - controls.target.z) * followAlpha;
+        targetFov = baseFov;
+      }
     } else if (drawMode) {
       shouldDriveCamera = true;
       if (activeCanvas === 'floor') {
@@ -555,6 +832,18 @@ export function CameraRig() {
         }
         targetFov = computePropFocusFrame(
           _focusTargetScratch,
+          isPortrait,
+          _desiredPos,
+          _desiredTarget,
+        );
+      } else if (cameraFocus === 'together' && avatarActive) {
+        _avatarPosTuple[0] = userAvatarState.x;
+        _avatarPosTuple[1] = userAvatarState.y;
+        _avatarPosTuple[2] = userAvatarState.z;
+        targetFov = computeTogetherFrame(
+          _avatarPosTuple,
+          anim.position,
+          baseFov,
           isPortrait,
           _desiredPos,
           _desiredTarget,

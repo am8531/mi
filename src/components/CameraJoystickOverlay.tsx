@@ -26,7 +26,9 @@ const JOYSTICK_MAX_TRAVEL = 32;
  *   simultaneously with the right thumb.
  */
 export function CameraJoystickOverlay() {
-  const showCameraJoystick = useMiTuneConfig().camera.showCameraJoystick;
+  const tuneCfg = useMiTuneConfig();
+  const showCameraJoystick = tuneCfg.camera.showCameraJoystick;
+  const avatarEnabled = tuneCfg.avatar.avatarEnabled;
   const drawMode = useWorldStore((s) => s.drawMode);
   const activeDrawer = useWorldStore((s) => s.activeDrawer);
   const cameraFocus = useWorldStore((s) => s.cameraFocus);
@@ -142,34 +144,62 @@ export function CameraJoystickOverlay() {
     : 'bottom-[142px] sm:bottom-[158px] md:bottom-14 left-4 sm:left-5';
 
   const isFreeMode = cameraFocus === 'free';
+  const avatarWalkMode = avatarEnabled && !editSnap.editMode;
 
   return (
     <aside
       data-testid="camera-joystick"
-      aria-label="Free-roam camera joystick"
+      aria-label={avatarWalkMode ? 'Avatar walking joystick' : 'Free-roam camera joystick'}
       className={`fixed ${positionClass} z-30 flex flex-col items-center gap-1.5 select-none pointer-events-auto transition-[bottom] duration-200`}
       onPointerDown={(e) => e.stopPropagation()}
     >
-      {/* Compact companion micro-controls: Mi re-center & hide */}
+      {/* Compact companion micro-controls: re-center & hide */}
       <div className="flex items-center justify-center gap-1.5">
         <button
           type="button"
           data-testid="joystick-recenter-btn"
-          aria-label="Re-center camera on Mi"
+          aria-label={
+            avatarWalkMode ? 'Center camera on your avatar' : 'Re-center camera on Mi'
+          }
           onClick={() => {
             soundEngine.unlock();
             resetCameraJoystick();
-            worldStore.setCameraFocus('auto');
+            if (avatarWalkMode) {
+              if (cameraFocus === 'first_person') {
+                miTuneStore.updateParam('avatar', 'firstPersonEnabled', false);
+                worldStore.setCameraFocus('avatar');
+              } else {
+                worldStore.setCameraFocus(cameraFocus === 'avatar' ? 'together' : 'avatar');
+              }
+            } else {
+              worldStore.setCameraFocus('auto');
+            }
           }}
-          title="Re-center camera on Mi"
+          title={
+            avatarWalkMode
+              ? cameraFocus === 'first_person'
+                ? 'Switch back to 3rd Person view'
+                : cameraFocus === 'avatar'
+                  ? 'Frame you & Mi together'
+                  : 'Follow your avatar'
+              : 'Re-center camera on Mi'
+          }
           className={`h-7 px-2.5 rounded-full border text-[11px] font-sketch-mono font-medium inline-flex items-center gap-1 shadow-[0_2px_10px_rgba(30,36,66,0.12)] backdrop-blur-md transition-colors cursor-pointer ${
-            isFreeMode
+            isFreeMode || cameraFocus === 'first_person'
               ? 'bg-[#27315A] text-[#FAF8F3] border-[#27315A] hover:bg-[#1e2647]'
               : 'bg-[#fffdf8]/85 text-[#1E2442] border-[#1E2442]/35 hover:bg-[#fffdf8]'
           }`}
         >
           <LocateFixed className="w-3 h-3 shrink-0" />
-          <span>Mi</span>
+          <span>
+            {avatarWalkMode
+              ? cameraFocus === 'first_person'
+                ? '3rd'
+                : cameraFocus === 'avatar'
+                  ? 'Pair'
+                  : 'You'
+              : 'Mi'}
+          </span>
         </button>
 
         <button

@@ -1153,6 +1153,15 @@ class WorldStore {
     }
   }
 
+  public triggerWalkRipple(x: number, z: number): void {
+    const clamped = clampToIsland(x, z);
+    const seq = (this.state.walkRipple?.seq ?? 0) + 1;
+    this.setState({
+      walkRipple: { x: clamped.x, z: clamped.z, seq },
+      lastActivityAt: Date.now(),
+    });
+  }
+
   public triggerInspectRipple(x: number, y: number, z: number): void {
     this.lastTripleTapAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const seq = (this.state.inspectRipple?.seq ?? 0) + 1;
@@ -1730,7 +1739,10 @@ class WorldStore {
   }
 
   public cycleCameraFocus(): void {
-    const next = nextUserCameraFocusMode(this.state.cameraFocus);
+    const next = nextUserCameraFocusMode(
+      this.state.cameraFocus,
+      miConfigRef.current.avatar.avatarEnabled,
+    );
     if (next === 'focus' && !this.state.focusTarget) {
       const selected = this.state.selectedPropId
         ? this.state.props.find((p) => p.id === this.state.selectedPropId)
@@ -1744,7 +1756,14 @@ class WorldStore {
     }
     this.setState({
       cameraFocus: next,
-      autoCameraTarget: next === 'wide' || next === 'mi' ? null : this.state.autoCameraTarget,
+      autoCameraTarget:
+        next === 'wide' ||
+        next === 'mi' ||
+        next === 'avatar' ||
+        next === 'together' ||
+        next === 'first_person'
+          ? null
+          : this.state.autoCameraTarget,
       lastActivityAt: Date.now(),
     });
   }

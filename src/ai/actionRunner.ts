@@ -50,6 +50,17 @@ import {
 import { miAutonomousLife } from '../brain/miAutonomousLife';
 import { getEffectiveButterflyCount } from '../scene/raycastVisibility';
 import {
+  setAvatarFollowMe,
+  triggerAvatarCallMi,
+  triggerAvatarSitTogether,
+  userAvatarState,
+} from '../character/userAvatarState';
+import { requestAvatarHug } from '../character/avatarHugController';
+import {
+  formatAvatarPresenceForLlm,
+  userAvatarPresence,
+} from '../character/userAvatarPresence';
+import {
   cognitivePacketToExecutionPlan,
   computeMiSpeechBeatMs,
   formatDynamicStateHeader,
@@ -705,6 +716,7 @@ class ActionRunner {
         workingMemory,
         returnNote,
         emotionContext,
+        avatarPresence: formatAvatarPresenceForLlm(userAvatarPresence),
       });
       if (nativeGen) {
         onnxSenses.logVoiceRaw(nativeGen.modelLabel, nativeGen.rawText);
@@ -973,6 +985,7 @@ class ActionRunner {
         workingMemory: miWorkingMemory.formatForHeader(),
         returnNote,
         emotionContext,
+        avatarPresence: formatAvatarPresenceForLlm(userAvatarPresence),
       });
 
       if (nativeGen) {
@@ -1161,6 +1174,7 @@ class ActionRunner {
       slot2Embedding: queryVec ?? null,
       recalledMemories: recalledExternal,
       lastAutoDoodle: workMem.lastAutoDoodle,
+      avatarPresence: userAvatarPresence,
     });
 
     // Update Observatory mind stream with real Hopfield hits, inner thought & 128D+GRU spectrum
@@ -1356,6 +1370,60 @@ class ActionRunner {
         worldStore.setThinking(false);
         worldStore.windCarousel('user');
         return;
+      }
+
+      // Live Avatar physical side-effects for direct social chat intents
+      if (miConfigRef.current.avatar.avatarEnabled && userAvatarState.active) {
+        if (
+          /\b(hug\s+me|can\s+i\s+hug\s+you|give\s+me\s+a\s+hug|want\s+a\s+hug|need\s+a\s+hug|come\s+hug|let\s+me\s+hug|^hug!?$)\b/i.test(
+            lowerRaw,
+          )
+        ) {
+          const miPos = worldStore.anim.position;
+          const dist = Math.hypot(userAvatarState.x - miPos[0], userAvatarState.z - miPos[2]);
+          const cortexSnap = miBuiltInCortex.getSnapshot();
+          const stNow = worldStore.getState();
+          const res = requestAvatarHug(
+            {
+              grudgeScore: miEmotionState.getGrudgeScore(),
+              loneliness: cortexSnap.moeWeights.lonely ?? 0.15,
+              shyness: cortexSnap.moeWeights.shy ?? 0.25,
+              isFirstPerson: userAvatarState.firstPerson,
+              isNightOrSleepy:
+                stNow.settings.timeOfDay === 'twilight' ||
+                stNow.mood === 'sleepy',
+              recentHugCount: userAvatarPresence.recentHugCount,
+            },
+            dist,
+          );
+          if (res.started) {
+            this.running = false;
+            worldStore.setChatBusy(false);
+            worldStore.setThinking(false);
+            return;
+          }
+        } else if (/\b(follow\s+me|come\s+walk\s+with\s+me|walk\s+with\s+me|walk\s+beside\s+me)\b/i.test(lowerRaw)) {
+          setAvatarFollowMe(true);
+          triggerAvatarCallMi();
+        } else if (/\b(sit\s+with\s+me|sit\s+beside\s+me|come\s+sit\s+here)\b/i.test(lowerRaw)) {
+          triggerAvatarSitTogether(
+            [LANDMARKS.benchSeat.x, 0, LANDMARKS.benchSeat.z],
+            [LANDMARKS.picnic.x, 0, LANDMARKS.picnic.z],
+          );
+        } else if (/\b(stay\s+here|wait\s+here|stop\s+following)\b/i.test(lowerRaw)) {
+          setAvatarFollowMe(false);
+        } else if (/\b(look\s+at\s+me|look\s+over\s+here|eyes\s+on\s+me)\b/i.test(lowerRaw)) {
+          worldStore.anim.lookTarget = [
+            userAvatarState.headPos[0],
+            userAvatarState.headPos[1],
+            userAvatarState.headPos[2],
+          ];
+          const miPos = worldStore.anim.position;
+          worldStore.anim.facingAngle = Math.atan2(
+            userAvatarState.x - miPos[0],
+            userAvatarState.z - miPos[2],
+          );
+        }
       }
     }
 

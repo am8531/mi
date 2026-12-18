@@ -11,6 +11,9 @@ import { InputDock } from './ui/InputDock';
 import { MiBrainObservatory } from './components/MiBrainObservatory';
 import { WorldEditOverlay } from './components/WorldEditOverlay';
 import { CameraJoystickOverlay } from './components/CameraJoystickOverlay';
+import { AvatarActionOverlay } from './components/AvatarActionOverlay';
+import { userAvatarState } from './character/userAvatarState';
+import { useMiTuneConfig } from './config/miTuneConfig';
 import { idleController } from './ai/idleController';
 import { miBrainRuntime } from './brain/miBrainRuntime';
 import { miCortexRuntime } from './brain/miCortexRuntime';
@@ -82,6 +85,7 @@ export default function App() {
   const lastTouchInteraction = useWorldStore((s) => s.lastTouchInteraction);
   const heartBurstSeq = useWorldStore((s) => s.heartBurstSeq);
   const cameraFocus = useWorldStore((s) => s.cameraFocus);
+  const avatarEnabled = useMiTuneConfig().avatar.avatarEnabled;
   const editMode = useWorldEditStore().editMode;
   const inspectorOpen = useFirstPersonVision().inspectorOpen;
   const isOnline = useOnlineStatus();
@@ -123,6 +127,9 @@ export default function App() {
       (
         window as unknown as { __miEmotionState?: typeof miEmotionState }
       ).__miEmotionState = miEmotionState;
+      (
+        window as unknown as { __userAvatarState?: typeof userAvatarState }
+      ).__userAvatarState = userAvatarState;
     }
     const unlockAudio = () => soundEngine.unlock();
     const onKeyDown = (e: KeyboardEvent) => {
@@ -228,6 +235,8 @@ export default function App() {
       data-last-touch={lastTouchInteraction}
       data-heart-seq={heartBurstSeq}
       data-camera-focus={cameraFocus}
+      data-avatar-mode={avatarEnabled ? 'on' : 'off'}
+      data-first-person={cameraFocus === 'first_person' ? 'on' : 'off'}
     >
       {/* Full-viewport 3D floating sketchbook world */}
       <SketchbookWorld />
@@ -263,6 +272,7 @@ export default function App() {
           {!editMode && <NotebookModal />}
           <SettingsModal />
           <CameraJoystickOverlay />
+          <AvatarActionOverlay />
           {!editMode && <InputDock />}
         </>
       ) : (

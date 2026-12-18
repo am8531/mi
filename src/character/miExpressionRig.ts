@@ -87,7 +87,8 @@ export type MiHandPoseId =
   | 'hands_scheming_rub'
   | 'hands_yawn_rub'
   | 'hands_wistful_clutch'
-  | 'hands_tsundere_turn';
+  | 'hands_tsundere_turn'
+  | 'hands_hug_embrace';
 
 export const MI_HAND_POSES: readonly MiHandPoseId[] = [
   'hands_rest',
@@ -104,6 +105,7 @@ export const MI_HAND_POSES: readonly MiHandPoseId[] = [
   'hands_yawn_rub',
   'hands_wistful_clutch',
   'hands_tsundere_turn',
+  'hands_hug_embrace',
 ] as const;
 
 export type MiExpressionFamily =

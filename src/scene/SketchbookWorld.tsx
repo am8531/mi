@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { ChibiCharacter } from './ChibiCharacter';
+import { UserAvatar } from './UserAvatar';
+import { setAvatarWalkTarget, userAvatarState } from '../character/userAvatarState';
 import { FloorCanvas } from './FloorCanvas';
 import { EaselProp } from './EaselProp';
 import { InteractiveProps } from './InteractiveProps';
@@ -624,6 +626,18 @@ function FloatingPaperIsland() {
     soundEngine.unlock();
     worldStore.selectProp(null);
     worldStore.setFocusTarget(null, { gaze: false });
+    // When Walk With Mi avatar mode is active, tapping empty ground walks the user's avatar
+    // smoothly to that spot with a delicate fading ink ring instead of triggering a ground poke.
+    if (miConfigRef.current.avatar.avatarEnabled && userAvatarState.active) {
+      const clamped = setAvatarWalkTarget(
+        e.point.x,
+        e.point.z,
+        miConfigRef.current.world.clearingRadius,
+      );
+      worldStore.triggerWalkRipple(clamped.x, clamped.z);
+      soundEngine.playPaperPop();
+      return;
+    }
     if (st.cameraFocus === 'easel' || st.cameraFocus === 'floor' || st.cameraFocus === 'focus') {
       worldStore.setCameraFocus('auto');
       worldStore.setAutoCameraTarget(null);
@@ -2856,6 +2870,7 @@ export function SketchbookWorld() {
         </EditableWorldProp>
         <InteractiveProps />
         <ChibiCharacter />
+        <UserAvatar />
         <CameraRig />
       </Canvas>
 
