@@ -206,6 +206,18 @@ export function patchAppBuildGradleForLiteRt(gradleContent) {
     next = `${next}${sep}\nandroid {\n    packaging {\n        jniLibs {\n            pickFirsts.add("**/libc++_shared.so")\n            pickFirsts.add("**/libLiteRt.so")\n            useLegacyPackaging = true\n        }\n    }\n}\n`;
   }
 
+  // Keep :app compileOptions at Java 21 (NEVER set options.release) while compiling :app with JDK 25
+  // so javac can read Java 25 (class file version 69.0) bytecode from litertlm-android:0.20.1.
+  if (!next.includes('compileOptions')) {
+    const sep = next.endsWith('\n') || next.length === 0 ? '' : '\n';
+    next = `${next}${sep}\nandroid {\n    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_21\n        targetCompatibility JavaVersion.VERSION_21\n    }\n}\n`;
+  }
+
+  if (!next.includes('JavaLanguageVersion.of(25)')) {
+    const sep = next.endsWith('\n') || next.length === 0 ? '' : '\n';
+    next = `${next}${sep}\ntasks.withType(JavaCompile).configureEach {\n    javaCompiler = javaToolchains.compilerFor {\n        languageVersion = JavaLanguageVersion.of(25)\n    }\n}\n`;
+  }
+
   return next;
 }
 
