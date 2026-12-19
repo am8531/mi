@@ -305,7 +305,13 @@ function copyNativeJavaPluginIfChanged(rootDir, androidJavaPkgDir, fileName) {
     return false;
   }
   fs.mkdirSync(androidJavaPkgDir, { recursive: true });
-  const srcContent = fs.readFileSync(srcPath, 'utf8');
+  let srcContent = fs.readFileSync(srcPath, 'utf8');
+  // Guarantee the copied Java plugin always matches android/app/src/main/java/com/am8531/mi/
+  if (/^package\s+[\w.]+;/m.test(srcContent)) {
+    srcContent = srcContent.replace(/^package\s+[\w.]+;/m, 'package com.am8531.mi;');
+  } else {
+    srcContent = `package com.am8531.mi;\n\n${srcContent}`;
+  }
   const destContent = fs.existsSync(destPath) ? fs.readFileSync(destPath, 'utf8') : null;
   if (destContent !== srcContent) {
     fs.writeFileSync(destPath, srcContent, 'utf8');

@@ -1,4 +1,4 @@
-package com.mi.atelier.plugins;
+package com.am8531.mi;
 
 import android.content.Context;
 import android.system.Os;
@@ -438,7 +438,7 @@ public class MiLiteRtSensesPlugin extends Plugin {
                         visionBackend,
                         audioBackend,
                         cacheDirPath,
-                        null,
+                        (Integer) null,
                         Integer.valueOf(MAX_INPUT_LENGTH)
                     );
 

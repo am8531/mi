@@ -145,7 +145,14 @@ test('MiLiteRtSensesPlugin.java uses direct LiteRT-LM EmbeddingEngine imports, b
     path.resolve(process.cwd(), 'native/android/MiLiteRtSensesPlugin.java'),
     'utf8',
   );
+  assert.equal(
+    javaSrc.split(/\r?\n/)[0],
+    'package com.am8531.mi;',
+    'Line 1 of MiLiteRtSensesPlugin.java must be strictly `package com.am8531.mi;`',
+  );
   const requiredSnippets = [
+    '@CapacitorPlugin(name = "MiLiteRtSenses")',
+    'public class MiLiteRtSensesPlugin extends Plugin',
     'import com.google.ai.edge.litertlm.Backend;',
     'import com.google.ai.edge.litertlm.EmbeddingEngine;',
     'import com.google.ai.edge.litertlm.EmbeddingEngineConfig;',
