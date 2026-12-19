@@ -140,7 +140,7 @@ test('ensureMinSdkVersionInVariables raises minSdkVersion below 28 and preserves
   assert.equal(ensureMinSdkVersionInVariables(v30, 28), v30);
 });
 
-test('MiLiteRtSensesPlugin.java uses direct LiteRT-LM EmbeddingEngine imports, background executor, 512 maxInputLength, cacheDir, 100 MB check, generic NPU guard, and Throwable safety', () => {
+test('MiLiteRtSensesPlugin.java uses direct LiteRT-LM EmbeddingEngine imports, 4MB init thread, isolated cacheDir, crash-frame/logcat diagnostics, and Throwable safety', () => {
   const javaSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'native/android/MiLiteRtSensesPlugin.java'),
     'utf8',
@@ -153,18 +153,21 @@ test('MiLiteRtSensesPlugin.java uses direct LiteRT-LM EmbeddingEngine imports, b
   const requiredSnippets = [
     '@CapacitorPlugin(name = "MiLiteRtSenses")',
     'public class MiLiteRtSensesPlugin extends Plugin',
+    'import com.google.ai.edge.litertlm.ActivationDataType;',
     'import com.google.ai.edge.litertlm.Backend;',
     'import com.google.ai.edge.litertlm.EmbeddingEngine;',
     'import com.google.ai.edge.litertlm.EmbeddingEngineConfig;',
     'import com.google.ai.edge.litertlm.EmbeddingOptions;',
     'import com.google.ai.edge.litertlm.EmbeddingResponse;',
     'import com.google.ai.edge.litertlm.InputData;',
-    'Executors.newSingleThreadExecutor',
-    'MAX_INPUT_LENGTH = 512',
+    'INIT_THREAD_STACK_BYTES = 4L * 1024L * 1024L',
+    'new Thread(null, loadRunnable, "MiSensesInit", INIT_THREAD_STACK_BYTES)',
+    'litert_senses_cache/',
+    'clearDirectoryContents(cacheDir)',
     'MIN_VALID_BUNDLE_BYTES = 50_000_000L',
     'LITERTLM_MAGIC_HEADER = "LITERTLM"',
     'Generic 485 MB bundle runs on CPU/GPU only; use CPU or import the SM8750 NPU bundle.',
-    'multimodalTowers',
+    '(ActivationDataType) null',
     'startsWith("content://")',
     'validateLiteRtLmHeader(modelFile)',
     'stage_1_validate_file',
@@ -173,7 +176,13 @@ test('MiLiteRtSensesPlugin.java uses direct LiteRT-LM EmbeddingEngine imports, b
     'stage_4_initialize',
     'stage_5_warmup_embed',
     'stage_6_ready',
+    'cacheDirWritable=',
     '.commit()',
+    'MAX_TRACE_SCAN_BYTES = 256 * 1024',
+    'extractReadableCrashFrames',
+    'captureRecentNativeLogcat',
+    '"CompiledModel"',
+    'Java_com_google',
     'getHistoricalProcessExitReasons',
     'getTraceInputStream()',
     'public void getLastCrashInfo(final PluginCall call)',
@@ -209,7 +218,8 @@ test('MiLiteRtSensesPlugin.java uses direct LiteRT-LM EmbeddingEngine imports, b
   assert.equal(javaSrc.includes('java.lang.reflect'), false);
   assert.equal(javaSrc.includes('Class.forName'), false);
   assert.equal(javaSrc.includes('UniversalEmbedder'), false);
-  assert.equal(javaSrc.includes('CompiledModel'), false);
+  assert.equal(javaSrc.includes('import com.google.ai.edge.litert.CompiledModel'), false);
+  assert.equal(javaSrc.includes('CompiledModel.create'), false);
 });
 
 test('MiLiteRtLlmPlugin.java uses pure-Java LiteRT-LM 0.20.1 Hexagon NPU runtime, SamplerConfig, ConversationConfig, and testLlm', () => {
