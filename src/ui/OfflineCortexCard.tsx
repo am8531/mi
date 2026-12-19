@@ -39,10 +39,12 @@ import {
   type NativeLlmDiagnosticResult,
 } from '../brain/miNativeLlm';
 import {
+  formatSlot2DiagnosticSummary,
   LITERT_SENSES_CATALOG,
   miNativeSenses,
   NATIVE_SENSES_APPROX_TOTAL_MB,
   NATIVE_SENSES_FILES,
+  shouldShowSlot2CrashDiagnostic,
   useNativeSensesSnapshot,
   type LiteRtPreferredBackend,
   type NativeSensesSnapshot,
@@ -233,6 +235,12 @@ export function OfflineCortexCard({
   const [showHfToken, setShowHfToken] = useState(false);
   const [confirmDiscardKey, setConfirmDiscardKey] = useState<string | null>(null);
   const [pausingKey, setPausingKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (nativeSenses.isNativePlatform) {
+      void miNativeSenses.refreshLastCrashInfo();
+    }
+  }, [nativeSenses.isNativePlatform]);
 
   const handleTestNativeLlm = async () => {
     if (testingLlm) return;
@@ -1457,6 +1465,37 @@ export function OfflineCortexCard({
               </div>
             </div>
 
+            {/* Opt-in Vision & Audio Towers Toggle (default OFF for safe text-only boot) */}
+            <div className="px-2.5 py-2 rounded-md bg-[#f8f7f3] border border-[#242329]/14 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-sketch-mono text-[9.2px] font-semibold text-[#242329]">
+                  Enable Vision &amp; Audio Towers
+                </div>
+                <div className="font-sketch-mono text-[8.3px] text-[#6c6a74] leading-snug">
+                  {nativeSenses.multimodalTowersEnabled
+                    ? 'Enabled: initializes Vision & Audio on CPU alongside text (reload Slot 2 to apply)'
+                    : 'Off (Recommended safe boot): loads lightweight 130M text tower only first'}
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={nativeSenses.multimodalTowersEnabled}
+                aria-label="Enable Vision and Audio Towers"
+                data-testid="slot2-multimodal-towers-toggle"
+                onClick={() =>
+                  miNativeSenses.setMultimodalTowersEnabled(!nativeSenses.multimodalTowersEnabled)
+                }
+                className={`shrink-0 px-2 py-0.5 rounded font-sketch-mono text-[8.8px] font-medium border cursor-pointer transition-colors ${
+                  nativeSenses.multimodalTowersEnabled
+                    ? 'bg-[#313466] border-[#313466] text-[#f8f7f3]'
+                    : 'bg-white border-[#242329]/25 text-[#5e5c66] hover:text-[#242329]'
+                }`}
+              >
+                {nativeSenses.multimodalTowersEnabled ? 'On' : 'Off'}
+              </button>
+            </div>
+
             {/* Official Ungated .litertlm Catalog Entry */}
             <div className="p-2 rounded-md bg-[#f8f7f3] border border-[#242329]/14 space-y-1.5">
               <div className="flex items-start justify-between gap-2">
@@ -1576,6 +1615,43 @@ export function OfflineCortexCard({
                 {nativeSenses.lastError}
               </div>
             )}
+
+            {shouldShowSlot2CrashDiagnostic(nativeSenses.lastCrashInfo) &&
+              nativeSenses.lastCrashInfo && (
+                <div
+                  role="status"
+                  data-testid="slot2-crash-diagnostic-box"
+                  className="px-2.5 py-2 rounded-md bg-[#fdf3e3] border border-[#805224]/40 font-sketch-mono text-[8.8px] text-[#5e3a16] space-y-1 break-words"
+                >
+                  <div className="font-semibold text-[#805224]">
+                    Last Slot 2 Load Diagnostic (stopped before stage_6_ready)
+                  </div>
+                  <div>{formatSlot2DiagnosticSummary(nativeSenses.lastCrashInfo)}</div>
+                  {nativeSenses.lastCrashInfo.detail && (
+                    <div className="text-[#6e3a20] whitespace-pre-wrap">
+                      Detail: {nativeSenses.lastCrashInfo.detail}
+                    </div>
+                  )}
+                  {nativeSenses.lastCrashInfo.exitInfo && (
+                    <div className="pt-1 border-t border-[#805224]/20 space-y-0.5 text-[8.3px]">
+                      <div>
+                        Android Exit:{' '}
+                        {nativeSenses.lastCrashInfo.exitInfo.reasonName ||
+                          `reason ${nativeSenses.lastCrashInfo.exitInfo.reason}`}{' '}
+                        · status {nativeSenses.lastCrashInfo.exitInfo.status}
+                        {nativeSenses.lastCrashInfo.exitInfo.description
+                          ? ` · ${nativeSenses.lastCrashInfo.exitInfo.description}`
+                          : ''}
+                      </div>
+                      {nativeSenses.lastCrashInfo.exitInfo.trace && (
+                        <pre className="mt-1 p-1.5 rounded bg-white/75 border border-[#805224]/20 text-[8px] max-h-28 overflow-y-auto whitespace-pre-wrap break-all">
+                          {nativeSenses.lastCrashInfo.exitInfo.trace}
+                        </pre>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
             {/* LiteRT Controls */}
             <div className="flex items-center justify-between gap-2 flex-wrap">

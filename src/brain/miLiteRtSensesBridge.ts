@@ -16,14 +16,16 @@ export type Slot2EngineMode = 'litert' | 'llamacpp';
 export type LiteRtPreferredBackend = 'auto' | 'npu' | 'gpu' | 'cpu';
 export type Slot2ActiveBackend = 'NPU' | 'GPU' | 'CPU';
 
-export const SLOT2_MIN_VALID_BUNDLE_BYTES = 100 * 1024 * 1024;
+export const SLOT2_MIN_VALID_BUNDLE_BYTES = 50_000_000;
 export const SLOT2_MAX_INPUT_LENGTH = 512;
+export const SLOT2_STAGE_READY = 'stage_6_ready';
 export const GENERIC_NPU_REFUSAL_ERROR =
   'Generic 485 MB bundle runs on CPU/GPU only; use CPU or import the SM8750 NPU bundle.';
 
 export interface LiteRtLoadModelOptions {
   modelPath: string;
   preferredBackend?: LiteRtPreferredBackend;
+  multimodalTowers?: boolean;
 }
 
 export interface LiteRtLoadModelResult {
@@ -33,6 +35,7 @@ export interface LiteRtLoadModelResult {
   dim?: number;
   loadMs?: number;
   modelName?: string | null;
+  multimodalTowers?: boolean;
   maxInputLength?: number;
   cacheDir?: string | null;
 }
@@ -52,7 +55,32 @@ export interface LiteRtStatusResult {
   loaded: boolean;
   backend: Slot2ActiveBackend | null;
   modelName: string | null;
+  multimodalTowers?: boolean;
   lastError: string | null;
+}
+
+export interface LiteRtExitInfo {
+  reason: number;
+  reasonName?: string | null;
+  status: number;
+  description?: string | null;
+  timestamp?: number;
+  trace?: string | null;
+}
+
+export interface LiteRtLastCrashInfoResult {
+  ok?: boolean;
+  error?: string | null;
+  stage: string;
+  modelName?: string | null;
+  fileBytes?: number;
+  backend?: string | null;
+  multimodalTowers?: boolean;
+  detail?: string | null;
+  timestamp?: number;
+  crashedBeforeReady?: boolean;
+  exitInfo?: LiteRtExitInfo | null;
+  exitInfoError?: string | null;
 }
 
 export interface MiLiteRtSensesPlugin {
@@ -66,6 +94,7 @@ export interface MiLiteRtSensesPlugin {
   embedImage(options: { base64Jpeg: string }): Promise<LiteRtEmbedResult>;
   embedAudio(options: { base64Audio: string }): Promise<LiteRtEmbedResult>;
   getStatus(): Promise<LiteRtStatusResult>;
+  getLastCrashInfo(): Promise<LiteRtLastCrashInfoResult>;
 }
 
 export const MiLiteRtSenses = registerPlugin<MiLiteRtSensesPlugin>('MiLiteRtSenses');
@@ -289,4 +318,31 @@ export function formatLiteRtModelDisplayName(filename: string): string {
     return `${filename.replace(/\.litertlm$/i, '')} (Qualcomm NPU)`;
   }
   return filename.replace(/\.litertlm$/i, '');
+}
+
+/**
+ * Pure helper: returns true when the last Slot 2 native load died or failed before
+ * reaching `stage_6_ready`, so Settings -> Engines displays the compact diagnostic box.
+ */
+export function shouldShowSlot2CrashDiagnostic(
+  info: LiteRtLastCrashInfoResult | null | undefined,
+): boolean {
+  if (!info) return false;
+  const stage = (info.stage || '').trim();
+  if (!stage) return false;
+  return stage !== SLOT2_STAGE_READY;
+}
+
+/**
+ * Pure helper: formats a concise one-line summary of the last Slot 2 load diagnostic.
+ */
+export function formatSlot2DiagnosticSummary(info: LiteRtLastCrashInfoResult): string {
+  const parts: string[] = [`stage=${info.stage || 'unknown'}`];
+  if (info.modelName) parts.push(info.modelName);
+  if (typeof info.fileBytes === 'number' && info.fileBytes > 0) {
+    parts.push(`${Math.round(info.fileBytes / (1024 * 1024))} MB`);
+  }
+  if (info.backend) parts.push(info.backend);
+  parts.push(info.multimodalTowers ? 'Text+Vision+Audio' : 'Text-Only');
+  return parts.join(' · ');
 }

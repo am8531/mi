@@ -267,7 +267,13 @@ export function ensureLargeHeapInManifest(manifestXml) {
  */
 export function ensureOpenClNativeLibsInManifest(manifestXml) {
   let next = manifestXml;
-  const requiredLibs = ['libOpenCL.so', 'libvndksupport.so', 'libcdsprpc.so'];
+  const requiredLibs = [
+    'libOpenCL.so',
+    'libOpenCL-car.so',
+    'libOpenCL-pixel.so',
+    'libvndksupport.so',
+    'libcdsprpc.so',
+  ];
   const missingTags = [];
   for (const lib of requiredLibs) {
     if (!next.includes(`android:name="${lib}"`)) {

@@ -39,6 +39,7 @@ import {
   extractBase64FromDataUrl,
   formatLiteRtModelDisplayName,
   formatSlot2AcceleratorBadge,
+  formatSlot2DiagnosticSummary,
   formatSlot2TextInput,
   GENERIC_NPU_REFUSAL_ERROR,
   isLiteRtModelFilename,
@@ -49,7 +50,9 @@ import {
   normalizeLiteRtPreferredBackend,
   normalizeSlot2EngineMode,
   parseLiteRtEmbeddingVector,
+  shouldShowSlot2CrashDiagnostic,
   validateSlot2BackendForFile,
+  type LiteRtLastCrashInfoResult,
   type LiteRtPreferredBackend,
   type Slot2ActiveBackend,
   type Slot2EngineMode,
@@ -73,10 +76,13 @@ export {
   LITERT_SENSES_CATALOG,
   formatLiteRtModelDisplayName,
   formatSlot2AcceleratorBadge,
+  formatSlot2DiagnosticSummary,
   formatSlot2TextInput,
   isLiteRtModelFilename,
   isQualcommNpuSensesFilename,
+  shouldShowSlot2CrashDiagnostic,
   validateSlot2BackendForFile,
+  type LiteRtLastCrashInfoResult,
   type LiteRtPreferredBackend,
   type Slot2ActiveBackend,
   type Slot2EngineMode,
@@ -98,6 +104,7 @@ const LIVE_EYES_STORAGE_KEY = 'mi_native_live_eyes_v1';
 const SLOT2_ENGINE_STORAGE_KEY = 'mi_slot2_engine_mode_v1';
 const SLOT2_BACKEND_STORAGE_KEY = 'mi_slot2_litert_backend_v1';
 const SLOT2_LITERT_FILE_STORAGE_KEY = 'mi_slot2_litert_file_v1';
+const SLOT2_MULTIMODAL_TOWERS_STORAGE_KEY = 'mi_slot2_multimodal_towers_v1';
 
 const CUSTOM_LITERT_MIN_VALID_BYTES = 10 * 1024 * 1024; // 10 MB sanity floor for custom .litertlm bundles
 
@@ -293,6 +300,7 @@ export interface NativeSensesSnapshot {
   liteRtCatalogOnDisk: boolean;
   downloadingEngine: Slot2EngineMode | null;
   liveEyesEnabled: boolean;
+  multimodalTowersEnabled: boolean;
   visionInFlight: boolean;
   activeFile: string;
   downloadedBytes: number;
@@ -307,6 +315,7 @@ export interface NativeSensesSnapshot {
   earsLatencyMs: number;
   eyesLatencyMs: number;
   lastError: string | null;
+  lastCrashInfo: LiteRtLastCrashInfoResult | null;
   scannedAt: number;
 }
 
@@ -449,6 +458,16 @@ function loadSelectedLiteRtFilePref(): string {
   }
 }
 
+function loadMultimodalTowersPref(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    const saved = localStorage.getItem(SLOT2_MULTIMODAL_TOWERS_STORAGE_KEY);
+    return saved === '1' || saved === 'true';
+  } catch {
+    return false;
+  }
+}
+
 class MiNativeSensesManager {
   private readonly isNative: boolean;
   private readonly port = LLAMA_EMBED_PORT;
@@ -467,6 +486,7 @@ class MiNativeSensesManager {
   private downloadingEngine: Slot2EngineMode | null = null;
 
   private liveEyesEnabled: boolean = loadLiveEyesPref();
+  private multimodalTowersEnabled: boolean = loadMultimodalTowersPref();
   private visionInFlight = false;
   private llmBusy = false;
   private activeFile = '';
@@ -479,6 +499,7 @@ class MiNativeSensesManager {
   private diskFiles: NativeSensesDiskFile[];
   private lastLatencyMs = 0;
   private lastError: string | null = null;
+  private lastCrashInfo: LiteRtLastCrashInfoResult | null = null;
   private scannedAt = 0;
   private busy = false;
   private unloadHooksInstalled = false;
@@ -524,6 +545,7 @@ class MiNativeSensesManager {
     if (this.isNative) {
       this.installLifecycleHooks();
       void this.refreshPartialDownloads();
+      void this.refreshLastCrashInfo();
     }
   }
 
@@ -597,6 +619,7 @@ class MiNativeSensesManager {
       liteRtCatalogOnDisk,
       downloadingEngine: this.downloadingEngine,
       liveEyesEnabled: this.liveEyesEnabled,
+      multimodalTowersEnabled: this.multimodalTowersEnabled,
       visionInFlight: this.visionInFlight,
       activeFile: this.activeFile,
       downloadedBytes: this.downloadedBytes,
@@ -611,6 +634,7 @@ class MiNativeSensesManager {
       earsLatencyMs: this.earsLatencyMs,
       eyesLatencyMs: this.eyesLatencyMs,
       lastError: this.lastError,
+      lastCrashInfo: this.lastCrashInfo ? { ...this.lastCrashInfo } : null,
       scannedAt: this.scannedAt,
     };
     this.listeners.forEach((fn) => fn());
@@ -695,6 +719,46 @@ class MiNativeSensesManager {
     }
     this.recomputeIdleStatus();
     this.emit();
+  }
+
+  public isMultimodalTowersEnabled(): boolean {
+    return this.multimodalTowersEnabled;
+  }
+
+  public setMultimodalTowersEnabled(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.multimodalTowersEnabled === next) return;
+    this.multimodalTowersEnabled = next;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(SLOT2_MULTIMODAL_TOWERS_STORAGE_KEY, next ? '1' : '0');
+      }
+    } catch {
+      // ignore storage failure
+    }
+    this.log(
+      'info',
+      'UNIFIED',
+      next
+        ? '[SLOT 2] Vision & Audio Towers enabled (reload Slot 2 to initialize vision/audio on CPU).'
+        : '[SLOT 2] Safe Text-Only mode enabled (reload Slot 2 to run lightweight text tower only).',
+    );
+    this.emit();
+  }
+
+  public async refreshLastCrashInfo(): Promise<LiteRtLastCrashInfoResult | null> {
+    if (!this.isNative) return this.lastCrashInfo;
+    try {
+      const info = await MiLiteRtSenses.getLastCrashInfo();
+      if (info && info.ok !== false) {
+        this.lastCrashInfo = info;
+        this.emit();
+        return info;
+      }
+    } catch {
+      // ignore on unsupported Web/older builds
+    }
+    return this.lastCrashInfo;
   }
 
   public isLiveEyesEnabled(): boolean {
@@ -1442,13 +1506,16 @@ class MiNativeSensesManager {
         this.log(
           'info',
           'UNIFIED',
-          `[LITERT SENSES] Loading ${targetFile.filename} via LiteRT-LM EmbeddingEngine (backend: ${backendGuard.effectiveBackend.toUpperCase()} · maxInputLength: 512)...`,
+          `[LITERT SENSES] Loading ${targetFile.filename} via LiteRT-LM EmbeddingEngine (backend: ${backendGuard.effectiveBackend.toUpperCase()} · ${this.multimodalTowersEnabled ? 'Text+Vision+Audio' : 'Text-Only safe boot'} · maxInputLength: 512)...`,
         );
 
         const loaded = await MiLiteRtSenses.loadModel({
           modelPath: stripFileUriScheme(targetFile.uri),
           preferredBackend: backendGuard.effectiveBackend,
+          multimodalTowers: this.multimodalTowersEnabled,
         });
+
+        void this.refreshLastCrashInfo();
 
         if (!loaded.ok) {
           throw new Error(
@@ -1776,6 +1843,10 @@ class MiNativeSensesManager {
     const t0 = performance.now();
 
     if (this.activeEngine === 'litert') {
+      if (!this.multimodalTowersEnabled) {
+        // Safe Text-Only boot: skip vision calls cleanly until user opts into Vision & Audio Towers.
+        return null;
+      }
       try {
         const base64Jpeg = extractBase64FromDataUrl(jpegUrl);
         const resp = await MiLiteRtSenses.embedImage({ base64Jpeg });

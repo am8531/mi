@@ -1,6 +1,10 @@
 package com.am8531.mi;
 
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Build;
 import android.system.Os;
 import android.util.Base64;
 import android.util.Log;
@@ -19,7 +23,12 @@ import com.google.ai.edge.litertlm.EmbeddingOptions;
 import com.google.ai.edge.litertlm.EmbeddingResponse;
 import com.google.ai.edge.litertlm.InputData;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -34,25 +43,44 @@ import java.util.concurrent.ThreadFactory;
  * Direct `com.google.ai.edge.litertlm.EmbeddingEngine` integration (zero reflection,
  * direct typed SDK calls only).
  *
- * Key Android stability guarantees for `embeddinggemma-2-740m.litertlm` & SM8750 bundles:
+ * Key Android stability & crash-diagnostic guarantees:
  *  - Every `EmbeddingEngine` creation, `initialize()`, `computeEmbedding(...)`, and `close()`
- *    runs strictly on a dedicated single-thread background `ExecutorService`.
- *  - Non-null writable `cacheDir` ensured before engine creation.
- *  - `maxInputLength` capped at 512 tokens so Android never allocates an 8,192-token graph.
- *  - File existence, readability, and > 100 MB size validation before `initialize()`.
- *  - Generic bundles (without `sm8750` or `qualcomm` in filename) refuse NPU cleanly and
- *    always force `visionBackend = Backend.CPU()` and `audioBackend = Backend.CPU()`.
- *  - SM8750 / Qualcomm NPU bundles configure Hexagon DSP paths (`ADSP_LIBRARY_PATH` /
- *    `LD_LIBRARY_PATH`) identically to Slot 1 and keep `audioBackend = Backend.CPU()`.
- *  - Every plugin method catches `Throwable` and resolves `{ ok: false, error: ... }` so
- *    JNI / linkage / native errors never force-close the app.
+ *    runs strictly on a dedicated single-thread background `ExecutorService` wrapped in
+ *    `try { ... } catch (Throwable t)`.
+ *  - Safe text-only boot by default (`multimodalTowers = false` -> `visionBackend = null`,
+ *    `audioBackend = null`, `backend = Backend.CPU()`, `maxInputLength = 512`).
+ *  - Opt-in multimodal mode (`multimodalTowers = true`) enables CPU vision & audio towers
+ *    (or NPU vision + CPU audio on SM8750 bundles).
+ *  - Pre-load disk guard verifies real local path (rejecting `content://`), readability,
+ *    size > 50 MB, and exact 8-byte `"LITERTLM"` container header.
+ *  - Synchronous `SharedPreferences.edit()...commit()` stage breadcrumbs (`stage_1_validate_file`
+ *    through `stage_6_ready`) plus Android 11+ `ApplicationExitInfo` crash diagnostics via
+ *    `getLastCrashInfo`.
  */
 @CapacitorPlugin(name = "MiLiteRtSenses")
 public class MiLiteRtSensesPlugin extends Plugin {
     private static final String TAG = "MiLiteRtSenses";
     private static final int DEFAULT_EMBED_DIM = 768;
     private static final int MAX_INPUT_LENGTH = 512;
-    private static final long MIN_VALID_BUNDLE_BYTES = 100L * 1024L * 1024L;
+    private static final long MIN_VALID_BUNDLE_BYTES = 50_000_000L;
+    private static final String LITERTLM_MAGIC_HEADER = "LITERTLM";
+    private static final int MAX_EXIT_TRACE_CHARS = 800;
+
+    private static final String DIAG_PREFS_NAME = "mi_slot2_crash_diag_v1";
+    private static final String KEY_DIAG_STAGE = "stage";
+    private static final String KEY_DIAG_MODEL = "model_name";
+    private static final String KEY_DIAG_BYTES = "file_bytes";
+    private static final String KEY_DIAG_BACKEND = "backend";
+    private static final String KEY_DIAG_MULTIMODAL = "multimodal_towers";
+    private static final String KEY_DIAG_DETAIL = "detail";
+    private static final String KEY_DIAG_TIMESTAMP = "timestamp";
+
+    private static final String STAGE_1_VALIDATE = "stage_1_validate_file";
+    private static final String STAGE_2_BUILD_CONFIG = "stage_2_build_config";
+    private static final String STAGE_3_CONSTRUCT_ENGINE = "stage_3_construct_engine";
+    private static final String STAGE_4_INITIALIZE = "stage_4_initialize";
+    private static final String STAGE_5_WARMUP_EMBED = "stage_5_warmup_embed";
+    private static final String STAGE_6_READY = "stage_6_ready";
 
     private static final String GENERIC_NPU_REFUSAL_ERROR =
         "Generic 485 MB bundle runs on CPU/GPU only; use CPU or import the SM8750 NPU bundle.";
@@ -77,6 +105,7 @@ public class MiLiteRtSensesPlugin extends Plugin {
     private EmbeddingEngine activeEngine = null;
     private volatile String activeBackend = null;
     private volatile String activeModelName = null;
+    private volatile boolean activeMultimodalTowers = false;
     private volatile String lastError = null;
 
     @Override
@@ -84,14 +113,106 @@ public class MiLiteRtSensesPlugin extends Plugin {
         super.handleOnDestroy();
         try {
             executor.execute(() -> {
-                closeActiveEngineQuietly();
-                activeBackend = null;
-                activeModelName = null;
+                try {
+                    closeActiveEngineQuietly();
+                    activeBackend = null;
+                    activeModelName = null;
+                    activeMultimodalTowers = false;
+                } catch (Throwable t) {
+                    Log.w(TAG, "Error closing engine in handleOnDestroy: " + formatThrowableError(t), t);
+                }
             });
             executor.shutdown();
         } catch (Throwable t) {
             Log.w(TAG, "Error during handleOnDestroy: " + formatThrowableError(t), t);
         }
+    }
+
+    /**
+     * Writes a synchronous breadcrumb to SharedPreferences using `.commit()` (NOT `.apply()`)
+     * so the exact pre-crash native stage survives an immediate C++ SIGABRT / SIGSEGV.
+     */
+    private void writeBreadcrumbSync(
+        String stage,
+        String modelName,
+        long fileBytes,
+        String backend,
+        boolean multimodalTowers,
+        String detail
+    ) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            return;
+        }
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(DIAG_PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit()
+                .putString(KEY_DIAG_STAGE, stage != null ? stage : "")
+                .putString(KEY_DIAG_MODEL, modelName != null ? modelName : "")
+                .putLong(KEY_DIAG_BYTES, fileBytes)
+                .putString(KEY_DIAG_BACKEND, backend != null ? backend : "")
+                .putBoolean(KEY_DIAG_MULTIMODAL, multimodalTowers)
+                .putString(KEY_DIAG_DETAIL, detail != null ? detail : "")
+                .putLong(KEY_DIAG_TIMESTAMP, System.currentTimeMillis())
+                .commit();
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to persist Slot 2 breadcrumb (" + stage + "): " + formatThrowableError(t));
+        }
+    }
+
+    private static String describeExitReason(int reason) {
+        switch (reason) {
+            case 1:
+                return "EXIT_SELF";
+            case 2:
+                return "SIGNALED";
+            case 3:
+                return "LOW_MEMORY";
+            case 4:
+                return "APP_CRASH";
+            case 5:
+                return "NATIVE_CRASH";
+            case 6:
+                return "ANR";
+            case 7:
+                return "INITIALIZATION_FAILURE";
+            case 8:
+                return "PERMISSION_CHANGE";
+            case 9:
+                return "EXCESSIVE_RESOURCE_USAGE";
+            case 10:
+                return "USER_REQUESTED";
+            case 11:
+                return "USER_STOPPED";
+            case 12:
+                return "DEPENDENCY_DIED";
+            case 13:
+                return "OTHER";
+            default:
+                return "REASON_" + reason;
+        }
+    }
+
+    private static String readTraceSnippet(InputStream stream, int maxChars) {
+        if (stream == null || maxChars <= 0) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+            char[] buf = new char[256];
+            int remaining = maxChars;
+            while (remaining > 0) {
+                int read = reader.read(buf, 0, Math.min(buf.length, remaining));
+                if (read < 0) {
+                    break;
+                }
+                sb.append(buf, 0, read);
+                remaining -= read;
+            }
+        } catch (Throwable ignored) {
+            // Return whatever prefix was read safely
+        }
+        return sb.toString().trim();
     }
 
     private static String formatThrowableError(Throwable t) {
@@ -174,6 +295,39 @@ public class MiLiteRtSensesPlugin extends Plugin {
         return commaIdx >= 0 ? trimmed.substring(commaIdx + 1).trim() : trimmed;
     }
 
+    /**
+     * Validates that the first 8 bytes of the file match the exact `.litertlm` container magic
+     * (`LITERTLM`). Returns `null` when valid, or a clear user-facing error message if corrupt/HTML.
+     */
+    private static String validateLiteRtLmHeader(File modelFile) {
+        byte[] header = new byte[8];
+        int readCount = 0;
+        try (FileInputStream fis = new FileInputStream(modelFile)) {
+            while (readCount < header.length) {
+                int n = fis.read(header, readCount, header.length - readCount);
+                if (n < 0) {
+                    break;
+                }
+                readCount += n;
+            }
+        } catch (Throwable t) {
+            return "Failed to read .litertlm header: " + formatThrowableError(t);
+        }
+
+        if (readCount < header.length) {
+            return "Imported .litertlm file is truncated or empty (could only read " + readCount + " header bytes).";
+        }
+
+        String magic = new String(header, StandardCharsets.US_ASCII);
+        if (!LITERTLM_MAGIC_HEADER.equals(magic)) {
+            String printable = magic.replaceAll("[^\\x20-\\x7E]", ".");
+            return "Imported file is corrupted or HTML, not a valid .litertlm bundle (expected header 'LITERTLM', found '"
+                + printable
+                + "'). Re-download or re-import the file.";
+        }
+        return null;
+    }
+
     private String resolveSafeCacheDir() {
         Context ctx = getContext();
         File cacheDir = ctx != null ? ctx.getCacheDir() : null;
@@ -184,7 +338,6 @@ public class MiLiteRtSensesPlugin extends Plugin {
             cacheDir = new File(System.getProperty("java.io.tmpdir", "/data/local/tmp"), "litert_senses_cache");
         }
         if (!cacheDir.exists()) {
-            // Ensure directory exists before passing to EmbeddingEngineConfig.
             cacheDir.mkdirs();
         }
         return cacheDir.getAbsolutePath();
@@ -195,6 +348,9 @@ public class MiLiteRtSensesPlugin extends Plugin {
             return null;
         }
         String trimmed = rawPath.trim();
+        if (trimmed.startsWith("file://")) {
+            trimmed = trimmed.substring("file://".length());
+        }
         File direct = new File(trimmed);
         if (direct.isAbsolute() && direct.exists()) {
             return direct;
@@ -324,6 +480,7 @@ public class MiLiteRtSensesPlugin extends Plugin {
         try {
             final String rawModelPath = call.getString("modelPath", "");
             final String preferredBackend = normalizePreferredBackend(call.getString("preferredBackend", "cpu"));
+            final boolean multimodalTowers = Boolean.TRUE.equals(call.getBoolean("multimodalTowers", false));
 
             if (rawModelPath == null || rawModelPath.trim().isEmpty()) {
                 String err = "modelPath is required.";
@@ -335,29 +492,66 @@ public class MiLiteRtSensesPlugin extends Plugin {
             executor.execute(() -> {
                 long startedAt = System.currentTimeMillis();
                 EmbeddingEngine nextEngine = null;
+                String currentStage = STAGE_1_VALIDATE;
+                String diagModelName = new File(rawModelPath.trim()).getName();
+                long diagFileBytes = 0L;
+                String diagBackend = preferredBackend.toUpperCase(Locale.US);
+
                 try {
-                    File modelFile = resolveModelFile(rawModelPath);
-                    if (modelFile == null || !modelFile.exists() || !modelFile.isFile()) {
-                        String err = "Embedding bundle not found: "
-                            + (modelFile != null ? modelFile.getAbsolutePath() : rawModelPath);
+                    writeBreadcrumbSync(
+                        STAGE_1_VALIDATE,
+                        diagModelName,
+                        0L,
+                        diagBackend,
+                        multimodalTowers,
+                        "Validating local path, size, and LITERTLM header"
+                    );
+
+                    String trimmedPath = rawModelPath.trim();
+                    if (trimmedPath.toLowerCase(Locale.US).startsWith("content://")) {
+                        String err = "modelPath must be a real local file path, not a content:// URI. Import the .litertlm file via Settings -> Files first.";
                         lastError = err;
+                        writeBreadcrumbSync(STAGE_1_VALIDATE, diagModelName, 0L, diagBackend, multimodalTowers, err);
                         call.resolve(errorResult(err));
                         return;
                     }
+
+                    File modelFile = resolveModelFile(trimmedPath);
+                    if (modelFile == null || !modelFile.exists() || !modelFile.isFile()) {
+                        String err = "Embedding bundle not found on disk: "
+                            + (modelFile != null ? modelFile.getAbsolutePath() : trimmedPath);
+                        lastError = err;
+                        writeBreadcrumbSync(STAGE_1_VALIDATE, diagModelName, 0L, diagBackend, multimodalTowers, err);
+                        call.resolve(errorResult(err));
+                        return;
+                    }
+                    diagModelName = modelFile.getName();
+
                     if (!modelFile.canRead()) {
                         String err = "Embedding bundle is not readable: " + modelFile.getAbsolutePath();
                         lastError = err;
+                        writeBreadcrumbSync(STAGE_1_VALIDATE, diagModelName, 0L, diagBackend, multimodalTowers, err);
                         call.resolve(errorResult(err));
                         return;
                     }
-                    long fileBytes = modelFile.length();
-                    if (fileBytes <= MIN_VALID_BUNDLE_BYTES) {
+
+                    diagFileBytes = modelFile.length();
+                    if (diagFileBytes <= MIN_VALID_BUNDLE_BYTES) {
                         String err = "Embedding bundle is too small or incomplete ("
-                            + (fileBytes / (1024L * 1024L))
-                            + " MB; expected > 100 MB): "
-                            + modelFile.getName();
+                            + (diagFileBytes / (1024L * 1024L))
+                            + " MB; expected > 50 MB): "
+                            + diagModelName;
                         lastError = err;
+                        writeBreadcrumbSync(STAGE_1_VALIDATE, diagModelName, diagFileBytes, diagBackend, multimodalTowers, err);
                         call.resolve(errorResult(err));
+                        return;
+                    }
+
+                    String headerErr = validateLiteRtLmHeader(modelFile);
+                    if (headerErr != null) {
+                        lastError = headerErr;
+                        writeBreadcrumbSync(STAGE_1_VALIDATE, diagModelName, diagFileBytes, diagBackend, multimodalTowers, headerErr);
+                        call.resolve(errorResult(headerErr));
                         return;
                     }
 
@@ -367,14 +561,22 @@ public class MiLiteRtSensesPlugin extends Plugin {
 
                     final Backend mainBackend;
                     final Backend visionBackend;
-                    final Backend audioBackend = new Backend.CPU();
+                    final Backend audioBackend;
                     final String selectedBackendLabel;
 
                     if (!isQualcommBundle) {
                         // Generic Android bundle (e.g. embeddinggemma-2-740m.litertlm):
-                        // NEVER pass into Backend.NPU; force vision/audio towers to CPU.
+                        // NEVER pass into Backend.NPU; default safely to text-only CPU unless multimodalTowers=true.
                         if ("npu".equals(preferredBackend)) {
                             lastError = GENERIC_NPU_REFUSAL_ERROR;
+                            writeBreadcrumbSync(
+                                STAGE_2_BUILD_CONFIG,
+                                filename,
+                                diagFileBytes,
+                                "NPU_BLOCKED",
+                                multimodalTowers,
+                                GENERIC_NPU_REFUSAL_ERROR
+                            );
                             call.resolve(errorResult(GENERIC_NPU_REFUSAL_ERROR));
                             return;
                         }
@@ -385,7 +587,8 @@ public class MiLiteRtSensesPlugin extends Plugin {
                             mainBackend = new Backend.CPU();
                             selectedBackendLabel = "CPU";
                         }
-                        visionBackend = new Backend.CPU();
+                        visionBackend = multimodalTowers ? new Backend.CPU() : null;
+                        audioBackend = multimodalTowers ? new Backend.CPU() : null;
                     } else {
                         // SM8750 / Qualcomm NPU precompiled bundle
                         if ("npu".equals(preferredBackend) || "auto".equals(preferredBackend)) {
@@ -398,44 +601,72 @@ public class MiLiteRtSensesPlugin extends Plugin {
                             if (npuLibErr != null) {
                                 if ("npu".equals(preferredBackend)) {
                                     lastError = npuLibErr;
+                                    writeBreadcrumbSync(
+                                        STAGE_2_BUILD_CONFIG,
+                                        filename,
+                                        diagFileBytes,
+                                        "NPU",
+                                        multimodalTowers,
+                                        npuLibErr
+                                    );
                                     call.resolve(errorResult(npuLibErr));
                                     return;
                                 }
                                 Log.w(TAG, "SM8750 NPU libs missing during auto-select, falling back to CPU: " + npuLibErr);
                                 mainBackend = new Backend.CPU();
-                                visionBackend = new Backend.CPU();
+                                visionBackend = multimodalTowers ? new Backend.CPU() : null;
+                                audioBackend = multimodalTowers ? new Backend.CPU() : null;
                                 selectedBackendLabel = "CPU";
                             } else {
                                 mainBackend = new Backend.NPU(nativeLibDir);
-                                visionBackend = new Backend.NPU(nativeLibDir);
+                                visionBackend = multimodalTowers ? new Backend.NPU(nativeLibDir) : null;
+                                audioBackend = multimodalTowers ? new Backend.CPU() : null;
                                 selectedBackendLabel = "NPU";
                             }
                         } else if ("gpu".equals(preferredBackend)) {
                             mainBackend = new Backend.GPU();
-                            visionBackend = new Backend.CPU();
+                            visionBackend = multimodalTowers ? new Backend.CPU() : null;
+                            audioBackend = multimodalTowers ? new Backend.CPU() : null;
                             selectedBackendLabel = "GPU";
                         } else {
                             mainBackend = new Backend.CPU();
-                            visionBackend = new Backend.CPU();
+                            visionBackend = multimodalTowers ? new Backend.CPU() : null;
+                            audioBackend = multimodalTowers ? new Backend.CPU() : null;
                             selectedBackendLabel = "CPU";
                         }
                     }
+
+                    diagBackend = selectedBackendLabel;
 
                     // Properly close any previously loaded EmbeddingEngine before creating a new one.
                     closeActiveEngineQuietly();
                     activeBackend = null;
                     activeModelName = null;
+                    activeMultimodalTowers = false;
+
+                    currentStage = STAGE_2_BUILD_CONFIG;
+                    writeBreadcrumbSync(
+                        STAGE_2_BUILD_CONFIG,
+                        filename,
+                        diagFileBytes,
+                        selectedBackendLabel,
+                        multimodalTowers,
+                        "Building EmbeddingEngineConfig (maxInputLength=" + MAX_INPUT_LENGTH + ", multimodal=" + multimodalTowers + ")"
+                    );
 
                     Log.i(
                         TAG,
                         "Initializing LiteRT-LM EmbeddingEngine: model=" + filename
+                            + " bytes=" + diagFileBytes
                             + " backend=" + selectedBackendLabel
-                            + " vision=" + visionBackend.getName()
-                            + " audio=" + audioBackend.getName()
+                            + " vision=" + (visionBackend != null ? visionBackend.getName() : "disabled")
+                            + " audio=" + (audioBackend != null ? audioBackend.getName() : "disabled")
                             + " maxInputLength=" + MAX_INPUT_LENGTH
                             + " cacheDir=" + cacheDirPath
                     );
 
+                    // Exact litertlm-android:0.20.1 EmbeddingEngineConfig @JvmOverloads 7-arg signature:
+                    // (modelPath, backend, visionBackend, audioBackend, cacheDir, modelFd, maxInputLength)
                     EmbeddingEngineConfig config = new EmbeddingEngineConfig(
                         modelFile.getAbsolutePath(),
                         mainBackend,
@@ -446,21 +677,69 @@ public class MiLiteRtSensesPlugin extends Plugin {
                         Integer.valueOf(MAX_INPUT_LENGTH)
                     );
 
+                    currentStage = STAGE_3_CONSTRUCT_ENGINE;
+                    writeBreadcrumbSync(
+                        STAGE_3_CONSTRUCT_ENGINE,
+                        filename,
+                        diagFileBytes,
+                        selectedBackendLabel,
+                        multimodalTowers,
+                        "Constructing EmbeddingEngine instance"
+                    );
                     nextEngine = new EmbeddingEngine(config);
+
+                    currentStage = STAGE_4_INITIALIZE;
+                    writeBreadcrumbSync(
+                        STAGE_4_INITIALIZE,
+                        filename,
+                        diagFileBytes,
+                        selectedBackendLabel,
+                        multimodalTowers,
+                        "Running native EmbeddingEngine.initialize()"
+                    );
                     nextEngine.initialize();
+
+                    currentStage = STAGE_5_WARMUP_EMBED;
+                    writeBreadcrumbSync(
+                        STAGE_5_WARMUP_EMBED,
+                        filename,
+                        diagFileBytes,
+                        selectedBackendLabel,
+                        multimodalTowers,
+                        "Running 1-token warmup text embedding"
+                    );
+                    EmbeddingOptions warmupOpts = new EmbeddingOptions(Boolean.TRUE, Boolean.TRUE);
+                    EmbeddingResponse warmupResp = nextEngine.computeEmbedding(
+                        Collections.<InputData>singletonList(new InputData.Text(QUERY_TEXT_PREFIX + "hi")),
+                        warmupOpts
+                    );
+                    float[] warmupVec = l2NormalizeOrNull(warmupResp != null ? warmupResp.getEmbedding() : null);
+                    int resolvedDim = warmupVec != null ? warmupVec.length : DEFAULT_EMBED_DIM;
 
                     activeEngine = nextEngine;
                     activeBackend = selectedBackendLabel;
                     activeModelName = filename;
+                    activeMultimodalTowers = multimodalTowers;
                     lastError = null;
 
                     long elapsedMs = System.currentTimeMillis() - startedAt;
+                    currentStage = STAGE_6_READY;
+                    writeBreadcrumbSync(
+                        STAGE_6_READY,
+                        filename,
+                        diagFileBytes,
+                        selectedBackendLabel,
+                        multimodalTowers,
+                        "Ready in " + elapsedMs + "ms (dim=" + resolvedDim + ")"
+                    );
+
                     JSObject res = new JSObject();
                     res.put("ok", true);
                     res.put("backend", selectedBackendLabel);
-                    res.put("dim", DEFAULT_EMBED_DIM);
+                    res.put("dim", resolvedDim);
                     res.put("loadMs", elapsedMs);
                     res.put("modelName", filename);
+                    res.put("multimodalTowers", multimodalTowers);
                     res.put("maxInputLength", MAX_INPUT_LENGTH);
                     res.put("cacheDir", cacheDirPath);
                     call.resolve(res);
@@ -468,7 +747,15 @@ public class MiLiteRtSensesPlugin extends Plugin {
                     closeEngineQuietly(nextEngine);
                     String errMsg = formatThrowableError(t);
                     lastError = errMsg;
-                    Log.e(TAG, "loadModel failed: " + errMsg, t);
+                    writeBreadcrumbSync(
+                        currentStage,
+                        diagModelName,
+                        diagFileBytes,
+                        diagBackend,
+                        multimodalTowers,
+                        errMsg
+                    );
+                    Log.e(TAG, "loadModel failed at " + currentStage + ": " + errMsg, t);
                     call.resolve(errorResult(errMsg));
                 }
             });
@@ -480,6 +767,93 @@ public class MiLiteRtSensesPlugin extends Plugin {
         }
     }
 
+    @PluginMethod
+    public void getLastCrashInfo(final PluginCall call) {
+        try {
+            Context ctx = getContext();
+            JSObject res = new JSObject();
+            res.put("ok", true);
+
+            String stage = "";
+            String modelName = "";
+            long fileBytes = 0L;
+            String backend = "";
+            boolean multimodalTowers = false;
+            String detail = "";
+            long timestamp = 0L;
+
+            if (ctx != null) {
+                SharedPreferences prefs = ctx.getSharedPreferences(DIAG_PREFS_NAME, Context.MODE_PRIVATE);
+                stage = prefs.getString(KEY_DIAG_STAGE, "");
+                modelName = prefs.getString(KEY_DIAG_MODEL, "");
+                fileBytes = prefs.getLong(KEY_DIAG_BYTES, 0L);
+                backend = prefs.getString(KEY_DIAG_BACKEND, "");
+                multimodalTowers = prefs.getBoolean(KEY_DIAG_MULTIMODAL, false);
+                detail = prefs.getString(KEY_DIAG_DETAIL, "");
+                timestamp = prefs.getLong(KEY_DIAG_TIMESTAMP, 0L);
+            }
+
+            boolean crashedBeforeReady = stage != null
+                && !stage.isEmpty()
+                && !STAGE_6_READY.equals(stage);
+
+            res.put("stage", stage);
+            res.put("modelName", modelName);
+            res.put("fileBytes", fileBytes);
+            res.put("backend", backend);
+            res.put("multimodalTowers", multimodalTowers);
+            res.put("detail", detail);
+            res.put("timestamp", timestamp);
+            res.put("crashedBeforeReady", crashedBeforeReady);
+
+            if (ctx != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                try {
+                    ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+                    if (am != null) {
+                        List<ApplicationExitInfo> reasons =
+                            am.getHistoricalProcessExitReasons(ctx.getPackageName(), 0, 3);
+                        if (reasons != null && !reasons.isEmpty()) {
+                            ApplicationExitInfo chosen = null;
+                            for (ApplicationExitInfo info : reasons) {
+                                int r = info.getReason();
+                                if (
+                                    r == ApplicationExitInfo.REASON_CRASH_NATIVE
+                                        || r == ApplicationExitInfo.REASON_CRASH
+                                        || r == ApplicationExitInfo.REASON_ANR
+                                        || r == ApplicationExitInfo.REASON_LOW_MEMORY
+                                        || r == ApplicationExitInfo.REASON_SIGNALED
+                                ) {
+                                    chosen = info;
+                                    break;
+                                }
+                            }
+                            if (chosen == null) {
+                                chosen = reasons.get(0);
+                            }
+
+                            JSObject exitObj = new JSObject();
+                            exitObj.put("reason", chosen.getReason());
+                            exitObj.put("reasonName", describeExitReason(chosen.getReason()));
+                            exitObj.put("status", chosen.getStatus());
+                            exitObj.put("description", chosen.getDescription() != null ? chosen.getDescription() : "");
+                            exitObj.put("timestamp", chosen.getTimestamp());
+                            String trace = readTraceSnippet(chosen.getTraceInputStream(), MAX_EXIT_TRACE_CHARS);
+                            exitObj.put("trace", trace);
+                            res.put("exitInfo", exitObj);
+                        }
+                    }
+                } catch (Throwable exitErr) {
+                    res.put("exitInfoError", formatThrowableError(exitErr));
+                }
+            }
+
+            call.resolve(res);
+        } catch (Throwable t) {
+            String errMsg = formatThrowableError(t);
+            call.resolve(errorResult(errMsg));
+        }
+    }
+
     private void unloadInternal(final PluginCall call) {
         try {
             executor.execute(() -> {
@@ -487,6 +861,7 @@ public class MiLiteRtSensesPlugin extends Plugin {
                     closeActiveEngineQuietly();
                     activeBackend = null;
                     activeModelName = null;
+                    activeMultimodalTowers = false;
                     JSObject res = new JSObject();
                     res.put("ok", true);
                     call.resolve(res);
@@ -601,6 +976,11 @@ public class MiLiteRtSensesPlugin extends Plugin {
                         call.resolve(errorResult(err));
                         return;
                     }
+                    if (!activeMultimodalTowers) {
+                        String err = "Vision tower is disabled in safe Text-Only mode. Enable 'Vision & Audio Towers' in Settings -> Engines and reload Slot 2.";
+                        call.resolve(errorResult(err));
+                        return;
+                    }
 
                     byte[] imageBytes = Base64.decode(cleanBase64, Base64.DEFAULT);
                     if (imageBytes == null || imageBytes.length == 0) {
@@ -673,6 +1053,11 @@ public class MiLiteRtSensesPlugin extends Plugin {
                         call.resolve(errorResult(err));
                         return;
                     }
+                    if (!activeMultimodalTowers) {
+                        String err = "Audio tower is disabled in safe Text-Only mode. Enable 'Vision & Audio Towers' in Settings -> Engines and reload Slot 2.";
+                        call.resolve(errorResult(err));
+                        return;
+                    }
 
                     byte[] audioBytes = Base64.decode(cleanBase64, Base64.DEFAULT);
                     if (audioBytes == null || audioBytes.length == 0) {
@@ -730,6 +1115,7 @@ public class MiLiteRtSensesPlugin extends Plugin {
             res.put("loaded", isLoaded);
             res.put("backend", isLoaded ? activeBackend : null);
             res.put("modelName", isLoaded ? activeModelName : null);
+            res.put("multimodalTowers", isLoaded && activeMultimodalTowers);
             res.put("lastError", lastError);
             call.resolve(res);
         } catch (Throwable t) {

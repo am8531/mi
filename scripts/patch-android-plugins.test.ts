@@ -161,8 +161,22 @@ test('MiLiteRtSensesPlugin.java uses direct LiteRT-LM EmbeddingEngine imports, b
     'import com.google.ai.edge.litertlm.InputData;',
     'Executors.newSingleThreadExecutor',
     'MAX_INPUT_LENGTH = 512',
-    'MIN_VALID_BUNDLE_BYTES = 100L * 1024L * 1024L',
+    'MIN_VALID_BUNDLE_BYTES = 50_000_000L',
+    'LITERTLM_MAGIC_HEADER = "LITERTLM"',
     'Generic 485 MB bundle runs on CPU/GPU only; use CPU or import the SM8750 NPU bundle.',
+    'multimodalTowers',
+    'startsWith("content://")',
+    'validateLiteRtLmHeader(modelFile)',
+    'stage_1_validate_file',
+    'stage_2_build_config',
+    'stage_3_construct_engine',
+    'stage_4_initialize',
+    'stage_5_warmup_embed',
+    'stage_6_ready',
+    '.commit()',
+    'getHistoricalProcessExitReasons',
+    'getTraceInputStream()',
+    'public void getLastCrashInfo(final PluginCall call)',
     'getCacheDir()',
     'new EmbeddingEngineConfig(',
     'new EmbeddingEngine(config)',
@@ -358,6 +372,8 @@ test('applyAndroidPatches copies all three Java plugins and patches Android file
     );
     assert.equal(manifestAfter.includes('android:extractNativeLibs="true"'), true);
     assert.equal(manifestAfter.includes('android:name="libOpenCL.so"'), true);
+    assert.equal(manifestAfter.includes('android:name="libOpenCL-car.so"'), true);
+    assert.equal(manifestAfter.includes('android:name="libOpenCL-pixel.so"'), true);
     assert.equal(manifestAfter.includes('android:name="libvndksupport.so"'), true);
     assert.equal(manifestAfter.includes('android:name="libcdsprpc.so"'), true);
 
@@ -379,27 +395,24 @@ test('applyAndroidPatches copies all three Java plugins and patches Android file
   }
 });
 
-test('ensureLargeHeapInManifest and ensureOpenClNativeLibsInManifest add largeHeap, extractNativeLibs, OpenCL, and libcdsprpc.so once', () => {
+test('ensureLargeHeapInManifest and ensureOpenClNativeLibsInManifest add largeHeap, extractNativeLibs, OpenCL variants, and libcdsprpc.so once', () => {
   const manifest = `<manifest>\n    <application\n        android:allowBackup="true">\n    </application>\n</manifest>`;
   const patched = ensureLargeHeapInManifest(manifest);
   assert.equal(patched.includes('android:largeHeap="true"'), true);
   assert.equal(patched.includes('android:extractNativeLibs="true"'), true);
-  assert.equal(
-    patched.includes('<uses-native-library android:name="libOpenCL.so" android:required="false" />'),
-    true,
-  );
-  assert.equal(
-    patched.includes(
-      '<uses-native-library android:name="libvndksupport.so" android:required="false" />',
-    ),
-    true,
-  );
-  assert.equal(
-    patched.includes(
-      '<uses-native-library android:name="libcdsprpc.so" android:required="false" />',
-    ),
-    true,
-  );
+  for (const lib of [
+    'libOpenCL.so',
+    'libOpenCL-car.so',
+    'libOpenCL-pixel.so',
+    'libvndksupport.so',
+    'libcdsprpc.so',
+  ]) {
+    assert.equal(
+      patched.includes(`<uses-native-library android:name="${lib}" android:required="false" />`),
+      true,
+      `Expected manifest to include ${lib}`,
+    );
+  }
   assert.equal(ensureLargeHeapInManifest(patched), patched);
   assert.equal(ensureOpenClNativeLibsInManifest(patched), patched);
 });

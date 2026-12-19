@@ -37,6 +37,7 @@ import {
   extractBase64FromDataUrl,
   formatLiteRtModelDisplayName,
   formatSlot2AcceleratorBadge,
+  formatSlot2DiagnosticSummary,
   formatSlot2TextInput,
   GENERIC_NPU_REFUSAL_ERROR,
   isLiteRtModelFilename,
@@ -44,6 +45,7 @@ import {
   isSupportedNativeModelFilename,
   LITERT_SENSES_CATALOG,
   parseLiteRtEmbeddingVector,
+  shouldShowSlot2CrashDiagnostic,
   validateSlot2BackendForFile,
 } from './miLiteRtSensesBridge';
 
@@ -445,6 +447,40 @@ test('miNativeSenses surfaces exact generic-bundle NPU refusal error and clears 
   assert.equal(miNativeSenses.getSnapshot().lastError, null);
   miNativeSenses.selectLiteRtFile(LITERT_SENSES_CATALOG.filename);
 });
+
+test('shouldShowSlot2CrashDiagnostic and multimodalTowersEnabled safe text-only boot work cleanly', () => {
+  assert.equal(shouldShowSlot2CrashDiagnostic(null), false);
+  assert.equal(shouldShowSlot2CrashDiagnostic({ stage: '' }), false);
+  assert.equal(shouldShowSlot2CrashDiagnostic({ stage: 'stage_6_ready' }), false);
+  assert.equal(
+    shouldShowSlot2CrashDiagnostic({
+      stage: 'stage_4_initialize',
+      modelName: 'embeddinggemma-2-740m.litertlm',
+      fileBytes: 485 * 1024 * 1024,
+      backend: 'CPU',
+      multimodalTowers: false,
+    }),
+    true,
+  );
+  assert.equal(
+    formatSlot2DiagnosticSummary({
+      stage: 'stage_4_initialize',
+      modelName: 'embeddinggemma-2-740m.litertlm',
+      fileBytes: 485 * 1024 * 1024,
+      backend: 'CPU',
+      multimodalTowers: false,
+    }),
+    'stage=stage_4_initialize · embeddinggemma-2-740m.litertlm · 485 MB · CPU · Text-Only',
+  );
+
+  // Defaults to safe text-only boot (false) and toggles cleanly
+  assert.equal(miNativeSenses.getSnapshot().multimodalTowersEnabled, false);
+  miNativeSenses.setMultimodalTowersEnabled(true);
+  assert.equal(miNativeSenses.getSnapshot().multimodalTowersEnabled, true);
+  miNativeSenses.setMultimodalTowersEnabled(false);
+  assert.equal(miNativeSenses.getSnapshot().multimodalTowersEnabled, false);
+});
+
 
 
 
