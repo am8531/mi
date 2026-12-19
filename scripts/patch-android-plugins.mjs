@@ -81,8 +81,9 @@ export function ensureMinSdkVersionInAppBuildGradle(gradleContent, minSdk = 28) 
 
 /**
  * Ensures both `google()` and `mavenCentral()` exist inside `repositories { ... }` blocks
- * in `android/build.gradle` or `android/settings.gradle` (needed for LiteRT-LM 0.20.1,
- * `litert-npu-runtime-qualcomm:2.4.1`, and `com.qualcomm.qti:qnn-runtime:2.52.0`).
+ * strictly in `android/build.gradle` (`buildscript` & `allprojects` — NEVER `settings.gradle`,
+ * where `allprojects` is invalid Gradle Settings syntax and `dependencyResolutionManagement`
+ * conflicts with Capacitor's `android/build.gradle`).
  * Idempotent: running multiple times produces the exact same output.
  */
 export function ensureGoogleAndMavenCentralRepos(gradleContent) {
@@ -176,23 +177,33 @@ export function patchAppBuildGradleForLiteRt(gradleContent) {
     }
   }
 
-  // Ensure uncompressed native libs (`useLegacyPackaging = true`) + pickFirsts
+  // Ensure uncompressed native libs (`useLegacyPackaging = true`) + pickFirsts for libc++_shared.so & libLiteRt.so
+  const hasLibCppPickFirst =
+    /pickFirsts\.add\s*\(\s*["']\*\*\/libc\+\+_shared\.so["']\s*\)/.test(next) ||
+    /pickFirst\s+["']\*\*\/libc\+\+_shared\.so["']/.test(next);
+  const hasLibLiteRtPickFirst =
+    /pickFirsts\.add\s*\(\s*["']\*\*\/libLiteRt\.so["']\s*\)/.test(next) ||
+    /pickFirst\s+["']\*\*\/libLiteRt\.so["']/.test(next);
+
   if (!next.includes('useLegacyPackaging')) {
     const sep = next.endsWith('\n') || next.length === 0 ? '' : '\n';
     next = `${next}${sep}\nandroid {\n    packaging {\n        jniLibs {\n            pickFirsts.add("**/libc++_shared.so")\n            pickFirsts.add("**/libLiteRt.so")\n            useLegacyPackaging = true\n        }\n    }\n}\n`;
-  } else {
-    if (!next.includes('libc++_shared.so')) {
+  } else if (/(jniLibs\s*\{)/.test(next)) {
+    if (!hasLibCppPickFirst) {
       next = next.replace(
         /(jniLibs\s*\{)/,
         `$1\n            pickFirsts.add("**/libc++_shared.so")`,
       );
     }
-    if (!next.includes('libLiteRt.so')) {
+    if (!hasLibLiteRtPickFirst) {
       next = next.replace(
         /(jniLibs\s*\{)/,
         `$1\n            pickFirsts.add("**/libLiteRt.so")`,
       );
     }
+  } else if (!hasLibCppPickFirst || !hasLibLiteRtPickFirst) {
+    const sep = next.endsWith('\n') || next.length === 0 ? '' : '\n';
+    next = `${next}${sep}\nandroid {\n    packaging {\n        jniLibs {\n            pickFirsts.add("**/libc++_shared.so")\n            pickFirsts.add("**/libLiteRt.so")\n            useLegacyPackaging = true\n        }\n    }\n}\n`;
   }
 
   return next;
@@ -298,7 +309,6 @@ export function applyAndroidPatches(rootDir = process.cwd()) {
     liteRtLlmPluginCopied: false,
     mainActivityPatched: false,
     rootBuildGradlePatched: false,
-    settingsGradlePatched: false,
     appBuildGradlePatched: false,
     variablesGradlePatched: false,
     manifestPatched: false,
@@ -345,7 +355,9 @@ export function applyAndroidPatches(rootDir = process.cwd()) {
     }
   }
 
-  // 2b. Ensure google() and mavenCentral() in android/build.gradle & android/settings.gradle
+  // 2b. Ensure google() and mavenCentral() strictly in android/build.gradle
+  // (NEVER touch android/settings.gradle: allprojects {} is invalid in Settings and
+  // dependencyResolutionManagement conflicts with Capacitor's android/build.gradle.)
   const rootBuildGradlePath = path.join(rootDir, 'android', 'build.gradle');
   if (fs.existsSync(rootBuildGradlePath)) {
     const orig = fs.readFileSync(rootBuildGradlePath, 'utf8');
@@ -353,16 +365,6 @@ export function applyAndroidPatches(rootDir = process.cwd()) {
     if (patched !== orig) {
       fs.writeFileSync(rootBuildGradlePath, patched, 'utf8');
       results.rootBuildGradlePatched = true;
-    }
-  }
-
-  const settingsGradlePath = path.join(rootDir, 'android', 'settings.gradle');
-  if (fs.existsSync(settingsGradlePath)) {
-    const orig = fs.readFileSync(settingsGradlePath, 'utf8');
-    const patched = ensureGoogleAndMavenCentralRepos(orig);
-    if (patched !== orig) {
-      fs.writeFileSync(settingsGradlePath, patched, 'utf8');
-      results.settingsGradlePatched = true;
     }
   }
 

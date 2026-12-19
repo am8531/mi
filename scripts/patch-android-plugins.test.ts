@@ -267,12 +267,14 @@ test('applyAndroidPatches copies all three Java plugins and patches Android file
     );
     fs.writeFileSync(
       path.join(tmpRoot, 'android', 'build.gradle'),
-      'allprojects {\n    repositories {\n        google()\n    }\n}\n',
+      'buildscript {\n    repositories {\n        google()\n    }\n}\nallprojects {\n    repositories {\n        google()\n    }\n}\n',
       'utf8',
     );
+    const originalSettingsGradle =
+      "include ':app'\ninclude ':capacitor-cordova-android-plugins'\napply from: 'capacitor.settings.gradle'\n";
     fs.writeFileSync(
       path.join(tmpRoot, 'android', 'settings.gradle'),
-      'dependencyResolutionManagement {\n    repositories {\n        mavenCentral()\n    }\n}\n',
+      originalSettingsGradle,
       'utf8',
     );
     fs.writeFileSync(
@@ -303,7 +305,6 @@ test('applyAndroidPatches copies all three Java plugins and patches Android file
       liteRtLlmPluginCopied: true,
       mainActivityPatched: true,
       rootBuildGradlePatched: true,
-      settingsGradlePatched: true,
       appBuildGradlePatched: true,
       variablesGradlePatched: true,
       manifestPatched: true,
@@ -312,6 +313,20 @@ test('applyAndroidPatches copies all three Java plugins and patches Android file
     assert.equal(fs.existsSync(path.join(pkgDir, 'MiLlamaServerPlugin.java')), true);
     assert.equal(fs.existsSync(path.join(pkgDir, 'MiLiteRtSensesPlugin.java')), true);
     assert.equal(fs.existsSync(path.join(pkgDir, 'MiLiteRtLlmPlugin.java')), true);
+
+    // android/settings.gradle must NEVER be modified (no allprojects {}, no dependencyResolutionManagement)
+    const settingsAfter = fs.readFileSync(path.join(tmpRoot, 'android', 'settings.gradle'), 'utf8');
+    assert.equal(settingsAfter, originalSettingsGradle);
+    assert.equal(settingsAfter.includes('allprojects'), false);
+    assert.equal(settingsAfter.includes('dependencyResolutionManagement'), false);
+
+    // android/app/build.gradle must include BOTH pickFirsts for libc++_shared.so and useLegacyPackaging = true
+    const appGradleAfter = fs.readFileSync(
+      path.join(tmpRoot, 'android', 'app', 'build.gradle'),
+      'utf8',
+    );
+    assert.equal(appGradleAfter.includes('pickFirsts.add("**/libc++_shared.so")'), true);
+    assert.equal(appGradleAfter.includes('useLegacyPackaging = true'), true);
 
     const manifestAfter = fs.readFileSync(
       path.join(tmpRoot, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'),
@@ -330,7 +345,6 @@ test('applyAndroidPatches copies all three Java plugins and patches Android file
       liteRtLlmPluginCopied: false,
       mainActivityPatched: false,
       rootBuildGradlePatched: false,
-      settingsGradlePatched: false,
       appBuildGradlePatched: false,
       variablesGradlePatched: false,
       manifestPatched: false,
