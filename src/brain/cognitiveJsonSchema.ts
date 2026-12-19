@@ -145,6 +145,7 @@ export interface CognitivePromptInput {
   returnNote?: string | null;
   emotionContext?: string | null;
   avatarPresence?: string | null;
+  sensoryPacket?: string | null;
   recentExchanges?: ReadonlyArray<VoiceExchangeTurn> | null;
   mode?: 'inspect' | 'chat';
 }

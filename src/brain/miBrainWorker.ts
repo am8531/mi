@@ -17,6 +17,7 @@ import {
   type BrainWorkerRequest,
   type BrainWorkerResponse,
   type BrainWorkerSnapshot,
+  type WorkerHomeostaticDrives,
   type WorkerSensoryPulse,
 } from './miBrainWorkerKernel';
 import {
@@ -32,6 +33,7 @@ export type {
   BrainWorkerRequest,
   BrainWorkerResponse,
   BrainWorkerSnapshot,
+  WorkerHomeostaticDrives,
   WorkerSensoryPulse,
 };
 
@@ -323,6 +325,26 @@ export class MiBrainWorkerBridge {
     }
     if (this.fallbackKernel) {
       const snap = this.fallbackKernel.applyPlasticity(reward, reason);
+      this.applySnapshot(snap);
+    }
+  }
+
+  public nudgeDrives(deltas: Partial<WorkerHomeostaticDrives>): void {
+    if (!this.started) this.start();
+    if (this.worker) {
+      try {
+        this.worker.postMessage({
+          id: 0,
+          type: 'nudge_drives',
+          deltas,
+        } satisfies BrainWorkerRequest);
+        return;
+      } catch {
+        this.switchToMainThreadFallback();
+      }
+    }
+    if (this.fallbackKernel) {
+      const snap = this.fallbackKernel.nudgeDrives(deltas);
       this.applySnapshot(snap);
     }
   }

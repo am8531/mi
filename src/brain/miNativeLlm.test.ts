@@ -286,11 +286,13 @@ test('LiteRT-LM simplified prompts and forgiving plain-text parser never reject 
     userMessage: 'Hi Mi! Do you like night or day?',
   });
 
-  // Simple natural system prompt: no rigid 6-tag schema, no literal placeholder "reply", no <start_of_turn>
-  assert.match(systemPrompt, /1 to 2 short, natural lowercase sentences/i);
+  // Natural system prompt with optional flat uppercase directives: no rigid JSON schema, no <start_of_turn>
+  assert.match(systemPrompt, /1 to 3 short lowercase sentences/i);
+  assert.match(systemPrompt, /EXPR:/);
+  assert.match(systemPrompt, /ACTION:/);
+  assert.match(systemPrompt, /REPLY:/);
   assert.equal(systemPrompt.includes('"th"'), false);
   assert.equal(systemPrompt.includes('<start_of_turn>'), false);
-  assert.equal(systemPrompt.includes('reply'), false);
   assert.match(userPrompt, /Hi Mi! Do you like night or day\?/);
 
   // Plain-text replies (even 1 word) are NEVER rejected as unparsable

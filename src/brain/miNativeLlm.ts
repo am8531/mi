@@ -56,7 +56,10 @@ import {
   PRIMARY_LITERT_LLM_ENTRY,
   resolveLiteRtDownloadAuthToken,
   stripLiteRtThoughtAndNoise,
+  stripLiteRtThoughtPreserveLines,
   type LiteRtLlmCatalogEntry,
+  type LiteRtLlmOneShotOptions,
+  type LiteRtLlmOneShotResult,
   type LiteRtLlmPreferredBackend,
   type LiteRtLlmTestResult,
   type Slot1ActiveBackend,
@@ -81,12 +84,27 @@ export {
   PRIMARY_LITERT_LLM_ENTRY,
   resolveLiteRtDownloadAuthToken,
   stripLiteRtThoughtAndNoise,
+  stripLiteRtThoughtPreserveLines,
   type LiteRtLlmCatalogEntry,
+  type LiteRtLlmOneShotOptions,
+  type LiteRtLlmOneShotResult,
   type LiteRtLlmPreferredBackend,
   type LiteRtLlmTestResult,
   type Slot1ActiveBackend,
   type Slot1EngineMode,
 };
+
+export interface NativeLlmOneShotResult {
+  ok: boolean;
+  skipped: boolean;
+  reason?: string;
+  text: string;
+  latencyMs: number;
+  backend: Slot1ActiveBackend | null;
+  activeBackend?: string | null;
+  engine: Slot1EngineMode | null;
+  modelLabel: string | null;
+}
 
 export type NativeGgufModelKey =
   | 'lfm3_1_7b'
@@ -475,6 +493,9 @@ class MiNativeLlmManager {
   private activeCustomFilename: string | null = null;
   private busyModelKey: NativeGgufModelKey | null = null;
   private busyCustomFilename: string | null = null;
+  private chatInProgress = false;
+  private oneShotInProgress = false;
+  private liteRtChatTurnCount = 0;
   private lastLatencyMs = 0;
   private lastTokensPerSec: number | null = null;
   private lastError: string | null = null;
@@ -650,6 +671,25 @@ class MiNativeLlmManager {
       this.busyCustomFilename !== null ||
       this.liteRtDownloadingFilename !== null
     );
+  }
+
+  public isChatInProgress(): boolean {
+    return this.chatInProgress;
+  }
+
+  public isOneShotInProgress(): boolean {
+    return this.oneShotInProgress;
+  }
+
+  public getActiveBackendLabel(): string {
+    if (!this.isReady()) return 'Local';
+    if (this.activeEngine === 'litertlm') {
+      if (this.activeBackend === 'NPU') return 'NPU';
+      if (this.activeBackend === 'GPU') return 'GPU';
+      if (this.activeBackend === 'CPU') return 'CPU';
+      return this.activeBackendDisplay || 'LiteRT';
+    }
+    return 'CPU';
   }
 
   public getActiveModelLabel(): string | null {
@@ -1713,13 +1753,19 @@ class MiNativeLlmManager {
         { role: 'user', content: userPrompt },
       ];
 
+      // Keep the persistent Conversation warm across turns for fast KV-cache hits,
+      // softly resetting every 8 turns so the 4K NPU context window never overflows.
+      const shouldResetConversation =
+        this.liteRtChatTurnCount === 0 || this.liteRtChatTurnCount >= 8;
+
+      this.chatInProgress = true;
       miNativeSenses.setLlmBusy(true);
       try {
         const t0 = performance.now();
         const genRes = await MiLiteRtLlm.generate({
           prompt: userPrompt,
           systemPrompt,
-          resetConversation: true,
+          resetConversation: shouldResetConversation,
         });
         const latencyMs = Math.max(1, Math.round(genRes.latencyMs || performance.now() - t0));
         const rawText = String(genRes.text ?? genRes.rawText ?? '').trim();
@@ -1737,6 +1783,7 @@ class MiNativeLlmManager {
 
         const packet = parseLiteRtLlmReply(rawText, input.mood);
         if (!packet) {
+          this.liteRtChatTurnCount = 0;
           this.lastLatencyMs = latencyMs;
           this.lastError = 'LiteRT-LM returned an empty response.';
           this.log('warn', 'LLM', `[LITERT-LM] ${this.lastError} (${latencyMs}ms)`);
@@ -1744,6 +1791,7 @@ class MiNativeLlmManager {
           return null;
         }
 
+        this.liteRtChatTurnCount = shouldResetConversation ? 1 : this.liteRtChatTurnCount + 1;
         const tokenCount = Math.max(1, estimateTokenCount(rawText));
         const tokensPerSec =
           latencyMs > 0 ? Number(((tokenCount / latencyMs) * 1000).toFixed(1)) : null;
@@ -1774,12 +1822,14 @@ class MiNativeLlmManager {
           httpStatus: 200,
         };
       } catch (err) {
+        this.liteRtChatTurnCount = 0;
         const msg = err instanceof Error ? err.message : String(err);
         this.lastError = msg;
         this.log('warn', 'LLM', `[LITERT-LM] Generation error: ${msg}`);
         this.emit();
         return null;
       } finally {
+        this.chatInProgress = false;
         miNativeSenses.setLlmBusy(false);
       }
     }
@@ -1789,6 +1839,7 @@ class MiNativeLlmManager {
     const badgeLabel = formatNativeModelBadgeName(modelLabel);
     const maxTokens = input.maxTokens ?? 130;
 
+    this.chatInProgress = true;
     miNativeSenses.setLlmBusy(true);
     try {
       const executeRequest = async (
@@ -1966,6 +2017,7 @@ class MiNativeLlmManager {
       this.emit();
       return null;
     } finally {
+      this.chatInProgress = false;
       miNativeSenses.setLlmBusy(false);
     }
   }
@@ -2127,51 +2179,128 @@ class MiNativeLlmManager {
   }
 
   /**
-   * Short private inner reflection generation for Deep Inner Reflection when Native LLM is loaded.
+   * Executes a stateless background one-shot LLM call for Reflection, Mailbox Letters,
+   * or Autonomous Idle Decisions WITHOUT polluting the persistent user-chat KV-cache.
+   *
+   * Chat always wins: if user chat or model loading is active, immediately returns
+   * `{ ok: false, skipped: true, reason: 'busy', text: '' }`.
    */
-  public async generateShortReflection(
-    systemPrompt: string,
-    userPrompt: string,
-    maxTokens = 48,
-  ): Promise<{ text: string; model: string } | null> {
-    if (!this.isReady()) return null;
-    const modelLabel = this.getActiveModelLabel() ?? 'Native GGUF';
-
-    if (this.activeEngine === 'litertlm') {
-      miNativeSenses.setLlmBusy(true);
-      try {
-        const genRes = await MiLiteRtLlm.generate({
-          prompt: userPrompt,
-          systemPrompt,
-          resetConversation: true,
-        });
-        const cleaned = stripLiteRtThoughtAndNoise(String(genRes.text ?? ''))
-          .replace(/^["']|["']$/g, '')
-          .trim();
-        if (!cleaned) return null;
-        return { text: cleaned, model: modelLabel };
-      } catch {
-        return null;
-      } finally {
-        miNativeSenses.setLlmBusy(false);
-      }
+  public async runNativeLlmOneShot(
+    options: LiteRtLlmOneShotOptions,
+  ): Promise<NativeLlmOneShotResult> {
+    const modelLabel = this.getActiveModelLabel();
+    if (!this.isReady()) {
+      return {
+        ok: false,
+        skipped: true,
+        reason: 'not_ready',
+        text: '',
+        latencyMs: 0,
+        backend: null,
+        activeBackend: null,
+        engine: null,
+        modelLabel: null,
+      };
     }
 
-    const payload = buildChatCompletionsRequestBody(
-      [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
-      {
-        maxTokens,
-        cachePrompt: true,
-        temperature: 0.55,
-        useCognitiveJsonSchema: false,
-        includeChatTemplateKwargs: false,
-      },
-    );
+    if (this.chatInProgress || this.oneShotInProgress || this.isBusy()) {
+      return {
+        ok: false,
+        skipped: true,
+        reason: 'busy',
+        text: '',
+        latencyMs: 0,
+        backend: this.activeBackend,
+        activeBackend: this.activeBackendDisplay,
+        engine: this.activeEngine,
+        modelLabel,
+      };
+    }
+
+    const cleanPrompt = String(options.prompt ?? '').trim();
+    if (!cleanPrompt) {
+      return {
+        ok: false,
+        skipped: true,
+        reason: 'empty_prompt',
+        text: '',
+        latencyMs: 0,
+        backend: this.activeBackend,
+        activeBackend: this.activeBackendDisplay,
+        engine: this.activeEngine,
+        modelLabel,
+      };
+    }
+
+    const temperature =
+      typeof options.temperature === 'number' && Number.isFinite(options.temperature)
+        ? Math.max(0.05, Math.min(1.5, options.temperature))
+        : 0.65;
+    const maxTokens =
+      typeof options.maxTokens === 'number' && Number.isFinite(options.maxTokens)
+        ? Math.max(24, Math.min(320, Math.round(options.maxTokens)))
+        : 128;
+
+    this.oneShotInProgress = true;
     miNativeSenses.setLlmBusy(true);
     try {
+      if (this.activeEngine === 'litertlm') {
+        const t0 = performance.now();
+        const res = await MiLiteRtLlm.generateOneShot({
+          systemPrompt: options.systemPrompt ?? '',
+          prompt: cleanPrompt,
+          temperature,
+          maxTokens,
+        });
+        const latencyMs = Math.max(1, Math.round(res.latencyMs || performance.now() - t0));
+        const resolvedBackend =
+          normalizeSlot1ActiveBackend(res.backend ?? res.activeBackend) ??
+          this.activeBackend ??
+          'GPU';
+        if (resolvedBackend) this.activeBackend = resolvedBackend;
+        if (res.activeBackend) this.activeBackendDisplay = res.activeBackend;
+        if (res.skipped) {
+          return {
+            ok: false,
+            skipped: true,
+            reason: res.reason ?? 'busy',
+            text: '',
+            latencyMs,
+            backend: resolvedBackend,
+            activeBackend: res.activeBackend ?? this.activeBackendDisplay,
+            engine: 'litertlm',
+            modelLabel,
+          };
+        }
+        const cleaned = stripLiteRtThoughtPreserveLines(String(res.text ?? res.rawText ?? '')).trim();
+        return {
+          ok: Boolean(res.ok && cleaned.length > 0),
+          skipped: false,
+          reason: res.ok && cleaned.length > 0 ? undefined : res.reason ?? 'empty_output',
+          text: cleaned,
+          latencyMs,
+          backend: resolvedBackend,
+          activeBackend: res.activeBackend ?? this.activeBackendDisplay,
+          engine: 'litertlm',
+          modelLabel,
+        };
+      }
+
+      // Graceful llama.cpp fallback (`cache_prompt: false`, plain text, zero JSON-schema overhead)
+      const messages: VoiceChatMessage[] = [];
+      if (options.systemPrompt && options.systemPrompt.trim()) {
+        messages.push({ role: 'system', content: options.systemPrompt.trim() });
+      }
+      messages.push({ role: 'user', content: cleanPrompt });
+
+      const payload = buildChatCompletionsRequestBody(messages, {
+        maxTokens,
+        cachePrompt: false,
+        temperature,
+        useCognitiveJsonSchema: false,
+        includeChatTemplateKwargs: false,
+      });
+      const t0 = performance.now();
       const resp = await MiLlamaServer.httpRequest({
         port: this.port,
         path: '/v1/chat/completions',
@@ -2179,19 +2308,82 @@ class MiNativeLlmManager {
         body: JSON.stringify(payload),
         timeoutMs: 25_000,
       });
-      if (resp.status < 200 || resp.status >= 300) return null;
+      const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+      if (resp.status < 200 || resp.status >= 300) {
+        return {
+          ok: false,
+          skipped: false,
+          reason: `http_${resp.status}`,
+          text: '',
+          latencyMs,
+          backend: 'CPU',
+          activeBackend: 'CPU',
+          engine: 'llamacpp',
+          modelLabel,
+        };
+      }
       const parsed = parseChatCompletionsResponse(resp.body);
-      if (!parsed?.content) return null;
-      return { text: parsed.content.replace(/^["']|["']$/g, '').trim(), model: modelLabel };
-    } catch {
-      return null;
+      const cleaned = stripLiteRtThoughtPreserveLines(parsed?.content ?? '').trim();
+      return {
+        ok: cleaned.length > 0,
+        skipped: false,
+        reason: cleaned.length > 0 ? undefined : 'empty_output',
+        text: cleaned,
+        latencyMs,
+        backend: 'CPU',
+        activeBackend: 'CPU',
+        engine: 'llamacpp',
+        modelLabel,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log('warn', 'LLM', `[ONE-SHOT] Background inference error: ${msg}`);
+      return {
+        ok: false,
+        skipped: false,
+        reason: msg,
+        text: '',
+        latencyMs: 0,
+        backend: this.activeBackend,
+        activeBackend: this.activeBackendDisplay,
+        engine: this.activeEngine,
+        modelLabel,
+      };
     } finally {
+      this.oneShotInProgress = false;
       miNativeSenses.setLlmBusy(false);
     }
+  }
+
+  /**
+   * Short private inner reflection generation for Deep Inner Reflection when Native LLM is loaded.
+   * Uses `runNativeLlmOneShot` so the persistent user-chat KV-cache is never reset or polluted.
+   */
+  public async generateShortReflection(
+    systemPrompt: string,
+    userPrompt: string,
+    maxTokens = 64,
+  ): Promise<{ text: string; model: string } | null> {
+    const res = await this.runNativeLlmOneShot({
+      systemPrompt,
+      prompt: userPrompt,
+      temperature: 0.62,
+      maxTokens,
+    });
+    if (!res.ok || !res.text) return null;
+    const cleaned = res.text.replace(/^["']|["']$/g, '').trim();
+    if (!cleaned) return null;
+    return { text: cleaned, model: res.modelLabel ?? 'Native LLM' };
   }
 }
 
 export const miNativeLlm = new MiNativeLlmManager();
+
+export function runNativeLlmOneShot(
+  options: LiteRtLlmOneShotOptions,
+): Promise<NativeLlmOneShotResult> {
+  return miNativeLlm.runNativeLlmOneShot(options);
+}
 
 export function useNativeLlmSnapshot(): NativeLlmSnapshot {
   return useSyncExternalStore(

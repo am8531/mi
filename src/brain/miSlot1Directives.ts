@@ -14,13 +14,18 @@ import type { MiExpressionPresetId } from '../character/miExpressionRig';
 export const SLOT1_INTENTS = [
   'none',
   'hug_user',
+  'offer_hug',
   'wave_user',
   'sit_together',
   'follow_user',
   'show_drawing',
   'draw_nearby',
+  'sketch_easel',
   'play_ball',
+  'visit_chimes',
+  'visit_carousel',
   'keep_distance',
+  'rest',
 ] as const;
 
 export type Slot1DirectiveIntent = (typeof SLOT1_INTENTS)[number];
@@ -36,7 +41,7 @@ export interface ParsedSlot1Directives {
  * Concise Slot 1 prompt addendum instructing optional inline directive tags.
  */
 export const SLOT1_DIRECTIVE_PROMPT_INSTRUCTION =
-  'Optional compact tags at start of "r": [expr:<preset>] [intent:<none|hug_user|wave_user|sit_together|follow_user|show_drawing|draw_nearby|play_ball|keep_distance>].';
+  'Optional compact tags at start of "r": [expr:<preset>] [intent:<none|hug_user|offer_hug|wave_user|sit_together|follow_user|show_drawing|draw_nearby|sketch_easel|play_ball|visit_chimes|visit_carousel|keep_distance|rest>].';
 
 const VALID_EXPRESSION_PRESETS: ReadonlySet<MiExpressionPresetId> = new Set([
   'neutral',
@@ -54,6 +59,7 @@ const VALID_EXPRESSION_PRESETS: ReadonlySet<MiExpressionPresetId> = new Set([
   'scheming_grin',
   'smug_cat',
   'cheeky_blep',
+  'dramatic_gasp',
   'shy_avert',
   'flustered_blush',
   'embarrassed_hide',
@@ -70,7 +76,7 @@ const VALID_EXPRESSION_PRESETS: ReadonlySet<MiExpressionPresetId> = new Set([
   'zen_peaceful',
 ]);
 
-// Friendly aliases Slot 1 models may emit (e.g. [expr:playful_wink] or [expr:blush_shy])
+// Friendly aliases Slot 1 models may emit (e.g. EXPR: curious_tilt, EXPR: hug_bliss, [expr:playful_wink])
 const EXPR_ALIASES: Record<string, MiExpressionPresetId> = {
   neutral_calm: 'neutral',
   calm: 'neutral',
@@ -80,8 +86,12 @@ const EXPR_ALIASES: Record<string, MiExpressionPresetId> = {
   joyful: 'beaming_joy',
   warm: 'cozy_warm',
   cozy: 'cozy_warm',
+  affectionate_melt: 'cozy_warm',
+  hug_bliss: 'adore_brief',
   curious: 'curious_headtilt',
+  curious_tilt: 'curious_headtilt',
   sparkle: 'fascinated_sparkle',
+  sparkle_wonder: 'fascinated_sparkle',
   thinking: 'pondering_hmm',
   wink: 'teasing_wink',
   playful_wink: 'teasing_wink',
@@ -104,8 +114,10 @@ const EXPR_ALIASES: Record<string, MiExpressionPresetId> = {
   mad: 'huffy_glare',
   startled: 'startled_pinprick',
   startled_wide: 'startled_pinprick',
-  surprised: 'startled_pinprick',
+  surprised: 'dramatic_gasp',
+  surprised_o: 'dramatic_gasp',
   sleepy: 'sleepy_heavy',
+  sleepy_drowsy: 'sleepy_heavy',
   sleepy_blink: 'sleepy_heavy',
   tired: 'sleepy_heavy',
   dreamy: 'daydreaming',
@@ -123,18 +135,34 @@ const VALID_INTENTS_SET: ReadonlySet<string> = new Set(SLOT1_INTENTS);
 const INTENT_ALIASES: Record<string, Slot1DirectiveIntent> = {
   hug: 'hug_user',
   embrace: 'hug_user',
+  ask_hug: 'offer_hug',
+  open_arms: 'offer_hug',
   wave: 'wave_user',
   greet: 'wave_user',
   sit: 'sit_together',
+  sit_bench: 'sit_together',
+  sit_picnic: 'sit_together',
   follow: 'follow_user',
   walk_with: 'follow_user',
   show_sketch: 'show_drawing',
+  admire_user_drawing: 'show_drawing',
   draw: 'draw_nearby',
   sketch_here: 'draw_nearby',
+  sketch_ground: 'draw_nearby',
+  easel: 'sketch_easel',
+  draw_easel: 'sketch_easel',
   ball: 'play_ball',
   kick_ball: 'play_ball',
+  invite_ball: 'play_ball',
+  chimes: 'visit_chimes',
+  play_chimes: 'visit_chimes',
+  carousel: 'visit_carousel',
+  wind_carousel: 'visit_carousel',
   back_off: 'keep_distance',
   distance: 'keep_distance',
+  rest_sleep: 'rest',
+  nap: 'rest',
+  sleep: 'rest',
 };
 
 export function normalizeSlot1ExpressionPreset(raw: string | null | undefined): MiExpressionPresetId | null {

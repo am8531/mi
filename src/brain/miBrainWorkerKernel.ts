@@ -109,6 +109,11 @@ export type BrainWorkerRequest =
       id: number;
       type: 'consolidate_dreams';
       nowMs?: number;
+    }
+  | {
+      id: number;
+      type: 'nudge_drives';
+      deltas: Partial<WorkerHomeostaticDrives>;
     };
 
 export type BrainWorkerResponse =
@@ -535,6 +540,28 @@ export class MiBrainWorkerKernel {
       updatedAt: Date.now(),
     };
   }
+
+  /**
+   * Applies strictly bounded reflection drive shifts (`[-0.08, +0.08]` per drive)
+   * so LLM reflection gently nudges Mi's mood without jarring jumps.
+   */
+  public nudgeDrives(deltas: Partial<WorkerHomeostaticDrives>): BrainWorkerSnapshot {
+    const MAX_SHIFT = 0.08;
+    const clampDelta = (v: number | undefined): number => {
+      if (typeof v !== 'number' || !Number.isFinite(v)) return 0;
+      return Math.max(-MAX_SHIFT, Math.min(MAX_SHIFT, v));
+    };
+    const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
+
+    this.drives.loneliness = clamp01(this.drives.loneliness + clampDelta(deltas.loneliness));
+    this.drives.warmth = clamp01(this.drives.warmth + clampDelta(deltas.warmth));
+    this.drives.curiosity = clamp01(this.drives.curiosity + clampDelta(deltas.curiosity));
+    this.drives.playfulness = clamp01(this.drives.playfulness + clampDelta(deltas.playfulness));
+    this.drives.energy = clamp01(this.drives.energy + clampDelta(deltas.energy));
+    this.drives.trust = clamp01(this.drives.trust + clampDelta(deltas.trust));
+    this.drives.grudge = clamp01(this.drives.grudge + clampDelta(deltas.grudge));
+    return this.getSnapshot();
+  }
 }
 
 /**
@@ -600,5 +627,11 @@ export function handleBrainWorkerRequest(
         snapshot: res.snapshot,
       };
     }
+    case 'nudge_drives':
+      return {
+        id: req.id,
+        type: 'snapshot',
+        snapshot: kernel.nudgeDrives(req.deltas),
+      };
   }
 }

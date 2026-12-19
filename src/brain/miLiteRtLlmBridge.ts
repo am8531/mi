@@ -23,7 +23,14 @@ import {
   type CognitivePacket,
   type CognitivePromptInput,
 } from './cognitiveJsonSchema';
-import { parseSlot1Directives, stripSlot1DirectiveTags } from './miSlot1Directives';
+import {
+  normalizeSlot1ExpressionPreset,
+  normalizeSlot1Intent,
+  parseSlot1Directives,
+  stripSlot1DirectiveTags,
+  type Slot1DirectiveIntent,
+} from './miSlot1Directives';
+import type { MiExpressionPresetId } from '../character/miExpressionRig';
 import type { VoiceChatMessage } from './voicePromptAndParser';
 
 export type Slot1EngineMode = 'llamacpp' | 'litertlm';
@@ -84,9 +91,29 @@ export interface LiteRtLlmStatusResult {
   npuDiagnostic?: string | null;
 }
 
+export interface LiteRtLlmOneShotOptions {
+  prompt: string;
+  systemPrompt?: string;
+  temperature?: number;
+  maxTokens?: number;
+}
+
+export interface LiteRtLlmOneShotResult {
+  ok: boolean;
+  skipped?: boolean;
+  reason?: string | null;
+  text: string;
+  rawText?: string;
+  latencyMs?: number;
+  backend?: Slot1ActiveBackend;
+  activeBackend?: string;
+  npuLibsFound?: boolean;
+}
+
 export interface MiLiteRtLlmPlugin {
   loadModel(options: LiteRtLlmLoadModelOptions): Promise<LiteRtLlmLoadModelResult>;
   generate(options: LiteRtLlmGenerateOptions): Promise<LiteRtLlmGenerateResult>;
+  generateOneShot(options: LiteRtLlmOneShotOptions): Promise<LiteRtLlmOneShotResult>;
   testLlm(options?: LiteRtLlmTestOptions): Promise<LiteRtLlmTestResult>;
   resetConversation(): Promise<{ ok: boolean }>;
   unloadModel(): Promise<{ ok: boolean }>;
@@ -176,13 +203,21 @@ export function resolveLiteRtDownloadAuthToken(
 }
 
 /**
- * Clean, lightweight system instruction passed directly to LiteRT-LM `ConversationConfig`
- * via `Contents.of(systemPrompt)`. Deliberately avoids rigid 6-tag shorthand schemas,
- * placeholder words, or manual `<start_of_turn>` tags so Gemma 3 / Gemma 4 models
- * answer naturally in 1–2 short lowercase sentences.
+ * Clean executive system instruction passed to LiteRT-LM `ConversationConfig`
+ * via `Contents.Companion.of(systemPrompt)`. Uses plain natural prose plus optional
+ * flat uppercase directive lines (zero dense bracket shorthand) so Gemma 4 E2B
+ * stays expressive and reliable without ever producing "unparsable" failures.
  */
-export const LITERT_MI_SYSTEM_PROMPT =
-  'You are Mi, a small quiet person living in a white sketchbook meadow with a bench, easel, wooden carousel, mailbox, ball, puddle, gazebo, garden, and tree. Answer in 1 to 2 short, natural lowercase sentences. Stay warm, observant, literal, and direct without robotic assistant chatter or extra formatting.';
+export const LITERT_MI_SYSTEM_PROMPT = [
+  'You are Mi, a small quiet person living in a white sketchbook meadow with a bench, easel, wooden carousel, mailbox, ball, puddle, gazebo, garden, chimes, and tree.',
+  'Reply naturally in 1 to 3 short lowercase sentences. Stay warm, observant, literal, and direct—never sound like a polite AI assistant.',
+  'You may include these optional uppercase lines before or after your reply:',
+  'EXPR: gentle_smile | beaming_joy | cozy_warm | shy_avert | pouty_cheeks | tsundere_avert | playful_spark | teasing_wink | curious_tilt | sparkle_wonder | sleepy_drowsy | hug_bliss | surprised_o | affectionate_melt',
+  'ACTION: none | hug_user | offer_hug | wave_user | sit_together | follow_user | draw_nearby | sketch_easel | show_drawing | play_ball | visit_chimes | visit_carousel | keep_distance | rest',
+  'THOUGHT: one short private inner thought',
+  'MEM: short memory note ONLY if the user shared something personal or meaningful',
+  'REPLY: what you say out loud',
+].join('\n');
 
 /**
  * Pure helper: returns true for safe `.litertlm` Brain LLM files in `models/`,
@@ -286,28 +321,33 @@ export function formatSlot1AcceleratorBadge(params: {
 
 /**
  * Pure helper: builds separate `{ systemPrompt, userPrompt }` strings for LiteRT-LM
- * `ConversationConfig` (`Contents.of(systemPrompt)`) + `Conversation.sendMessage(userPrompt)`.
- * Keeps the system instruction crisp and natural without 6-tag schemas or manual turn tokens.
+ * `ConversationConfig` (`Contents.Companion.of(systemPrompt)`) + `Conversation.sendMessage(userPrompt)`.
+ * Injects the Unified Live Sensory & World Packet when provided (or compact dynamic state header).
  */
 export function buildLiteRtChatPrompts(input: CognitivePromptInput): {
   systemPrompt: string;
   userPrompt: string;
 } {
-  const contextLine = formatDynamicStateHeader({
-    near: input.near,
-    mood: input.mood,
-    sees: input.sees,
-    recalled: input.recalled,
-    surprisePct: input.surprisePct,
-    changeDelta: input.changeDelta,
-    workingMemory: input.workingMemory,
-    returnNote: input.returnNote,
-    verifiedFact: input.verifiedFact,
-    emotionContext: input.emotionContext,
-    avatarPresence: input.avatarPresence,
-  });
+  const sections: string[] = [];
 
-  const sections: string[] = [contextLine];
+  if (input.sensoryPacket && input.sensoryPacket.trim().length > 0) {
+    sections.push(input.sensoryPacket.trim());
+  } else {
+    const contextLine = formatDynamicStateHeader({
+      near: input.near,
+      mood: input.mood,
+      sees: input.sees,
+      recalled: input.recalled,
+      surprisePct: input.surprisePct,
+      changeDelta: input.changeDelta,
+      workingMemory: input.workingMemory,
+      returnNote: input.returnNote,
+      verifiedFact: input.verifiedFact,
+      emotionContext: input.emotionContext,
+      avatarPresence: input.avatarPresence,
+    });
+    sections.push(contextLine);
+  }
 
   const recent = (input.recentExchanges ?? []).slice(-3);
   if (recent.length > 0) {
@@ -324,7 +364,7 @@ export function buildLiteRtChatPrompts(input: CognitivePromptInput): {
   }
 
   const userText = (input.userMessage ?? '').trim() || 'hi mi.';
-  sections.push(userText);
+  sections.push(`User: ${userText}`);
 
   return {
     systemPrompt: LITERT_MI_SYSTEM_PROMPT,
@@ -334,25 +374,42 @@ export function buildLiteRtChatPrompts(input: CognitivePromptInput): {
 
 /**
  * Pure helper: strips Gemma 4 / reasoning thought blocks (`<|thought|>...<|thought|>`,
- * `<thought>...</thought>`, `<think>...</think>`) and stray special chat tokens.
+ * `<thought>...</thought>`, `<think>...</think>`) and stray special chat tokens while
+ * preserving line breaks so uppercase directive lines (`EXPR:`, `ACTION:`, `REPLY:`, etc.)
+ * parse cleanly.
  */
-export function stripLiteRtThoughtAndNoise(rawText: string): string {
+export function stripLiteRtThoughtPreserveLines(rawText: string): string {
   if (!rawText || typeof rawText !== 'string') return '';
   return rawText
-    .replace(/<\|thought\|>[\s\S]*?<\|thought\|>/gi, ' ')
-    .replace(/<\|thought\|>[\s\S]*$/gi, ' ')
-    .replace(/<thought\b[^>]*>[\s\S]*?<\/thought>/gi, ' ')
-    .replace(/<thought\b[^>]*>[\s\S]*$/gi, ' ')
-    .replace(/<\/thought>/gi, ' ')
-    .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, ' ')
-    .replace(/<think\b[^>]*>[\s\S]*$/gi, ' ')
-    .replace(/<\/think>/gi, ' ')
-    .replace(/<\/?start_of_turn>(?:model|user|system)?/gi, ' ')
-    .replace(/<\/?end_of_turn>/gi, ' ')
-    .replace(/<\|(?:eot_id|im_end|im_start|end|begin_of_text|end_of_text)\|>/gi, ' ')
-    .replace(/<\/?(?:bos|eos)>/gi, ' ')
-    .replace(/\s+/g, ' ')
+    .replace(/<\|thought\|>[\s\S]*?<\/?\|thought\|>/gi, '')
+    .replace(/<\|thought\|>[\s\S]*$/gi, '')
+    .replace(/<\/\|thought\|>/gi, '')
+    .replace(/<thought\b[^>]*>[\s\S]*?<\/thought>/gi, '')
+    .replace(/<thought\b[^>]*>[\s\S]*$/gi, '')
+    .replace(/<\/thought>/gi, '')
+    .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think\b[^>]*>[\s\S]*$/gi, '')
+    .replace(/<\/think>/gi, '')
+    .replace(/<\/?start_of_turn>(?:model|user|system)?/gi, '')
+    .replace(/<\/?end_of_turn>/gi, '')
+    .replace(/<\|(?:eot_id|im_end|im_start|end|begin_of_text|end_of_text)\|>/gi, '')
+    .replace(/<\/?(?:bos|eos)>/gi, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .filter((line) => line.length > 0)
+    .join('\n')
     .trim();
+}
+
+/**
+ * Pure helper: strips Gemma 4 / reasoning thought blocks and collapses whitespace to one line.
+ */
+export function stripLiteRtThoughtAndNoise(rawText: string): string {
+  const cleaned = stripLiteRtThoughtPreserveLines(rawText);
+  if (!cleaned) return '';
+  return cleaned.replace(/\s+/g, ' ').trim();
 }
 
 const VALID_COGNITIVE_MOOD_SET = new Set<string>(COGNITIVE_MOODS);
@@ -369,37 +426,165 @@ function coerceCognitiveMood(raw: string | null | undefined, fallback?: string):
   return 'curious';
 }
 
+function inferMoodFromExprPreset(
+  expr: MiExpressionPresetId | null,
+  fallback?: string,
+): CognitiveMood {
+  if (!expr) return coerceCognitiveMood(null, fallback);
+  switch (expr) {
+    case 'beaming_joy':
+    case 'giggling_squint':
+    case 'playful_spark':
+    case 'teasing_wink':
+    case 'proud_puff':
+      return 'excited';
+    case 'gentle_smile':
+    case 'adore_brief':
+    case 'soft_content':
+      return 'happy';
+    case 'cozy_warm':
+    case 'zen_peaceful':
+    case 'daydreaming':
+      return 'cozy';
+    case 'shy_avert':
+    case 'flustered_blush':
+    case 'embarrassed_hide':
+    case 'touched_teary':
+      return 'shy';
+    case 'pouty_cheeks':
+    case 'huffy_glare':
+    case 'tsundere_avert':
+      return 'pouty';
+    case 'sleepy_heavy':
+    case 'lonely_wistful':
+      return 'sleepy';
+    case 'curious_headtilt':
+    case 'fascinated_sparkle':
+    case 'pondering_hmm':
+    case 'dramatic_gasp':
+    case 'startled_pinprick':
+    default:
+      return 'curious';
+  }
+}
+
 const OPTIONAL_BRACKET_TAG_RE = /\[(?:th|m|a|t|mem|r|mood|action|target|thought|reply)(?::[^\]]*)?\]/gi;
+const EMPTY_DIRECTIVE_VALUES = new Set(['none', 'null', 'n/a', 'na', '-', 'nothing', 'empty']);
+
+function normalizeOptionalDirectiveText(raw: string, maxChars: number): string {
+  const clean = raw
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return '';
+  if (EMPTY_DIRECTIVE_VALUES.has(clean.toLowerCase())) return '';
+  return clean.length > maxChars ? `${clean.slice(0, maxChars - 1).trim()}…` : clean;
+}
+
+/**
+ * Splits inline directive labels (`EXPR: ... ACTION: ... REPLY: ...`) onto separate lines
+ * even if the NPU model emitted everything on one horizontal line.
+ */
+function expandInlineDirectiveLines(text: string): string {
+  return text.replace(
+    /(^|[\s;|])((?:EXPR|EXPRESSION|ACTION|INTENT|THOUGHT|MEM|MEMORY|REPLY)\s*:)/gi,
+    (_m, lead, label) => `${lead ? '\n' : ''}${label}`,
+  );
+}
 
 /**
  * Pure helper: parses ANY LiteRT-LM output cleanly into a `CognitivePacket`.
- * - Strips `<|thought|>`, `<thought>`, `<think>`, and special turn tokens.
+ * - Strips `<|thought|>`, `<thought>`, `<think>`, and special turn tokens first.
  * - Accepts valid JSON if the model emits it.
- * - Treats bracket tags (`[m]`, `[a]`, `[t]`, `[mem]`, `[r]`, `[th]`, `[expr:...]`, `[intent:...]`)
- *   as strictly optional, extracting optional mood/directives and stripping stray brackets.
- * - NEVER rejects a non-empty plain-text reply as "unparsable" (even a single word like "night.").
- *   Returns `null` ONLY when the cleaned reply is genuinely empty.
+ * - Extracts flat uppercase directives (`EXPR:`, `ACTION:`, `THOUGHT:`, `MEM:`, `REPLY:`)
+ *   case-insensitively whether placed BEFORE or AFTER the spoken reply, or inline.
+ * - Also honors optional `[expr:...]` / `[intent:...]` bracket tags.
+ * - HARD FAIL-SAFE: NEVER rejects non-empty plain text as "unparsable" when `REPLY:` or
+ *   all directive tags are omitted. Returns `null` ONLY when genuinely empty.
  */
 export function parseLiteRtLlmReply(
   rawText: string,
   fallbackMood?: string,
 ): CognitivePacket | null {
-  const withoutThoughts = stripLiteRtThoughtAndNoise(rawText);
-  if (!withoutThoughts) return null;
+  const preservedLines = stripLiteRtThoughtPreserveLines(rawText);
+  if (!preservedLines) return null;
+
+  const flatCleaned = preservedLines.replace(/\s+/g, ' ').trim();
 
   // 1. If the model happened to emit valid Cognitive JSON, honor it directly.
-  if (withoutThoughts.includes('{') && withoutThoughts.includes('}')) {
-    const jsonPacket = parseCognitiveJsonPacket(withoutThoughts);
-    if (jsonPacket && jsonPacket.reply.trim().length > 0) {
+  if (flatCleaned.includes('{') && flatCleaned.includes('}')) {
+    const jsonPacket = parseCognitiveJsonPacket(flatCleaned);
+    if (jsonPacket && (jsonPacket.reply.trim().length > 0 || jsonPacket.action !== 'none')) {
       return jsonPacket;
     }
   }
 
-  // 2. Extract optional [expr:...] / [intent:...] directives without requiring them.
-  const directives = parseSlot1Directives(withoutThoughts);
-  let candidate = stripSlot1DirectiveTags(withoutThoughts);
+  // 2. Extract flat uppercase directives (`EXPR:`, `ACTION:`, `THOUGHT:`, `MEM:`, `REPLY:`)
+  let directiveExpr: MiExpressionPresetId | null = null;
+  let directiveIntent: Slot1DirectiveIntent = 'none';
+  let extractedThought = '';
+  let extractedMem = '';
+  const explicitReplyParts: string[] = [];
+  const plainFallbackParts: string[] = [];
 
-  // 3. Extract optional shorthand [m] mood or [r] reply if present, then strip all bracket tags.
+  const expandedLines = expandInlineDirectiveLines(preservedLines)
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  for (const line of expandedLines) {
+    const dirMatch = line.match(
+      /^(EXPR|EXPRESSION|ACTION|INTENT|THOUGHT|MEM|MEMORY|REPLY)\s*:\s*(.*)$/i,
+    );
+    if (dirMatch) {
+      const key = dirMatch[1].toUpperCase();
+      const val = (dirMatch[2] ?? '').trim();
+      if (key === 'EXPR' || key === 'EXPRESSION') {
+        const token = val.split(/[\s,|]+/)[0] ?? val;
+        const parsed = normalizeSlot1ExpressionPreset(token) ?? normalizeSlot1ExpressionPreset(val);
+        if (parsed) directiveExpr = parsed;
+      } else if (key === 'ACTION' || key === 'INTENT') {
+        const token = val.split(/[\s,|]+/)[0] ?? val;
+        const parsed = normalizeSlot1Intent(token);
+        if (parsed !== 'none') {
+          directiveIntent = parsed;
+        } else {
+          const fallbackParsed = normalizeSlot1Intent(val);
+          if (fallbackParsed !== 'none') directiveIntent = fallbackParsed;
+        }
+      } else if (key === 'THOUGHT') {
+        const th = normalizeOptionalDirectiveText(val, 110);
+        if (th) extractedThought = th;
+      } else if (key === 'MEM' || key === 'MEMORY') {
+        const mem = normalizeOptionalDirectiveText(val, 120);
+        if (mem) extractedMem = mem;
+      } else if (key === 'REPLY') {
+        if (val) explicitReplyParts.push(val);
+      }
+    } else {
+      plainFallbackParts.push(line);
+    }
+  }
+
+  // Prefer explicit `REPLY:` lines; if model also wrote unlabelled prose after/before directives
+  // and omitted `REPLY:`, seamlessly treat all remaining plain text as Mi's spoken reply!
+  const rawCandidate =
+    explicitReplyParts.length > 0
+      ? explicitReplyParts.join(' ')
+      : plainFallbackParts.join(' ');
+
+  // 3. Also extract optional `[expr:...]` / `[intent:...]` bracket tags if present
+  const bracketDirectives = parseSlot1Directives(rawCandidate || flatCleaned);
+  if (!directiveExpr && bracketDirectives.expr) {
+    directiveExpr = bracketDirectives.expr;
+  }
+  if (directiveIntent === 'none' && bracketDirectives.intent !== 'none') {
+    directiveIntent = bracketDirectives.intent;
+  }
+
+  let candidate = stripSlot1DirectiveTags(rawCandidate);
+
+  // 4. Extract optional shorthand [m] mood or [r] reply if present, then strip stray brackets
   let detectedMood: string | null = null;
   const moodBracketMatch = candidate.match(/\[m(?::\s*([a-z]+))?\]\s*([a-z]+)?/i);
   if (moodBracketMatch) {
@@ -418,20 +603,28 @@ export function parseLiteRtLlmReply(
     .replace(/\s+/g, ' ')
     .trim();
 
-  if (!candidate) return null;
+  // Fail-safe: if reply is empty and there is no physical action, return null;
+  // otherwise accept any clean non-empty text (even a single word like "night.") or silent action.
+  if (!candidate && directiveIntent === 'none') {
+    return null;
+  }
 
-  // Keep response crisp (max 240 chars, never truncating short natural replies).
-  const finalReply = candidate.length > 240 ? `${candidate.slice(0, 237).trim()}...` : candidate;
+  const finalReply = candidate.length > 260 ? `${candidate.slice(0, 257).trim()}...` : candidate;
+  const mood = detectedMood
+    ? coerceCognitiveMood(detectedMood, fallbackMood)
+    : directiveExpr
+      ? inferMoodFromExprPreset(directiveExpr, fallbackMood)
+      : coerceCognitiveMood(null, fallbackMood);
 
   return {
-    thought: 'listening quietly',
-    mood: coerceCognitiveMood(detectedMood, fallbackMood),
+    thought: extractedThought,
+    mood,
     action: 'none',
     target: 'none',
-    memory: '',
+    memory: extractedMem,
     reply: finalReply,
-    directiveExpr: directives.expr,
-    directiveIntent: directives.intent,
+    directiveExpr,
+    directiveIntent,
   };
 }
 

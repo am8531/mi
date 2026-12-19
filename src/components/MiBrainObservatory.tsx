@@ -25,6 +25,7 @@ import {
   Cpu,
   Database,
   Eye,
+  Sparkles,
   Star,
   Terminal,
   Trash2,
@@ -56,6 +57,10 @@ import {
   useSemanticMemorySnapshot,
 } from '../brain/miBrainWorker';
 import { useAgencySnapshot } from '../brain/miAgencyEngine';
+import {
+  miReflectionEngine,
+  useReflectionSnapshot,
+} from '../brain/miReflectionEngine';
 import {
   MOE_REACTOR_COLORS,
   buildNamedLandmarkExpectations,
@@ -401,6 +406,7 @@ export function MiBrainObservatory() {
   const workerSnap = useBrainWorkerSnapshot();
   const semanticMem = useSemanticMemorySnapshot();
   const agencySnap = useAgencySnapshot();
+  const reflectionSnap = useReflectionSnapshot();
   const avatarPresence = useUserAvatarPresence();
   const memories = useWorldStore((s) => s.memories);
   const easelDataUrl = useWorldStore((s) => s.easelDataUrl);
@@ -690,6 +696,118 @@ export function MiBrainObservatory() {
                 <span className="text-slate-300 text-right leading-snug line-clamp-2">
                   {workingMemoryNote}
                 </span>
+              </div>
+            </section>
+
+            {/* Module 3B: Brain Activity -> Reflecting (Stateless NPU/Local Inner Reflection) */}
+            <section
+              aria-label="Brain Activity Reflecting"
+              data-testid="brain-reflecting-card"
+              className="obsidian-hud-card rounded-xl p-3 space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-sketch-mono text-[10px] font-semibold uppercase tracking-wider text-violet-300 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-violet-300" />
+                  <span>REFLECTING</span>
+                </span>
+
+                <span
+                  data-testid="reflecting-status-badge"
+                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border font-sketch-mono text-[9.5px] font-semibold whitespace-nowrap ${
+                    reflectionSnap.isReflecting
+                      ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-100'
+                      : 'border-violet-400/35 bg-violet-500/12 text-violet-200'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      reflectionSnap.isReflecting
+                        ? 'bg-cyan-300 observatory-pulse-dot'
+                        : 'bg-violet-300'
+                    }`}
+                  />
+                  {reflectionSnap.statusLabel}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={reflectionSnap.autoReflectEnabled}
+                    onChange={(e) => miReflectionEngine.setAutoReflectEnabled(e.target.checked)}
+                    data-testid="toggle-auto-reflect"
+                    className="sr-only peer"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                      reflectionSnap.autoReflectEnabled
+                        ? 'bg-violet-500/45 border-violet-400/70'
+                        : 'bg-slate-800/90 border-slate-600/70'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                        reflectionSnap.autoReflectEnabled ? 'translate-x-4' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </span>
+                  <span className="font-sketch-mono text-[10px] text-slate-200">
+                    Auto-Reflect when idle
+                  </span>
+                </label>
+
+                <button
+                  type="button"
+                  data-testid="reflect-now-btn"
+                  disabled={reflectionSnap.isReflecting}
+                  onClick={() => void miReflectionEngine.reflectNow({ reason: 'manual reflection', manual: true })}
+                  className="px-2.5 py-1 rounded-lg border border-violet-400/45 bg-violet-500/18 hover:bg-violet-500/28 disabled:opacity-50 font-sketch-mono text-[10px] font-semibold uppercase tracking-wide text-violet-100 transition-colors cursor-pointer"
+                >
+                  {reflectionSnap.isReflecting ? 'Reflecting…' : 'Reflect Now'}
+                </button>
+              </div>
+
+              <div
+                data-testid="last-reflection-readout"
+                className="rounded-lg bg-[#050812] border border-violet-400/18 px-2.5 py-2 space-y-1 font-sketch-mono text-[10.5px]"
+              >
+                {reflectionSnap.lastReflectionText ? (
+                  <>
+                    <div className="flex items-center justify-between gap-2 text-[9px] text-slate-400">
+                      <span className="text-violet-300/90 uppercase">
+                        {reflectionSnap.lastReflectionSource ?? 'Cortex'}
+                      </span>
+                      <span className="tabular-nums">
+                        {reflectionSnap.lastReflectionAt
+                          ? new Date(reflectionSnap.lastReflectionAt).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              second: '2-digit',
+                            })
+                          : ''}
+                      </span>
+                    </div>
+                    <p className="text-violet-100 leading-relaxed">
+                      “{reflectionSnap.lastReflectionText}”
+                    </p>
+                    {reflectionSnap.lastDriveShiftSummary && (
+                      <div className="text-[9px] text-emerald-300/90">
+                        DRIVE_SHIFT · {reflectionSnap.lastDriveShiftSummary}
+                      </div>
+                    )}
+                    {reflectionSnap.lastCoreMem && (
+                      <div className="text-[9px] text-amber-200/90">
+                        CORE_MEM · {reflectionSnap.lastCoreMem}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <p className="text-slate-400 text-[10px]">
+                    Quiet reflection ready — Mi will pause to reflect when idle, or tap Reflect Now.
+                  </p>
+                )}
               </div>
             </section>
 

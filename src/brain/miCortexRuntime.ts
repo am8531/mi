@@ -40,6 +40,7 @@ import {
   type StoredTaughtDrawing,
 } from './brainStorage';
 import { miBrainRuntime } from './miBrainRuntime';
+import { miReflectionEngine } from './miReflectionEngine';
 import {
   EPISODIC_GATE_DIM,
   EPISODIC_H_DIM,
@@ -1324,52 +1325,8 @@ class MiCortexRuntime {
       }
     }
 
-    // Opt-in Deep Inner Reflection (LLM): every ~25s after a notable event when a local LLM is loaded
-    if (
-      miMindStream.isDeepReflectionEnabled() &&
-      onnxSenses.isLlmReady() &&
-      !this.deepReflectionBusy
-    ) {
-      const msSnap = miMindStream.getSnapshot();
-      const now = Date.now();
-      if (
-        msSnap.lastNotableEventAt > this.lastDeepReflectionAt &&
-        now - this.lastDeepReflectionAt >= 25_000
-      ) {
-        void this.runDeepInnerReflection(primaryFocus, msSnap.lastNotableEventText);
-      }
-    }
-  }
-
-  private async runDeepInnerReflection(
-    primaryFocus: PrimaryAttentionFocus | null,
-    notableEvent: string,
-  ): Promise<void> {
-    if (this.deepReflectionBusy || !miNativeLlm.isReady()) return;
-    this.deepReflectionBusy = true;
-    this.lastDeepReflectionAt = Date.now();
-    try {
-      const neuralCtx = this.buildNeuralVoiceContext();
-      const sight = primaryFocus
-        ? `${primaryFocus.label} (${primaryFocus.distance.toFixed(1)}m ${primaryFocus.relativeDir}, ${primaryFocus.liveState})`
-        : 'the quiet paper clearing';
-      const reply = await miNativeLlm.generateShortReflection(
-        'You are Mi’s quiet private inner voice. Write ONE very short first-person inner thought (max 14 words, lowercase, no quotes) grounded strictly in what she sees.',
-        `${neuralCtx}\nSeeing right now: ${sight}\nRecent event: ${notableEvent}\nInner thought:`,
-        28,
-      );
-      if (reply && reply.text) {
-        miMindStream.pushThought(
-          'FEEL',
-          reply.text,
-          `LLM reflection · ${reply.model}`,
-          false,
-          true,
-        );
-      }
-    } finally {
-      this.deepReflectionBusy = false;
-    }
+    // Auto-Reflect engine: runs stateless Slot 1 one-shot reflections during quiet idle or after notable events
+    void miReflectionEngine.maybeAutoReflect(Date.now(), this.deepReflectionBusy);
   }
 
   /**

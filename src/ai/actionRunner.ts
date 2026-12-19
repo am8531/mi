@@ -42,6 +42,7 @@ import { miDistillationStore } from '../brain/miDistillationStore';
 import { miPresence } from '../brain/miPresence';
 import { miBuiltInCortex } from '../brain/miBuiltInCortex';
 import { miEmotionState, type LingeringCategory } from '../brain/miEmotionState';
+import { collectLiveSensoryPacket } from '../brain/miSensoryCollector';
 import { routeDialogueExpression } from '../character/miExpressionRig';
 import {
   composeBuiltInReply,
@@ -625,6 +626,7 @@ class ActionRunner {
     if (plan.memoryToAdd) {
       worldStore.addMemory(plan.memoryToAdd, 'fact');
       void miWorldModel.teachFact(plan.memoryToAdd, 'remembered');
+      miBrainWorker.syncMemories(normalizeMemoryItemsToRecords(worldStore.getState().memories));
       onnxSenses.logMemoryEvent(`[MEM] Saved cognitive memory: "${plan.memoryToAdd}"`);
     }
     if (plan.diaryNoteToAdd) {
@@ -717,6 +719,10 @@ class ActionRunner {
         focusTarget: worldStore.anim.focusTarget?.label ?? topClipNow ?? 'clearing',
         weather: stSnap.settings.weather,
       });
+      const liveSensoryPacket = collectLiveSensoryPacket({
+        queryText: params.cleanInput,
+        recalledMemoriesOverride: topMemories ? [topMemories] : undefined,
+      });
       const nativeGen = await miNativeLlm.generateCognitivePacket({
         verifiedFact: enrichedVerifiedFact,
         mood: params.mood,
@@ -731,6 +737,7 @@ class ActionRunner {
         returnNote,
         emotionContext,
         avatarPresence: formatAvatarPresenceForLlm(userAvatarPresence),
+        sensoryPacket: liveSensoryPacket.text,
       });
       if (nativeGen) {
         onnxSenses.logVoiceRaw(nativeGen.modelLabel, nativeGen.rawText);
@@ -1010,6 +1017,16 @@ class ActionRunner {
         weather: stLive.settings.weather,
       });
 
+      const liveSensoryPacket = collectLiveSensoryPacket({
+        queryText: cleanInput,
+        recalledMemoriesOverride:
+          semanticHitsSlot1.length > 0
+            ? semanticHitsSlot1.slice(0, 3).map((h) => h.record.text)
+            : recalledMem
+              ? [recalledMem.text]
+              : undefined,
+      });
+
       const nativeGen = await miNativeLlm.generateCognitivePacket({
         verifiedFact,
         mood,
@@ -1025,6 +1042,7 @@ class ActionRunner {
         returnNote,
         emotionContext,
         avatarPresence: formatAvatarPresenceForLlm(userAvatarPresence),
+        sensoryPacket: liveSensoryPacket.text,
       });
 
       if (nativeGen) {
@@ -1032,14 +1050,18 @@ class ActionRunner {
         const isSilentActionTurn =
           nativeGen.packet.reply.trim().length === 0 && nativeGen.packet.action !== 'none';
 
+        const isLiteRtNaturalReply =
+          nativeGen.modelKey === 'litertlm' && nativeGen.packet.reply.trim().length >= 2;
         const verdict = isSilentActionTurn
           ? { accepted: true, reason: 'silent_action' }
-          : verifyGroundedVoiceReply({
-              rawReply: nativeGen.packet.reply,
-              cleanedReply: nativeGen.packet.reply,
-              requiredKeywords: [],
-              verifiedFact,
-            });
+          : isLiteRtNaturalReply
+            ? { accepted: true, reason: 'litertlm_fail_safe' }
+            : verifyGroundedVoiceReply({
+                rawReply: nativeGen.packet.reply,
+                cleanedReply: nativeGen.packet.reply,
+                requiredKeywords: [],
+                verifiedFact,
+              });
 
         // Accept any clean non-empty reply OR an intentional silent physical action (`r === ""` with `a !== 'none'`)
         if (verdict.accepted && (isSilentActionTurn || nativeGen.packet.reply.length >= 2)) {

@@ -67,6 +67,20 @@ export function BrainInferenceTab() {
           }
         />
 
+        <TuneToggle
+          label="LLM Autonomous Decisions"
+          subtitle="Let Mi's loaded Slot 1 NPU/GPU LLM choose her idle actions, expressions & rare remarks"
+          checked={b.llmAutonomousDecisions}
+          testId="toggle-llm-autonomous-decisions"
+          onToggle={() =>
+            miTuneStore.updateParam(
+              'brain',
+              'llmAutonomousDecisions',
+              !b.llmAutonomousDecisions,
+            )
+          }
+        />
+
         <TuneSlider
           id="tune-solo-activity-pace"
           testId="slider-solo-activity-pace"

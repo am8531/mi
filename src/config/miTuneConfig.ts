@@ -102,6 +102,7 @@ export interface BrainTuneSection {
   autoDrawFrequency: number;
   allowMiClearOldSketches: boolean;
   miInitiativeLevel: MiInitiativeLevel;
+  llmAutonomousDecisions: boolean;
 }
 
 export interface MemoryTuneSection {
@@ -299,6 +300,7 @@ export const DEFAULT_MI_TUNE_CONFIG: MiTuneConfig = {
     autoDrawFrequency: 1.0,
     allowMiClearOldSketches: false,
     miInitiativeLevel: 'balanced',
+    llmAutonomousDecisions: true,
   },
   memory: {
     topKRecall: 4,
@@ -549,6 +551,10 @@ export function sanitizeMiTuneConfig(raw: unknown): MiTuneConfig {
       b.miInitiativeLevel === 'affectionate'
         ? b.miInitiativeLevel
         : base.brain.miInitiativeLevel,
+    llmAutonomousDecisions: asBool(
+      b.llmAutonomousDecisions,
+      base.brain.llmAutonomousDecisions,
+    ),
   };
 
   const m = (src.memory && typeof src.memory === 'object' ? src.memory : {}) as Partial<MemoryTuneSection>;

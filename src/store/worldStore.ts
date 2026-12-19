@@ -47,6 +47,7 @@ import {
 } from '../utils/saveValidation';
 import { sanitizeStandeeSvg } from '../utils/svgSanitizer';
 import { soundEngine } from '../audio/soundEngine';
+import { miSensoryContext } from '../brain/miSensoryContext';
 import {
   QUESTION_EMOTE_TTL_MS,
   SPEECH_AUTO_FADE_MS,
@@ -1272,6 +1273,13 @@ class WorldStore {
         ? `[user poked Mi (${outcome.recentPokeCount}x, grudge ${outcome.grudgeScore.toFixed(2)})]`
         : '[user poked Mi]',
     );
+    miSensoryContext.recordSensoryEvent(
+      'touch_poke',
+      outcome.recentPokeCount > 1
+        ? `user poked Mi ${outcome.recentPokeCount}x (grudge ${outcome.grudgeScore.toFixed(2)})`
+        : 'user poked Mi',
+      now,
+    );
   }
 
   /**
@@ -1328,6 +1336,15 @@ class WorldStore {
     this.anim.caressHandPose = outcome.handPose;
     this.anim.reactionEmotion = null;
     this.anim.reactionExpiresAt = 0;
+    miSensoryContext.recordSensoryEvent(
+      'touch_caress',
+      outcome.resisted
+        ? 'user tried to caress Mi while she was grumpy'
+        : outcome.reconciled
+          ? 'user gently caressed Mi and smoothed her grudge'
+          : 'user gently caressed Mi',
+      now,
+    );
     this.anim.reactionEmoteGlyph = null;
     this.anim.reactionHandPose = null;
 

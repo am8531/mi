@@ -48,6 +48,14 @@ import {
 import { cameraJoystickState } from '../scene/cameraNavMath';
 import { requestAvatarHug } from '../character/avatarHugController';
 import type { Slot1DirectiveIntent } from './miSlot1Directives';
+import { miNativeLlm } from './miNativeLlm';
+import { miReflectionEngine } from './miReflectionEngine';
+import { miSensoryContext } from './miSensoryContext';
+import {
+  requestLlmAutonomousDecision,
+  shouldAllowProactiveSpeech,
+  type ParsedAutonomousDecision,
+} from './miAutonomousDecisionEngine';
 
 export type AutonomousActivityId =
   | 'auto_draw_easel'
@@ -332,6 +340,9 @@ class MiAutonomousLife {
   private lastSitTogetherAt = 0;
   private lastAutoFollowAt = 0;
   private lastSocialAmbientWhisperAt = 0;
+  private nextLlmDecisionAtMs = Date.now() + 34_000;
+  private llmDecisionPending = false;
+  private lastProactiveSpeechAtMs = 0;
 
   public isRunning(): boolean {
     return this.running || miAutoSketcher.isSketching();
@@ -499,6 +510,7 @@ class MiAutonomousLife {
     // Always check avatar despawn farewell even right after avatar turns off
     if (userAvatarState.avatarDespawnSeq !== this.lastSeenDespawnSeq) {
       this.lastSeenDespawnSeq = userAvatarState.avatarDespawnSeq;
+      miSensoryContext.recordSensoryEvent('avatar_gesture', 'user avatar stepped away', nowMs);
       if (this.activeCoPlayMode !== 'none') {
         this.cancelCurrentForCoPlay();
       }
@@ -537,6 +549,40 @@ class MiAutonomousLife {
       nowMs < this.pausedUntilMs
     ) {
       return false;
+    }
+
+    // LLM-Driven Autonomous Decision Tick (every 30–60s when idle & Slot 1 NPU/GPU LLM is loaded & free)
+    if (
+      brainCfg.llmAutonomousDecisions &&
+      !this.llmDecisionPending &&
+      nowMs >= this.nextLlmDecisionAtMs &&
+      nowMs - st.lastActivityAt >= 12_000 &&
+      miNativeLlm.isReady() &&
+      !miNativeLlm.isChatInProgress() &&
+      !miNativeLlm.isBusy()
+    ) {
+      this.llmDecisionPending = true;
+      this.nextLlmDecisionAtMs = nowMs + 30_000 + Math.round(Math.random() * 30_000);
+      void requestLlmAutonomousDecision(nowMs)
+        .then((res) => {
+          if (!res) return;
+          const liveSt = worldStore.getState();
+          if (
+            this.isRunning() ||
+            liveSt.isThinking ||
+            liveSt.drawMode ||
+            liveSt.isDraggingProp ||
+            avatarHugState.phase !== 'none' ||
+            miAgencyEngine.isOfferingHug() ||
+            worldEditStore.isEditMode()
+          ) {
+            return;
+          }
+          this.executeLlmAutonomousDecision(res.decision, res.backend);
+        })
+        .finally(() => {
+          this.llmDecisionPending = false;
+        });
     }
 
     // Two-way autonomous social initiative check (35s–90s cooldown-gated, respects initiative setting)
@@ -865,12 +911,17 @@ class MiAutonomousLife {
 
           worldStore.triggerTimedReaction('curious_headtilt', 3600, 'question', 'hands_chin_think');
           soundEngine.playMailboxLatch();
-          // Off-thread Dream Consolidation: synthesize a semantic-memory letter if memories exist
-          const dreamRes = await miBrainWorker.consolidateDreamsAsync();
-          if (dreamRes?.mailboxLetter && !signal.aborted) {
+          // Personal LLM Mailbox Letter when Slot 1 is loaded & free, falling back to Dream Consolidation
+          let letterText = await miReflectionEngine.generatePersonalMailboxLetter();
+          if (!letterText && !signal.aborted) {
+            const dreamRes = await miBrainWorker.consolidateDreamsAsync();
+            letterText = dreamRes?.mailboxLetter ?? null;
+          }
+          if (letterText && !signal.aborted) {
             const existing = worldStore.getState().mailboxLetters;
-            if (!existing.includes(dreamRes.mailboxLetter)) {
-              worldStore.leaveMailboxNote(dreamRes.mailboxLetter, 'companion');
+            if (!existing.includes(letterText)) {
+              worldStore.leaveMailboxNote(letterText, 'companion');
+              miSensoryContext.recordSensoryEvent('world', 'Mi left a handwritten mailbox letter');
             }
           }
           await sleepAbortable(3800, signal);
@@ -1713,15 +1764,22 @@ class MiAutonomousLife {
   }
 
   /**
-   * Executes a structured Slot 1 `[intent:...]` directive directly in the 3D scene.
+   * Executes a structured Slot 1 `ACTION:` / `[intent:...]` directive directly in the 3D scene.
+   * Respects Mi's lingering grudge state (e.g., gently resisting an immediate hug while grumpy).
    */
   public executeSlot1DirectiveIntent(intent: Slot1DirectiveIntent): void {
     if (!intent || intent === 'none') return;
     const avatarOn = miConfigRef.current.avatar.avatarEnabled && userAvatarState.active;
+    const grudge = miEmotionState.getGrudgeScore();
 
     switch (intent) {
       case 'hug_user': {
         this.cancelCurrentForCoPlay();
+        if (grudge >= 0.55) {
+          worldStore.triggerTimedReaction('tsundere_avert', 3800, 'none', 'hands_hips_pout');
+          miMindStream.recordCurrentThought('still a tiny bit grumpy from those pokes… maybe in a minute.');
+          break;
+        }
         if (avatarOn) {
           const miPos = worldStore.anim.position;
           const dist = Math.hypot(userAvatarState.x - miPos[0], userAvatarState.z - miPos[2]);
@@ -1729,7 +1787,7 @@ class MiAutonomousLife {
           const st = worldStore.getState();
           requestAvatarHug(
             {
-              grudgeScore: miEmotionState.getGrudgeScore(),
+              grudgeScore: grudge,
               loneliness: cortexSnap.moeWeights.lonely ?? 0.15,
               shyness: cortexSnap.moeWeights.shy ?? 0.25,
               isFirstPerson: userAvatarState.firstPerson,
@@ -1743,6 +1801,14 @@ class MiAutonomousLife {
         }
         break;
       }
+      case 'offer_hug':
+        this.cancelCurrentForCoPlay();
+        if (grudge >= 0.55) {
+          worldStore.triggerTimedReaction('tsundere_avert', 3400, 'none', 'hands_hips_pout');
+        } else {
+          void this.executeSocialInitiative('mi_offer_hug');
+        }
+        break;
       case 'wave_user':
         this.cancelCurrentForCoPlay();
         void this.executeSocialInitiative('mi_greet_wave');
@@ -1772,9 +1838,26 @@ class MiAutonomousLife {
         miAutoSketcher.triggerMiDrawNow('floor', preferNear);
         break;
       }
+      case 'sketch_easel':
+        this.cancelCurrentForCoPlay();
+        void this.executeActivity('auto_draw_easel');
+        break;
       case 'play_ball':
         this.cancelCurrentForCoPlay();
         void this.executeSocialInitiative('mi_invite_ball');
+        break;
+      case 'visit_chimes':
+        this.cancelCurrentForCoPlay();
+        miSensoryContext.recordSensoryEvent('chimes', 'Mi went to ring the wind chimes');
+        void this.executeActivity('play_chimes_melody');
+        break;
+      case 'visit_carousel':
+        this.cancelCurrentForCoPlay();
+        void this.executeActivity('spin_carousel_watch');
+        break;
+      case 'rest':
+        this.cancelCurrentForCoPlay();
+        void this.executeActivity('rest_picnic_blanket');
         break;
       case 'keep_distance': {
         this.cancelCurrentForCoPlay();
@@ -1787,6 +1870,98 @@ class MiAutonomousLife {
         worldStore.triggerTimedReaction('tsundere_avert', 3600, 'none', 'hands_hips_pout');
         break;
       }
+    }
+  }
+
+  /**
+   * Executes a parsed LLM Autonomous Decision Tick in the 3D meadow, applying
+   * `EXPR`, logging `THOUGHT`, gating `SAY` by the 60s proactive speech cooldown,
+   * and running the chosen physical activity.
+   */
+  public executeLlmAutonomousDecision(
+    decision: ParsedAutonomousDecision,
+    backendLabel = 'NPU',
+  ): void {
+    const nowMs = Date.now();
+    if (decision.thought) {
+      miMindStream.recordCurrentThought(decision.thought);
+      miMindStream.pushThought(
+        'DECIDE',
+        decision.thought,
+        `LLM Autonomy · ${backendLabel}`,
+        false,
+        true,
+      );
+    }
+    if (decision.expr) {
+      worldStore.triggerTimedReaction(decision.expr, 4400, 'none');
+    }
+    if (
+      decision.say &&
+      miConfigRef.current.brain.unpromptedWhispersEnabled &&
+      shouldAllowProactiveSpeech(this.lastProactiveSpeechAtMs, nowMs) &&
+      worldStore.canAcceptSpeech('ambient')
+    ) {
+      this.lastProactiveSpeechAtMs = nowMs;
+      worldStore.setSpeech(decision.say, decision.say, 4400, 'ambient');
+      soundEngine.playVoiceBlip('curious', 96);
+    }
+
+    switch (decision.action) {
+      case 'roam': {
+        const angle = Math.random() * Math.PI * 2;
+        const radius = 3.0 + Math.random() * 6.5;
+        const clamped = clampToIsland(Math.cos(angle) * radius, Math.sin(angle) * radius);
+        worldStore.anim.targetPosition = [clamped.x, 0, clamped.z];
+        worldStore.anim.isMoving = true;
+        worldStore.anim.autonomousActivityLabel = 'Wandering the meadow';
+        worldStore.anim.autonomousActivityCategory = 'Wandering';
+        this.scheduleNextCooldown(nowMs);
+        break;
+      }
+      case 'sketch_ground':
+        void this.executeActivity('auto_draw_floor');
+        break;
+      case 'sketch_easel':
+        void this.executeActivity('auto_draw_easel');
+        break;
+      case 'offer_hug':
+        if (miEmotionState.getGrudgeScore() < 0.55) {
+          void this.executeSocialInitiative('mi_offer_hug');
+        }
+        break;
+      case 'invite_ball':
+        void this.executeSocialInitiative('mi_invite_ball');
+        break;
+      case 'sit_bench':
+        void this.executeActivity('sit_bench');
+        break;
+      case 'sit_picnic':
+        void this.executeActivity('rest_picnic_blanket');
+        break;
+      case 'admire_user_drawing':
+        void this.executeSocialInitiative('mi_show_drawing');
+        break;
+      case 'visit_chimes':
+        miSensoryContext.recordSensoryEvent('chimes', 'Mi visited the wind chimes');
+        void this.executeActivity('play_chimes_melody');
+        break;
+      case 'visit_carousel':
+        void this.executeActivity('spin_carousel_watch');
+        break;
+      case 'wave_user':
+        void this.executeSocialInitiative('mi_greet_wave');
+        break;
+      case 'rest_sleep':
+        void this.executeActivity('rest_picnic_blanket');
+        break;
+      case 'keep_distance':
+        this.executeSlot1DirectiveIntent('keep_distance');
+        break;
+      case 'stay_quiet':
+      default:
+        this.scheduleNextCooldown(nowMs);
+        break;
     }
   }
 }

@@ -27,6 +27,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
 /**
@@ -67,6 +69,9 @@ public class MiLiteRtLlmPlugin extends Plugin {
         t.setDaemon(true);
         return t;
     });
+
+    private final AtomicInteger pendingChatCount = new AtomicInteger(0);
+    private final AtomicBoolean inferenceBusy = new AtomicBoolean(false);
 
     private Engine engine = null;
     private Conversation conversation = null;
@@ -229,10 +234,17 @@ public class MiLiteRtLlmPlugin extends Plugin {
     }
 
     private ConversationConfig buildConversationConfig(String systemPrompt) {
+        return buildConversationConfig(systemPrompt, 0.8f);
+    }
+
+    private ConversationConfig buildConversationConfig(String systemPrompt, float temperature) {
         Contents systemInstruction = (systemPrompt != null && !systemPrompt.trim().isEmpty())
             ? Contents.Companion.of(systemPrompt.trim())
             : null;
-        SamplerConfig samplerConfig = new SamplerConfig(40, 0.95f, 0.8f, 0);
+        float safeTemp = Float.isNaN(temperature) ? 0.8f : Math.max(0.05f, Math.min(1.5f, temperature));
+        SamplerConfig samplerConfig = Math.abs(safeTemp - 0.8f) < 0.001f
+            ? new SamplerConfig(40, 0.95f, 0.8f, 0)
+            : new SamplerConfig(40, 0.95f, safeTemp, 0);
         Map<String, Object> extraContext = new HashMap<>();
         extraContext.put("enable_thinking", Boolean.FALSE);
         return new ConversationConfig(
@@ -247,7 +259,7 @@ public class MiLiteRtLlmPlugin extends Plugin {
     }
 
     private Conversation createConversationLocked(Engine targetEngine, String systemPrompt) {
-        ConversationConfig convConfig = buildConversationConfig(systemPrompt);
+        ConversationConfig convConfig = buildConversationConfig(systemPrompt, 0.8f);
         Conversation conv = targetEngine.createConversation(convConfig);
         this.activeSystemPrompt = systemPrompt != null ? systemPrompt.trim() : null;
         return conv;
@@ -255,10 +267,20 @@ public class MiLiteRtLlmPlugin extends Plugin {
 
     private String cleanModelOutput(String rawText) {
         if (rawText == null) return "";
-        String cleaned = PIPE_THOUGHT_PATTERN.matcher(rawText).replaceAll(" ");
-        cleaned = XML_THOUGHT_PATTERN.matcher(cleaned).replaceAll(" ");
-        cleaned = SPECIAL_TOKEN_PATTERN.matcher(cleaned).replaceAll(" ");
-        return cleaned.replaceAll("\\s+", " ").trim();
+        String cleaned = PIPE_THOUGHT_PATTERN.matcher(rawText).replaceAll("");
+        cleaned = XML_THOUGHT_PATTERN.matcher(cleaned).replaceAll("");
+        cleaned = SPECIAL_TOKEN_PATTERN.matcher(cleaned).replaceAll("");
+        cleaned = cleaned.replace("\r\n", "\n").replace('\r', '\n');
+        String[] rawLines = cleaned.split("\n");
+        StringBuilder sb = new StringBuilder();
+        for (String line : rawLines) {
+            String trimmedLine = line.replaceAll("[ \\t]+", " ").trim();
+            if (!trimmedLine.isEmpty()) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(trimmedLine);
+            }
+        }
+        return sb.toString().trim();
     }
 
     private String formatActiveBackendDisplay(String backendCode) {
@@ -385,37 +407,143 @@ public class MiLiteRtLlmPlugin extends Plugin {
             return;
         }
 
+        pendingChatCount.incrementAndGet();
         executor.execute(() -> {
-            if (engine == null || !loaded) {
-                call.reject("LiteRT-LM engine is not loaded");
-                return;
-            }
-
-            long t0 = System.currentTimeMillis();
+            inferenceBusy.set(true);
             try {
-                String normalizedSystem = systemPrompt != null ? systemPrompt.trim() : null;
-                boolean systemChanged = normalizedSystem != null
-                    ? !normalizedSystem.equals(activeSystemPrompt)
-                    : activeSystemPrompt != null;
-
-                if (resetConversation || conversation == null || systemChanged) {
-                    closeConversationLocked();
-                    conversation = createConversationLocked(engine, normalizedSystem);
+                if (engine == null || !loaded) {
+                    call.reject("LiteRT-LM engine is not loaded");
+                    return;
                 }
 
-                Message reply = conversation.sendMessage(prompt.trim());
+                long t0 = System.currentTimeMillis();
+                try {
+                    String normalizedSystem = systemPrompt != null ? systemPrompt.trim() : null;
+                    boolean systemChanged = normalizedSystem != null
+                        ? !normalizedSystem.equals(activeSystemPrompt)
+                        : activeSystemPrompt != null;
+
+                    if (resetConversation || conversation == null || systemChanged) {
+                        closeConversationLocked();
+                        conversation = createConversationLocked(engine, normalizedSystem);
+                    }
+
+                    Message reply = conversation.sendMessage(prompt.trim());
+                    String raw = reply != null ? reply.toString() : "";
+                    String text = cleanModelOutput(raw);
+                    long latencyMs = Math.max(1L, System.currentTimeMillis() - t0);
+
+                    if (text.isEmpty()) {
+                        // Close and recreate the conversation cleanly so subsequent turns never get stuck
+                        Log.w(TAG, "LiteRT-LM returned empty reply; resetting conversation cleanly.");
+                        closeConversationLocked();
+                        conversation = createConversationLocked(engine, normalizedSystem);
+                    }
+
+                    JSObject res = new JSObject();
+                    res.put("text", text);
+                    res.put("rawText", raw);
+                    res.put("latencyMs", latencyMs);
+                    res.put("backend", activeBackend != null ? activeBackend : "CPU");
+                    res.put("activeBackend", formatActiveBackendDisplay(activeBackend));
+                    res.put("npuLibsFound", lastNpuLibsFound);
+                    call.resolve(res);
+                } catch (Throwable err) {
+                    // Close and recreate the conversation cleanly so subsequent turns never get stuck
+                    closeConversationLocked();
+                    if (engine != null && loaded) {
+                        try {
+                            conversation = createConversationLocked(engine, null);
+                        } catch (Throwable recreateErr) {
+                            Log.w(TAG, "Failed recreating LiteRT-LM conversation after error", recreateErr);
+                        }
+                    }
+                    String msg = "LiteRT-LM generate error: "
+                        + (err.getMessage() != null ? err.getMessage() : err.toString());
+                    lastError = msg;
+                    call.reject(msg);
+                }
+            } finally {
+                inferenceBusy.set(false);
+                pendingChatCount.decrementAndGet();
+            }
+        });
+    }
+
+    /**
+     * Stateless one-shot inference reusing the already-loaded Engine via a temporary Conversation
+     * closed in a finally block so the persistent user-chat 4K KV-cache is NEVER polluted.
+     * Immediately yields with `{ ok: false, skipped: true, reason: "busy" }` whenever user chat
+     * is active or queued, ensuring zero NPU contention.
+     */
+    @PluginMethod
+    public void generateOneShot(PluginCall call) {
+        final String prompt = call.getString("prompt");
+        final String systemPrompt = call.getString("systemPrompt", null);
+        final Float tempBoxed = call.getFloat("temperature", 0.68f);
+        final float temperature = tempBoxed != null ? tempBoxed : 0.68f;
+        final Integer maxTokensBoxed = call.getInt("maxTokens", 140);
+        final int maxTokens = maxTokensBoxed != null ? maxTokensBoxed : 140;
+
+        if (prompt == null || prompt.trim().isEmpty()) {
+            JSObject skipped = new JSObject();
+            skipped.put("ok", false);
+            skipped.put("skipped", true);
+            skipped.put("reason", "empty_prompt");
+            skipped.put("text", "");
+            call.resolve(skipped);
+            return;
+        }
+
+        if (!loaded || engine == null) {
+            JSObject skipped = new JSObject();
+            skipped.put("ok", false);
+            skipped.put("skipped", true);
+            skipped.put("reason", "not_loaded");
+            skipped.put("text", "");
+            call.resolve(skipped);
+            return;
+        }
+
+        if (pendingChatCount.get() > 0 || !inferenceBusy.compareAndSet(false, true)) {
+            JSObject skipped = new JSObject();
+            skipped.put("ok", false);
+            skipped.put("skipped", true);
+            skipped.put("reason", "busy");
+            skipped.put("text", "");
+            call.resolve(skipped);
+            return;
+        }
+
+        executor.execute(() -> {
+            Conversation tempConv = null;
+            try {
+                if (engine == null || !loaded || pendingChatCount.get() > 0) {
+                    JSObject skipped = new JSObject();
+                    skipped.put("ok", false);
+                    skipped.put("skipped", true);
+                    skipped.put("reason", pendingChatCount.get() > 0 ? "busy" : "not_loaded");
+                    skipped.put("text", "");
+                    call.resolve(skipped);
+                    return;
+                }
+
+                long t0 = System.currentTimeMillis();
+                ConversationConfig tempConfig = buildConversationConfig(systemPrompt, temperature);
+                tempConv = engine.createConversation(tempConfig);
+                Message reply = tempConv.sendMessage(prompt.trim());
                 String raw = reply != null ? reply.toString() : "";
                 String text = cleanModelOutput(raw);
+                int maxChars = maxTokens > 0 ? Math.max(240, maxTokens * 8) : 1200;
+                if (text.length() > maxChars) {
+                    text = text.substring(0, maxChars).trim();
+                }
                 long latencyMs = Math.max(1L, System.currentTimeMillis() - t0);
 
-                if (text.isEmpty()) {
-                    // Close and recreate the conversation cleanly so subsequent turns never get stuck
-                    Log.w(TAG, "LiteRT-LM returned empty reply; resetting conversation cleanly.");
-                    closeConversationLocked();
-                    conversation = createConversationLocked(engine, normalizedSystem);
-                }
-
                 JSObject res = new JSObject();
+                res.put("ok", !text.isEmpty());
+                res.put("skipped", false);
+                res.put("reason", text.isEmpty() ? "empty_output" : null);
                 res.put("text", text);
                 res.put("rawText", raw);
                 res.put("latencyMs", latencyMs);
@@ -424,19 +552,23 @@ public class MiLiteRtLlmPlugin extends Plugin {
                 res.put("npuLibsFound", lastNpuLibsFound);
                 call.resolve(res);
             } catch (Throwable err) {
-                // Close and recreate the conversation cleanly so subsequent turns never get stuck
-                closeConversationLocked();
-                if (engine != null && loaded) {
+                String msg = err.getMessage() != null ? err.getMessage() : err.toString();
+                Log.w(TAG, "LiteRT-LM generateOneShot error: " + msg, err);
+                JSObject failed = new JSObject();
+                failed.put("ok", false);
+                failed.put("skipped", false);
+                failed.put("reason", msg);
+                failed.put("text", "");
+                call.resolve(failed);
+            } finally {
+                if (tempConv != null) {
                     try {
-                        conversation = createConversationLocked(engine, null);
-                    } catch (Throwable recreateErr) {
-                        Log.w(TAG, "Failed recreating LiteRT-LM conversation after error", recreateErr);
+                        tempConv.close();
+                    } catch (Throwable closeErr) {
+                        Log.w(TAG, "Error closing temporary one-shot Conversation", closeErr);
                     }
                 }
-                String msg = "LiteRT-LM generate error: "
-                    + (err.getMessage() != null ? err.getMessage() : err.toString());
-                lastError = msg;
-                call.reject(msg);
+                inferenceBusy.set(false);
             }
         });
     }
