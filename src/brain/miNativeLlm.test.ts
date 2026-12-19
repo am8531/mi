@@ -6,13 +6,17 @@ import {
   parseChatCompletionsResponse,
 } from './miLlamaServerBridge';
 import {
+  buildLiteRtChatPrompts,
   buildLiteRtPromptFromMessages,
   formatLiteRtLlmLabel,
   formatSlot1AcceleratorBadge,
   isLiteRtLlmFilename,
+  isQualcommNpuLiteRtFilename,
   LITERT_LLM_CATALOG,
   normalizeLiteRtLlmBackend,
+  normalizeSlot1ActiveBackend,
   normalizeSlot1EngineMode,
+  parseLiteRtLlmReply,
 } from './miLiteRtLlmBridge';
 import {
   buildHfGgufUrl,
@@ -189,11 +193,30 @@ test('LiteRT-LM Slot 1 catalog, filename filter, badge formatter, and prompt ser
   assert.equal(normalizeSlot1EngineMode('llamacpp'), 'llamacpp');
   assert.equal(normalizeSlot1EngineMode('anything-else'), 'llamacpp');
 
+  assert.equal(normalizeLiteRtLlmBackend('npu'), 'npu');
   assert.equal(normalizeLiteRtLlmBackend('gpu'), 'gpu');
   assert.equal(normalizeLiteRtLlmBackend('auto'), 'auto');
   assert.equal(normalizeLiteRtLlmBackend('cpu'), 'cpu');
   assert.equal(normalizeLiteRtLlmBackend('invalid'), 'gpu');
 
+  assert.equal(normalizeSlot1ActiveBackend('NPU'), 'NPU');
+  assert.equal(normalizeSlot1ActiveBackend('NPU (Hexagon SM8750)'), 'NPU');
+  assert.equal(normalizeSlot1ActiveBackend('GPU (Adreno)'), 'GPU');
+  assert.equal(normalizeSlot1ActiveBackend('CPU'), 'CPU');
+
+  assert.equal(isQualcommNpuLiteRtFilename('gemma-4-E2B-it_qualcomm_sm8750.litertlm'), true);
+  assert.equal(isQualcommNpuLiteRtFilename('Gemma3-1B-SM8750-int4.litertlm'), true);
+  assert.equal(isQualcommNpuLiteRtFilename(gemma.filename), false);
+  assert.equal(isQualcommNpuLiteRtFilename('embeddinggemma_qualcomm_sm8750.litertlm'), false);
+
+  assert.equal(
+    formatSlot1AcceleratorBadge({
+      activeEngine: 'litertlm',
+      activeBackend: 'NPU',
+      latencyMs: 84.6,
+    }),
+    'LiteRT-LM · NPU · 85ms',
+  );
   assert.equal(
     formatSlot1AcceleratorBadge({
       activeEngine: 'litertlm',
@@ -231,22 +254,81 @@ test('LiteRT-LM Slot 1 catalog, filename filter, badge formatter, and prompt ser
   ]);
   assert.match(prompt, /\[SYSTEM\]\nYou are Mi\./);
   assert.match(prompt, /\[USER\]\nHi Mi!/);
-  assert.match(prompt, /"th","m","a","t","mem","r"/);
 });
 
-test('miNativeLlm Slot 1 engine mode, LiteRT backend preference, and local HF token transitions work cleanly', () => {
+test('LiteRT-LM simplified prompts and forgiving plain-text parser never reject valid text or leak thought blocks', () => {
+  const { systemPrompt, userPrompt } = buildLiteRtChatPrompts({
+    verifiedFact: 'quiet paper clearing',
+    near: 'bench',
+    mood: 'cozy',
+    userMessage: 'Hi Mi! Do you like night or day?',
+  });
+
+  // Simple natural system prompt: no rigid 6-tag schema, no literal placeholder "reply", no <start_of_turn>
+  assert.match(systemPrompt, /1 to 2 short, natural lowercase sentences/i);
+  assert.equal(systemPrompt.includes('"th"'), false);
+  assert.equal(systemPrompt.includes('<start_of_turn>'), false);
+  assert.equal(systemPrompt.includes('reply'), false);
+  assert.match(userPrompt, /Hi Mi! Do you like night or day\?/);
+
+  // Plain-text replies (even 1 word) are NEVER rejected as unparsable
+  const oneWord = parseLiteRtLlmReply('night.', 'cozy');
+  assert.ok(oneWord);
+  assert.equal(oneWord.reply, 'night.');
+  assert.equal(oneWord.mood, 'cozy');
+
+  const plainNatural = parseLiteRtLlmReply('i like twilight best. the paper looks softer then.', 'curious');
+  assert.ok(plainNatural);
+  assert.equal(plainNatural.reply, 'i like twilight best. the paper looks softer then.');
+
+  // Strips Gemma 4 <|thought|> and <thought> blocks cleanly
+  const withThoughts = parseLiteRtLlmReply(
+    '<|thought|>User asked about night vs day.<|thought|>i like night. the lanterns stay quiet.',
+    'curious',
+  );
+  assert.ok(withThoughts);
+  assert.equal(withThoughts.reply, 'i like night. the lanterns stay quiet.');
+
+  // Treats optional bracket tags & directives as optional and strips stray tags cleanly
+  const withOptionalTags = parseLiteRtLlmReply(
+    '[m] sleepy [expr:gentle_smile] [r] night is quieter by the easel.',
+    'curious',
+  );
+  assert.ok(withOptionalTags);
+  assert.equal(withOptionalTags.mood, 'sleepy');
+  assert.equal(withOptionalTags.directiveExpr, 'gentle_smile');
+  assert.equal(withOptionalTags.reply, 'night is quieter by the easel.');
+
+  // Still supports valid JSON if a model outputs it
+  const jsonReply = parseLiteRtLlmReply(
+    '{"th":"soft light","m":"cozy","a":"none","t":"none","mem":"","r":"i like dusk."}',
+    'curious',
+  );
+  assert.ok(jsonReply);
+  assert.equal(jsonReply.reply, 'i like dusk.');
+  assert.equal(jsonReply.mood, 'cozy');
+
+  // Truly empty / thought-only outputs return null
+  assert.equal(parseLiteRtLlmReply('   '), null);
+  assert.equal(parseLiteRtLlmReply('<|thought|>only thinking nothing else<|thought|>'), null);
+});
+
+test('miNativeLlm Slot 1 engine mode, LiteRT backend preference (including npu), and local HF token transitions work cleanly', () => {
   const initial = miNativeLlm.getSnapshot();
   assert.equal(initial.slot1EngineMode, 'llamacpp');
   assert.equal(initial.liteRtPreferredBackend, 'gpu');
 
   miNativeLlm.setSlot1EngineMode('litertlm');
-  miNativeLlm.setLiteRtPreferredBackend('auto');
+  miNativeLlm.setLiteRtPreferredBackend('npu');
   miNativeLlm.setHfToken('  hf_test_token_123  ');
 
   const updated = miNativeLlm.getSnapshot();
   assert.equal(updated.slot1EngineMode, 'litertlm');
-  assert.equal(updated.liteRtPreferredBackend, 'auto');
+  assert.equal(updated.liteRtPreferredBackend, 'npu');
   assert.equal(updated.hfToken, 'hf_test_token_123');
+
+  miNativeLlm.setLiteRtPreferredBackend('auto');
+  assert.equal(miNativeLlm.getSnapshot().liteRtPreferredBackend, 'auto');
 
   // Reset back to defaults so tests stay clean
   miNativeLlm.setSlot1EngineMode('llamacpp');

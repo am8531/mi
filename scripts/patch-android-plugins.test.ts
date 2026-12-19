@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   applyAndroidPatches,
+  ensureGoogleAndMavenCentralRepos,
   ensureGradleHeapSize,
   ensureLargeHeapInManifest,
   ensureMinSdkVersionInAppBuildGradle,
@@ -67,7 +68,7 @@ public class MainActivity extends BridgeActivity {
   assert.equal(patchMainActivityForMiLlamaServer(patched), patched);
 });
 
-test('patchAppBuildGradleForLiteRt injects BOTH MediaPipe tasks-retrieval and LiteRT-LM 0.20.1, bumps minSdk to 28, and preserves jniLibs pickFirsts idempotently', () => {
+test('patchAppBuildGradleForLiteRt injects LiteRT-LM 0.20.1, Qualcomm NPU 2.4.1, QNN 2.52.0, arm64-v8a abiFilters, minSdk 28, and jniLibs packaging idempotently', () => {
   const baseGradle = `apply plugin: 'com.android.application'
 
 android {
@@ -94,10 +95,27 @@ dependencies {
     patched.includes('implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.1")'),
     true,
   );
+  assert.equal(
+    patched.includes('implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1")'),
+    true,
+  );
+  assert.equal(
+    patched.includes('implementation("com.qualcomm.qti:qnn-runtime:2.52.0")'),
+    true,
+  );
+  assert.equal(patched.includes("abiFilters 'arm64-v8a'"), true);
   assert.equal(patched.includes('pickFirsts.add("**/libc++_shared.so")'), true);
   assert.equal(patched.includes('pickFirsts.add("**/libLiteRt.so")'), true);
   assert.equal(patched.includes('useLegacyPackaging = true'), true);
   assert.equal(patchAppBuildGradleForLiteRt(patched), patched);
+});
+
+test('ensureGoogleAndMavenCentralRepos adds missing google() and mavenCentral() idempotently', () => {
+  const rootGradle = `buildscript {\n    repositories {\n        google()\n    }\n}\nallprojects {\n    repositories {\n        mavenCentral()\n    }\n}\n`;
+  const patched = ensureGoogleAndMavenCentralRepos(rootGradle);
+  assert.equal((patched.match(/google\(\)/g) ?? []).length, 2);
+  assert.equal((patched.match(/mavenCentral\(\)/g) ?? []).length, 2);
+  assert.equal(ensureGoogleAndMavenCentralRepos(patched), patched);
 });
 
 test('ensureMinSdkVersionInAppBuildGradle bumps hardcoded minSdk/minSdkVersion < 28 while preserving rootProject.ext and >= 28', () => {
@@ -158,24 +176,38 @@ test('MiLiteRtSensesPlugin.java uses exact typed MediaPipe Tasks Retrieval impor
   assert.equal(javaSrc.includes('java.lang.reflect'), false);
 });
 
-test('MiLiteRtLlmPlugin.java uses pure-Java LiteRT-LM 0.20.1 API, 2-arg EngineConfig, AutoCloseable safety, and all 5 PluginMethods', () => {
+test('MiLiteRtLlmPlugin.java uses pure-Java LiteRT-LM 0.20.1 Hexagon NPU runtime, SamplerConfig, ConversationConfig, and testLlm', () => {
   const javaSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'native/android/MiLiteRtLlmPlugin.java'),
     'utf8',
   );
   const requiredSnippets = [
     '@CapacitorPlugin(name = "MiLiteRtLlm")',
+    'import android.system.Os;',
     'import com.google.ai.edge.litertlm.Backend;',
+    'import com.google.ai.edge.litertlm.Contents;',
     'import com.google.ai.edge.litertlm.Conversation;',
+    'import com.google.ai.edge.litertlm.ConversationConfig;',
     'import com.google.ai.edge.litertlm.Engine;',
     'import com.google.ai.edge.litertlm.EngineConfig;',
     'import com.google.ai.edge.litertlm.Message;',
+    'import com.google.ai.edge.litertlm.SamplerConfig;',
+    'Os.setenv("ADSP_LIBRARY_PATH"',
+    'Os.setenv("LD_LIBRARY_PATH"',
+    'libLiteRtDispatch_Qualcomm.so',
+    'libQnnHtp.so',
+    'libQnnSystem.so',
+    'libQnnHtpV79Stub.so',
+    'libQnnHtpV79Skel.so',
+    'new Backend.NPU(nativeLibDir)',
     'new Backend.GPU()',
     'new Backend.CPU()',
-    'new EngineConfig(absPath, backend)',
-    'boolean initialized = false;',
+    'new SamplerConfig(40, 0.95f, 0.8f, 0)',
+    'Contents.of(',
+    'extraContext.put("enable_thinking", Boolean.FALSE)',
     'public void loadModel(PluginCall call)',
     'public void generate(PluginCall call)',
+    'public void testLlm(PluginCall call)',
     'public void resetConversation(PluginCall call)',
     'public void unloadModel(PluginCall call)',
     'public void getStatus(PluginCall call)',
@@ -234,8 +266,18 @@ test('applyAndroidPatches copies all three Java plugins and patches Android file
       'utf8',
     );
     fs.writeFileSync(
+      path.join(tmpRoot, 'android', 'build.gradle'),
+      'allprojects {\n    repositories {\n        google()\n    }\n}\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(tmpRoot, 'android', 'settings.gradle'),
+      'dependencyResolutionManagement {\n    repositories {\n        mavenCentral()\n    }\n}\n',
+      'utf8',
+    );
+    fs.writeFileSync(
       path.join(tmpRoot, 'android', 'app', 'build.gradle'),
-      'dependencies {\n    implementation project(":capacitor-android")\n}\n',
+      'android {\n    defaultConfig {\n        minSdkVersion 24\n    }\n}\ndependencies {\n    implementation project(":capacitor-android")\n}\n',
       'utf8',
     );
     fs.writeFileSync(
@@ -260,6 +302,8 @@ test('applyAndroidPatches copies all three Java plugins and patches Android file
       liteRtPluginCopied: true,
       liteRtLlmPluginCopied: true,
       mainActivityPatched: true,
+      rootBuildGradlePatched: true,
+      settingsGradlePatched: true,
       appBuildGradlePatched: true,
       variablesGradlePatched: true,
       manifestPatched: true,
@@ -273,8 +317,10 @@ test('applyAndroidPatches copies all three Java plugins and patches Android file
       path.join(tmpRoot, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'),
       'utf8',
     );
+    assert.equal(manifestAfter.includes('android:extractNativeLibs="true"'), true);
     assert.equal(manifestAfter.includes('android:name="libOpenCL.so"'), true);
     assert.equal(manifestAfter.includes('android:name="libvndksupport.so"'), true);
+    assert.equal(manifestAfter.includes('android:name="libcdsprpc.so"'), true);
 
     // Second run is a clean no-op
     const second = applyAndroidPatches(tmpRoot);
@@ -283,6 +329,8 @@ test('applyAndroidPatches copies all three Java plugins and patches Android file
       liteRtPluginCopied: false,
       liteRtLlmPluginCopied: false,
       mainActivityPatched: false,
+      rootBuildGradlePatched: false,
+      settingsGradlePatched: false,
       appBuildGradlePatched: false,
       variablesGradlePatched: false,
       manifestPatched: false,
@@ -293,10 +341,11 @@ test('applyAndroidPatches copies all three Java plugins and patches Android file
   }
 });
 
-test('ensureLargeHeapInManifest and ensureOpenClNativeLibsInManifest add largeHeap and OpenCL native libs once', () => {
+test('ensureLargeHeapInManifest and ensureOpenClNativeLibsInManifest add largeHeap, extractNativeLibs, OpenCL, and libcdsprpc.so once', () => {
   const manifest = `<manifest>\n    <application\n        android:allowBackup="true">\n    </application>\n</manifest>`;
   const patched = ensureLargeHeapInManifest(manifest);
   assert.equal(patched.includes('android:largeHeap="true"'), true);
+  assert.equal(patched.includes('android:extractNativeLibs="true"'), true);
   assert.equal(
     patched.includes('<uses-native-library android:name="libOpenCL.so" android:required="false" />'),
     true,
@@ -304,6 +353,12 @@ test('ensureLargeHeapInManifest and ensureOpenClNativeLibsInManifest add largeHe
   assert.equal(
     patched.includes(
       '<uses-native-library android:name="libvndksupport.so" android:required="false" />',
+    ),
+    true,
+  );
+  assert.equal(
+    patched.includes(
+      '<uses-native-library android:name="libcdsprpc.so" android:required="false" />',
     ),
     true,
   );

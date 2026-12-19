@@ -3,7 +3,10 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 const MEDIAPIPE_RETRIEVAL_DEP = 'implementation("com.google.mediapipe:tasks-retrieval:latest.release")';
-const LITERTLM_ANDROID_DEP = 'implementation("com.google.ai.edge.litertlm:litertlm-android:0.9.0-alpha02")';
+const LITERTLM_ANDROID_DEP = 'implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.1")';
+const LITERT_NPU_QUALCOMM_DEP =
+  'implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1")';
+const QNN_RUNTIME_DEP = 'implementation("com.qualcomm.qti:qnn-runtime:2.52.0")';
 
 /**
  * Patches `MainActivity.java` so Capacitor registers `MiLlamaServerPlugin.class`,
@@ -77,11 +80,47 @@ export function ensureMinSdkVersionInAppBuildGradle(gradleContent, minSdk = 28) 
 }
 
 /**
- * Injects both `com.google.mediapipe:tasks-retrieval:latest.release` and
- * `com.google.ai.edge.litertlm:litertlm-android:0.9.0-alpha02` into `android/app/build.gradle`'s
- * `dependencies { ... }` block, bumps any hardcoded minSdk/minSdkVersion to >= 28,
- * and ensures jniLibs `pickFirsts` (`libc++_shared.so` & `libLiteRt.so`) and
- * `useLegacyPackaging = true` are present.
+ * Ensures both `google()` and `mavenCentral()` exist inside `repositories { ... }` blocks
+ * in `android/build.gradle` or `android/settings.gradle` (needed for LiteRT-LM 0.20.1,
+ * `litert-npu-runtime-qualcomm:2.4.1`, and `com.qualcomm.qti:qnn-runtime:2.52.0`).
+ * Idempotent: running multiple times produces the exact same output.
+ */
+export function ensureGoogleAndMavenCentralRepos(gradleContent) {
+  let next = gradleContent;
+  const repoBlockPattern = /(repositories\s*\{)([\s\S]*?)(\})/g;
+  let foundRepoBlock = false;
+
+  next = next.replace(repoBlockPattern, (full, open, body, close) => {
+    foundRepoBlock = true;
+    const hasGoogle = /\bgoogle\s*\(\s*\)/.test(body);
+    const hasMavenCentral = /\bmavenCentral\s*\(\s*\)/.test(body);
+    if (hasGoogle && hasMavenCentral) return full;
+
+    const indentMatch = body.match(/\n([ \t]+)\S/);
+    const indent = indentMatch ? indentMatch[1] : '        ';
+    const additions = [];
+    if (!hasGoogle) additions.push(`${indent}google()`);
+    if (!hasMavenCentral) additions.push(`${indent}mavenCentral()`);
+    const prefix = body.startsWith('\n') ? '' : '\n';
+    return `${open}\n${additions.join('\n')}${prefix}${body}${close}`;
+  });
+
+  if (!foundRepoBlock && next.trim().length > 0) {
+    const sep = next.endsWith('\n') ? '' : '\n';
+    next = `${next}${sep}\nallprojects {\n    repositories {\n        google()\n        mavenCentral()\n    }\n}\n`;
+  }
+
+  return next;
+}
+
+/**
+ * Injects LiteRT-LM 0.20.1 + Qualcomm Hexagon NPU dependencies:
+ *   - `com.google.mediapipe:tasks-retrieval:latest.release`
+ *   - `com.google.ai.edge.litertlm:litertlm-android:0.20.1`
+ *   - `com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1`
+ *   - `com.qualcomm.qti:qnn-runtime:2.52.0`
+ * Bumps hardcoded `minSdk` to >= 28, ensures `defaultConfig { ndk { abiFilters 'arm64-v8a' } }`,
+ * and ensures `packaging { jniLibs { pickFirsts... useLegacyPackaging = true } }`.
  * Idempotent: running multiple times produces the exact same output.
  */
 export function patchAppBuildGradleForLiteRt(gradleContent) {
@@ -101,13 +140,43 @@ export function patchAppBuildGradleForLiteRt(gradleContent) {
     return `${content}${sep}\ndependencies {\n    ${depLine}\n}\n`;
   };
 
+  // Pin exact compatible versions for Snapdragon 8 Elite (SM8750) Hexagon NPU
   next = next.replace(
-    /com\.google\.ai\.edge\.litertlm:litertlm-android:0\.20\.1/g,
-    'com.google.ai.edge.litertlm:litertlm-android:0.9.0-alpha02',
+    /com\.google\.ai\.edge\.litertlm:litertlm-android:[^\s"']+/g,
+    'com.google.ai.edge.litertlm:litertlm-android:0.20.1',
   );
+  next = next.replace(
+    /com\.google\.ai\.edge\.litert:litert-npu-runtime-qualcomm:[^\s"']+/g,
+    'com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1',
+  );
+  next = next.replace(
+    /com\.qualcomm\.qti:qnn-runtime:[^\s"']+/g,
+    'com.qualcomm.qti:qnn-runtime:2.52.0',
+  );
+
   next = injectDep(next, 'com.google.mediapipe:tasks-retrieval', MEDIAPIPE_RETRIEVAL_DEP);
   next = injectDep(next, 'com.google.ai.edge.litertlm:litertlm-android', LITERTLM_ANDROID_DEP);
+  next = injectDep(
+    next,
+    'com.google.ai.edge.litert:litert-npu-runtime-qualcomm',
+    LITERT_NPU_QUALCOMM_DEP,
+  );
+  next = injectDep(next, 'com.qualcomm.qti:qnn-runtime', QNN_RUNTIME_DEP);
 
+  // Ensure arm64-v8a ABI filter so non-arm64 ABIs don't bloat the APK
+  if (!/abiFilters\s+['"]arm64-v8a['"]/.test(next) && !/abiFilters\.add\s*\(\s*['"]arm64-v8a['"]\s*\)/.test(next)) {
+    if (/(defaultConfig\s*\{)/.test(next)) {
+      next = next.replace(
+        /(defaultConfig\s*\{)/,
+        `$1\n        ndk {\n            abiFilters 'arm64-v8a'\n        }`,
+      );
+    } else {
+      const sep = next.endsWith('\n') || next.length === 0 ? '' : '\n';
+      next = `${next}${sep}\nandroid {\n    defaultConfig {\n        ndk {\n            abiFilters 'arm64-v8a'\n        }\n    }\n}\n`;
+    }
+  }
+
+  // Ensure uncompressed native libs (`useLegacyPackaging = true`) + pickFirsts
   if (!next.includes('useLegacyPackaging')) {
     const sep = next.endsWith('\n') || next.length === 0 ? '' : '\n';
     next = `${next}${sep}\nandroid {\n    packaging {\n        jniLibs {\n            pickFirsts.add("**/libc++_shared.so")\n            pickFirsts.add("**/libLiteRt.so")\n            useLegacyPackaging = true\n        }\n    }\n}\n`;
@@ -147,8 +216,10 @@ export function ensureMinSdkVersionInVariables(variablesGradle, minSdk = 28) {
 }
 
 /**
- * Adds `android:largeHeap="true"` and LiteRT-LM GPU OpenCL `<uses-native-library>`
- * entries (`libOpenCL.so`, `libvndksupport.so`) to `<application ...>` in AndroidManifest.xml.
+ * Adds `android:largeHeap="true"`, `android:extractNativeLibs="true"`, and LiteRT-LM
+ * GPU OpenCL + Qualcomm FastRPC (`libcdsprpc.so`) `<uses-native-library>` entries to
+ * `<application ...>` in `AndroidManifest.xml`.
+ * Idempotent: running multiple times produces the exact same output.
  */
 export function ensureLargeHeapInManifest(manifestXml) {
   let next = manifestXml;
@@ -158,16 +229,22 @@ export function ensureLargeHeapInManifest(manifestXml) {
       '<application\n        android:largeHeap="true"',
     );
   }
+  if (!/android:extractNativeLibs\s*=/.test(next)) {
+    next = next.replace(
+      /<application\b/,
+      '<application\n        android:extractNativeLibs="true"',
+    );
+  }
   return ensureOpenClNativeLibsInManifest(next);
 }
 
 /**
- * Ensures LiteRT-LM GPU OpenCL `<uses-native-library>` entries exist inside `<application ...>`
- * without duplicating them on repeated runs.
+ * Ensures LiteRT-LM GPU OpenCL & Qualcomm Hexagon FastRPC (`libcdsprpc.so`)
+ * `<uses-native-library>` entries exist inside `<application ...>` without duplicates.
  */
 export function ensureOpenClNativeLibsInManifest(manifestXml) {
   let next = manifestXml;
-  const requiredLibs = ['libOpenCL.so', 'libvndksupport.so'];
+  const requiredLibs = ['libOpenCL.so', 'libvndksupport.so', 'libcdsprpc.so'];
   const missingTags = [];
   for (const lib of requiredLibs) {
     if (!next.includes(`android:name="${lib}"`)) {
@@ -220,6 +297,8 @@ export function applyAndroidPatches(rootDir = process.cwd()) {
     liteRtPluginCopied: false,
     liteRtLlmPluginCopied: false,
     mainActivityPatched: false,
+    rootBuildGradlePatched: false,
+    settingsGradlePatched: false,
     appBuildGradlePatched: false,
     variablesGradlePatched: false,
     manifestPatched: false,
@@ -266,7 +345,28 @@ export function applyAndroidPatches(rootDir = process.cwd()) {
     }
   }
 
-  // 3. Patch android/app/build.gradle to inject MediaPipe tasks-retrieval & keep jniLibs packaging
+  // 2b. Ensure google() and mavenCentral() in android/build.gradle & android/settings.gradle
+  const rootBuildGradlePath = path.join(rootDir, 'android', 'build.gradle');
+  if (fs.existsSync(rootBuildGradlePath)) {
+    const orig = fs.readFileSync(rootBuildGradlePath, 'utf8');
+    const patched = ensureGoogleAndMavenCentralRepos(orig);
+    if (patched !== orig) {
+      fs.writeFileSync(rootBuildGradlePath, patched, 'utf8');
+      results.rootBuildGradlePatched = true;
+    }
+  }
+
+  const settingsGradlePath = path.join(rootDir, 'android', 'settings.gradle');
+  if (fs.existsSync(settingsGradlePath)) {
+    const orig = fs.readFileSync(settingsGradlePath, 'utf8');
+    const patched = ensureGoogleAndMavenCentralRepos(orig);
+    if (patched !== orig) {
+      fs.writeFileSync(settingsGradlePath, patched, 'utf8');
+      results.settingsGradlePatched = true;
+    }
+  }
+
+  // 3. Patch android/app/build.gradle for LiteRT-LM 0.20.1, Qualcomm NPU 2.4.1, QNN 2.52.0, arm64-v8a & jniLibs
   const appBuildGradlePath = path.join(rootDir, 'android', 'app', 'build.gradle');
   if (fs.existsSync(appBuildGradlePath)) {
     const orig = fs.readFileSync(appBuildGradlePath, 'utf8');
@@ -288,7 +388,7 @@ export function applyAndroidPatches(rootDir = process.cwd()) {
     }
   }
 
-  // 5. Patch android/app/src/main/AndroidManifest.xml (if android/ has been generated)
+  // 5. Patch android/app/src/main/AndroidManifest.xml (largeHeap, extractNativeLibs, OpenCL + libcdsprpc.so)
   const manifestPath = path.join(rootDir, 'android', 'app', 'src', 'main', 'AndroidManifest.xml');
   if (fs.existsSync(manifestPath)) {
     const orig = fs.readFileSync(manifestPath, 'utf8');

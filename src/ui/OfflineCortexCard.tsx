@@ -125,8 +125,9 @@ const LITERT_LLM_BACKEND_OPTIONS: ReadonlyArray<{
   id: LiteRtLlmPreferredBackend;
   label: string;
 }> = [
+  { id: 'npu', label: 'NPU (Snapdragon)' },
   { id: 'gpu', label: 'GPU (Adreno)' },
-  { id: 'auto', label: 'Auto (GPU → CPU)' },
+  { id: 'auto', label: 'Auto' },
   { id: 'cpu', label: 'CPU' },
 ];
 
@@ -395,7 +396,7 @@ export function OfflineCortexCard({
               </div>
               <div className="font-sketch-mono text-[9px] text-[#6c6a74]">
                 {nativeLlm.slot1EngineMode === 'litertlm'
-                  ? 'Experimental LiteRT-LM 0.20.1 · GPU (OpenCL) / CPU · 4K Context'
+                  ? 'LiteRT-LM 0.20.1 · NPU (Hexagon SM8750) / GPU / CPU · 4K Context'
                   : `127.0.0.1:${nativeLlm.port} · n_ctx=${nativeLlm.nCtx} · ${nativeLlm.nThreads} threads · JSON Schema Cognitive Packet`}
               </div>
             </div>
@@ -484,7 +485,7 @@ export function OfflineCortexCard({
             }`}
           >
             <div className="flex items-center justify-between gap-1 font-sketch-mono text-[9.5px] font-semibold">
-              <span>LiteRT-LM GPU</span>
+              <span>LiteRT-LM NPU/GPU</span>
               <span
                 className={`text-[8px] px-1 py-0.2 rounded ${
                   nativeLlm.slot1EngineMode === 'litertlm'
@@ -492,7 +493,7 @@ export function OfflineCortexCard({
                     : 'bg-[#313466] text-[#f8f7f3]'
                 }`}
               >
-                Experimental
+                0.20.1
               </span>
             </div>
             <div
@@ -500,7 +501,7 @@ export function OfflineCortexCard({
                 nativeLlm.slot1EngineMode === 'litertlm' ? 'text-[#dce0f5]' : 'text-[#6c6a74]'
               }`}
             >
-              GPU / CPU · Gemma 3 1B .litertlm + Custom Imports
+              NPU (Snapdragon) / GPU / CPU · .litertlm + SM8750
             </div>
           </button>
         </div>
@@ -515,14 +516,28 @@ export function OfflineCortexCard({
                 : 'bg-[#fdf5f4] border-[#8f3636]/30 text-[#7d2e2e]'
             }`}
           >
-            <div className="flex items-center justify-between gap-2 font-semibold tabular-nums">
+            <div className="flex items-center justify-between gap-2 font-semibold tabular-nums flex-wrap">
               <span>
                 {llmTestResult.ok ? 'PASS' : 'INFO'}
                 {llmTestResult.modelLabel ? ` · ${llmTestResult.modelLabel}` : ''}
+                {llmTestResult.activeBackend ? ` · ${llmTestResult.activeBackend}` : ''}
                 {llmTestResult.httpStatus !== null ? ` · HTTP ${llmTestResult.httpStatus}` : ''}
                 {llmTestResult.attemptUsed ? ` · Attempt ${llmTestResult.attemptUsed}` : ''}
               </span>
-              {llmTestResult.latencyMs > 0 && <span>{llmTestResult.latencyMs}ms</span>}
+              <span className="inline-flex items-center gap-1.5">
+                {typeof llmTestResult.npuLibsFound === 'boolean' && (
+                  <span
+                    className={`px-1 py-0.2 rounded text-[8px] border ${
+                      llmTestResult.npuLibsFound
+                        ? 'bg-[#e8f4ec] text-[#265c3e] border-[#265c3e]/30'
+                        : 'bg-[#fdf3e3] text-[#805224] border-[#805224]/30'
+                    }`}
+                  >
+                    {llmTestResult.npuLibsFound ? 'NPU libs OK' : 'NPU libs missing'}
+                  </span>
+                )}
+                {llmTestResult.latencyMs > 0 && <span>{llmTestResult.latencyMs}ms</span>}
+              </span>
             </div>
             {llmTestResult.reply ? (
               <div className="text-[#242329] break-words">
@@ -535,14 +550,17 @@ export function OfflineCortexCard({
         )}
 
         {nativeLlm.slot1EngineMode === 'litertlm' ? (
-          /* =================== SLOT 1 MODE B: LITERT-LM GPU / CPU (.litertlm) =================== */
+          /* =================== SLOT 1 MODE B: LITERT-LM NPU / GPU / CPU (.litertlm) =================== */
           <div data-testid="slot1-litertlm-panel" className="space-y-2.5">
             {/* LiteRT-LM Backend Selector */}
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="font-sketch-mono text-[9px] text-[#5e5c66]">
                 LiteRT-LM Execution Backend
               </span>
-              <div className="inline-flex items-center gap-1 bg-[#f8f7f3] p-0.5 rounded-md border border-[#242329]/15">
+              <div
+                data-testid="slot1-litert-backend-group"
+                className="flex flex-wrap items-center gap-1 bg-[#f8f7f3] p-0.5 rounded-md border border-[#242329]/15"
+              >
                 {LITERT_LLM_BACKEND_OPTIONS.map((opt) => {
                   const selected = nativeLlm.liteRtPreferredBackend === opt.id;
                   return (
@@ -551,7 +569,7 @@ export function OfflineCortexCard({
                       type="button"
                       data-testid={`slot1-litert-backend-${opt.id}`}
                       onClick={() => miNativeLlm.setLiteRtPreferredBackend(opt.id)}
-                      className={`px-2 py-0.5 rounded font-sketch-mono text-[8.8px] font-medium cursor-pointer ${
+                      className={`px-2 py-0.5 rounded font-sketch-mono text-[8.8px] font-medium cursor-pointer whitespace-nowrap ${
                         selected
                           ? 'bg-[#313466] text-[#f8f7f3]'
                           : 'text-[#5e5c66] hover:text-[#242329]'
@@ -899,13 +917,33 @@ export function OfflineCortexCard({
                             : 'bg-[#f8f7f3] border-[#242329]/14'
                         }`}
                       >
-                        <div className="min-w-0">
-                          <div className="font-sketch-mono text-[10px] font-semibold text-[#242329] truncate">
-                            {file.displayName}
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-sketch-mono text-[10px] font-semibold text-[#242329] truncate">
+                              {file.displayName}
+                            </span>
+                            {file.isQualcommNpu && (
+                              <span
+                                data-testid={`sm8750-npu-badge-${file.filename}`}
+                                className="px-1.5 py-0.2 rounded border bg-[#eef1fa] text-[#313466] border-[#313466]/30 font-sketch-mono text-[8px] font-semibold shrink-0"
+                              >
+                                SM8750 NPU
+                              </span>
+                            )}
                           </div>
                           <div className="font-sketch-mono text-[8.5px] text-[#6c6a74] truncate tabular-nums">
                             {file.filename} · {formatGgufSize(file.sizeBytes)}
                           </div>
+                          {file.isQualcommNpu && nativeLlm.liteRtPreferredBackend !== 'npu' && (
+                            <button
+                              type="button"
+                              data-testid={`suggest-npu-btn-${file.filename}`}
+                              onClick={() => miNativeLlm.setLiteRtPreferredBackend('npu')}
+                              className="font-sketch-mono text-[8.3px] text-[#313466] hover:underline cursor-pointer"
+                            >
+                              Suggested: switch backend to NPU (Snapdragon)
+                            </button>
+                          )}
                         </div>
                         <div className="shrink-0">
                           {isLoaded ? (
@@ -920,7 +958,14 @@ export function OfflineCortexCard({
                             <button
                               type="button"
                               disabled={!nativeLlm.isNativePlatform || otherBusy || isLoading}
-                              onClick={() => void miNativeLlm.loadLiteRtModel(file.filename)}
+                              onClick={() =>
+                                void miNativeLlm.loadLiteRtModel(
+                                  file.filename,
+                                  file.isQualcommNpu && nativeLlm.liteRtPreferredBackend === 'auto'
+                                    ? 'npu'
+                                    : undefined,
+                                )
+                              }
                               className="px-2 py-1 rounded-md bg-[#313466] text-[#f8f7f3] hover:bg-[#242329] disabled:opacity-45 font-sketch-mono text-[9px] cursor-pointer"
                             >
                               {isLoading ? 'Loading...' : 'Load LiteRT-LM'}

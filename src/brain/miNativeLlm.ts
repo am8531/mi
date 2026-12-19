@@ -40,18 +40,24 @@ import {
   type DownloadProgressEvent,
 } from './miLlamaServerBridge';
 import {
+  buildLiteRtChatPrompts,
   buildLiteRtPromptFromMessages,
   formatLiteRtLlmLabel,
   formatSlot1AcceleratorBadge,
   isLiteRtLlmFilename,
+  isQualcommNpuLiteRtFilename,
   LITERT_LLM_CATALOG,
+  LITERT_MI_SYSTEM_PROMPT,
   MiLiteRtLlm,
   normalizeLiteRtLlmBackend,
   normalizeSlot1ActiveBackend,
   normalizeSlot1EngineMode,
+  parseLiteRtLlmReply,
   PRIMARY_LITERT_LLM_ENTRY,
+  stripLiteRtThoughtAndNoise,
   type LiteRtLlmCatalogEntry,
   type LiteRtLlmPreferredBackend,
+  type LiteRtLlmTestResult,
   type Slot1ActiveBackend,
   type Slot1EngineMode,
 } from './miLiteRtLlmBridge';
@@ -59,17 +65,23 @@ import { miNativeSenses } from './miNativeSenses';
 import { estimateTokenCount, type VoiceChatMessage } from './voicePromptAndParser';
 
 export {
+  buildLiteRtChatPrompts,
   buildLiteRtPromptFromMessages,
   formatLiteRtLlmLabel,
   formatSlot1AcceleratorBadge,
   isLiteRtLlmFilename,
+  isQualcommNpuLiteRtFilename,
   LITERT_LLM_CATALOG,
+  LITERT_MI_SYSTEM_PROMPT,
   normalizeLiteRtLlmBackend,
   normalizeSlot1ActiveBackend,
   normalizeSlot1EngineMode,
+  parseLiteRtLlmReply,
   PRIMARY_LITERT_LLM_ENTRY,
+  stripLiteRtThoughtAndNoise,
   type LiteRtLlmCatalogEntry,
   type LiteRtLlmPreferredBackend,
+  type LiteRtLlmTestResult,
   type Slot1ActiveBackend,
   type Slot1EngineMode,
 };
@@ -220,6 +232,7 @@ export interface NativeDiskLiteRtLlmFile {
   filename: string;
   catalogId: string | null;
   isOfficialCatalog: boolean;
+  isQualcommNpu: boolean;
   displayName: string;
   sizeBytes: number;
   uri: string;
@@ -233,8 +246,10 @@ export interface NativeLlmSnapshot {
   slot1EngineMode: Slot1EngineMode;
   activeEngine: Slot1EngineMode | null;
   activeBackend: Slot1ActiveBackend | null;
+  activeBackendDisplay: string | null;
   activeSlot1Badge: string | null;
   liteRtPreferredBackend: LiteRtLlmPreferredBackend;
+  npuLibsFound: boolean | null;
   hfToken: string;
   models: Record<NativeGgufModelKey, NativeGgufModelState>;
   diskFiles: NativeDiskGgufFile[];
@@ -285,6 +300,9 @@ export interface NativeLlmDiagnosticResult {
   modelLabel: string | null;
   reply: string | null;
   rawSnippet: string | null;
+  rawText?: string | null;
+  activeBackend?: string | null;
+  npuLibsFound?: boolean | null;
   error: string | null;
 }
 
@@ -435,7 +453,10 @@ class MiNativeLlmManager {
   private slot1EngineMode: Slot1EngineMode = 'llamacpp';
   private activeEngine: Slot1EngineMode | null = null;
   private activeBackend: Slot1ActiveBackend | null = null;
+  private activeBackendDisplay: string | null = null;
+  private npuLibsFound: boolean | null = null;
   private liteRtPreferredBackend: LiteRtLlmPreferredBackend = 'gpu';
+  private userPickedLiteRtBackend = false;
   private hfToken = '';
 
   private models: Record<NativeGgufModelKey, NativeGgufModelState>;
@@ -476,9 +497,9 @@ class MiNativeLlmManager {
     this.platformName = platform;
     this.nThreads = getRecommendedNativeThreads();
     this.slot1EngineMode = normalizeSlot1EngineMode(readLocalPref(SLOT1_ENGINE_MODE_STORAGE_KEY));
-    this.liteRtPreferredBackend = normalizeLiteRtLlmBackend(
-      readLocalPref(SLOT1_LITERT_BACKEND_STORAGE_KEY),
-    );
+    const savedLiteRtBackend = readLocalPref(SLOT1_LITERT_BACKEND_STORAGE_KEY);
+    this.userPickedLiteRtBackend = Boolean(savedLiteRtBackend);
+    this.liteRtPreferredBackend = normalizeLiteRtLlmBackend(savedLiteRtBackend);
     this.hfToken = readLocalPref(SLOT1_HF_TOKEN_STORAGE_KEY) ?? '';
 
     const map = {} as Record<NativeGgufModelKey, NativeGgufModelState>;
@@ -503,6 +524,7 @@ class MiNativeLlmManager {
 
   public setLiteRtPreferredBackend(backend: LiteRtLlmPreferredBackend): void {
     const normalized = normalizeLiteRtLlmBackend(backend);
+    this.userPickedLiteRtBackend = true;
     if (this.liteRtPreferredBackend === normalized) return;
     this.liteRtPreferredBackend = normalized;
     writeLocalPref(SLOT1_LITERT_BACKEND_STORAGE_KEY, normalized);
@@ -575,8 +597,10 @@ class MiNativeLlmManager {
       slot1EngineMode: this.slot1EngineMode,
       activeEngine: this.activeEngine,
       activeBackend: this.activeBackend,
+      activeBackendDisplay: this.activeBackendDisplay,
       activeSlot1Badge,
       liteRtPreferredBackend: this.liteRtPreferredBackend,
+      npuLibsFound: this.npuLibsFound,
       hfToken: this.hfToken,
       models: modelsCopy,
       diskFiles: diskCopy,
@@ -776,6 +800,7 @@ class MiNativeLlmManager {
             filename: name,
             catalogId: catalogMatch?.id ?? null,
             isOfficialCatalog: catalogMatch !== null,
+            isQualcommNpu: isQualcommNpuLiteRtFilename(name),
             displayName: catalogMatch?.displayName ?? formatLiteRtLlmLabel(name),
             sizeBytes,
             uri,
@@ -803,6 +828,16 @@ class MiNativeLlmManager {
     this.diskFiles = found;
     this.liteRtDiskFiles = foundLiteRt;
     this.scannedAt = Date.now();
+
+    // Auto-suggest Snapdragon Hexagon NPU when a Qualcomm SM8750 .litertlm bundle is present
+    // and the user has not explicitly locked a different backend preference yet.
+    if (
+      !this.userPickedLiteRtBackend &&
+      this.liteRtPreferredBackend !== 'npu' &&
+      foundLiteRt.some((f) => f.isQualcommNpu)
+    ) {
+      this.liteRtPreferredBackend = 'npu';
+    }
 
     for (const spec of NATIVE_GGUF_MODELS) {
       const st = this.models[spec.id];
@@ -1425,9 +1460,13 @@ class MiNativeLlmManager {
       ? normalizeLiteRtLlmBackend(preferredBackend)
       : this.liteRtPreferredBackend;
 
+    const alreadyMatchesBackend =
+      backendPref === 'auto' ||
+      (this.activeBackend !== null && this.activeBackend.toLowerCase() === backendPref);
     if (
       this.activeEngine === 'litertlm' &&
-      this.activeCustomFilename?.toLowerCase() === filename.toLowerCase()
+      this.activeCustomFilename?.toLowerCase() === filename.toLowerCase() &&
+      alreadyMatchesBackend
     ) {
       return true;
     }
@@ -1474,9 +1513,14 @@ class MiNativeLlmManager {
         throw new Error('MiLiteRtLlm.loadModel returned ok=false');
       }
 
-      const resolvedBackend = normalizeSlot1ActiveBackend(loadedRes.backend) ?? 'GPU';
+      const resolvedBackend =
+        normalizeSlot1ActiveBackend(loadedRes.backend ?? loadedRes.activeBackend) ?? 'GPU';
+      const backendDisplay = loadedRes.activeBackend || resolvedBackend;
       this.activeEngine = 'litertlm';
       this.activeBackend = resolvedBackend;
+      this.activeBackendDisplay = backendDisplay;
+      this.npuLibsFound =
+        typeof loadedRes.npuLibsFound === 'boolean' ? loadedRes.npuLibsFound : this.npuLibsFound;
       this.activeModelKey = null;
       this.activeCustomFilename = target.filename;
       this.lastLatencyMs = 0;
@@ -1486,7 +1530,7 @@ class MiNativeLlmManager {
       this.log(
         'ok',
         'LLM',
-        `[LITERT-LM] ${formatLiteRtLlmLabel(target.filename)} ready on ${resolvedBackend} in ${(loadedRes.loadMs / 1000).toFixed(1)}s.`,
+        `[LITERT-LM] ${formatLiteRtLlmLabel(target.filename)} ready on ${backendDisplay} in ${(loadedRes.loadMs / 1000).toFixed(1)}s.`,
       );
       return true;
     } catch (err) {
@@ -1494,6 +1538,7 @@ class MiNativeLlmManager {
       this.lastError = msg;
       this.activeEngine = null;
       this.activeBackend = null;
+      this.activeBackendDisplay = null;
       this.activeCustomFilename = null;
       this.log('error', 'LLM', `[LITERT-LM] Failed to load ${filename}: ${msg}`);
       return false;
@@ -1512,6 +1557,7 @@ class MiNativeLlmManager {
     this.activeCustomFilename = null;
     this.activeEngine = null;
     this.activeBackend = null;
+    this.activeBackendDisplay = null;
     try {
       await MiLlamaServer.stopServer({ slot: 'llm' });
     } catch {
@@ -1637,28 +1683,38 @@ class MiNativeLlmManager {
     if (this.activeEngine === 'litertlm') {
       const modelLabel = this.getActiveModelLabel() ?? 'LiteRT-LM';
       const badgeLabel = formatNativeModelBadgeName(modelLabel);
-      const messages1 = buildCognitiveMessages(input, { retryMode: false });
-      const prompt = buildLiteRtPromptFromMessages(messages1);
+      const { systemPrompt, userPrompt } = buildLiteRtChatPrompts(input);
+      const messages1: VoiceChatMessage[] = [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ];
 
       miNativeSenses.setLlmBusy(true);
       try {
         const t0 = performance.now();
         const genRes = await MiLiteRtLlm.generate({
-          prompt,
+          prompt: userPrompt,
+          systemPrompt,
           resetConversation: true,
         });
         const latencyMs = Math.max(1, Math.round(genRes.latencyMs || performance.now() - t0));
-        const rawText = String(genRes.text ?? '').trim();
+        const rawText = String(genRes.text ?? genRes.rawText ?? '').trim();
         const resolvedBackend =
-          normalizeSlot1ActiveBackend(genRes.backend) ?? this.activeBackend ?? 'GPU';
+          normalizeSlot1ActiveBackend(genRes.backend ?? genRes.activeBackend) ??
+          this.activeBackend ??
+          'GPU';
         this.activeBackend = resolvedBackend;
+        if (genRes.activeBackend) {
+          this.activeBackendDisplay = genRes.activeBackend;
+        }
+        if (typeof genRes.npuLibsFound === 'boolean') {
+          this.npuLibsFound = genRes.npuLibsFound;
+        }
 
-        const packet =
-          parseCognitiveJsonPacket(rawText) ??
-          buildPlainTextCognitivePacket(rawText, input.mood);
+        const packet = parseLiteRtLlmReply(rawText, input.mood);
         if (!packet) {
           this.lastLatencyMs = latencyMs;
-          this.lastError = 'LiteRT-LM returned empty or unparseable response.';
+          this.lastError = 'LiteRT-LM returned an empty response.';
           this.log('warn', 'LLM', `[LITERT-LM] ${this.lastError} (${latencyMs}ms)`);
           this.emit();
           return null;
@@ -1674,7 +1730,7 @@ class MiNativeLlmManager {
         this.log(
           'ok',
           'LLM',
-          `[LITERT-LM] ${resolvedBackend} · ${latencyMs}ms · ~${tokensPerSec ?? '?'} tok/s · reply="${packet.reply.slice(0, 60)}"`,
+          `[LITERT-LM] ${this.activeBackendDisplay || resolvedBackend} · ${latencyMs}ms · ~${tokensPerSec ?? '?'} tok/s · reply="${packet.reply.slice(0, 60)}"`,
         );
         this.emit();
 
@@ -1927,6 +1983,81 @@ class MiNativeLlmManager {
     }
 
     const modelLabel = this.getActiveModelLabel() ?? 'Native GGUF';
+    if (this.activeEngine === 'litertlm') {
+      this.log('info', 'LLM', `[TEST LLM] Running native LiteRT-LM testLlm (${modelLabel})...`);
+      miNativeSenses.setLlmBusy(true);
+      try {
+        const testRes = await MiLiteRtLlm.testLlm({
+          prompt: 'Hi Mi! Do you like night or day?',
+          systemPrompt: LITERT_MI_SYSTEM_PROMPT,
+        });
+        const resolvedBackend =
+          normalizeSlot1ActiveBackend(testRes.backend ?? testRes.activeBackend) ??
+          this.activeBackend;
+        if (resolvedBackend) this.activeBackend = resolvedBackend;
+        if (testRes.activeBackend) this.activeBackendDisplay = testRes.activeBackend;
+        this.npuLibsFound = Boolean(testRes.npuLibsFound);
+        this.lastLatencyMs = Math.max(0, Math.round(testRes.latencyMs || 0));
+
+        const parsed = parseLiteRtLlmReply(testRes.rawText ?? '', 'curious');
+        const cleanedReply = parsed?.reply ?? stripLiteRtThoughtAndNoise(testRes.rawText ?? '');
+        const ok = Boolean(testRes.ok) && cleanedReply.length > 0;
+        const activeBackendLabel =
+          testRes.activeBackend || this.activeBackendDisplay || resolvedBackend || 'LiteRT-LM';
+
+        if (ok) {
+          this.lastError = null;
+          this.log(
+            'ok',
+            'LLM',
+            `[TEST LLM] PASS · LiteRT-LM (${activeBackendLabel}) · ${this.lastLatencyMs}ms · npuLibs=${testRes.npuLibsFound} · reply="${cleanedReply}"`,
+          );
+        } else {
+          const errMsg = testRes.error || 'LiteRT-LM returned an empty reply.';
+          this.lastError = errMsg;
+          this.log(
+            'warn',
+            'LLM',
+            `[TEST LLM] FAIL · LiteRT-LM (${activeBackendLabel}) · ${this.lastLatencyMs}ms · npuLibs=${testRes.npuLibsFound} · ${errMsg}`,
+          );
+        }
+        this.emit();
+        return {
+          ok,
+          httpStatus: null,
+          latencyMs: this.lastLatencyMs,
+          attemptUsed: 1,
+          modelLabel: formatNativeModelBadgeName(modelLabel),
+          reply: cleanedReply || null,
+          rawSnippet: (testRes.rawText ?? '').slice(0, 160) || null,
+          rawText: testRes.rawText ?? null,
+          activeBackend: activeBackendLabel,
+          npuLibsFound: Boolean(testRes.npuLibsFound),
+          error: ok ? null : testRes.error || 'LiteRT-LM returned an empty reply.',
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.lastError = msg;
+        this.log('warn', 'LLM', `[TEST LLM] LiteRT-LM testLlm error: ${msg}`);
+        this.emit();
+        return {
+          ok: false,
+          httpStatus: null,
+          latencyMs: 0,
+          attemptUsed: 1,
+          modelLabel: formatNativeModelBadgeName(modelLabel),
+          reply: null,
+          rawSnippet: null,
+          rawText: null,
+          activeBackend: this.activeBackendDisplay ?? this.activeBackend,
+          npuLibsFound: this.npuLibsFound,
+          error: msg,
+        };
+      } finally {
+        miNativeSenses.setLlmBusy(false);
+      }
+    }
+
     this.log('info', 'LLM', `[TEST LLM] Sending diagnostic prompt to 127.0.0.1:${this.port} (${modelLabel})...`);
     const t0 = performance.now();
     const res = await this.generateCognitivePacket({
@@ -1986,10 +2117,13 @@ class MiNativeLlmManager {
       miNativeSenses.setLlmBusy(true);
       try {
         const genRes = await MiLiteRtLlm.generate({
-          prompt: `[SYSTEM]\n${systemPrompt}\n\n[USER]\n${userPrompt}`,
+          prompt: userPrompt,
+          systemPrompt,
           resetConversation: true,
         });
-        const cleaned = String(genRes.text ?? '').replace(/^["']|["']$/g, '').trim();
+        const cleaned = stripLiteRtThoughtAndNoise(String(genRes.text ?? ''))
+          .replace(/^["']|["']$/g, '')
+          .trim();
         if (!cleaned) return null;
         return { text: cleaned, model: modelLabel };
       } catch {
