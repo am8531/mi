@@ -17,6 +17,7 @@ import {
   normalizeSlot1ActiveBackend,
   normalizeSlot1EngineMode,
   parseLiteRtLlmReply,
+  resolveLiteRtDownloadAuthToken,
 } from './miLiteRtLlmBridge';
 import {
   buildHfGgufUrl,
@@ -167,8 +168,26 @@ test('miNativeLlm stays safely inert in non-native Web/Node environment with 204
 });
 
 test('LiteRT-LM Slot 1 catalog, filename filter, badge formatter, and prompt serializer work cleanly', () => {
-  assert.equal(LITERT_LLM_CATALOG.length, 1);
-  const gemma = LITERT_LLM_CATALOG[0];
+  assert.equal(LITERT_LLM_CATALOG.length, 2);
+
+  const gemma4Npu = LITERT_LLM_CATALOG[0];
+  assert.equal(gemma4Npu.id, 'gemma4_e2b_sm8750_npu');
+  assert.equal(gemma4Npu.displayName, 'Gemma 4 E2B IT — Snapdragon 8 Elite NPU (SM8750)');
+  assert.equal(gemma4Npu.filename, 'gemma-4-E2B-it_qualcomm_sm8750.litertlm');
+  assert.equal(
+    gemma4Npu.url,
+    'https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it_qualcomm_sm8750.litertlm',
+  );
+  assert.equal(gemma4Npu.sizeLabel, '~3.02 GB');
+  assert.equal(gemma4Npu.contextLabel, '4K');
+  assert.equal(gemma4Npu.badge, 'SM8750 NPU · No Token Needed');
+  assert.equal(gemma4Npu.requiresHfToken, false);
+  assert.equal(gemma4Npu.preferredBackend, 'npu');
+
+  // Open Apache 2.0 repo NEVER forwards a stored HF token
+  assert.equal(resolveLiteRtDownloadAuthToken(gemma4Npu, 'hf_saved_token_xyz'), undefined);
+
+  const gemma = LITERT_LLM_CATALOG[1];
   assert.equal(
     gemma.url,
     'https://huggingface.co/litert-community/Gemma3-1B-IT/resolve/main/Gemma3-1B-IT_multi-prefill-seq_q4_ekv4096.litertlm',
@@ -176,8 +195,10 @@ test('LiteRT-LM Slot 1 catalog, filename filter, badge formatter, and prompt ser
   assert.equal(gemma.filename, 'Gemma3-1B-IT_multi-prefill-seq_q4_ekv4096.litertlm');
   assert.equal(gemma.minBytes, 520_000_000);
   assert.equal(gemma.requiresHfToken, true);
+  assert.equal(resolveLiteRtDownloadAuthToken(gemma, 'hf_saved_token_xyz'), 'hf_saved_token_xyz');
 
   // Accepts LLM .litertlm bundles and rejects embedding models, GGUFs, and traversal paths
+  assert.equal(isLiteRtLlmFilename(gemma4Npu.filename), true);
   assert.equal(isLiteRtLlmFilename(gemma.filename), true);
   assert.equal(isLiteRtLlmFilename('Qwen2.5-1.5B-Instruct.litertlm'), true);
   assert.equal(isLiteRtLlmFilename('embeddinggemma-300m.litertlm'), false);
@@ -186,6 +207,7 @@ test('LiteRT-LM Slot 1 catalog, filename filter, badge formatter, and prompt ser
   assert.equal(isLiteRtLlmFilename('gemma-3-1b-it-Q4_K_M.gguf'), false);
   assert.equal(isLiteRtLlmFilename('../escape.litertlm'), false);
 
+  assert.equal(formatLiteRtLlmLabel(gemma4Npu.filename), 'Gemma 4 E2B SM8750 NPU');
   assert.equal(formatLiteRtLlmLabel(gemma.filename), 'Gemma 3 1B LiteRT');
   assert.equal(formatLiteRtLlmLabel('Custom-Model.litertlm'), 'Custom-Model');
 
@@ -329,6 +351,10 @@ test('miNativeLlm Slot 1 engine mode, LiteRT backend preference (including npu),
 
   miNativeLlm.setLiteRtPreferredBackend('auto');
   assert.equal(miNativeLlm.getSnapshot().liteRtPreferredBackend, 'auto');
+
+  // Selecting Gemma 4 E2B SM8750 NPU automatically switches backend to NPU (Snapdragon)
+  miNativeLlm.selectLiteRtCatalogModel(LITERT_LLM_CATALOG[0]);
+  assert.equal(miNativeLlm.getSnapshot().liteRtPreferredBackend, 'npu');
 
   // Reset back to defaults so tests stay clean
   miNativeLlm.setSlot1EngineMode('llamacpp');

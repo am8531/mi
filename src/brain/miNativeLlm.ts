@@ -54,6 +54,7 @@ import {
   normalizeSlot1EngineMode,
   parseLiteRtLlmReply,
   PRIMARY_LITERT_LLM_ENTRY,
+  resolveLiteRtDownloadAuthToken,
   stripLiteRtThoughtAndNoise,
   type LiteRtLlmCatalogEntry,
   type LiteRtLlmPreferredBackend,
@@ -78,6 +79,7 @@ export {
   normalizeSlot1EngineMode,
   parseLiteRtLlmReply,
   PRIMARY_LITERT_LLM_ENTRY,
+  resolveLiteRtDownloadAuthToken,
   stripLiteRtThoughtAndNoise,
   type LiteRtLlmCatalogEntry,
   type LiteRtLlmPreferredBackend,
@@ -1289,14 +1291,28 @@ class MiNativeLlmManager {
   }
 
   /**
-   * Streams a `.litertlm` Slot 1 LLM bundle (e.g. Gemma 3 1B IT GPU/CPU) to `filesDir/models/`
-   * using native `MiLlamaServer.downloadModel` with optional Hugging Face Bearer auth header
+   * Selects a Slot 1 LiteRT-LM catalog model and automatically switches the execution
+   * backend to `NPU (Snapdragon)` when the model targets Qualcomm SM8750 Hexagon NPU.
+   */
+  public selectLiteRtCatalogModel(entry: Pick<LiteRtLlmCatalogEntry, 'filename' | 'preferredBackend'>): void {
+    if (entry.preferredBackend === 'npu' || isQualcommNpuLiteRtFilename(entry.filename)) {
+      this.setLiteRtPreferredBackend('npu');
+    }
+  }
+
+  /**
+   * Streams a `.litertlm` Slot 1 LLM bundle (e.g. Gemma 4 E2B SM8750 NPU or Gemma 3 1B GPU/CPU)
+   * to `filesDir/models/` using native `MiLlamaServer.downloadModel` with host-scoped Bearer auth
+   * (only for gated repos; never sent for open Apache 2.0 repos or forwarded across CDN redirects)
    * and atomic `.part` + `minBytes` verification.
    */
   public async downloadLiteRtModel(
     entry: LiteRtLlmCatalogEntry = PRIMARY_LITERT_LLM_ENTRY,
     explicitAuthToken?: string,
   ): Promise<boolean> {
+    if (entry.preferredBackend === 'npu' || isQualcommNpuLiteRtFilename(entry.filename)) {
+      this.setLiteRtPreferredBackend('npu');
+    }
     if (!this.isNative) {
       this.log('warn', 'LLM', 'LiteRT-LM downloads are only available inside the Android APK.');
       return false;
@@ -1306,7 +1322,7 @@ class MiNativeLlmManager {
       return false;
     }
 
-    const tokenToUse = (explicitAuthToken ?? this.hfToken).trim();
+    const tokenToUse = resolveLiteRtDownloadAuthToken(entry, this.hfToken, explicitAuthToken);
     const existingPartial = lookupPartialDownload(this.partialDownloads, entry.filename);
     const startBytes = existingPartial?.partialBytes ?? 0;
     const initialTotal = Math.max(startBytes, entry.approxSizeMb * 1024 * 1024);
@@ -1413,6 +1429,9 @@ class MiNativeLlmManager {
       this.liteRtTotalBytes = res.sizeBytes;
       this.liteRtDownloadPercent = 100;
       this.lastError = null;
+      if (entry.preferredBackend === 'npu' || isQualcommNpuLiteRtFilename(entry.filename)) {
+        this.setLiteRtPreferredBackend('npu');
+      }
       this.log(
         'ok',
         'LLM',
@@ -1440,13 +1459,16 @@ class MiNativeLlmManager {
   }
 
   /**
-   * Loads ANY `.litertlm` Brain LLM on Slot 1 via pure-Java `MiLiteRtLlmPlugin` (`GPU` / `Auto` / `CPU`).
+   * Loads ANY `.litertlm` Brain LLM on Slot 1 via pure-Java `MiLiteRtLlmPlugin` (`NPU` / `GPU` / `Auto` / `CPU`).
    * Automatically stops `llama-server` Slot 1 (`18081`) first so RAM is never doubled.
    */
   public async loadLiteRtModel(
     filename: string = PRIMARY_LITERT_LLM_ENTRY.filename,
     preferredBackend?: LiteRtLlmPreferredBackend,
   ): Promise<boolean> {
+    if (!preferredBackend && isQualcommNpuLiteRtFilename(filename)) {
+      this.setLiteRtPreferredBackend('npu');
+    }
     if (!this.isNative) {
       this.log('warn', 'LLM', 'LiteRT-LM Slot 1 is only available inside the Android APK.');
       return false;
@@ -1458,7 +1480,9 @@ class MiNativeLlmManager {
 
     const backendPref = preferredBackend
       ? normalizeLiteRtLlmBackend(preferredBackend)
-      : this.liteRtPreferredBackend;
+      : isQualcommNpuLiteRtFilename(filename)
+        ? 'npu'
+        : this.liteRtPreferredBackend;
 
     const alreadyMatchesBackend =
       backendPref === 'auto' ||

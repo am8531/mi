@@ -103,16 +103,36 @@ export interface LiteRtLlmCatalogEntry {
   readonly filename: string;
   readonly minBytes: number;
   readonly approxSizeMb: number;
+  readonly sizeLabel: string;
+  readonly contextLabel: string;
   readonly requiresHfToken: boolean;
+  readonly preferredBackend?: LiteRtLlmPreferredBackend;
   readonly badge: string;
   readonly description: string;
 }
 
 /**
- * Official Google AI Edge Gemma 3 1B IT (`ekv4096`) `.litertlm` catalog entry
- * for experimental Slot 1 NPU/GPU/CPU inference via `litertlm-android:0.20.1`.
+ * Official Google AI Edge `.litertlm` Slot 1 LLM catalog entries for `litertlm-android:0.20.1`:
+ *  1. Gemma 4 E2B IT precompiled for Qualcomm Snapdragon 8 Elite (SM8750) Hexagon NPU (Apache 2.0, no token needed)
+ *  2. Gemma 3 1B IT (`ekv4096`) for Adreno GPU / CPU
  */
 export const LITERT_LLM_CATALOG: ReadonlyArray<LiteRtLlmCatalogEntry> = [
+  {
+    id: 'gemma4_e2b_sm8750_npu',
+    displayName: 'Gemma 4 E2B IT — Snapdragon 8 Elite NPU (SM8750)',
+    shortLabel: 'Gemma 4 E2B SM8750 NPU',
+    url: 'https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it_qualcomm_sm8750.litertlm',
+    filename: 'gemma-4-E2B-it_qualcomm_sm8750.litertlm',
+    minBytes: 2_800_000_000,
+    approxSizeMb: 3092,
+    sizeLabel: '~3.02 GB',
+    contextLabel: '4K',
+    requiresHfToken: false,
+    preferredBackend: 'npu',
+    badge: 'SM8750 NPU · No Token Needed',
+    description:
+      'Gemma 4 E2B Instruct precompiled for Qualcomm Hexagon NPU (Snapdragon 8 Elite / SM8750) with 4K context. Apache 2.0 open repo — one-tap download with no Hugging Face token required.',
+  },
   {
     id: 'gemma3_1b_litert_gpu',
     displayName: 'Gemma 3 1B IT — LiteRT GPU/CPU (4K Context · ~584 MB)',
@@ -121,14 +141,39 @@ export const LITERT_LLM_CATALOG: ReadonlyArray<LiteRtLlmCatalogEntry> = [
     filename: 'Gemma3-1B-IT_multi-prefill-seq_q4_ekv4096.litertlm',
     minBytes: 520_000_000,
     approxSizeMb: 584,
+    sizeLabel: '~584 MB',
+    contextLabel: '4K',
     requiresHfToken: true,
+    preferredBackend: 'gpu',
     badge: 'Experimental · GPU (OpenCL) / CPU · 4K Context',
     description:
-      'Gemma 3 1B Instruct compiled for LiteRT-LM with 4096-token KV cache. Requires an optional Hugging Face token (with Gemma license accepted) for direct download, or import offline via Settings → Files (including SM8750 NPU bundles).',
+      'Gemma 3 1B Instruct compiled for LiteRT-LM with 4096-token KV cache. Requires an optional Hugging Face token (with Gemma license accepted) for direct download, or import offline via Settings → Files.',
   },
 ];
 
 export const PRIMARY_LITERT_LLM_ENTRY: LiteRtLlmCatalogEntry = LITERT_LLM_CATALOG[0];
+
+/**
+ * Pure helper: resolves whether an Authorization Bearer token should be attached
+ * to the initial Hugging Face request for a LiteRT-LM catalog entry.
+ * Open Apache 2.0 repos (`requiresHfToken === false`) NEVER send the saved HF token
+ * unless explicitly overridden, avoiding spurious HTTP 401/403 errors from stale tokens.
+ */
+export function resolveLiteRtDownloadAuthToken(
+  entry: Pick<LiteRtLlmCatalogEntry, 'requiresHfToken'>,
+  storedHfToken: string,
+  explicitAuthToken?: string,
+): string | undefined {
+  if (typeof explicitAuthToken === 'string') {
+    const cleanExplicit = explicitAuthToken.trim();
+    return cleanExplicit || undefined;
+  }
+  if (!entry.requiresHfToken) {
+    return undefined;
+  }
+  const cleanStored = (storedHfToken || '').trim();
+  return cleanStored || undefined;
+}
 
 /**
  * Clean, lightweight system instruction passed directly to LiteRT-LM `ConversationConfig`

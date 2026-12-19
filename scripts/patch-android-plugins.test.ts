@@ -223,13 +223,15 @@ test('MiLiteRtLlmPlugin.java uses pure-Java LiteRT-LM 0.20.1 Hexagon NPU runtime
   assert.equal(javaSrc.includes('java.lang.reflect'), false);
 });
 
-test('MiLlamaServerPlugin.java supports downloadModel with optional Bearer authToken and atomic .part verification', () => {
+test('MiLlamaServerPlugin.java supports downloadModel with host-scoped Bearer authToken (no cross-host redirect leak) and atomic .part verification', () => {
   const javaSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'native/android/MiLlamaServerPlugin.java'),
     'utf8',
   );
   assert.equal(javaSrc.includes('public void downloadModel(PluginCall call)'), true);
   assert.equal(javaSrc.includes('call.getString("authToken"'), true);
+  assert.equal(javaSrc.includes('conn.setInstanceFollowRedirects(false);'), true);
+  assert.equal(javaSrc.includes('shouldSendAuthHeader(currentUrl, initialHost)'), true);
   assert.equal(javaSrc.includes('"Authorization", "Bearer " + authToken'), true);
   assert.equal(javaSrc.includes('.part'), true);
 });

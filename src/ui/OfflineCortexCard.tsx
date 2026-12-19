@@ -630,7 +630,7 @@ export function OfflineCortexCard({
               </div>
             </div>
 
-            {/* Official Gemma 3 1B GPU Catalog Entry */}
+            {/* Official LiteRT-LM Slot 1 Catalog Cards (Gemma 4 E2B SM8750 NPU + Gemma 3 1B GPU/CPU) */}
             <div className="space-y-2">
               {LITERT_LLM_CATALOG.map((entry) => {
                 const diskEntry =
@@ -658,24 +658,40 @@ export function OfflineCortexCard({
                     : null;
                 const isRetrying = Boolean(isDownloading && activeDl?.status === 'retrying');
                 const isConfirmingDiscard = confirmDiscardKey === entry.filename;
+                const isNpuFeatured = entry.preferredBackend === 'npu';
 
                 return (
                   <div
                     key={entry.id}
                     data-testid={`slot1-litert-row-${entry.id}`}
-                    className={`p-2 rounded-lg border space-y-1.5 ${
+                    onClick={() => miNativeLlm.selectLiteRtCatalogModel(entry)}
+                    className={`p-2 rounded-lg border space-y-1.5 transition-colors ${
                       isActive
                         ? 'bg-[#f3f9f5] border-[#265c3e]/40'
-                        : 'bg-[#f8f7f3] border-[#242329]/14'
+                        : isNpuFeatured
+                          ? 'bg-[#f5f6fc] border-[#313466]/28 cursor-pointer hover:border-[#313466]/50'
+                          : 'bg-[#f8f7f3] border-[#242329]/14'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
+                      <div className="min-w-0 space-y-0.5">
                         <div className="font-sketch-mono text-[10.5px] font-semibold text-[#242329] leading-snug">
                           {entry.displayName}
                         </div>
-                        <div className="font-sketch-mono text-[8.8px] text-[#313466]">
-                          {entry.badge}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span
+                            data-testid={`slot1-litert-badge-${entry.id}`}
+                            className={`px-1.5 py-0.2 rounded border font-sketch-mono text-[8.3px] font-semibold ${
+                              isNpuFeatured
+                                ? 'bg-[#eef1fa] text-[#313466] border-[#313466]/30'
+                                : 'bg-white text-[#313466] border-[#313466]/20'
+                            }`}
+                          >
+                            {entry.badge}
+                          </span>
+                          <span className="font-sketch-mono text-[8.5px] text-[#5e5c66] tabular-nums">
+                            {entry.sizeLabel} · {entry.contextLabel} Context
+                          </span>
                         </div>
                         <div className="font-sketch-mono text-[8.3px] text-[#6c6a74] truncate">
                           {entry.filename}
@@ -760,7 +776,10 @@ export function OfflineCortexCard({
                           <button
                             type="button"
                             disabled={pausingKey === entry.filename}
-                            onClick={() => void handlePauseLlmDownload(entry.filename)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handlePauseLlmDownload(entry.filename);
+                            }}
                             data-testid={`slot1-pause-litert-${entry.id}`}
                             className="px-2.5 py-1 rounded-md bg-white border border-[#805224]/40 text-[#805224] hover:bg-[#fdf3e3] disabled:opacity-50 font-sketch-mono text-[9.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
                           >
@@ -775,7 +794,10 @@ export function OfflineCortexCard({
                         <>
                           <button
                             type="button"
-                            onClick={() => void miNativeLlm.unloadModel()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void miNativeLlm.unloadModel();
+                            }}
                             className="px-2.5 py-1 rounded-md bg-white border border-[#8f3636]/35 text-[#8f3636] hover:bg-[#faecea] font-sketch-mono text-[9.5px] cursor-pointer"
                           >
                             Unload LiteRT-LM
@@ -783,7 +805,10 @@ export function OfflineCortexCard({
                           <button
                             type="button"
                             disabled={testingLlm}
-                            onClick={() => void handleTestNativeLlm()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleTestNativeLlm();
+                            }}
                             className="px-2.5 py-1 rounded-md bg-[#eef1fa] border border-[#313466]/35 text-[#313466] hover:bg-[#e1e6f7] disabled:opacity-50 font-sketch-mono text-[9.5px] inline-flex items-center gap-1 cursor-pointer"
                           >
                             <Zap className="w-3 h-3" />
@@ -794,7 +819,11 @@ export function OfflineCortexCard({
                         <button
                           type="button"
                           disabled={!nativeLlm.isNativePlatform || otherBusy || isLoading}
-                          onClick={() => void miNativeLlm.loadLiteRtModel(entry.filename)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            miNativeLlm.selectLiteRtCatalogModel(entry);
+                            void miNativeLlm.loadLiteRtModel(entry.filename, entry.preferredBackend);
+                          }}
                           data-testid={`slot1-load-litert-${entry.id}`}
                           className="px-2.5 py-1 rounded-md bg-[#313466] text-[#f8f7f3] hover:bg-[#242329] disabled:opacity-45 font-sketch-mono text-[9.5px] inline-flex items-center gap-1 cursor-pointer"
                         >
@@ -806,7 +835,10 @@ export function OfflineCortexCard({
                           <button
                             type="button"
                             disabled={!nativeLlm.isNativePlatform || otherBusy}
-                            onClick={() => void miNativeLlm.downloadLiteRtModel(entry)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void miNativeLlm.downloadLiteRtModel(entry);
+                            }}
                             data-testid={`slot1-resume-litert-${entry.id}`}
                             className="px-2.5 py-1 rounded-md bg-[#313466] text-[#f8f7f3] hover:bg-[#242329] disabled:opacity-40 font-sketch-mono text-[9.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
                           >
@@ -814,7 +846,10 @@ export function OfflineCortexCard({
                             <span>{formatResumeButtonLabel(partialBytes)}</span>
                           </button>
                           {isConfirmingDiscard ? (
-                            <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#faecea] border border-[#8f3636]/30 font-sketch-mono text-[8.8px]">
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#faecea] border border-[#8f3636]/30 font-sketch-mono text-[8.8px]"
+                            >
                               <span className="text-[#8f3636]">
                                 Discard {formatBytesHuman(partialBytes)}?
                               </span>
@@ -837,7 +872,10 @@ export function OfflineCortexCard({
                             <button
                               type="button"
                               disabled={!nativeLlm.isNativePlatform || otherBusy}
-                              onClick={() => setConfirmDiscardKey(entry.filename)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setConfirmDiscardKey(entry.filename);
+                              }}
                               data-testid={`slot1-discard-litert-${entry.id}`}
                               aria-label={`Discard partial download for ${entry.displayName}`}
                               title="Discard saved partial download"
@@ -851,12 +889,15 @@ export function OfflineCortexCard({
                         <button
                           type="button"
                           disabled={!nativeLlm.isNativePlatform || otherBusy}
-                          onClick={() => void miNativeLlm.downloadLiteRtModel(entry)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void miNativeLlm.downloadLiteRtModel(entry);
+                          }}
                           data-testid={`slot1-download-litert-${entry.id}`}
                           className="px-2.5 py-1 rounded-md bg-[#242329] text-[#f8f7f3] hover:bg-[#313466] disabled:opacity-40 font-sketch-mono text-[9.5px] inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Download className="w-3 h-3" />
-                          <span>Download .litertlm (~{entry.approxSizeMb} MB)</span>
+                          <span>Download .litertlm ({entry.sizeLabel})</span>
                         </button>
                       )}
                     </div>
