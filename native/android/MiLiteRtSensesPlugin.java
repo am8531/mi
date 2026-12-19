@@ -310,7 +310,11 @@ public class MiLiteRtSensesPlugin extends Plugin {
     private static JSArray toJsArray(float[] vec) {
         JSArray arr = new JSArray();
         for (float v : vec) {
-            arr.put((double) v);
+            try {
+                arr.put(Float.isFinite(v) ? (double) v : 0.0);
+            } catch (org.json.JSONException ignored) {
+                // Non-finite doubles cannot occur after Float.isFinite guard
+            }
         }
         return arr;
     }
