@@ -230,7 +230,7 @@ public class MiLiteRtLlmPlugin extends Plugin {
 
     private ConversationConfig buildConversationConfig(String systemPrompt) {
         Contents systemInstruction = (systemPrompt != null && !systemPrompt.trim().isEmpty())
-            ? Contents.of(systemPrompt.trim())
+            ? Contents.Companion.of(systemPrompt.trim())
             : null;
         SamplerConfig samplerConfig = new SamplerConfig(40, 0.95f, 0.8f, 0);
         Map<String, Object> extraContext = new HashMap<>();
