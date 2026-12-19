@@ -87,6 +87,7 @@ public class MiLiteRtSensesPlugin extends Plugin {
     private static final String KEY_DIAG_VISION_BACKEND = "vision_backend";
     private static final String KEY_DIAG_AUDIO_BACKEND = "audio_backend";
     private static final String KEY_DIAG_MAX_INPUT_LEN = "max_input_length";
+    private static final String KEY_DIAG_LIB_LITERT_BYTES = "lib_litert_bytes";
 
     private static final String STAGE_1_VALIDATE = "stage_1_validate_file";
     private static final String STAGE_2_BUILD_CONFIG = "stage_2_build_config";
@@ -215,6 +216,23 @@ public class MiLiteRtSensesPlugin extends Plugin {
         }
     }
 
+    private long resolveLibLiteRtBytes() {
+        try {
+            Context ctx = getContext();
+            if (ctx == null || ctx.getApplicationInfo() == null) {
+                return -1L;
+            }
+            String nativeLibDir = ctx.getApplicationInfo().nativeLibraryDir;
+            if (nativeLibDir == null || nativeLibDir.trim().isEmpty()) {
+                return -1L;
+            }
+            File libFile = new File(nativeLibDir, "libLiteRt.so");
+            return (libFile.exists() && libFile.isFile()) ? libFile.length() : 0L;
+        } catch (Throwable ignored) {
+            return -1L;
+        }
+    }
+
     private void writeStage2ConfigBreadcrumbSync(
         String modelPath,
         String modelName,
@@ -225,10 +243,12 @@ public class MiLiteRtSensesPlugin extends Plugin {
         String visionLabel,
         String audioLabel,
         String maxInputLengthLabel,
+        long libLiteRtBytes,
         boolean multimodalTowers
     ) {
         String configDetail = "modelPath=" + modelPath
             + " | fileSizeBytes=" + fileSizeBytes
+            + " | libLiteRtBytes=" + libLiteRtBytes
             + " | cacheDir=" + cacheDirPath
             + " | cacheDirWritable=" + cacheDirWritable
             + " | backend=" + backendLabel
@@ -254,6 +274,7 @@ public class MiLiteRtSensesPlugin extends Plugin {
                 .putString(KEY_DIAG_VISION_BACKEND, visionLabel != null ? visionLabel : "null")
                 .putString(KEY_DIAG_AUDIO_BACKEND, audioLabel != null ? audioLabel : "null")
                 .putString(KEY_DIAG_MAX_INPUT_LEN, maxInputLengthLabel != null ? maxInputLengthLabel : "null")
+                .putLong(KEY_DIAG_LIB_LITERT_BYTES, libLiteRtBytes)
                 .putLong(KEY_DIAG_TIMESTAMP, System.currentTimeMillis())
                 .commit();
         } catch (Throwable t) {
@@ -845,6 +866,7 @@ public class MiLiteRtSensesPlugin extends Plugin {
                     final String cacheDirPath = cacheDir.getAbsolutePath();
                     final boolean cacheDirWritable = cacheDir.exists() && cacheDir.isDirectory() && cacheDir.canWrite();
 
+                    final long libLiteRtBytes = resolveLibLiteRtBytes();
                     final Backend mainBackend;
                     final Backend visionBackend;
                     final Backend audioBackend;
@@ -861,22 +883,22 @@ public class MiLiteRtSensesPlugin extends Plugin {
                                 diagFileBytes,
                                 "NPU_BLOCKED",
                                 diagMultimodal,
-                                GENERIC_NPU_REFUSAL_ERROR
+                                GENERIC_NPU_REFUSAL_ERROR + " | libLiteRtBytes=" + libLiteRtBytes
                             );
                             call.resolve(errorResult(GENERIC_NPU_REFUSAL_ERROR));
                             return;
                         }
-                        if ("gpu".equals(preferredBackend)) {
+                        if ("gpu".equals(preferredBackend) || ("auto".equals(preferredBackend) && is440mOr740m)) {
                             mainBackend = new Backend.GPU();
+                            visionBackend = new Backend.GPU();
+                            audioBackend = is740m ? new Backend.CPU() : null;
                             selectedBackendLabel = "GPU";
                         } else {
                             mainBackend = new Backend.CPU();
+                            visionBackend = new Backend.CPU();
+                            audioBackend = is740m ? new Backend.CPU() : null;
                             selectedBackendLabel = "CPU";
                         }
-                        // For 440M/740M multimodal bundles, LiteRT-LM initializes the vision tower
-                        // even if null, so pass Backend.CPU() explicitly; audio on CPU for 740M.
-                        visionBackend = (is440mOr740m || multimodalTowers) ? new Backend.CPU() : null;
-                        audioBackend = (is740m || multimodalTowers) ? new Backend.CPU() : null;
                     } else {
                         // SM8750 / Qualcomm NPU precompiled bundle
                         if ("npu".equals(preferredBackend) || "auto".equals(preferredBackend)) {
@@ -895,31 +917,31 @@ public class MiLiteRtSensesPlugin extends Plugin {
                                         diagFileBytes,
                                         "NPU",
                                         diagMultimodal,
-                                        npuLibErr
+                                        npuLibErr + " | libLiteRtBytes=" + libLiteRtBytes
                                     );
                                     call.resolve(errorResult(npuLibErr));
                                     return;
                                 }
                                 Log.w(TAG, "SM8750 NPU libs missing during auto-select, falling back to CPU: " + npuLibErr);
                                 mainBackend = new Backend.CPU();
-                                visionBackend = (is440mOr740m || multimodalTowers) ? new Backend.CPU() : null;
-                                audioBackend = (is740m || multimodalTowers) ? new Backend.CPU() : null;
+                                visionBackend = new Backend.CPU();
+                                audioBackend = is740m ? new Backend.CPU() : null;
                                 selectedBackendLabel = "CPU";
                             } else {
                                 mainBackend = new Backend.NPU(nativeLibDir);
-                                visionBackend = (is440mOr740m || multimodalTowers) ? new Backend.NPU(nativeLibDir) : null;
-                                audioBackend = (is740m || multimodalTowers) ? new Backend.CPU() : null;
+                                visionBackend = new Backend.NPU(nativeLibDir);
+                                audioBackend = is740m ? new Backend.CPU() : null;
                                 selectedBackendLabel = "NPU";
                             }
                         } else if ("gpu".equals(preferredBackend)) {
                             mainBackend = new Backend.GPU();
-                            visionBackend = (is440mOr740m || multimodalTowers) ? new Backend.CPU() : null;
-                            audioBackend = (is740m || multimodalTowers) ? new Backend.CPU() : null;
+                            visionBackend = new Backend.GPU();
+                            audioBackend = is740m ? new Backend.CPU() : null;
                             selectedBackendLabel = "GPU";
                         } else {
                             mainBackend = new Backend.CPU();
-                            visionBackend = (is440mOr740m || multimodalTowers) ? new Backend.CPU() : null;
-                            audioBackend = (is740m || multimodalTowers) ? new Backend.CPU() : null;
+                            visionBackend = new Backend.CPU();
+                            audioBackend = is740m ? new Backend.CPU() : null;
                             selectedBackendLabel = "CPU";
                         }
                     }
@@ -948,6 +970,7 @@ public class MiLiteRtSensesPlugin extends Plugin {
                             visionLabel,
                             audioLabel,
                             "null",
+                            libLiteRtBytes,
                             diagMultimodal
                         );
 
@@ -955,6 +978,7 @@ public class MiLiteRtSensesPlugin extends Plugin {
                             TAG,
                             "Initializing LiteRT-LM EmbeddingEngine (4MB stack): model=" + filename
                                 + " bytes=" + diagFileBytes
+                                + " libLiteRtBytes=" + libLiteRtBytes
                                 + " backend=" + selectedBackendLabel
                                 + " vision=" + visionLabel
                                 + " audio=" + audioLabel
@@ -985,7 +1009,7 @@ public class MiLiteRtSensesPlugin extends Plugin {
                             diagFileBytes,
                             selectedBackendLabel,
                             diagMultimodal,
-                            "Constructing EmbeddingEngine instance (cacheDir=" + cacheDirPath + ")"
+                            "Constructing EmbeddingEngine instance (libLiteRtBytes=" + libLiteRtBytes + ", cacheDir=" + cacheDirPath + ")"
                         );
                         nextEngine = new EmbeddingEngine(config);
 
@@ -996,7 +1020,7 @@ public class MiLiteRtSensesPlugin extends Plugin {
                             diagFileBytes,
                             selectedBackendLabel,
                             diagMultimodal,
-                            "Running native EmbeddingEngine.initialize() (vision=" + visionLabel + ", audio=" + audioLabel + ", cacheWritable=" + cacheDirWritable + ")"
+                            "Running native EmbeddingEngine.initialize() (backend=" + selectedBackendLabel + ", vision=" + visionLabel + ", audio=" + audioLabel + ", libLiteRtBytes=" + libLiteRtBytes + ", cacheWritable=" + cacheDirWritable + ")"
                         );
                         nextEngine.initialize();
 
@@ -1007,7 +1031,7 @@ public class MiLiteRtSensesPlugin extends Plugin {
                             diagFileBytes,
                             selectedBackendLabel,
                             diagMultimodal,
-                            "Running 1-token warmup text embedding"
+                            "Running 1-token warmup text embedding (libLiteRtBytes=" + libLiteRtBytes + ")"
                         );
                         EmbeddingOptions warmupOpts = new EmbeddingOptions(Boolean.TRUE, Boolean.TRUE);
                         EmbeddingResponse warmupResp = nextEngine.computeEmbedding(
@@ -1032,7 +1056,7 @@ public class MiLiteRtSensesPlugin extends Plugin {
                             diagFileBytes,
                             selectedBackendLabel,
                             diagMultimodal,
-                            "Ready in " + elapsedMs + "ms (dim=" + resolvedDim + ", vision=" + visionLabel + ", audio=" + audioLabel + ")"
+                            "Ready in " + elapsedMs + "ms (dim=" + resolvedDim + ", backend=" + selectedBackendLabel + ", vision=" + visionLabel + ", audio=" + audioLabel + ", libLiteRtBytes=" + libLiteRtBytes + ")"
                         );
 
                         JSObject res = new JSObject();
@@ -1043,11 +1067,13 @@ public class MiLiteRtSensesPlugin extends Plugin {
                         res.put("modelName", filename);
                         res.put("multimodalTowers", diagMultimodal);
                         res.put("cacheDir", cacheDirPath);
+                        res.put("libLiteRtBytes", libLiteRtBytes);
                         call.resolve(res);
                     }
                 } catch (Throwable t) {
                     closeEngineQuietly(nextEngine);
-                    String baseErr = formatThrowableError(t);
+                    long libLiteRtBytesOnErr = resolveLibLiteRtBytes();
+                    String baseErr = formatThrowableError(t) + " [libLiteRtBytes=" + libLiteRtBytesOnErr + "]";
                     String nativeLogTail = captureRecentNativeLogcat();
                     String fullErr = nativeLogTail.isEmpty()
                         ? baseErr
@@ -1096,6 +1122,7 @@ public class MiLiteRtSensesPlugin extends Plugin {
             String visionBackend = "";
             String audioBackend = "";
             String maxInputLength = "";
+            long libLiteRtBytes = resolveLibLiteRtBytes();
             long timestamp = 0L;
 
             if (ctx != null) {
@@ -1111,7 +1138,15 @@ public class MiLiteRtSensesPlugin extends Plugin {
                 visionBackend = prefs.getString(KEY_DIAG_VISION_BACKEND, "");
                 audioBackend = prefs.getString(KEY_DIAG_AUDIO_BACKEND, "");
                 maxInputLength = prefs.getString(KEY_DIAG_MAX_INPUT_LEN, "");
+                long savedLibBytes = prefs.getLong(KEY_DIAG_LIB_LITERT_BYTES, -1L);
+                if (libLiteRtBytes < 0L && savedLibBytes >= 0L) {
+                    libLiteRtBytes = savedLibBytes;
+                }
                 timestamp = prefs.getLong(KEY_DIAG_TIMESTAMP, 0L);
+            }
+
+            if (detail != null && !detail.isEmpty() && !detail.contains("libLiteRtBytes=")) {
+                detail = detail + " | libLiteRtBytes=" + libLiteRtBytes;
             }
 
             boolean crashedBeforeReady = stage != null
@@ -1129,6 +1164,7 @@ public class MiLiteRtSensesPlugin extends Plugin {
             res.put("visionBackend", visionBackend);
             res.put("audioBackend", audioBackend);
             res.put("maxInputLength", maxInputLength);
+            res.put("libLiteRtBytes", libLiteRtBytes);
             res.put("timestamp", timestamp);
             res.put("crashedBeforeReady", crashedBeforeReady);
 

@@ -68,7 +68,7 @@ public class MainActivity extends BridgeActivity {
   assert.equal(patchMainActivityForMiLlamaServer(patched), patched);
 });
 
-test('patchAppBuildGradleForLiteRt injects LiteRT-LM 0.20.1, Qualcomm NPU 2.4.1, QNN 2.52.0, arm64-v8a abiFilters, minSdk 28, and jniLibs packaging idempotently', () => {
+test('patchAppBuildGradleForLiteRt injects ONLY the 3 LiteRT-LM/QNN runtime deps, strips conflicting litert/tasks-retrieval deps, and sets abiFilters, minSdk 28, and jniLibs packaging idempotently', () => {
   const baseGradle = `apply plugin: 'com.android.application'
 
 android {
@@ -81,22 +81,30 @@ android {
 
 dependencies {
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "com.google.ai.edge.litert:litert:2.4.1"
+    implementation("com.google.ai.edge.litert:litert-api:2.4.1")
+    implementation "com.google.ai.edge.litert:litert-gpu:2.4.1"
+    implementation "com.google.ai.edge.litert:litert-support:1.0.1"
+    implementation("com.google.mediapipe:tasks-retrieval:latest.release")
 }
 `;
 
   const patched = patchAppBuildGradleForLiteRt(baseGradle);
   assert.equal(patched.includes('minSdkVersion 28'), true);
   assert.equal(patched.includes('minSdkVersion 24'), false);
-  assert.equal(
-    patched.includes('implementation("com.google.mediapipe:tasks-retrieval:latest.release")'),
-    true,
-  );
+  assert.equal(patched.includes('com.google.mediapipe:tasks-retrieval'), false);
+  assert.equal(patched.includes('com.google.ai.edge.litert:litert:'), false);
+  assert.equal(patched.includes('com.google.ai.edge.litert:litert-api:'), false);
+  assert.equal(patched.includes('com.google.ai.edge.litert:litert-gpu:'), false);
+  assert.equal(patched.includes('com.google.ai.edge.litert:litert-support:'), false);
   assert.equal(
     patched.includes('implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.1")'),
     true,
   );
   assert.equal(
-    patched.includes('implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1")'),
+    patched.includes(
+      'implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1") {\n        transitive = false\n    }',
+    ),
     true,
   );
   assert.equal(
@@ -177,6 +185,9 @@ test('MiLiteRtSensesPlugin.java uses direct LiteRT-LM EmbeddingEngine imports, 4
     'stage_5_warmup_embed',
     'stage_6_ready',
     'cacheDirWritable=',
+    'libLiteRtBytes=',
+    'resolveLibLiteRtBytes()',
+    'visionBackend = new Backend.GPU()',
     '.commit()',
     'MAX_TRACE_SCAN_BYTES = 256 * 1024',
     'extractReadableCrashFrames',

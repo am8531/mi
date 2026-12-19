@@ -159,6 +159,7 @@ jobs:
           ./gradlew assembleDebug --stacktrace -Porg.gradle.java.installations.fromEnv=JAVA_HOME_25_X64
           echo "=== Native binaries & .so libraries in APK ==="
           unzip -l app/build/outputs/apk/debug/app-debug.apk | grep '\.so$'
+          ./gradlew :app:dependencies --configuration debugRuntimeClasspath | grep -iE 'litert|qnn' || true
 
       - name: Upload Mi APK
         uses: actions/upload-artifact@v4

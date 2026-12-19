@@ -2,10 +2,9 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
-const MEDIAPIPE_RETRIEVAL_DEP = 'implementation("com.google.mediapipe:tasks-retrieval:latest.release")';
 const LITERTLM_ANDROID_DEP = 'implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.1")';
 const LITERT_NPU_QUALCOMM_DEP = `implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1") {
-        exclude group: "com.google.ai.edge.litert", module: "litert"
+        transitive = false
     }`;
 const QNN_RUNTIME_DEP = 'implementation("com.qualcomm.qti:qnn-runtime:2.52.0")';
 
@@ -64,7 +63,7 @@ export function patchMainActivityForMiLlamaServer(javaContent) {
 
 /**
  * Ensures any hardcoded `minSdkVersion` / `minSdk` inside `android/app/build.gradle`
- * is at least 28 (required by `com.google.mediapipe:tasks-retrieval`), while leaving
+ * is at least 28 (required by LiteRT-LM / NDK android-28), while leaving
  * `rootProject.ext.minSdkVersion` references intact (handled via `variables.gradle`).
  */
 export function ensureMinSdkVersionInAppBuildGradle(gradleContent, minSdk = 28) {
@@ -116,22 +115,29 @@ export function ensureGoogleAndMavenCentralRepos(gradleContent) {
 }
 
 /**
- * Injects LiteRT-LM 0.20.1 + Qualcomm Hexagon NPU dependencies:
- *   - `com.google.mediapipe:tasks-retrieval:latest.release`
+ * Keeps ONLY these three AI runtime dependencies in `android/app/build.gradle`:
  *   - `com.google.ai.edge.litertlm:litertlm-android:0.20.1`
- *   - `com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1` (excluding transitive `litert` so `litertlm-android` keeps its own ABI-matched `libLiteRt.so`)
+ *     (which itself declares ABI-matched `litert:2.4.1` and `litert-gpu:2.4.1` in its POM)
+ *   - `com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1` (`transitive = false`)
  *   - `com.qualcomm.qti:qnn-runtime:2.52.0`
- * Removes any standalone `com.google.ai.edge.litert:litert:...` dependency,
- * bumps hardcoded `minSdk` to >= 28, ensures `defaultConfig { ndk { abiFilters 'arm64-v8a' } }`,
+ * Strips any conflicting standalone `litert`, `litert-api`, `litert-gpu`, `litert-support`,
+ * or unused `com.google.mediapipe:tasks-retrieval` declarations (which pulled in older
+ * `litertlm-android:0.17.0-alpha1` / MediaPipe libs).
+ * Bumps hardcoded `minSdk` to >= 28, ensures `defaultConfig { ndk { abiFilters 'arm64-v8a' } }`,
  * and ensures `packaging { jniLibs { pickFirsts... useLegacyPackaging = true } }`.
  * Idempotent: running multiple times produces the exact same output.
  */
 export function patchAppBuildGradleForLiteRt(gradleContent) {
   let next = ensureMinSdkVersionInAppBuildGradle(gradleContent, 28);
 
-  // Prevent standalone `com.google.ai.edge.litert:litert:...` from overwriting `litertlm-android`'s ABI-matched `libLiteRt.so`
+  // Remove any standalone conflicting LiteRT or unused MediaPipe retrieval dependencies
+  // so `litertlm-android:0.20.1` is the sole authority for `libLiteRt.so`.
   next = next.replace(
-    /^[ \t]*implementation(?:\s*\(|\s+)["']com\.google\.ai\.edge\.litert:litert:[^"'\s)]+["']\)?(?:\s*\{[\s\S]*?\})?[ \t]*\r?\n?/gm,
+    /^[ \t]*implementation(?:\s*\(|\s+)["']com\.google\.ai\.edge\.litert:(?:litert|litert-api|litert-gpu|litert-support):[^"'\s)]+["']\)?(?:\s*\{[\s\S]*?\})?[ \t]*\r?\n?/gm,
+    '',
+  );
+  next = next.replace(
+    /^[ \t]*implementation(?:\s*\(|\s+)["']com\.google\.mediapipe:tasks-retrieval:[^"'\s)]+["']\)?(?:\s*\{[\s\S]*?\})?[ \t]*\r?\n?/gm,
     '',
   );
 
@@ -163,14 +169,13 @@ export function patchAppBuildGradleForLiteRt(gradleContent) {
     'com.qualcomm.qti:qnn-runtime:2.52.0',
   );
 
-  // Ensure any pre-existing bare Qualcomm NPU runtime declaration excludes transitive `com.google.ai.edge.litert:litert`
+  // Normalize any pre-existing Qualcomm NPU runtime declaration (bare or block) to `transitive = false`
   next = next.replace(
-    /^([ \t]*)implementation(?:\s*\(|\s+)["']com\.google\.ai\.edge\.litert:litert-npu-runtime-qualcomm:2\.4\.1["']\)?[ \t]*$/gm,
+    /^([ \t]*)implementation(?:\s*\(|\s+)["']com\.google\.ai\.edge\.litert:litert-npu-runtime-qualcomm:2\.4\.1["']\)?(?:\s*\{[\s\S]*?\})?[ \t]*$/gm,
     (_, indent) =>
-      `${indent}implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1") {\n${indent}    exclude group: "com.google.ai.edge.litert", module: "litert"\n${indent}}`,
+      `${indent}implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1") {\n${indent}    transitive = false\n${indent}}`,
   );
 
-  next = injectDep(next, 'com.google.mediapipe:tasks-retrieval', MEDIAPIPE_RETRIEVAL_DEP);
   next = injectDep(next, 'com.google.ai.edge.litertlm:litertlm-android', LITERTLM_ANDROID_DEP);
   next = injectDep(
     next,
