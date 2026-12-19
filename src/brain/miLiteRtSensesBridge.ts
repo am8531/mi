@@ -1,12 +1,12 @@
 /**
- * Native Capacitor Bridge for Google AI Edge LiteRT UniversalEmbedder (`miLiteRtSensesBridge.ts`)
- * -----------------------------------------------------------------------------------------------
- * TypeScript bridge to `MiLiteRtSensesPlugin.java` (`com.google.mediapipe:tasks-retrieval`),
+ * Native Capacitor Bridge for Google AI Edge LiteRT-LM EmbeddingEngine (`miLiteRtSensesBridge.ts`)
+ * ------------------------------------------------------------------------------------------------
+ * TypeScript bridge to `MiLiteRtSensesPlugin.java` (`com.google.ai.edge.litertlm.EmbeddingEngine`),
  * plus pure, unit-tested helpers for:
  *   - `.litertlm` / `.gguf` native model filename validation & classification
- *   - Hardware backend normalization (`auto` -> `NPU -> GPU -> CPU`)
+ *   - Generic vs Qualcomm SM8750 NPU bundle backend guards
+ *   - Exact EmbeddingGemma 2 text prefixes (and raw byte helpers for images/audio)
  *   - Live Slot 2 accelerator badge formatting (`LiteRT · NPU · 12ms`, `llama.cpp · CPU · 45ms`)
- *   - Raw base64 JPEG payload extraction & strict L2 vector normalization
  */
 
 import { registerPlugin } from '@capacitor/core';
@@ -16,6 +16,11 @@ export type Slot2EngineMode = 'litert' | 'llamacpp';
 export type LiteRtPreferredBackend = 'auto' | 'npu' | 'gpu' | 'cpu';
 export type Slot2ActiveBackend = 'NPU' | 'GPU' | 'CPU';
 
+export const SLOT2_MIN_VALID_BUNDLE_BYTES = 100 * 1024 * 1024;
+export const SLOT2_MAX_INPUT_LENGTH = 512;
+export const GENERIC_NPU_REFUSAL_ERROR =
+  'Generic 485 MB bundle runs on CPU/GPU only; use CPU or import the SM8750 NPU bundle.';
+
 export interface LiteRtLoadModelOptions {
   modelPath: string;
   preferredBackend?: LiteRtPreferredBackend;
@@ -23,18 +28,27 @@ export interface LiteRtLoadModelOptions {
 
 export interface LiteRtLoadModelResult {
   ok: boolean;
-  backend: Slot2ActiveBackend;
-  dim: number;
-  loadMs: number;
+  error?: string | null;
+  backend?: Slot2ActiveBackend | null;
+  dim?: number;
+  loadMs?: number;
+  modelName?: string | null;
+  maxInputLength?: number;
+  cacheDir?: string | null;
 }
 
 export interface LiteRtEmbedResult {
-  embedding: number[];
-  latencyMs: number;
-  backend: Slot2ActiveBackend;
+  ok?: boolean;
+  error?: string | null;
+  embedding?: number[];
+  dim?: number;
+  latencyMs?: number;
+  backend?: Slot2ActiveBackend | null;
 }
 
 export interface LiteRtStatusResult {
+  ok?: boolean;
+  error?: string | null;
   loaded: boolean;
   backend: Slot2ActiveBackend | null;
   modelName: string | null;
@@ -43,9 +57,14 @@ export interface LiteRtStatusResult {
 
 export interface MiLiteRtSensesPlugin {
   loadModel(options: LiteRtLoadModelOptions): Promise<LiteRtLoadModelResult>;
-  unloadModel(): Promise<{ ok: boolean }>;
-  embedText(options: { text: string }): Promise<LiteRtEmbedResult>;
+  unloadModel(): Promise<{ ok: boolean; error?: string | null }>;
+  unload?(): Promise<{ ok: boolean; error?: string | null }>;
+  embedText(options: {
+    text: string;
+    purpose?: 'query' | 'document' | 'memory' | 'raw';
+  }): Promise<LiteRtEmbedResult>;
   embedImage(options: { base64Jpeg: string }): Promise<LiteRtEmbedResult>;
+  embedAudio(options: { base64Audio: string }): Promise<LiteRtEmbedResult>;
   getStatus(): Promise<LiteRtStatusResult>;
 }
 
@@ -77,7 +96,8 @@ export const LITERT_SENSES_CATALOG: LiteRtSensesCatalogEntry = {
 
 /**
  * Pure helper: returns true if a filename is a safe, supported `.litertlm` bundle
- * (accepts official catalog & Qualcomm-compiled `*_Qualcomm_*.litertlm` bundles; rejects path traversal).
+ * (accepts official catalog, `embeddinggemma-2-740m.litertlm`, & Qualcomm-compiled
+ * `*_sm8750*.litertlm` / `*_Qualcomm_*.litertlm` bundles; rejects path traversal).
  */
 export function isLiteRtModelFilename(filename: string): boolean {
   const trimmed = filename.trim();
@@ -85,6 +105,80 @@ export function isLiteRtModelFilename(filename: string): boolean {
     return false;
   }
   return trimmed.toLowerCase().endsWith('.litertlm');
+}
+
+/**
+ * Pure helper: returns true only when a `.litertlm` bundle is explicitly compiled for
+ * Qualcomm Hexagon NPU (filename contains `sm8750` or `qualcomm`).
+ */
+export function isQualcommNpuSensesFilename(filename: string): boolean {
+  const trimmed = filename.trim().toLowerCase();
+  if (!trimmed.endsWith('.litertlm')) return false;
+  return trimmed.includes('sm8750') || trimmed.includes('qualcomm');
+}
+
+export interface Slot2BackendGuardResult {
+  ok: boolean;
+  effectiveBackend: LiteRtPreferredBackend;
+  error: string | null;
+}
+
+/**
+ * Pure helper: guards Slot 2 backend selection before calling native `EmbeddingEngine`.
+ * - Generic bundles (e.g. `embeddinggemma-2-740m.litertlm`):
+ *   - Refuse explicit `npu` with `GENERIC_NPU_REFUSAL_ERROR`.
+ *   - Default `auto` / `cpu` safely to `cpu` (only allow `gpu` when explicitly selected).
+ * - Qualcomm SM8750 NPU bundles (`sm8750` / `qualcomm` in filename):
+ *   - Permit `npu`, `auto`, `gpu`, or `cpu`.
+ */
+export function validateSlot2BackendForFile(
+  filename: string,
+  preferredBackend: LiteRtPreferredBackend,
+): Slot2BackendGuardResult {
+  const normalizedPref = normalizeLiteRtPreferredBackend(preferredBackend);
+  const isQualcommBundle = isQualcommNpuSensesFilename(filename);
+
+  if (!isQualcommBundle) {
+    if (normalizedPref === 'npu') {
+      return {
+        ok: false,
+        effectiveBackend: 'cpu',
+        error: GENERIC_NPU_REFUSAL_ERROR,
+      };
+    }
+    return {
+      ok: true,
+      effectiveBackend: normalizedPref === 'gpu' ? 'gpu' : 'cpu',
+      error: null,
+    };
+  }
+
+  return {
+    ok: true,
+    effectiveBackend: normalizedPref,
+    error: null,
+  };
+}
+
+/**
+ * Pure helper: applies exact EmbeddingGemma 2 task prefixes for Slot 2 text inputs
+ * while staying idempotent if already prefixed (`task:` / `title:`).
+ * Never used for raw image or audio bytes.
+ */
+export function formatSlot2TextInput(
+  text: string,
+  mode: 'query' | 'memory' = 'query',
+): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const lower = clean.toLowerCase();
+  if (lower.startsWith('task:') || lower.startsWith('title:')) {
+    return clean;
+  }
+  if (mode === 'memory') {
+    return `title: none | text: ${clean}`;
+  }
+  return `task: search result | query: ${clean}`;
 }
 
 /**
@@ -135,8 +229,8 @@ export function normalizeActiveBackend(
 }
 
 /**
- * Pure helper: strips any `data:image/jpeg;base64,` prefix so `MiLiteRtSenses.embedImage`
- * receives clean base64 bytes.
+ * Pure helper: strips any `data:image/jpeg;base64,` or `data:audio/wav;base64,` prefix
+ * so `MiLiteRtSenses.embedImage` / `embedAudio` receives clean raw base64 bytes.
  */
 export function extractBase64FromDataUrl(dataUrlOrBase64: string): string {
   const trimmed = dataUrlOrBase64.trim();
@@ -158,7 +252,7 @@ export function parseLiteRtEmbeddingVector(
 
 /**
  * Pure helper: formats the live Slot 2 hardware accelerator badge shown across
- * Settings -> Mind, MiBrainObservatory -> Engines, and Runtime Log:
+ * Settings -> Engines, MiBrainObservatory -> Engines, and Runtime Log:
  *   e.g. `LiteRT · NPU · 12ms`, `LiteRT · GPU · 18ms`, or `llama.cpp · CPU · 45ms`.
  */
 export function formatSlot2AcceleratorBadge(params: {
@@ -169,7 +263,7 @@ export function formatSlot2AcceleratorBadge(params: {
   if (!params.activeEngine) return null;
   const engineLabel = params.activeEngine === 'litert' ? 'LiteRT' : 'llama.cpp';
   const backendLabel =
-    params.activeBackend ?? (params.activeEngine === 'llamacpp' ? 'CPU' : 'AUTO');
+    params.activeBackend ?? (params.activeEngine === 'llamacpp' ? 'CPU' : 'CPU');
   const ms =
     typeof params.latencyMs === 'number' && Number.isFinite(params.latencyMs) && params.latencyMs > 0
       ? Math.round(params.latencyMs)
@@ -181,14 +275,17 @@ export function formatSlot2AcceleratorBadge(params: {
 
 /**
  * Pure helper: resolves a friendly label for any `.litertlm` filename on disk
- * (including Qualcomm-compiled NPU bundles like `embeddinggemma-2-text-vision-440m_Qualcomm_*.litertlm`).
+ * (including generic `embeddinggemma-2-740m.litertlm` and Qualcomm-compiled SM8750 NPU bundles).
  */
 export function formatLiteRtModelDisplayName(filename: string): string {
-  if (filename.toLowerCase() === LITERT_SENSES_CATALOG.filename.toLowerCase()) {
+  const lower = filename.toLowerCase();
+  if (lower === LITERT_SENSES_CATALOG.filename.toLowerCase()) {
     return LITERT_SENSES_CATALOG.shortLabel;
   }
-  const lower = filename.toLowerCase();
-  if (lower.includes('qualcomm')) {
+  if (lower === 'embeddinggemma-2-740m.litertlm') {
+    return 'EmbeddingGemma 2 740M (Generic CPU/GPU)';
+  }
+  if (lower.includes('qualcomm') || lower.includes('sm8750')) {
     return `${filename.replace(/\.litertlm$/i, '')} (Qualcomm NPU)`;
   }
   return filename.replace(/\.litertlm$/i, '');

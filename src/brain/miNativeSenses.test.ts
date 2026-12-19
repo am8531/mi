@@ -37,10 +37,14 @@ import {
   extractBase64FromDataUrl,
   formatLiteRtModelDisplayName,
   formatSlot2AcceleratorBadge,
+  formatSlot2TextInput,
+  GENERIC_NPU_REFUSAL_ERROR,
   isLiteRtModelFilename,
+  isQualcommNpuSensesFilename,
   isSupportedNativeModelFilename,
   LITERT_SENSES_CATALOG,
   parseLiteRtEmbeddingVector,
+  validateSlot2BackendForFile,
 } from './miLiteRtSensesBridge';
 
 test('NATIVE_SENSES_FILES contains both EmbeddingGemma 2 GGUF & Vision mmproj files with exact byte floors (290 MB & 520 MB)', () => {
@@ -385,5 +389,62 @@ test('miNativeSenses switches engineMode & preferredBackend cleanly on Web/Node 
   );
   miNativeSenses.selectLiteRtFile(LITERT_SENSES_CATALOG.filename);
 });
+
+test('validateSlot2BackendForFile refuses NPU on generic embeddinggemma-2-740m.litertlm and allows SM8750 NPU bundles', () => {
+  assert.equal(isQualcommNpuSensesFilename('embeddinggemma-2-740m.litertlm'), false);
+  assert.equal(isQualcommNpuSensesFilename('embeddinggemma-2-740m_qualcomm_sm8750.litertlm'), true);
+  assert.equal(isQualcommNpuSensesFilename('embeddinggemma-2-text-vision-440m_Qualcomm.litertlm'), true);
+  assert.equal(
+    formatLiteRtModelDisplayName('embeddinggemma-2-740m.litertlm'),
+    'EmbeddingGemma 2 740M (Generic CPU/GPU)',
+  );
+
+  const genericNpu = validateSlot2BackendForFile('embeddinggemma-2-740m.litertlm', 'npu');
+  assert.equal(genericNpu.ok, false);
+  assert.equal(genericNpu.error, GENERIC_NPU_REFUSAL_ERROR);
+
+  const genericAuto = validateSlot2BackendForFile('embeddinggemma-2-740m.litertlm', 'auto');
+  assert.equal(genericAuto.ok, true);
+  assert.equal(genericAuto.effectiveBackend, 'cpu');
+
+  const genericGpu = validateSlot2BackendForFile('embeddinggemma-2-740m.litertlm', 'gpu');
+  assert.equal(genericGpu.ok, true);
+  assert.equal(genericGpu.effectiveBackend, 'gpu');
+
+  const sm8750Npu = validateSlot2BackendForFile('embeddinggemma-2-740m_qualcomm_sm8750.litertlm', 'npu');
+  assert.equal(sm8750Npu.ok, true);
+  assert.equal(sm8750Npu.effectiveBackend, 'npu');
+  assert.equal(sm8750Npu.error, null);
+});
+
+test('formatSlot2TextInput applies exact EmbeddingGemma 2 prefixes idempotently without double-prefixing', () => {
+  assert.equal(
+    formatSlot2TextInput('hello meadow', 'query'),
+    'task: search result | query: hello meadow',
+  );
+  assert.equal(
+    formatSlot2TextInput('we played with the blue ball', 'memory'),
+    'title: none | text: we played with the blue ball',
+  );
+  assert.equal(
+    formatSlot2TextInput('task: search result | query: already prefixed', 'query'),
+    'task: search result | query: already prefixed',
+  );
+  assert.equal(
+    formatSlot2TextInput('title: none | text: already stored', 'memory'),
+    'title: none | text: already stored',
+  );
+});
+
+test('miNativeSenses surfaces exact generic-bundle NPU refusal error and clears it when switching back to CPU', () => {
+  miNativeSenses.selectLiteRtFile('embeddinggemma-2-740m.litertlm');
+  miNativeSenses.setPreferredBackend('npu');
+  assert.equal(miNativeSenses.getSnapshot().lastError, GENERIC_NPU_REFUSAL_ERROR);
+
+  miNativeSenses.setPreferredBackend('cpu');
+  assert.equal(miNativeSenses.getSnapshot().lastError, null);
+  miNativeSenses.selectLiteRtFile(LITERT_SENSES_CATALOG.filename);
+});
+
 
 

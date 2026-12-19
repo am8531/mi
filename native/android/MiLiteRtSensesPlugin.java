@@ -1,7 +1,7 @@
-package com.am8531.mi;
+package com.mi.atelier.plugins;
 
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
+import android.content.Context;
+import android.system.Os;
 import android.util.Base64;
 import android.util.Log;
 
@@ -11,438 +11,727 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
-import com.google.mediapipe.framework.image.BitmapImageBuilder;
-import com.google.mediapipe.framework.image.MPImage;
-import com.google.mediapipe.tasks.components.containers.Embedding;
-import com.google.mediapipe.tasks.components.containers.EmbeddingResult;
-import com.google.mediapipe.tasks.core.BaseOptions;
-import com.google.mediapipe.tasks.core.Delegate;
-import com.google.mediapipe.tasks.retrieval.universalembedder.UniversalEmbedder;
-import com.google.mediapipe.tasks.retrieval.universalembedder.UniversalEmbedderOptions;
 
-import org.json.JSONException;
+import com.google.ai.edge.litertlm.Backend;
+import com.google.ai.edge.litertlm.EmbeddingEngine;
+import com.google.ai.edge.litertlm.EmbeddingEngineConfig;
+import com.google.ai.edge.litertlm.EmbeddingOptions;
+import com.google.ai.edge.litertlm.EmbeddingResponse;
+import com.google.ai.edge.litertlm.InputData;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.nio.MappedByteBuffer;
-import java.nio.channels.FileChannel;
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 
 /**
- * MiLiteRtSensesPlugin
- * --------------------
- * Pure-Java Capacitor plugin hosting Google AI Edge's MediaPipe `UniversalEmbedder`
- * (`com.google.mediapipe:tasks-retrieval`) for hardware-accelerated `.litertlm`
- * multimodal embeddings (EmbeddingGemma 2 Text + Vision):
- *   - Supports `auto` (`NPU -> GPU -> CPU` cascade), `npu`, `gpu`, and `cpu`.
- *   - Uses exact typed MediaPipe Tasks Java signatures (`UniversalEmbedderOptions`,
- *     `EmbeddingResult`, `Embedding`, `MPImage`, `BitmapImageBuilder`).
- *   - Runs all model loading, warm-up probes, and inference on a dedicated
- *     single-thread `ExecutorService` so Android's main UI thread is never blocked.
- *   - Releases resources cleanly in `unloadModel()` and `handleOnDestroy()`.
+ * MiLiteRtSensesPlugin — Native Slot 2 Multimodal Embeddings via LiteRT-LM EmbeddingEngine
+ * ----------------------------------------------------------------------------------------
+ * Direct `com.google.ai.edge.litertlm.EmbeddingEngine` integration (zero reflection,
+ * direct typed SDK calls only).
+ *
+ * Key Android stability guarantees for `embeddinggemma-2-740m.litertlm` & SM8750 bundles:
+ *  - Every `EmbeddingEngine` creation, `initialize()`, `computeEmbedding(...)`, and `close()`
+ *    runs strictly on a dedicated single-thread background `ExecutorService`.
+ *  - Non-null writable `cacheDir` ensured before engine creation.
+ *  - `maxInputLength` capped at 512 tokens so Android never allocates an 8,192-token graph.
+ *  - File existence, readability, and > 100 MB size validation before `initialize()`.
+ *  - Generic bundles (without `sm8750` or `qualcomm` in filename) refuse NPU cleanly and
+ *    always force `visionBackend = Backend.CPU()` and `audioBackend = Backend.CPU()`.
+ *  - SM8750 / Qualcomm NPU bundles configure Hexagon DSP paths (`ADSP_LIBRARY_PATH` /
+ *    `LD_LIBRARY_PATH`) identically to Slot 1 and keep `audioBackend = Backend.CPU()`.
+ *  - Every plugin method catches `Throwable` and resolves `{ ok: false, error: ... }` so
+ *    JNI / linkage / native errors never force-close the app.
  */
 @CapacitorPlugin(name = "MiLiteRtSenses")
 public class MiLiteRtSensesPlugin extends Plugin {
     private static final String TAG = "MiLiteRtSenses";
+    private static final int DEFAULT_EMBED_DIM = 768;
+    private static final int MAX_INPUT_LENGTH = 512;
+    private static final long MIN_VALID_BUNDLE_BYTES = 100L * 1024L * 1024L;
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "MiLiteRtSenses-Worker");
-        t.setDaemon(true);
-        return t;
+    private static final String GENERIC_NPU_REFUSAL_ERROR =
+        "Generic 485 MB bundle runs on CPU/GPU only; use CPU or import the SM8750 NPU bundle.";
+    private static final String QUERY_TEXT_PREFIX = "task: search result | query: ";
+    private static final String MEMORY_TEXT_PREFIX = "title: none | text: ";
+
+    private static final String[] REQUIRED_QUALCOMM_NPU_LIBS = new String[] {
+        "libLiteRtDispatch_Qualcomm.so",
+        "libQnnHtp.so",
+        "libQnnSystem.so",
+    };
+
+    private final ExecutorService executor = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "MiLiteRtSensesWorker");
+            t.setDaemon(true);
+            return t;
+        }
     });
 
-    private UniversalEmbedder activeEmbedder = null;
-    private volatile boolean loaded = false;
+    private EmbeddingEngine activeEngine = null;
     private volatile String activeBackend = null;
     private volatile String activeModelName = null;
     private volatile String lastError = null;
-    private volatile int activeDim = 0;
 
     @Override
     protected void handleOnDestroy() {
-        executor.execute(this::closeActiveEmbedderLocked);
-        executor.shutdown();
         super.handleOnDestroy();
+        try {
+            executor.execute(() -> {
+                closeActiveEngineQuietly();
+                activeBackend = null;
+                activeModelName = null;
+            });
+            executor.shutdown();
+        } catch (Throwable t) {
+            Log.w(TAG, "Error during handleOnDestroy: " + formatThrowableError(t), t);
+        }
     }
 
-    private void closeActiveEmbedderLocked() {
-        if (activeEmbedder != null) {
-            try {
-                activeEmbedder.close();
-            } catch (Exception e) {
-                Log.w(TAG, "Error closing UniversalEmbedder", e);
-            } finally {
-                activeEmbedder = null;
-            }
+    private static String formatThrowableError(Throwable t) {
+        if (t == null) {
+            return "UnknownError: Unexpected null throwable";
         }
-        loaded = false;
-        activeBackend = null;
-        activeModelName = null;
-        activeDim = 0;
+        String className = t.getClass().getSimpleName();
+        if (className == null || className.isEmpty()) {
+            className = t.getClass().getName();
+        }
+        String message = t.getMessage();
+        if (message == null || message.trim().isEmpty()) {
+            Throwable cause = t.getCause();
+            if (cause != null && cause.getMessage() != null && !cause.getMessage().trim().isEmpty()) {
+                message = cause.getClass().getSimpleName() + ": " + cause.getMessage().trim();
+            } else {
+                message = t.toString();
+            }
+        } else {
+            message = message.trim();
+        }
+        return className + ": " + message;
+    }
+
+    private static JSObject errorResult(String message) {
+        JSObject out = new JSObject();
+        out.put("ok", false);
+        out.put("error", message != null ? message : "Unknown LiteRT-LM Senses error");
+        return out;
+    }
+
+    private static boolean isQualcommNpuBundle(String filename) {
+        if (filename == null) return false;
+        String lower = filename.trim().toLowerCase(Locale.US);
+        return lower.contains("sm8750") || lower.contains("qualcomm");
+    }
+
+    private static String normalizePreferredBackend(String raw) {
+        if (raw == null) return "cpu";
+        String lower = raw.trim().toLowerCase(Locale.US);
+        switch (lower) {
+            case "npu":
+                return "npu";
+            case "gpu":
+                return "gpu";
+            case "auto":
+                return "auto";
+            case "cpu":
+            default:
+                return "cpu";
+        }
+    }
+
+    private static String applyTextPrefix(String rawText, String purpose) {
+        String clean = rawText == null ? "" : rawText.replaceAll("\\s+", " ").trim();
+        if (clean.isEmpty()) return "";
+
+        String lower = clean.toLowerCase(Locale.US);
+        if (lower.startsWith("task:") || lower.startsWith("title:")) {
+            return clean;
+        }
+
+        String normalizedPurpose = purpose == null ? "query" : purpose.trim().toLowerCase(Locale.US);
+        if ("raw".equals(normalizedPurpose)) {
+            return clean;
+        }
+        if ("document".equals(normalizedPurpose) || "memory".equals(normalizedPurpose)) {
+            return MEMORY_TEXT_PREFIX + clean;
+        }
+        return QUERY_TEXT_PREFIX + clean;
+    }
+
+    private static String stripDataUrlPrefix(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        if (!trimmed.startsWith("data:")) {
+            return trimmed;
+        }
+        int commaIdx = trimmed.indexOf(',');
+        return commaIdx >= 0 ? trimmed.substring(commaIdx + 1).trim() : trimmed;
+    }
+
+    private String resolveSafeCacheDir() {
+        Context ctx = getContext();
+        File cacheDir = ctx != null ? ctx.getCacheDir() : null;
+        if (cacheDir == null && ctx != null) {
+            cacheDir = new File(ctx.getFilesDir(), "litert_senses_cache");
+        }
+        if (cacheDir == null) {
+            cacheDir = new File(System.getProperty("java.io.tmpdir", "/data/local/tmp"), "litert_senses_cache");
+        }
+        if (!cacheDir.exists()) {
+            // Ensure directory exists before passing to EmbeddingEngineConfig.
+            cacheDir.mkdirs();
+        }
+        return cacheDir.getAbsolutePath();
     }
 
     private File resolveModelFile(String rawPath) {
-        if (rawPath == null) return null;
-        String trimmed = rawPath.trim();
-        if (trimmed.isEmpty()) return null;
-
-        if (trimmed.startsWith("file://")) {
-            trimmed = trimmed.substring("file://".length());
-        }
-        File direct = new File(trimmed);
-        if (direct.isAbsolute()) {
-            return direct;
-        }
-        if (trimmed.contains("..") || trimmed.contains("\\")) {
+        if (rawPath == null || rawPath.trim().isEmpty()) {
             return null;
         }
-        File modelsDir = new File(getContext().getFilesDir(), "models");
-        return new File(modelsDir, new File(trimmed).getName());
-    }
-
-    private List<String> buildBackendCascade(String preferredBackend) {
-        String pref = preferredBackend == null
-            ? "auto"
-            : preferredBackend.trim().toLowerCase(Locale.US);
-        switch (pref) {
-            case "npu":
-                return Arrays.asList("NPU");
-            case "gpu":
-                return Arrays.asList("GPU");
-            case "cpu":
-                return Arrays.asList("CPU");
-            case "auto":
-            default:
-                return Arrays.asList("NPU", "GPU", "CPU");
+        String trimmed = rawPath.trim();
+        File direct = new File(trimmed);
+        if (direct.isAbsolute() && direct.exists()) {
+            return direct;
         }
-    }
-
-    private Delegate resolveDelegate(String name) {
-        if ("NPU".equals(name)) {
-            try {
-                return Delegate.valueOf("NPU");
-            } catch (IllegalArgumentException e) {
-                return null;
+        Context ctx = getContext();
+        if (ctx != null) {
+            File modelsCandidate = new File(new File(ctx.getFilesDir(), "models"), direct.getName());
+            if (modelsCandidate.exists()) {
+                return modelsCandidate;
+            }
+            File filesCandidate = new File(ctx.getFilesDir(), trimmed);
+            if (filesCandidate.exists()) {
+                return filesCandidate;
             }
         }
-        if ("GPU".equals(name)) {
-            return Delegate.GPU;
+        return direct;
+    }
+
+    /**
+     * Configures Qualcomm Hexagon DSP environment variables BEFORE NPU EmbeddingEngine initialization.
+     * Mirrors Slot 1 (`MiLiteRtLlmPlugin.java`) identically.
+     */
+    private void configureHexagonDspEnv(String nativeLibDir) {
+        if (nativeLibDir == null || nativeLibDir.trim().isEmpty()) {
+            return;
         }
-        if ("CPU".equals(name)) {
-            return Delegate.CPU;
+        try {
+            String adspPath = nativeLibDir
+                + ";/vendor/dsp/cdsp;/vendor/lib/rfsa/adsp;/system/lib/rfsa/adsp;/dsp";
+            Os.setenv("ADSP_LIBRARY_PATH", adspPath, true);
+
+            String existingLd = System.getenv("LD_LIBRARY_PATH");
+            String nextLd;
+            if (existingLd == null || existingLd.trim().isEmpty()) {
+                nextLd = nativeLibDir;
+            } else if (existingLd.startsWith(nativeLibDir + ":") || existingLd.equals(nativeLibDir)) {
+                nextLd = existingLd;
+            } else {
+                nextLd = nativeLibDir + ":" + existingLd;
+            }
+            Os.setenv("LD_LIBRARY_PATH", nextLd, true);
+            Log.i(TAG, "Configured Hexagon DSP env: ADSP_LIBRARY_PATH=" + adspPath);
+        } catch (Throwable err) {
+            Log.w(TAG, "Failed to configure Hexagon DSP env via Os.setenv: " + formatThrowableError(err), err);
+        }
+    }
+
+    private String verifyNpuLibraries(String nativeLibDir) {
+        if (nativeLibDir == null || nativeLibDir.trim().isEmpty()) {
+            return "Android nativeLibraryDir is empty — ensure android:extractNativeLibs=\"true\" and jniLibs.useLegacyPackaging = true.";
+        }
+        File dir = new File(nativeLibDir);
+        if (!dir.exists() || !dir.isDirectory()) {
+            return "nativeLibraryDir does not exist: " + nativeLibDir;
+        }
+        List<String> missing = new ArrayList<>();
+        for (String libName : REQUIRED_QUALCOMM_NPU_LIBS) {
+            File libFile = new File(dir, libName);
+            if (!libFile.exists() || !libFile.isFile() || libFile.length() == 0L) {
+                missing.add(libName);
+            }
+        }
+        if (!missing.isEmpty()) {
+            return "Missing Qualcomm Hexagon NPU native libraries in " + nativeLibDir + ": "
+                + String.join(", ", missing)
+                + " (check litert-npu-runtime-qualcomm:2.4.1, qnn-runtime:2.52.0, and useLegacyPackaging=true).";
         }
         return null;
     }
 
-    private MappedByteBuffer mapFileReadOnly(File file) throws Exception {
-        try (FileInputStream fis = new FileInputStream(file);
-             FileChannel channel = fis.getChannel()) {
-            return channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size());
+    private void closeEngineQuietly(EmbeddingEngine engine) {
+        if (engine == null) {
+            return;
         }
-    }
-
-    private UniversalEmbedder createEmbedderForBackend(File modelFile, Delegate d) throws Exception {
-        String absPath = modelFile.getAbsolutePath();
         try {
-            BaseOptions baseOptions = BaseOptions.builder()
-                .setModelAssetPath(absPath)
-                .setDelegate(d)
-                .build();
-            UniversalEmbedderOptions options = UniversalEmbedderOptions.builder()
-                .setBaseOptions(baseOptions)
-                .setL2Normalize(true)
-                .build();
-            return UniversalEmbedder.createFromOptions(getContext(), options);
-        } catch (Exception assetPathError) {
-            // Fallback to zero-copy read-only mmap buffer if AssetManager rejects absolute paths
-            String msg = assetPathError.getMessage() != null
-                ? assetPathError.getMessage().toLowerCase(Locale.US)
-                : "";
-            boolean looksLikeAssetLookup =
-                msg.contains("asset") || msg.contains("no such file") || msg.contains("not found");
-            if (!looksLikeAssetLookup) {
-                throw assetPathError;
+            if (engine.isInitialized()) {
+                engine.close();
             }
-            Log.i(TAG, "Retrying UniversalEmbedder load via read-only MappedByteBuffer for " + absPath);
-            MappedByteBuffer buffer = mapFileReadOnly(modelFile);
-            BaseOptions bufOptions = BaseOptions.builder()
-                .setModelAssetBuffer(buffer)
-                .setDelegate(d)
-                .build();
-            UniversalEmbedderOptions options = UniversalEmbedderOptions.builder()
-                .setBaseOptions(bufOptions)
-                .setL2Normalize(true)
-                .build();
-            return UniversalEmbedder.createFromOptions(getContext(), options);
+        } catch (Throwable t) {
+            Log.w(TAG, "Ignoring error while closing EmbeddingEngine: " + formatThrowableError(t), t);
         }
     }
 
-    private float[] extractFloatEmbedding(EmbeddingResult res) {
-        if (res == null) {
-            throw new IllegalStateException("UniversalEmbedder returned null EmbeddingResult");
-        }
-        List<Embedding> embeddings = res.embeddings();
-        if (embeddings == null || embeddings.isEmpty()) {
-            throw new IllegalStateException("UniversalEmbedder returned empty embeddings list");
-        }
-        Embedding emb = embeddings.get(0);
-        if (emb == null) {
-            throw new IllegalStateException("UniversalEmbedder returned null Embedding");
-        }
-        float[] vec = emb.floatEmbedding();
-        if (vec == null || vec.length == 0) {
-            throw new IllegalStateException("UniversalEmbedder returned empty floatEmbedding");
-        }
-        return vec;
+    private void closeActiveEngineQuietly() {
+        EmbeddingEngine prev = activeEngine;
+        activeEngine = null;
+        closeEngineQuietly(prev);
     }
 
-    private float[] l2Normalize(float[] input) {
-        if (input == null || input.length == 0) {
+    private static float[] l2NormalizeOrNull(float[] raw) {
+        if (raw == null || raw.length == 0) {
             return null;
         }
-        double sumSq = 0.0;
-        for (float v : input) {
+        double normSq = 0.0;
+        for (int i = 0; i < raw.length; i++) {
+            float v = raw[i];
             if (Float.isNaN(v) || Float.isInfinite(v)) {
                 return null;
             }
-            sumSq += (double) v * (double) v;
+            normSq += (double) v * (double) v;
         }
-        if (sumSq <= 1e-12) {
+        if (normSq < 1e-12 || Double.isNaN(normSq) || Double.isInfinite(normSq)) {
             return null;
         }
-        float invNorm = (float) (1.0 / Math.sqrt(sumSq));
-        float[] out = new float[input.length];
-        for (int i = 0; i < input.length; i++) {
-            out[i] = input[i] * invNorm;
+        float inv = (float) (1.0 / Math.sqrt(normSq));
+        float[] out = new float[raw.length];
+        for (int i = 0; i < raw.length; i++) {
+            out[i] = raw[i] * inv;
         }
         return out;
     }
 
-    private JSArray toJsArray(float[] vec) {
+    private static JSArray toJsArray(float[] vec) {
         JSArray arr = new JSArray();
         for (float v : vec) {
-            try {
-                arr.put(Float.isFinite(v) ? (double) v : 0.0);
-            } catch (JSONException ignored) {}
+            arr.put((double) v);
         }
         return arr;
     }
 
-    private String stripDataUrlPrefix(String rawBase64) {
-        if (rawBase64 == null) return "";
-        String trimmed = rawBase64.trim();
-        int commaIdx = trimmed.indexOf(',');
-        if (trimmed.startsWith("data:") && commaIdx >= 0) {
-            return trimmed.substring(commaIdx + 1);
-        }
-        return trimmed;
-    }
-
     @PluginMethod
-    public void loadModel(PluginCall call) {
-        final String modelPath = call.getString("modelPath", "");
-        final String preferredBackend = call.getString("preferredBackend", "auto");
+    public void loadModel(final PluginCall call) {
+        try {
+            final String rawModelPath = call.getString("modelPath", "");
+            final String preferredBackend = normalizePreferredBackend(call.getString("preferredBackend", "cpu"));
 
-        executor.execute(() -> {
-            long tStart = System.currentTimeMillis();
-            File modelFile = resolveModelFile(modelPath);
-            if (modelFile == null || !modelFile.exists() || !modelFile.isFile() || modelFile.length() == 0) {
-                String msg = "LiteRT model file not found: " + modelPath;
-                lastError = msg;
-                call.reject(msg);
+            if (rawModelPath == null || rawModelPath.trim().isEmpty()) {
+                String err = "modelPath is required.";
+                lastError = err;
+                call.resolve(errorResult(err));
                 return;
             }
 
-            closeActiveEmbedderLocked();
-            List<String> cascade = buildBackendCascade(preferredBackend);
-            List<String> failures = new ArrayList<>();
-
-            for (String backendName : cascade) {
-                UniversalEmbedder candidate = null;
+            executor.execute(() -> {
+                long startedAt = System.currentTimeMillis();
+                EmbeddingEngine nextEngine = null;
                 try {
-                    Delegate d = resolveDelegate(backendName);
-                    if (d == null) {
-                        Log.i(TAG, "Delegate " + backendName + " unavailable at runtime; skipping");
-                        failures.add(backendName + ": delegate unavailable");
-                        continue;
+                    File modelFile = resolveModelFile(rawModelPath);
+                    if (modelFile == null || !modelFile.exists() || !modelFile.isFile()) {
+                        String err = "Embedding bundle not found: "
+                            + (modelFile != null ? modelFile.getAbsolutePath() : rawModelPath);
+                        lastError = err;
+                        call.resolve(errorResult(err));
+                        return;
+                    }
+                    if (!modelFile.canRead()) {
+                        String err = "Embedding bundle is not readable: " + modelFile.getAbsolutePath();
+                        lastError = err;
+                        call.resolve(errorResult(err));
+                        return;
+                    }
+                    long fileBytes = modelFile.length();
+                    if (fileBytes <= MIN_VALID_BUNDLE_BYTES) {
+                        String err = "Embedding bundle is too small or incomplete ("
+                            + (fileBytes / (1024L * 1024L))
+                            + " MB; expected > 100 MB): "
+                            + modelFile.getName();
+                        lastError = err;
+                        call.resolve(errorResult(err));
+                        return;
                     }
 
-                    Log.i(TAG, "Initializing UniversalEmbedder (" + backendName + "): " + modelFile.getName());
-                    candidate = createEmbedderForBackend(modelFile, d);
+                    final String filename = modelFile.getName();
+                    final boolean isQualcommBundle = isQualcommNpuBundle(filename);
+                    final String cacheDirPath = resolveSafeCacheDir();
 
-                    // Warm-up probe to confirm delegate executes cleanly & verify embedding dimension
-                    EmbeddingResult warmupResult = candidate.embedText("warmup");
-                    float[] warmupVec = l2Normalize(extractFloatEmbedding(warmupResult));
-                    if (warmupVec == null || warmupVec.length == 0) {
-                        throw new IllegalStateException("Warm-up probe produced empty/NaN embedding");
-                    }
+                    final Backend mainBackend;
+                    final Backend visionBackend;
+                    final Backend audioBackend = new Backend.CPU();
+                    final String selectedBackendLabel;
 
-                    activeEmbedder = candidate;
-                    loaded = true;
-                    activeBackend = backendName;
-                    activeModelName = modelFile.getName();
-                    activeDim = warmupVec.length;
-                    lastError = null;
-
-                    long loadMs = Math.max(1L, System.currentTimeMillis() - tStart);
-                    Log.i(TAG, "UniversalEmbedder ready on " + backendName
-                        + " (dim=" + activeDim + ", loadMs=" + loadMs + ")");
-
-                    JSObject res = new JSObject();
-                    res.put("ok", true);
-                    res.put("backend", backendName);
-                    res.put("dim", activeDim);
-                    res.put("loadMs", loadMs);
-                    call.resolve(res);
-                    return;
-                } catch (Throwable err) {
-                    if (candidate != null) {
-                        try {
-                            candidate.close();
-                        } catch (Exception ignored) {
-                            // ignore close error on failed candidate
+                    if (!isQualcommBundle) {
+                        // Generic Android bundle (e.g. embeddinggemma-2-740m.litertlm):
+                        // NEVER pass into Backend.NPU; force vision/audio towers to CPU.
+                        if ("npu".equals(preferredBackend)) {
+                            lastError = GENERIC_NPU_REFUSAL_ERROR;
+                            call.resolve(errorResult(GENERIC_NPU_REFUSAL_ERROR));
+                            return;
+                        }
+                        if ("gpu".equals(preferredBackend)) {
+                            mainBackend = new Backend.GPU();
+                            selectedBackendLabel = "GPU";
+                        } else {
+                            mainBackend = new Backend.CPU();
+                            selectedBackendLabel = "CPU";
+                        }
+                        visionBackend = new Backend.CPU();
+                    } else {
+                        // SM8750 / Qualcomm NPU precompiled bundle
+                        if ("npu".equals(preferredBackend) || "auto".equals(preferredBackend)) {
+                            Context ctx = getContext();
+                            String nativeLibDir = (ctx != null && ctx.getApplicationInfo() != null)
+                                ? ctx.getApplicationInfo().nativeLibraryDir
+                                : "";
+                            configureHexagonDspEnv(nativeLibDir);
+                            String npuLibErr = verifyNpuLibraries(nativeLibDir);
+                            if (npuLibErr != null) {
+                                if ("npu".equals(preferredBackend)) {
+                                    lastError = npuLibErr;
+                                    call.resolve(errorResult(npuLibErr));
+                                    return;
+                                }
+                                Log.w(TAG, "SM8750 NPU libs missing during auto-select, falling back to CPU: " + npuLibErr);
+                                mainBackend = new Backend.CPU();
+                                visionBackend = new Backend.CPU();
+                                selectedBackendLabel = "CPU";
+                            } else {
+                                mainBackend = new Backend.NPU(nativeLibDir);
+                                visionBackend = new Backend.NPU(nativeLibDir);
+                                selectedBackendLabel = "NPU";
+                            }
+                        } else if ("gpu".equals(preferredBackend)) {
+                            mainBackend = new Backend.GPU();
+                            visionBackend = new Backend.CPU();
+                            selectedBackendLabel = "GPU";
+                        } else {
+                            mainBackend = new Backend.CPU();
+                            visionBackend = new Backend.CPU();
+                            selectedBackendLabel = "CPU";
                         }
                     }
-                    String errMsg = err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName();
-                    Log.w(TAG, "UniversalEmbedder backend " + backendName + " failed: " + errMsg);
-                    failures.add(backendName + ": " + errMsg);
-                }
-            }
 
-            String summary = "LiteRT UniversalEmbedder failed (" + String.join(" | ", failures) + ")";
-            lastError = summary;
-            call.reject(summary);
-        });
+                    // Properly close any previously loaded EmbeddingEngine before creating a new one.
+                    closeActiveEngineQuietly();
+                    activeBackend = null;
+                    activeModelName = null;
+
+                    Log.i(
+                        TAG,
+                        "Initializing LiteRT-LM EmbeddingEngine: model=" + filename
+                            + " backend=" + selectedBackendLabel
+                            + " vision=" + visionBackend.getName()
+                            + " audio=" + audioBackend.getName()
+                            + " maxInputLength=" + MAX_INPUT_LENGTH
+                            + " cacheDir=" + cacheDirPath
+                    );
+
+                    EmbeddingEngineConfig config = new EmbeddingEngineConfig(
+                        modelFile.getAbsolutePath(),
+                        mainBackend,
+                        visionBackend,
+                        audioBackend,
+                        cacheDirPath,
+                        null,
+                        Integer.valueOf(MAX_INPUT_LENGTH)
+                    );
+
+                    nextEngine = new EmbeddingEngine(config);
+                    nextEngine.initialize();
+
+                    activeEngine = nextEngine;
+                    activeBackend = selectedBackendLabel;
+                    activeModelName = filename;
+                    lastError = null;
+
+                    long elapsedMs = System.currentTimeMillis() - startedAt;
+                    JSObject res = new JSObject();
+                    res.put("ok", true);
+                    res.put("backend", selectedBackendLabel);
+                    res.put("dim", DEFAULT_EMBED_DIM);
+                    res.put("loadMs", elapsedMs);
+                    res.put("modelName", filename);
+                    res.put("maxInputLength", MAX_INPUT_LENGTH);
+                    res.put("cacheDir", cacheDirPath);
+                    call.resolve(res);
+                } catch (Throwable t) {
+                    closeEngineQuietly(nextEngine);
+                    String errMsg = formatThrowableError(t);
+                    lastError = errMsg;
+                    Log.e(TAG, "loadModel failed: " + errMsg, t);
+                    call.resolve(errorResult(errMsg));
+                }
+            });
+        } catch (Throwable t) {
+            String errMsg = formatThrowableError(t);
+            lastError = errMsg;
+            Log.e(TAG, "loadModel dispatch failed: " + errMsg, t);
+            call.resolve(errorResult(errMsg));
+        }
+    }
+
+    private void unloadInternal(final PluginCall call) {
+        try {
+            executor.execute(() -> {
+                try {
+                    closeActiveEngineQuietly();
+                    activeBackend = null;
+                    activeModelName = null;
+                    JSObject res = new JSObject();
+                    res.put("ok", true);
+                    call.resolve(res);
+                } catch (Throwable t) {
+                    String errMsg = formatThrowableError(t);
+                    lastError = errMsg;
+                    Log.e(TAG, "unloadModel failed: " + errMsg, t);
+                    call.resolve(errorResult(errMsg));
+                }
+            });
+        } catch (Throwable t) {
+            String errMsg = formatThrowableError(t);
+            lastError = errMsg;
+            Log.e(TAG, "unloadModel dispatch failed: " + errMsg, t);
+            call.resolve(errorResult(errMsg));
+        }
     }
 
     @PluginMethod
-    public void unloadModel(PluginCall call) {
-        executor.execute(() -> {
-            closeActiveEmbedderLocked();
+    public void unloadModel(final PluginCall call) {
+        unloadInternal(call);
+    }
+
+    @PluginMethod
+    public void unload(final PluginCall call) {
+        unloadInternal(call);
+    }
+
+    @PluginMethod
+    public void embedText(final PluginCall call) {
+        try {
+            final String rawText = call.getString("text", "");
+            final String purpose = call.getString("purpose", "query");
+            final String formatted = applyTextPrefix(rawText, purpose);
+            if (formatted.isEmpty()) {
+                String err = "text is required for embedText.";
+                lastError = err;
+                call.resolve(errorResult(err));
+                return;
+            }
+
+            executor.execute(() -> {
+                long startedAt = System.currentTimeMillis();
+                try {
+                    EmbeddingEngine engine = activeEngine;
+                    if (engine == null || !engine.isInitialized()) {
+                        String err = "LiteRT-LM EmbeddingEngine is not loaded.";
+                        lastError = err;
+                        call.resolve(errorResult(err));
+                        return;
+                    }
+
+                    EmbeddingOptions options = new EmbeddingOptions(Boolean.TRUE, Boolean.TRUE);
+                    EmbeddingResponse response = engine.computeEmbedding(
+                        Collections.<InputData>singletonList(new InputData.Text(formatted)),
+                        options
+                    );
+
+                    float[] normalized = l2NormalizeOrNull(response != null ? response.getEmbedding() : null);
+                    if (normalized == null) {
+                        String err = "EmbeddingEngine returned an empty or non-finite text vector.";
+                        lastError = err;
+                        call.resolve(errorResult(err));
+                        return;
+                    }
+
+                    long elapsedMs = System.currentTimeMillis() - startedAt;
+                    JSObject res = new JSObject();
+                    res.put("ok", true);
+                    res.put("embedding", toJsArray(normalized));
+                    res.put("dim", normalized.length);
+                    res.put("latencyMs", elapsedMs);
+                    res.put("backend", activeBackend != null ? activeBackend : "CPU");
+                    call.resolve(res);
+                } catch (Throwable t) {
+                    String errMsg = formatThrowableError(t);
+                    lastError = errMsg;
+                    Log.e(TAG, "embedText failed: " + errMsg, t);
+                    call.resolve(errorResult(errMsg));
+                }
+            });
+        } catch (Throwable t) {
+            String errMsg = formatThrowableError(t);
+            lastError = errMsg;
+            Log.e(TAG, "embedText dispatch failed: " + errMsg, t);
+            call.resolve(errorResult(errMsg));
+        }
+    }
+
+    @PluginMethod
+    public void embedImage(final PluginCall call) {
+        try {
+            String rawBase64 = call.getString("base64Jpeg", "");
+            if (rawBase64 == null || rawBase64.trim().isEmpty()) {
+                rawBase64 = call.getString("base64Image", "");
+            }
+            final String cleanBase64 = stripDataUrlPrefix(rawBase64);
+            if (cleanBase64.isEmpty()) {
+                String err = "base64Jpeg is required for embedImage.";
+                lastError = err;
+                call.resolve(errorResult(err));
+                return;
+            }
+
+            executor.execute(() -> {
+                long startedAt = System.currentTimeMillis();
+                try {
+                    EmbeddingEngine engine = activeEngine;
+                    if (engine == null || !engine.isInitialized()) {
+                        String err = "LiteRT-LM EmbeddingEngine is not loaded.";
+                        lastError = err;
+                        call.resolve(errorResult(err));
+                        return;
+                    }
+
+                    byte[] imageBytes = Base64.decode(cleanBase64, Base64.DEFAULT);
+                    if (imageBytes == null || imageBytes.length == 0) {
+                        String err = "Decoded image byte payload is empty.";
+                        lastError = err;
+                        call.resolve(errorResult(err));
+                        return;
+                    }
+
+                    // Raw image bytes only — NEVER prepend text task prefixes to image input.
+                    EmbeddingOptions options = new EmbeddingOptions(Boolean.TRUE, Boolean.TRUE);
+                    EmbeddingResponse response = engine.computeEmbedding(
+                        Collections.<InputData>singletonList(new InputData.Image(imageBytes)),
+                        options
+                    );
+
+                    float[] normalized = l2NormalizeOrNull(response != null ? response.getEmbedding() : null);
+                    if (normalized == null) {
+                        String err = "EmbeddingEngine returned an empty or non-finite image vector.";
+                        lastError = err;
+                        call.resolve(errorResult(err));
+                        return;
+                    }
+
+                    long elapsedMs = System.currentTimeMillis() - startedAt;
+                    JSObject res = new JSObject();
+                    res.put("ok", true);
+                    res.put("embedding", toJsArray(normalized));
+                    res.put("dim", normalized.length);
+                    res.put("latencyMs", elapsedMs);
+                    res.put("backend", activeBackend != null ? activeBackend : "CPU");
+                    call.resolve(res);
+                } catch (Throwable t) {
+                    String errMsg = formatThrowableError(t);
+                    lastError = errMsg;
+                    Log.e(TAG, "embedImage failed: " + errMsg, t);
+                    call.resolve(errorResult(errMsg));
+                }
+            });
+        } catch (Throwable t) {
+            String errMsg = formatThrowableError(t);
+            lastError = errMsg;
+            Log.e(TAG, "embedImage dispatch failed: " + errMsg, t);
+            call.resolve(errorResult(errMsg));
+        }
+    }
+
+    @PluginMethod
+    public void embedAudio(final PluginCall call) {
+        try {
+            String rawBase64 = call.getString("base64Audio", "");
+            if (rawBase64 == null || rawBase64.trim().isEmpty()) {
+                rawBase64 = call.getString("base64Wav", "");
+            }
+            final String cleanBase64 = stripDataUrlPrefix(rawBase64);
+            if (cleanBase64.isEmpty()) {
+                String err = "base64Audio is required for embedAudio.";
+                lastError = err;
+                call.resolve(errorResult(err));
+                return;
+            }
+
+            executor.execute(() -> {
+                long startedAt = System.currentTimeMillis();
+                try {
+                    EmbeddingEngine engine = activeEngine;
+                    if (engine == null || !engine.isInitialized()) {
+                        String err = "LiteRT-LM EmbeddingEngine is not loaded.";
+                        lastError = err;
+                        call.resolve(errorResult(err));
+                        return;
+                    }
+
+                    byte[] audioBytes = Base64.decode(cleanBase64, Base64.DEFAULT);
+                    if (audioBytes == null || audioBytes.length == 0) {
+                        String err = "Decoded audio byte payload is empty.";
+                        lastError = err;
+                        call.resolve(errorResult(err));
+                        return;
+                    }
+
+                    // Raw WAV audio bytes only — NEVER prepend text task prefixes to audio input.
+                    EmbeddingOptions options = new EmbeddingOptions(Boolean.TRUE, Boolean.TRUE);
+                    EmbeddingResponse response = engine.computeEmbedding(
+                        Collections.<InputData>singletonList(new InputData.Audio(audioBytes)),
+                        options
+                    );
+
+                    float[] normalized = l2NormalizeOrNull(response != null ? response.getEmbedding() : null);
+                    if (normalized == null) {
+                        String err = "EmbeddingEngine returned an empty or non-finite audio vector.";
+                        lastError = err;
+                        call.resolve(errorResult(err));
+                        return;
+                    }
+
+                    long elapsedMs = System.currentTimeMillis() - startedAt;
+                    JSObject res = new JSObject();
+                    res.put("ok", true);
+                    res.put("embedding", toJsArray(normalized));
+                    res.put("dim", normalized.length);
+                    res.put("latencyMs", elapsedMs);
+                    res.put("backend", activeBackend != null ? activeBackend : "CPU");
+                    call.resolve(res);
+                } catch (Throwable t) {
+                    String errMsg = formatThrowableError(t);
+                    lastError = errMsg;
+                    Log.e(TAG, "embedAudio failed: " + errMsg, t);
+                    call.resolve(errorResult(errMsg));
+                }
+            });
+        } catch (Throwable t) {
+            String errMsg = formatThrowableError(t);
+            lastError = errMsg;
+            Log.e(TAG, "embedAudio dispatch failed: " + errMsg, t);
+            call.resolve(errorResult(errMsg));
+        }
+    }
+
+    @PluginMethod
+    public void getStatus(final PluginCall call) {
+        try {
             JSObject res = new JSObject();
             res.put("ok", true);
+            EmbeddingEngine engine = activeEngine;
+            boolean isLoaded = engine != null && engine.isInitialized();
+            res.put("loaded", isLoaded);
+            res.put("backend", isLoaded ? activeBackend : null);
+            res.put("modelName", isLoaded ? activeModelName : null);
+            res.put("lastError", lastError);
             call.resolve(res);
-        });
-    }
-
-    @PluginMethod
-    public void embedText(PluginCall call) {
-        final String text = call.getString("text");
-        if (text == null || text.trim().isEmpty()) {
-            call.reject("text is required");
-            return;
+        } catch (Throwable t) {
+            String errMsg = formatThrowableError(t);
+            lastError = errMsg;
+            call.resolve(errorResult(errMsg));
         }
-
-        executor.execute(() -> {
-            if (activeEmbedder == null || !loaded) {
-                call.reject("LiteRT UniversalEmbedder is not loaded");
-                return;
-            }
-            long t0 = System.currentTimeMillis();
-            try {
-                EmbeddingResult result = activeEmbedder.embedText(text);
-                float[] normalized = l2Normalize(extractFloatEmbedding(result));
-                if (normalized == null) {
-                    call.reject("LiteRT embedText returned invalid/zero vector");
-                    return;
-                }
-                long latencyMs = Math.max(1L, System.currentTimeMillis() - t0);
-                JSObject res = new JSObject();
-                res.put("embedding", toJsArray(normalized));
-                res.put("latencyMs", latencyMs);
-                res.put("backend", activeBackend != null ? activeBackend : "CPU");
-                call.resolve(res);
-            } catch (Throwable err) {
-                String msg = "LiteRT embedText error: " + (err.getMessage() != null ? err.getMessage() : err.toString());
-                lastError = msg;
-                call.reject(msg);
-            }
-        });
-    }
-
-    @PluginMethod
-    public void embedImage(PluginCall call) {
-        final String rawBase64 = call.getString("base64Jpeg");
-        if (rawBase64 == null || rawBase64.trim().isEmpty()) {
-            call.reject("base64Jpeg is required");
-            return;
-        }
-
-        executor.execute(() -> {
-            if (activeEmbedder == null || !loaded) {
-                call.reject("LiteRT UniversalEmbedder is not loaded");
-                return;
-            }
-            long t0 = System.currentTimeMillis();
-            Bitmap decoded = null;
-            Bitmap argbBitmap = null;
-            MPImage mpImage = null;
-            try {
-                String cleanB64 = stripDataUrlPrefix(rawBase64);
-                byte[] jpegBytes = Base64.decode(cleanB64, Base64.DEFAULT);
-                BitmapFactory.Options opts = new BitmapFactory.Options();
-                opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
-                decoded = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.length, opts);
-                if (decoded == null) {
-                    call.reject("Failed to decode base64Jpeg into Bitmap");
-                    return;
-                }
-
-                Bitmap targetBitmap = decoded;
-                if (decoded.getConfig() != Bitmap.Config.ARGB_8888) {
-                    argbBitmap = decoded.copy(Bitmap.Config.ARGB_8888, false);
-                    if (argbBitmap != null) {
-                        targetBitmap = argbBitmap;
-                    }
-                }
-
-                mpImage = new BitmapImageBuilder(targetBitmap).build();
-                EmbeddingResult result = activeEmbedder.embedImage(mpImage);
-                float[] normalized = l2Normalize(extractFloatEmbedding(result));
-                if (normalized == null) {
-                    call.reject("LiteRT embedImage returned invalid/zero vector");
-                    return;
-                }
-                long latencyMs = Math.max(1L, System.currentTimeMillis() - t0);
-                JSObject res = new JSObject();
-                res.put("embedding", toJsArray(normalized));
-                res.put("latencyMs", latencyMs);
-                res.put("backend", activeBackend != null ? activeBackend : "CPU");
-                call.resolve(res);
-            } catch (Throwable err) {
-                String msg = "LiteRT embedImage error: " + (err.getMessage() != null ? err.getMessage() : err.toString());
-                lastError = msg;
-                call.reject(msg);
-            } finally {
-                if (mpImage != null) {
-                    try {
-                        mpImage.close();
-                    } catch (Exception ignored) {
-                        // ignore MPImage close error
-                    }
-                }
-                if (argbBitmap != null && !argbBitmap.isRecycled()) {
-                    argbBitmap.recycle();
-                }
-                if (decoded != null && !decoded.isRecycled()) {
-                    decoded.recycle();
-                }
-            }
-        });
-    }
-
-    @PluginMethod
-    public void getStatus(PluginCall call) {
-        JSObject res = new JSObject();
-        res.put("loaded", loaded);
-        res.put("backend", activeBackend);
-        res.put("modelName", activeModelName);
-        res.put("lastError", lastError);
-        call.resolve(res);
     }
 }

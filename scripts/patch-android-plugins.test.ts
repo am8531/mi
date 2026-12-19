@@ -140,31 +140,43 @@ test('ensureMinSdkVersionInVariables raises minSdkVersion below 28 and preserves
   assert.equal(ensureMinSdkVersionInVariables(v30, 28), v30);
 });
 
-test('MiLiteRtSensesPlugin.java uses exact typed MediaPipe Tasks Retrieval imports, safe NPU lookup, and MPImage cleanup', () => {
+test('MiLiteRtSensesPlugin.java uses direct LiteRT-LM EmbeddingEngine imports, background executor, 512 maxInputLength, cacheDir, 100 MB check, generic NPU guard, and Throwable safety', () => {
   const javaSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'native/android/MiLiteRtSensesPlugin.java'),
     'utf8',
   );
   const requiredSnippets = [
-    'import com.google.mediapipe.framework.image.BitmapImageBuilder;',
-    'import com.google.mediapipe.framework.image.MPImage;',
-    'import com.google.mediapipe.tasks.components.containers.Embedding;',
-    'import com.google.mediapipe.tasks.components.containers.EmbeddingResult;',
-    'import com.google.mediapipe.tasks.core.BaseOptions;',
-    'import com.google.mediapipe.tasks.core.Delegate;',
-    'import com.google.mediapipe.tasks.retrieval.universalembedder.UniversalEmbedder;',
-    'import com.google.mediapipe.tasks.retrieval.universalembedder.UniversalEmbedderOptions;',
-    'Delegate.valueOf("NPU")',
-    '.setL2Normalize(true)',
-    'UniversalEmbedder.createFromOptions(getContext(), options)',
-    'EmbeddingResult',
-    '.floatEmbedding()',
-    'mpImage.close();',
-    'public void loadModel(PluginCall call)',
-    'public void unloadModel(PluginCall call)',
-    'public void embedText(PluginCall call)',
-    'public void embedImage(PluginCall call)',
-    'public void getStatus(PluginCall call)',
+    'import com.google.ai.edge.litertlm.Backend;',
+    'import com.google.ai.edge.litertlm.EmbeddingEngine;',
+    'import com.google.ai.edge.litertlm.EmbeddingEngineConfig;',
+    'import com.google.ai.edge.litertlm.EmbeddingOptions;',
+    'import com.google.ai.edge.litertlm.EmbeddingResponse;',
+    'import com.google.ai.edge.litertlm.InputData;',
+    'Executors.newSingleThreadExecutor',
+    'MAX_INPUT_LENGTH = 512',
+    'MIN_VALID_BUNDLE_BYTES = 100L * 1024L * 1024L',
+    'Generic 485 MB bundle runs on CPU/GPU only; use CPU or import the SM8750 NPU bundle.',
+    'getCacheDir()',
+    'new EmbeddingEngineConfig(',
+    'new EmbeddingEngine(config)',
+    'nextEngine.initialize()',
+    'new Backend.CPU()',
+    'new Backend.GPU()',
+    'new Backend.NPU(nativeLibDir)',
+    'Os.setenv("ADSP_LIBRARY_PATH"',
+    'new InputData.Text(',
+    'new InputData.Image(',
+    'new InputData.Audio(',
+    'task: search result | query: ',
+    'title: none | text: ',
+    'catch (Throwable t)',
+    'public void loadModel(final PluginCall call)',
+    'public void unloadModel(final PluginCall call)',
+    'public void unload(final PluginCall call)',
+    'public void embedText(final PluginCall call)',
+    'public void embedImage(final PluginCall call)',
+    'public void embedAudio(final PluginCall call)',
+    'public void getStatus(final PluginCall call)',
   ];
   for (const snippet of requiredSnippets) {
     assert.equal(
@@ -174,6 +186,9 @@ test('MiLiteRtSensesPlugin.java uses exact typed MediaPipe Tasks Retrieval impor
     );
   }
   assert.equal(javaSrc.includes('java.lang.reflect'), false);
+  assert.equal(javaSrc.includes('Class.forName'), false);
+  assert.equal(javaSrc.includes('UniversalEmbedder'), false);
+  assert.equal(javaSrc.includes('CompiledModel'), false);
 });
 
 test('MiLiteRtLlmPlugin.java uses pure-Java LiteRT-LM 0.20.1 Hexagon NPU runtime, SamplerConfig, ConversationConfig, and testLlm', () => {

@@ -1348,8 +1348,8 @@ export function OfflineCortexCard({
                 Slot 2 · Unified Multimodal Senses (EmbeddingGemma 2)
               </div>
               <div className="font-sketch-mono text-[9px] text-[#6c6a74]">
-                Hybrid 768-D Text + Vision · LiteRT Hardware (NPU → GPU → CPU) or llama.cpp CPU
-                fallback
+                Hybrid 768-D Text + Vision · LiteRT-LM EmbeddingEngine (CPU default · GPU text ·
+                SM8750 NPU) or llama.cpp fallback
               </div>
             </div>
           </div>
@@ -1397,7 +1397,7 @@ export function OfflineCortexCard({
                 nativeSenses.engineMode === 'litert' ? 'text-[#dce0f5]' : 'text-[#6c6a74]'
               }`}
             >
-              Hybrid · Auto NPU → GPU → CPU · 388 MB
+              LiteRT-LM EmbeddingEngine · CPU / GPU / SM8750 NPU
             </div>
           </button>
 
@@ -1567,7 +1567,12 @@ export function OfflineCortexCard({
             )}
 
             {nativeSenses.lastError && (
-              <div className="font-sketch-mono text-[9px] text-[#8f3636] break-words">
+              <div
+                role="alert"
+                data-testid="slot2-error-banner"
+                className="px-2.5 py-2 rounded-md bg-[#faecea] border border-[#8f3636]/35 font-sketch-mono text-[9px] text-[#8f3636] leading-relaxed whitespace-pre-wrap break-words"
+              >
+                <span className="font-semibold">Slot 2 Error: </span>
                 {nativeSenses.lastError}
               </div>
             )}
@@ -1748,9 +1753,10 @@ export function OfflineCortexCard({
               )}
             </div>
 
-            <div className="font-sketch-mono text-[8.5px] text-[#6c6a74]">
-              Tip: Import Qualcomm-compiled .litertlm bundles in Settings → Files for direct NPU
-              acceleration. Starting LiteRT automatically stops llama.cpp Slot 2.
+            <div className="font-sketch-mono text-[8.5px] text-[#6c6a74] leading-snug">
+              Android defaults generic bundles (e.g. embeddinggemma-2-740m.litertlm) to CPU
+              (max 512 tokens, vision &amp; audio on CPU). Import an SM8750/Qualcomm .litertlm
+              bundle in Settings → Files to enable Hexagon NPU.
             </div>
           </div>
         ) : (
@@ -1836,7 +1842,12 @@ export function OfflineCortexCard({
             )}
 
             {nativeSenses.lastError && (
-              <div className="font-sketch-mono text-[9px] text-[#8f3636] break-words">
+              <div
+                role="alert"
+                data-testid="slot2-llamacpp-error-banner"
+                className="px-2.5 py-2 rounded-md bg-[#faecea] border border-[#8f3636]/35 font-sketch-mono text-[9px] text-[#8f3636] leading-relaxed whitespace-pre-wrap break-words"
+              >
+                <span className="font-semibold">Slot 2 Error: </span>
                 {nativeSenses.lastError}
               </div>
             )}

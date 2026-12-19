@@ -39,13 +39,17 @@ import {
   extractBase64FromDataUrl,
   formatLiteRtModelDisplayName,
   formatSlot2AcceleratorBadge,
+  formatSlot2TextInput,
+  GENERIC_NPU_REFUSAL_ERROR,
   isLiteRtModelFilename,
+  isQualcommNpuSensesFilename,
   LITERT_SENSES_CATALOG,
   MiLiteRtSenses,
   normalizeActiveBackend,
   normalizeLiteRtPreferredBackend,
   normalizeSlot2EngineMode,
   parseLiteRtEmbeddingVector,
+  validateSlot2BackendForFile,
   type LiteRtPreferredBackend,
   type Slot2ActiveBackend,
   type Slot2EngineMode,
@@ -65,10 +69,14 @@ import {
 } from './unifiedSensesUtils';
 
 export {
+  GENERIC_NPU_REFUSAL_ERROR,
   LITERT_SENSES_CATALOG,
   formatLiteRtModelDisplayName,
   formatSlot2AcceleratorBadge,
+  formatSlot2TextInput,
   isLiteRtModelFilename,
+  isQualcommNpuSensesFilename,
+  validateSlot2BackendForFile,
   type LiteRtPreferredBackend,
   type Slot2ActiveBackend,
   type Slot2EngineMode,
@@ -419,10 +427,12 @@ function loadEngineModePref(): Slot2EngineMode {
 
 function loadPreferredBackendPref(): LiteRtPreferredBackend {
   try {
-    if (typeof localStorage === 'undefined') return 'auto';
-    return normalizeLiteRtPreferredBackend(localStorage.getItem(SLOT2_BACKEND_STORAGE_KEY));
+    if (typeof localStorage === 'undefined') return 'cpu';
+    const saved = localStorage.getItem(SLOT2_BACKEND_STORAGE_KEY);
+    if (!saved) return 'cpu';
+    return normalizeLiteRtPreferredBackend(saved);
   } catch {
-    return 'auto';
+    return 'cpu';
   }
 }
 
@@ -657,6 +667,12 @@ class MiNativeSensesManager {
     } catch {
       // ignore storage error
     }
+    const guard = validateSlot2BackendForFile(this.selectedLiteRtFilename, normalized);
+    if (!guard.ok) {
+      this.lastError = guard.error;
+    } else if (this.lastError === GENERIC_NPU_REFUSAL_ERROR) {
+      this.lastError = null;
+    }
     this.emit();
   }
 
@@ -670,6 +686,12 @@ class MiNativeSensesManager {
       }
     } catch {
       // ignore storage error
+    }
+    const guard = validateSlot2BackendForFile(filename, this.preferredBackend);
+    if (!guard.ok) {
+      this.lastError = guard.error;
+    } else if (this.lastError === GENERIC_NPU_REFUSAL_ERROR) {
+      this.lastError = null;
     }
     this.recomputeIdleStatus();
     this.emit();
@@ -1408,20 +1430,30 @@ class MiNativeSensesManager {
         }
 
         this.selectedLiteRtFilename = targetFile.filename;
+        const backendGuard = validateSlot2BackendForFile(
+          targetFile.filename,
+          this.preferredBackend,
+        );
+        if (!backendGuard.ok) {
+          throw new Error(backendGuard.error || GENERIC_NPU_REFUSAL_ERROR);
+        }
+
         const t0 = performance.now();
         this.log(
           'info',
           'UNIFIED',
-          `[LITERT SENSES] Loading ${targetFile.filename} via MediaPipe UniversalEmbedder (preferred: ${this.preferredBackend.toUpperCase()})...`,
+          `[LITERT SENSES] Loading ${targetFile.filename} via LiteRT-LM EmbeddingEngine (backend: ${backendGuard.effectiveBackend.toUpperCase()} · maxInputLength: 512)...`,
         );
 
         const loaded = await MiLiteRtSenses.loadModel({
           modelPath: stripFileUriScheme(targetFile.uri),
-          preferredBackend: this.preferredBackend,
+          preferredBackend: backendGuard.effectiveBackend,
         });
 
         if (!loaded.ok) {
-          throw new Error('MiLiteRtSenses.loadModel returned ok=false');
+          throw new Error(
+            loaded.error?.trim() || 'MiLiteRtSenses.loadModel failed without a detailed error.',
+          );
         }
 
         const resolvedBackend = normalizeActiveBackend(loaded.backend) ?? 'CPU';
@@ -1551,7 +1583,7 @@ class MiNativeSensesManager {
         'info',
         'UNIFIED',
         prevEngine === 'litert'
-          ? '[LITERT SENSES] Unloaded LiteRT UniversalEmbedder.'
+          ? '[LITERT SENSES] Unloaded LiteRT-LM EmbeddingEngine.'
           : '[NATIVE SENSES] Stopped llama.cpp EmbeddingGemma 2 sidecar.',
       );
       this.statusChangeHooks.forEach((fn) => fn(false));
@@ -1661,7 +1693,17 @@ class MiNativeSensesManager {
     if (this.activeEngine === 'litert') {
       try {
         const formatted = formatUnifiedTextForPurpose(text, purpose, title);
-        const resp = await MiLiteRtSenses.embedText({ text: formatted });
+        const resp = await MiLiteRtSenses.embedText({
+          text: formatted,
+          purpose: purpose === 'document' ? 'memory' : 'query',
+        });
+        if (resp.ok === false) {
+          const errMsg = resp.error?.trim() || 'LiteRT-LM embedText returned ok=false.';
+          this.lastError = errMsg;
+          this.log('warn', 'EARS', `[EARS] LiteRT text embedding failed: ${errMsg}`);
+          this.emit();
+          return null;
+        }
         const vec = parseLiteRtEmbeddingVector(resp.embedding, UNIFIED_EMBED_DIM);
         if (!vec) return null;
         const resolvedBackend = normalizeActiveBackend(resp.backend);
@@ -1674,7 +1716,9 @@ class MiNativeSensesManager {
         return { vector: vec, latencyMs };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        this.lastError = msg;
         this.log('warn', 'EARS', `[EARS] LiteRT text embedding error: ${msg}`);
+        this.emit();
         return null;
       }
     }
@@ -1735,6 +1779,13 @@ class MiNativeSensesManager {
       try {
         const base64Jpeg = extractBase64FromDataUrl(jpegUrl);
         const resp = await MiLiteRtSenses.embedImage({ base64Jpeg });
+        if (resp.ok === false) {
+          const errMsg = resp.error?.trim() || 'LiteRT-LM embedImage returned ok=false.';
+          this.lastError = errMsg;
+          this.log('error', 'EYES', `[EYES] LiteRT image embedding failed: ${errMsg}`);
+          this.emit();
+          return null;
+        }
         const vec = parseLiteRtEmbeddingVector(resp.embedding, UNIFIED_EMBED_DIM);
         if (!vec) {
           this.log('warn', 'EYES', '[EYES] LiteRT returned empty or non-768d image embedding.');
@@ -1764,7 +1815,9 @@ class MiNativeSensesManager {
         return { vector: vec, latencyMs };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        this.lastError = msg;
         this.log('error', 'EYES', `[EYES] LiteRT image embedding error: ${msg}`);
+        this.emit();
         return null;
       }
     }
@@ -1816,6 +1869,44 @@ class MiNativeSensesManager {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.log('error', 'EYES', `[EYES] Native image embedding error: ${msg}`);
+      return null;
+    }
+  }
+
+  /**
+   * Generates a 768-dim L2-normalized audio embedding from raw base64 WAV bytes
+   * via LiteRT-LM `EmbeddingEngine` (audio tower runs safely on CPU; zero text prefix).
+   */
+  public async embedAudio(
+    base64AudioOrDataUrl: string,
+  ): Promise<{ vector: Float32Array; latencyMs: number } | null> {
+    if (!this.isReady() || this.activeEngine !== 'litert') return null;
+    const base64Audio = extractBase64FromDataUrl(base64AudioOrDataUrl);
+    if (!base64Audio) return null;
+    const t0 = performance.now();
+    try {
+      const resp = await MiLiteRtSenses.embedAudio({ base64Audio });
+      if (resp.ok === false) {
+        const errMsg = resp.error?.trim() || 'LiteRT-LM embedAudio returned ok=false.';
+        this.lastError = errMsg;
+        this.log('warn', 'EARS', `[EARS] LiteRT audio embedding failed: ${errMsg}`);
+        this.emit();
+        return null;
+      }
+      const vec = parseLiteRtEmbeddingVector(resp.embedding, UNIFIED_EMBED_DIM);
+      if (!vec) {
+        this.log('warn', 'EARS', '[EARS] LiteRT returned empty or non-768d audio embedding.');
+        return null;
+      }
+      const latencyMs = Math.max(1, Math.round(resp.latencyMs || performance.now() - t0));
+      this.lastLatencyMs = latencyMs;
+      this.recordLanePulse('ears', latencyMs);
+      return { vector: vec, latencyMs };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.lastError = msg;
+      this.log('warn', 'EARS', `[EARS] LiteRT audio embedding error: ${msg}`);
+      this.emit();
       return null;
     }
   }
