@@ -250,15 +250,72 @@ export function scoreUnifiedImageAgainstLabels(
     .sort((a, b) => b.rawDot - a.rawDot);
 }
 
+export const MIN_VISION_COSINE_SIMILARITY = 0.26;
+export const MIN_VISION_SCORE_THRESHOLD = 0.36;
+export const MIN_VISION_RAW_MARGIN = 0.035;
+export const MIN_VISION_SCORE_MARGIN = 0.08;
+
+/**
+ * Gates ranked Slot 2 vision label scores by BOTH absolute cosine similarity AND
+ * top-1 vs. top-2 confidence margin. When confidence or margin is too low, returns `[]`
+ * so downstream prompts omit the sensory line instead of injecting a noisy hallucination.
+ */
+export function selectConfidentVisionMatches(
+  ranked: ReadonlyArray<{ label: string; score: number; rawDot?: number }>,
+  options: {
+    minRawDot?: number;
+    minScore?: number;
+    minRawMargin?: number;
+    minScoreMargin?: number;
+    topK?: number;
+  } = {},
+): Array<{ label: string; score: number; rawDot?: number }> {
+  if (!ranked || ranked.length === 0) return [];
+  const minRawDot = options.minRawDot ?? MIN_VISION_COSINE_SIMILARITY;
+  const minScore = options.minScore ?? MIN_VISION_SCORE_THRESHOLD;
+  const minRawMargin = options.minRawMargin ?? MIN_VISION_RAW_MARGIN;
+  const minScoreMargin = options.minScoreMargin ?? MIN_VISION_SCORE_MARGIN;
+  const topK = options.topK ?? 3;
+
+  const top1 = ranked[0];
+  const top2 = ranked[1];
+  if (!top1 || !Number.isFinite(top1.score)) return [];
+
+  const hasRawDot = typeof top1.rawDot === 'number' && Number.isFinite(top1.rawDot);
+  if (hasRawDot && top1.rawDot! < minRawDot) {
+    return [];
+  }
+  if (top1.score < minScore) {
+    return [];
+  }
+
+  if (top2 && Number.isFinite(top2.score)) {
+    const scoreMargin = top1.score - top2.score;
+    const rawMargin =
+      hasRawDot && typeof top2.rawDot === 'number' && Number.isFinite(top2.rawDot)
+        ? top1.rawDot! - top2.rawDot
+        : null;
+    const passesRawMargin = rawMargin === null ? true : rawMargin >= minRawMargin;
+    const passesScoreMargin = scoreMargin >= minScoreMargin;
+    if (!passesRawMargin || !passesScoreMargin) {
+      return [];
+    }
+  }
+
+  return ranked.slice(0, Math.max(1, topK));
+}
+
 /**
  * True Cross-Modal Recall: scores a 768-dim image vector directly against stored 768-dim
  * text Episodic Diary memories, taught facts/nicknames, and mailbox notes in the shared space!
+ * Enforces BOTH minimum cosine similarity AND top-1 vs. top-2 confidence margin when borderline.
  */
 export function matchCrossModalMemories(
   visualVec768: ArrayLike<number>,
   candidates: ReadonlyArray<CrossModalMemoryCandidate>,
   topK = 3,
-  minSimilarity = 0.22,
+  minSimilarity = 0.28,
+  minTopMargin = 0.03,
 ): CrossModalMatchResult[] {
   if (!visualVec768 || visualVec768.length === 0 || candidates.length === 0) return [];
 
@@ -277,5 +334,17 @@ export function matchCrossModalMemories(
     }
   }
   scored.sort((a, b) => b.similarity - a.similarity);
+  if (scored.length === 0) return [];
+
+  // When borderline (below strong 0.46 similarity) and multiple memories tie within minTopMargin,
+  // omit all noisy guesses instead of injecting a random memory.
+  if (
+    scored.length > 1 &&
+    scored[0].similarity < 0.46 &&
+    scored[0].similarity - scored[1].similarity < minTopMargin
+  ) {
+    return [];
+  }
+
   return scored.slice(0, Math.max(1, topK));
 }

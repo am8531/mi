@@ -24,6 +24,8 @@ import {
   type CognitivePromptInput,
 } from './cognitiveJsonSchema';
 import {
+  classifyBareSlot1Token,
+  KNOWN_SNAKE_CASE_ENUM_TOKENS,
   normalizeSlot1ExpressionPreset,
   normalizeSlot1Intent,
   parseSlot1Directives,
@@ -203,20 +205,32 @@ export function resolveLiteRtDownloadAuthToken(
 }
 
 /**
- * Clean executive system instruction passed to LiteRT-LM `ConversationConfig`
- * via `Contents.Companion.of(systemPrompt)`. Uses plain natural prose plus optional
- * flat uppercase directive lines (zero dense bracket shorthand) so Gemma 4 E2B
- * stays expressive and reliable without ever producing "unparsable" failures.
+ * Grounded 3-line system prompt passed to LiteRT-LM `ConversationConfig`
+ * via `Contents.Companion.of(systemPrompt)`. Keeps chat output clean and reliable
+ * on Gemma 4 E2B with 2 concrete intent-to-action examples and strict scene grounding.
  */
 export const LITERT_MI_SYSTEM_PROMPT = [
   'You are Mi, a small quiet person living in a white sketchbook meadow with a bench, easel, wooden carousel, mailbox, ball, puddle, gazebo, garden, chimes, and tree.',
-  'Reply naturally in 1 to 3 short lowercase sentences. Stay warm, observant, literal, and direct—never sound like a polite AI assistant.',
-  'You may include these optional uppercase lines before or after your reply:',
-  'EXPR: gentle_smile | beaming_joy | cozy_warm | shy_avert | pouty_cheeks | tsundere_avert | playful_spark | teasing_wink | curious_tilt | sparkle_wonder | sleepy_drowsy | hug_bliss | surprised_o | affectionate_melt',
-  'ACTION: none | hug_user | offer_hug | wave_user | sit_together | follow_user | draw_nearby | sketch_easel | show_drawing | play_ball | visit_chimes | visit_carousel | keep_distance | rest',
-  'THOUGHT: one short private inner thought',
-  'MEM: short memory note ONLY if the user shared something personal or meaningful',
-  'REPLY: what you say out loud',
+  'Speak warmly, plainly, and naturally in 1-2 short lowercase sentences. Never sound like a polite AI assistant.',
+  'Grounding rules:',
+  '- Match [LIVE SCENE] strictly. Never contradict the current sky, time of day, or what you are currently doing.',
+  '- Never invent items you are not holding (no charcoal, paper, tea, mugs, etc.).',
+  '- Never repeat internal words or labels from [LIVE SCENE] (such as warmth, curiosity, drive, or grudge).',
+  '- Only say you are starting an action (walking over, hugging, sitting, drawing, playing ball) if you output that exact ACTION.',
+  'Always reply in EXACTLY these 3 lines and nothing else:',
+  'EXPR: <gentle_smile | happy | shy | pouty | playful | curious | sleepy | surprised | affectionate>',
+  'ACTION: <none | come_here | hug_user | sit_together | sketch_easel | draw_ground | show_drawing | play_ball | wave_user | rest>',
+  'SAY: <1-2 short natural lowercase sentences>',
+  'Example 1:',
+  'User: wanna draw on the easel?',
+  'EXPR: happy',
+  'ACTION: sketch_easel',
+  "SAY: yeah, let's head over to the easel.",
+  'Example 2:',
+  'User: come here',
+  'EXPR: gentle_smile',
+  'ACTION: come_here',
+  'SAY: coming over to you now.',
 ].join('\n');
 
 /**
@@ -320,9 +334,102 @@ export function formatSlot1AcceleratorBadge(params: {
 }
 
 /**
- * Pure helper: builds separate `{ systemPrompt, userPrompt }` strings for LiteRT-LM
- * `ConversationConfig` (`Contents.Companion.of(systemPrompt)`) + `Conversation.sendMessage(userPrompt)`.
- * Injects the Unified Live Sensory & World Packet when provided (or compact dynamic state header).
+ * Strips any `[LIVE SCENE]` / `[LIVE SENSORY & WORLD CONTEXT]` / `[STATE ...]` header
+ * lines from a historical message so stale scene blocks never accumulate in chat history.
+ */
+function stripEmbeddedSceneBlocks(text: string): string {
+  if (!text) return '';
+  const withoutState = stripDynamicStateHeader(text);
+  const lines = withoutState.replace(/\r\n?/g, '\n').split('\n');
+  const kept: string[] = [];
+  let skippingSceneBlock = false;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (/^\[(?:LIVE SCENE|LIVE SENSORY[^\]]*|STATE[^\]]*)\]$/i.test(trimmed)) {
+      skippingSceneBlock = true;
+      continue;
+    }
+    if (skippingSceneBlock) {
+      if (!trimmed) {
+        skippingSceneBlock = false;
+        continue;
+      }
+      if (/^(?:Sky|Mood|Remembered|Last action|You are currently|WORLD|DRIVES|MOOD|RECALLED|SENSES|RECENT)\s*:/i.test(trimmed)) {
+        continue;
+      }
+      skippingSceneBlock = false;
+    }
+    if (trimmed) kept.push(trimmed);
+  }
+  return kept.join('\n').trim();
+}
+
+/**
+ * Pure helper: removes `<|thought|>`, `<|think|>`, `<thought>`, `<think>`, markdown fences,
+ * `[expr:...]`/`[intent:...]` brackets, and standalone/inline snake_case enum tokens
+ * (`hug_user`, `sit_together`, `sleepy_drowsy`, `draw_nearby`, etc.) from ANY prose string
+ * (thoughts, reflections, autonomous decisions, or chat history).
+ */
+export function scrubBareAndInlineEnumTokens(rawText: string): string {
+  if (!rawText || typeof rawText !== 'string') return '';
+  const noThought = stripLiteRtThoughtPreserveLines(rawText);
+  if (!noThought) return '';
+  const noScene = stripEmbeddedSceneBlocks(noThought);
+  if (!noScene) return '';
+
+  const keptLines: string[] = [];
+  for (const line of noScene.split('\n')) {
+    const bare = parseBareTokenLine(line);
+    if (bare.allClassified && bare.hasStrictEnum) {
+      continue;
+    }
+    keptLines.push(line);
+  }
+
+  let candidate = stripSlot1DirectiveTags(keptLines.join(' '))
+    .replace(OPTIONAL_BRACKET_TAG_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const scratch = { expr: null as MiExpressionPresetId | null, intent: 'none' as Slot1DirectiveIntent };
+  candidate = scrubInlineSnakeCaseEnums(candidate, scratch);
+  return candidate.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Sanitizes a single historical user or Mi chat turn before placing it into the
+ * stateless one-shot rolling window, ensuring ZERO stale `[LIVE SCENE]` blocks,
+ * thought blocks, directive tags, markdown fences, or raw snake_case enum tokens
+ * ever re-enter the prompt.
+ */
+export function sanitizeChatHistoryTurn(rawText: string, role: 'user' | 'assistant'): string {
+  if (!rawText || typeof rawText !== 'string') return '';
+  const withoutScene = stripEmbeddedSceneBlocks(rawText);
+  if (!withoutScene) return '';
+
+  if (role === 'assistant') {
+    const parsed = parseLiteRtLlmReply(withoutScene);
+    const cleaned = parsed ? parsed.reply : scrubBareAndInlineEnumTokens(withoutScene);
+    return cleaned.replace(/\s+/g, ' ').trim().slice(0, 220);
+  }
+
+  const cleanedUser = stripLiteRtThoughtAndNoise(withoutScene)
+    .replace(/^(?:user)\s*:\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleanedUser.slice(0, 220);
+}
+
+/**
+ * Pure helper: builds separate `{ systemPrompt, userPrompt }` strings for stateless
+ * LiteRT-LM `generateOneShot` chat turns (reusing the already-loaded NPU/GPU Engine
+ * with zero persistent KV-cache accumulation).
+ * Emits:
+ *   1) One short grounded system prompt with 2 concrete examples (`LITERT_MI_SYSTEM_PROMPT`)
+ *   2) Exactly ONE fresh `[LIVE SCENE]` block for the current moment
+ *   3) A clean rolling window of the last 6–8 sanitized `User` / `Mi` turns
+ *   4) The current `User:` message
  */
 export function buildLiteRtChatPrompts(input: CognitivePromptInput): {
   systemPrompt: string;
@@ -349,12 +456,12 @@ export function buildLiteRtChatPrompts(input: CognitivePromptInput): {
     sections.push(contextLine);
   }
 
-  const recent = (input.recentExchanges ?? []).slice(-3);
+  const recent = (input.recentExchanges ?? []).slice(-8);
   if (recent.length > 0) {
     const historyLines: string[] = [];
     for (const turn of recent) {
-      const userLine = stripDynamicStateHeader(turn.user ?? '').trim();
-      const miLine = (turn.assistant ?? '').trim();
+      const userLine = sanitizeChatHistoryTurn(turn.user ?? '', 'user');
+      const miLine = sanitizeChatHistoryTurn(turn.assistant ?? '', 'assistant');
       if (userLine) historyLines.push(`User: ${userLine}`);
       if (miLine) historyLines.push(`Mi: ${miLine}`);
     }
@@ -363,7 +470,7 @@ export function buildLiteRtChatPrompts(input: CognitivePromptInput): {
     }
   }
 
-  const userText = (input.userMessage ?? '').trim() || 'hi mi.';
+  const userText = sanitizeChatHistoryTurn(input.userMessage ?? '', 'user') || 'hi mi.';
   sections.push(`User: ${userText}`);
 
   return {
@@ -374,9 +481,9 @@ export function buildLiteRtChatPrompts(input: CognitivePromptInput): {
 
 /**
  * Pure helper: strips Gemma 4 / reasoning thought blocks (`<|thought|>...<|thought|>`,
- * `<thought>...</thought>`, `<think>...</think>`) and stray special chat tokens while
- * preserving line breaks so uppercase directive lines (`EXPR:`, `ACTION:`, `REPLY:`, etc.)
- * parse cleanly.
+ * `<|think|>...</|think|>`, `<thought>...</thought>`, `<think>...</think>`),
+ * markdown code fences (` ``` `), and stray special chat tokens while preserving
+ * line breaks so directive lines (`EXPR:`, `ACTION:`, `SAY:`, `REPLY:`) parse cleanly.
  */
 export function stripLiteRtThoughtPreserveLines(rawText: string): string {
   if (!rawText || typeof rawText !== 'string') return '';
@@ -384,6 +491,9 @@ export function stripLiteRtThoughtPreserveLines(rawText: string): string {
     .replace(/<\|thought\|>[\s\S]*?<\/?\|thought\|>/gi, '')
     .replace(/<\|thought\|>[\s\S]*$/gi, '')
     .replace(/<\/\|thought\|>/gi, '')
+    .replace(/<\|think\|>[\s\S]*?<\/?\|think\|>/gi, '')
+    .replace(/<\|think\|>[\s\S]*$/gi, '')
+    .replace(/<\/\|think\|>/gi, '')
     .replace(/<thought\b[^>]*>[\s\S]*?<\/thought>/gi, '')
     .replace(/<thought\b[^>]*>[\s\S]*$/gi, '')
     .replace(/<\/thought>/gi, '')
@@ -396,6 +506,8 @@ export function stripLiteRtThoughtPreserveLines(rawText: string): string {
     .replace(/<\/?(?:bos|eos)>/gi, '')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
+    .replace(/^[ \t]*```[a-z0-9_-]*[ \t]*$/gim, '')
+    .replace(/```[a-z0-9_-]*/gi, '')
     .split('\n')
     .map((line) => line.replace(/[ \t]+/g, ' ').trim())
     .filter((line) => line.length > 0)
@@ -482,25 +594,108 @@ function normalizeOptionalDirectiveText(raw: string, maxChars: number): string {
 }
 
 /**
- * Splits inline directive labels (`EXPR: ... ACTION: ... REPLY: ...`) onto separate lines
+ * Splits inline directive labels (`EXPR: ... ACTION: ... SAY: ...`) onto separate lines
  * even if the NPU model emitted everything on one horizontal line.
  */
 function expandInlineDirectiveLines(text: string): string {
   return text.replace(
-    /(^|[\s;|])((?:EXPR|EXPRESSION|ACTION|INTENT|THOUGHT|MEM|MEMORY|REPLY)\s*:)/gi,
+    /(^|[\s;|])((?:EXPR|EXPRESSION|ACTION|INTENT|THOUGHT|MEM|MEMORY|SAY|REPLY)\s*:)/gi,
     (_m, lead, label) => `${lead ? '\n' : ''}${label}`,
   );
 }
 
 /**
+ * Checks whether an entire line consists solely of one or more bare enum tokens
+ * (e.g. `hug_user`, `sit_together`, `` `sleepy_drowsy` ``, `- draw_nearby`, `happy, sketch_easel`).
+ */
+function parseBareTokenLine(line: string): {
+  allClassified: boolean;
+  hasStrictEnum: boolean;
+  expr: MiExpressionPresetId | null;
+  intent: Slot1DirectiveIntent;
+} {
+  const withoutLeadBullet = line.replace(/^[-*•>\s]+/, '').trim();
+  if (!withoutLeadBullet) {
+    return { allClassified: false, hasStrictEnum: false, expr: null, intent: 'none' };
+  }
+  const tokens = withoutLeadBullet
+    .split(/[\s,|;/]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  if (tokens.length === 0) {
+    return { allClassified: false, hasStrictEnum: false, expr: null, intent: 'none' };
+  }
+
+  let expr: MiExpressionPresetId | null = null;
+  let intent: Slot1DirectiveIntent = 'none';
+  let hasStrictEnum = false;
+
+  for (const tok of tokens) {
+    const cls = classifyBareSlot1Token(tok);
+    if (!cls) {
+      return { allClassified: false, hasStrictEnum: false, expr: null, intent: 'none' };
+    }
+    if (cls.isSnakeCase || cls.kind === 'none_literal') {
+      hasStrictEnum = true;
+    }
+    if (cls.kind === 'expr' && !expr) {
+      expr = cls.expr;
+    } else if (cls.kind === 'intent' && intent === 'none') {
+      intent = cls.intent;
+    }
+  }
+
+  return { allClassified: true, hasStrictEnum, expr, intent };
+}
+
+/**
+ * Strips any leaked raw snake_case enum tokens (e.g., `hug_user`, `sit_together`,
+ * `sleepy_drowsy`, `draw_nearby`, `gentle_smile`, or any standalone `word_word` enum)
+ * from spoken reply prose while capturing missing `expr`/`intent`.
+ */
+function scrubInlineSnakeCaseEnums(
+  text: string,
+  state: { expr: MiExpressionPresetId | null; intent: Slot1DirectiveIntent },
+): string {
+  if (!text) return '';
+  // Match standalone snake_case identifiers optionally wrapped in backticks/quotes/brackets
+  const cleaned = text.replace(
+    /(^|[\s([{"'`])(`?[a-z]+(?:_[a-z0-9]+)+`?)(?=$|[\s.,!?;:)\]}"'`])/gi,
+    (fullMatch, lead: string, rawToken: string) => {
+      const bare = rawToken.replace(/^`|`$/g, '').toLowerCase();
+      const cls = classifyBareSlot1Token(bare);
+      const isKnownOrBackticked =
+        KNOWN_SNAKE_CASE_ENUM_TOKENS.has(bare) ||
+        rawToken.startsWith('`') ||
+        (cls !== null && cls.isSnakeCase);
+      if (!isKnownOrBackticked) return fullMatch;
+      if (cls?.kind === 'expr' && !state.expr) {
+        state.expr = cls.expr;
+      } else if (cls?.kind === 'intent' && state.intent === 'none') {
+        state.intent = cls.intent;
+      }
+      return lead;
+    },
+  );
+  return cleaned
+    .replace(/\s+([.,!?;:])/g, '$1')
+    .replace(/^[,;:\-–—\s]+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
  * Pure helper: parses ANY LiteRT-LM output cleanly into a `CognitivePacket`.
- * - Strips `<|thought|>`, `<thought>`, `<think>`, and special turn tokens first.
+ * - Strips `<|thought|>`, `<|think|>`, `<thought>`, `<think>`, markdown code fences,
+ *   and special turn tokens first.
  * - Accepts valid JSON if the model emits it.
- * - Extracts flat uppercase directives (`EXPR:`, `ACTION:`, `THOUGHT:`, `MEM:`, `REPLY:`)
- *   case-insensitively whether placed BEFORE or AFTER the spoken reply, or inline.
- * - Also honors optional `[expr:...]` / `[intent:...]` bracket tags.
- * - HARD FAIL-SAFE: NEVER rejects non-empty plain text as "unparsable" when `REPLY:` or
- *   all directive tags are omitted. Returns `null` ONLY when genuinely empty.
+ * - Extracts flat directives (`EXPR:`, `ACTION:`, `SAY:`, `REPLY:`, plus legacy `THOUGHT:`/`MEM:`)
+ *   case-insensitively whether multiline or inline.
+ * - BARE-TOKEN CATCHER: captures and ALWAYS strips standalone enum token lines
+ *   (e.g. `hug_user`, `sit_together`, `sleepy_drowsy`, `draw_nearby`, `curious_tilt`,
+ *   or any `word_word` snake_case identifier) so raw enum tokens NEVER leak into chat.
+ * - HARD FAIL-SAFE: NEVER rejects non-empty natural prose when labels are omitted.
+ *   Returns `null` ONLY when genuinely empty (or only bare non-action tokens).
  */
 export function parseLiteRtLlmReply(
   rawText: string,
@@ -519,13 +714,13 @@ export function parseLiteRtLlmReply(
     }
   }
 
-  // 2. Extract flat uppercase directives (`EXPR:`, `ACTION:`, `THOUGHT:`, `MEM:`, `REPLY:`)
+  // 2. Extract flat directives (`EXPR:`, `ACTION:`, `SAY:`, `REPLY:`, plus legacy `THOUGHT:`/`MEM:`)
   let directiveExpr: MiExpressionPresetId | null = null;
   let directiveIntent: Slot1DirectiveIntent = 'none';
   let extractedThought = '';
   let extractedMem = '';
   const explicitReplyParts: string[] = [];
-  const plainFallbackParts: string[] = [];
+  const rawPlainLines: string[] = [];
 
   const expandedLines = expandInlineDirectiveLines(preservedLines)
     .split('\n')
@@ -534,7 +729,7 @@ export function parseLiteRtLlmReply(
 
   for (const line of expandedLines) {
     const dirMatch = line.match(
-      /^(EXPR|EXPRESSION|ACTION|INTENT|THOUGHT|MEM|MEMORY|REPLY)\s*:\s*(.*)$/i,
+      /^(?:[-*•>\s]*)?(EXPR|EXPRESSION|ACTION|INTENT|THOUGHT|MEM|MEMORY|SAY|REPLY)\s*:\s*(.*)$/i,
     );
     if (dirMatch) {
       const key = dirMatch[1].toUpperCase();
@@ -558,22 +753,62 @@ export function parseLiteRtLlmReply(
       } else if (key === 'MEM' || key === 'MEMORY') {
         const mem = normalizeOptionalDirectiveText(val, 120);
         if (mem) extractedMem = mem;
-      } else if (key === 'REPLY') {
+      } else if (key === 'SAY' || key === 'REPLY') {
         if (val) explicitReplyParts.push(val);
       }
     } else {
-      plainFallbackParts.push(line);
+      rawPlainLines.push(line);
     }
   }
 
-  // Prefer explicit `REPLY:` lines; if model also wrote unlabelled prose after/before directives
-  // and omitted `REPLY:`, seamlessly treat all remaining plain text as Mi's spoken reply!
-  const rawCandidate =
-    explicitReplyParts.length > 0
-      ? explicitReplyParts.join(' ')
-      : plainFallbackParts.join(' ');
+  // 3. CRITICAL BARE-TOKEN CATCHER across every unlabelled line (and explicit reply lines):
+  //    First determine whether any genuine spoken prose lines exist.
+  const lineAnalyses = rawPlainLines.map((line) => ({
+    line,
+    bare: parseBareTokenLine(line),
+  }));
+  const hasSpokenProseLine =
+    explicitReplyParts.some((l) => !parseBareTokenLine(l).allClassified) ||
+    lineAnalyses.some((entry) => !entry.bare.allClassified);
 
-  // 3. Also extract optional `[expr:...]` / `[intent:...]` bracket tags if present
+  const keptPlainLines: string[] = [];
+  for (const { line, bare } of lineAnalyses) {
+    // Strip unconditionally if line is snake_case enum(s) or `none`; also strip single-word
+    // prompt enum tokens (e.g. bare `happy` / `rest`) whenever spoken prose exists elsewhere.
+    if (bare.allClassified && (bare.hasStrictEnum || hasSpokenProseLine)) {
+      if (!directiveExpr && bare.expr) {
+        directiveExpr = bare.expr;
+      }
+      if (directiveIntent === 'none' && bare.intent !== 'none') {
+        directiveIntent = bare.intent;
+      }
+      continue;
+    }
+    keptPlainLines.push(line);
+  }
+
+  const keptExplicitLines: string[] = [];
+  for (const line of explicitReplyParts) {
+    const bare = parseBareTokenLine(line);
+    if (bare.allClassified && bare.hasStrictEnum) {
+      if (!directiveExpr && bare.expr) {
+        directiveExpr = bare.expr;
+      }
+      if (directiveIntent === 'none' && bare.intent !== 'none') {
+        directiveIntent = bare.intent;
+      }
+      continue;
+    }
+    keptExplicitLines.push(line);
+  }
+
+  // Prefer explicit `SAY:` / `REPLY:` lines; if model omitted the label, use cleaned plain prose!
+  const rawCandidate =
+    keptExplicitLines.length > 0
+      ? keptExplicitLines.join(' ')
+      : keptPlainLines.join(' ');
+
+  // 4. Also extract optional `[expr:...]` / `[intent:...]` bracket tags if present
   const bracketDirectives = parseSlot1Directives(rawCandidate || flatCleaned);
   if (!directiveExpr && bracketDirectives.expr) {
     directiveExpr = bracketDirectives.expr;
@@ -584,7 +819,7 @@ export function parseLiteRtLlmReply(
 
   let candidate = stripSlot1DirectiveTags(rawCandidate);
 
-  // 4. Extract optional shorthand [m] mood or [r] reply if present, then strip stray brackets
+  // 5. Extract optional shorthand [m] mood or [r] reply if present, then strip stray brackets
   let detectedMood: string | null = null;
   const moodBracketMatch = candidate.match(/\[m(?::\s*([a-z]+))?\]\s*([a-z]+)?/i);
   if (moodBracketMatch) {
@@ -602,6 +837,13 @@ export function parseLiteRtLlmReply(
     .replace(/^(?:mi|assistant)\s*:\s*/i, '')
     .replace(/\s+/g, ' ')
     .trim();
+
+  // 6. Final inline snake_case enum scrubber so raw tokens like `hug_user` or `sleepy_drowsy`
+  //    can NEVER leak even if glued into a spoken sentence.
+  const scrubState = { expr: directiveExpr, intent: directiveIntent };
+  candidate = scrubInlineSnakeCaseEnums(candidate, scrubState);
+  directiveExpr = scrubState.expr;
+  directiveIntent = scrubState.intent;
 
   // Fail-safe: if reply is empty and there is no physical action, return null;
   // otherwise accept any clean non-empty text (even a single word like "night.") or silent action.

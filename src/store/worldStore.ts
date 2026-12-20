@@ -376,6 +376,11 @@ class WorldStore {
     reactionExpiresAt: 0,
     reactionEmoteGlyph: null,
     reactionHandPose: null,
+    chatExpressionLockUntil: 0,
+    lastActionIntent: null,
+    lastActionLabel: null,
+    lastActionStatus: 'idle',
+    lastActionUpdatedAt: 0,
     soloActionPose: 'none',
     autonomousActivityLabel: null,
     autonomousActivityCategory: null,
@@ -765,35 +770,71 @@ class WorldStore {
     this.setState({ canvasDirtySinceTurn: { floor: false, easel: false } });
   }
 
+  public hasActiveChatExpressionLock(): boolean {
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    return (
+      this.anim.reactionEmotion !== null &&
+      nowPerf < this.anim.chatExpressionLockUntil &&
+      nowPerf < this.anim.reactionExpiresAt
+    );
+  }
+
+  public recordMiActionStatus(
+    intent: string | null,
+    status: CompanionAnimationState['lastActionStatus'],
+    label?: string | null,
+  ): void {
+    this.anim.lastActionIntent = intent;
+    this.anim.lastActionStatus = status;
+    this.anim.lastActionLabel = label ?? (intent ? intent.replace(/_/g, ' ') : null);
+    this.anim.lastActionUpdatedAt = Date.now();
+  }
+
   public triggerTimedReaction(
     emotion: string,
     durationMs?: number,
     emoteGlyph?: CompanionAnimationState['reactionEmoteGlyph'],
     handPose?: MiHandPoseId | null,
+    options?: { priority?: 'normal' | 'chat_llm' },
   ): void {
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const isChatLlm = options?.priority === 'chat_llm';
     const clean = emotion.trim().toLowerCase();
+
+    // Never let a passive/generic reaction overwrite an active 6–8s LLM chat expression!
+    if (!isChatLlm && this.hasActiveChatExpressionLock()) {
+      return;
+    }
+
     if (!clean || clean === 'neutral') {
       this.anim.reactionEmotion = null;
       this.anim.reactionExpiresAt = 0;
       this.anim.reactionEmoteGlyph = null;
       this.anim.reactionHandPose = null;
+      this.anim.chatExpressionLockUntil = 0;
       return;
     }
-    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const configuredMs = Math.round(miConfigRef.current.bodyAudio.emoteTtlSec * 1000);
     const defaultMs = Math.max(3000, Math.min(4000, configuredMs || DEFAULT_TIMED_REACTION_TTL_MS));
+    const maxTtlMs = isChatLlm ? 8500 : 5500;
     const ttlMs =
       typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0
-        ? Math.max(800, Math.min(5500, durationMs))
+        ? Math.max(800, Math.min(maxTtlMs, durationMs))
         : defaultMs;
     this.anim.reactionEmotion = clean;
     this.anim.reactionExpiresAt = nowPerf + ttlMs;
     this.anim.reactionEmoteGlyph = emoteGlyph ?? null;
     this.anim.reactionHandPose = handPose ?? null;
+    if (isChatLlm) {
+      this.anim.chatExpressionLockUntil = nowPerf + ttlMs;
+    }
   }
 
   public setMood(mood: CompanionMood, durationMs?: number): void {
     this.setState({ mood }, true);
+    if (this.hasActiveChatExpressionLock()) {
+      return;
+    }
     if (mood === 'neutral') {
       this.anim.reactionEmotion = null;
       this.anim.reactionExpiresAt = 0;

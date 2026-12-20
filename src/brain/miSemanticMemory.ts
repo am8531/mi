@@ -293,6 +293,35 @@ export function normalizeMemoryItemsToRecords(
   return out;
 }
 
+export type MemoryWriteSource = 'user_fact' | 'verified_event' | 'mi_reply' | 'llm_reflection';
+
+const SPECULATIVE_MEMORY_RE =
+  /\b(?:i think|maybe|probably|perhaps|might be|i guess|i wonder|i feel like|i was drawing|holding charcoal|sketching with charcoal|golden sunset|orange sunset)\b/i;
+const LEAKED_ENUM_TOKEN_RE = /\b[a-z]+_[a-z0-9]+(?:_[a-z0-9]+)*\b/;
+
+/**
+ * Anti-hallucination factual memory gate:
+ * - NEVER stores Mi's own speculative chat replies (`source === 'mi_reply'`) as high-priority factual memories.
+ * - Allows verified user-stated facts (`user_fact`) and verified completed world events (`verified_event`).
+ * - For `llm_reflection` / cognitive `MEM:` candidates, rejects speculative first-person guesses,
+ *   known hallucinated props/sky phrases, and raw snake_case enum tokens.
+ */
+export function isEligibleFactualMemory(text: string, source: MemoryWriteSource): boolean {
+  if (source === 'mi_reply') return false;
+  const clean = (text || '').replace(/\s+/g, ' ').trim();
+  if (clean.length < 4 || clean.length > 180) return false;
+  if (LEAKED_ENUM_TOKEN_RE.test(clean)) return false;
+
+  if (source === 'user_fact' || source === 'verified_event') {
+    return true;
+  }
+
+  // `llm_reflection`: allow ONLY concise, grounded factual statements (never speculative Mi self-claims)
+  if (SPECULATIVE_MEMORY_RE.test(clean)) return false;
+  if (/^(?:mi|i)\s+(?:said|replied|told|whispered|imagined)\b/i.test(clean)) return false;
+  return true;
+}
+
 /**
  * Hybrid Lexical + Concept-Cluster + Character 3-Gram + TF-IDF Cosine Retriever.
  * Ranks every candidate strictly by:
@@ -309,7 +338,7 @@ export function rankSemanticMemories(
 ): SemanticMemoryHit[] {
   const topK = options.topK ?? 4;
   const nowMs = options.nowMs ?? Date.now();
-  const minSem = options.minSemanticSimilarity ?? 0.08;
+  const minSem = options.minSemanticSimilarity ?? 0.24;
   if (!query?.trim() || records.length === 0 || topK <= 0) return [];
 
   const qTokens = tokenizeSemanticText(query);
@@ -393,18 +422,45 @@ export function rankSemanticMemories(
 /**
  * Merges top Core Memories + Episodic Memories into a compact grounded recall string
  * suitable for Slot 1 headers, built-in replies, and Dream Consolidation.
+ * Applies a top-1 vs. top-2 confidence margin check on borderline matches so noisy
+ * low-confidence ties are omitted cleanly.
  */
 export function mergeCoreAndEpisodicRecall(
   query: string,
   records: readonly SemanticMemoryRecord[],
-  options: { limit?: number; nowMs?: number } = {},
+  options: {
+    limit?: number;
+    nowMs?: number;
+    minSemanticSimilarity?: number;
+    minTopMargin?: number;
+  } = {},
 ): {
   hits: SemanticMemoryHit[];
   formattedHeader: string | null;
 } {
   const limit = options.limit ?? 3;
   const nowMs = options.nowMs ?? Date.now();
-  const ranked = rankSemanticMemories(query, records, { topK: limit * 2, nowMs });
+  const minTopMargin = options.minTopMargin ?? 0.04;
+  const ranked = rankSemanticMemories(query, records, {
+    topK: limit * 2,
+    nowMs,
+    minSemanticSimilarity: options.minSemanticSimilarity ?? 0.24,
+  });
+
+  if (ranked.length === 0) {
+    return { hits: [], formattedHeader: null };
+  }
+
+  // If top-1 is borderline (< 0.56 score & < 0.42 semanticSimilarity) and nearly tied with top-2,
+  // omit all noisy memories rather than injecting an arbitrary guess.
+  if (
+    ranked.length > 1 &&
+    ranked[0].score < 0.56 &&
+    ranked[0].semanticSimilarity < 0.42 &&
+    ranked[0].score - ranked[1].score < minTopMargin
+  ) {
+    return { hits: [], formattedHeader: null };
+  }
 
   const coreHits = ranked.filter((h) => h.record.tier === 'core');
   const episodicHits = ranked.filter((h) => h.record.tier === 'episodic');

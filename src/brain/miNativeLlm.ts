@@ -1752,21 +1752,33 @@ class MiNativeLlmManager {
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
       ];
-
-      // Keep the persistent Conversation warm across turns for fast KV-cache hits,
-      // softly resetting every 8 turns so the 4K NPU context window never overflows.
-      const shouldResetConversation =
-        this.liteRtChatTurnCount === 0 || this.liteRtChatTurnCount >= 8;
+      const maxTokens = Math.max(80, Math.min(220, Math.round(input.maxTokens ?? 140)));
 
       this.chatInProgress = true;
       miNativeSenses.setLlmBusy(true);
       try {
         const t0 = performance.now();
-        const genRes = await MiLiteRtLlm.generate({
+        // Stateless one-shot chat turn: reuses the already-loaded NPU/GPU Engine via a fresh
+        // temporary Conversation with ZERO reload and ZERO stale [LIVE SCENE] or malformed-turn
+        // KV-cache accumulation. If a background one-shot is finishing, politely retry briefly.
+        let genRes = await MiLiteRtLlm.generateOneShot({
           prompt: userPrompt,
           systemPrompt,
-          resetConversation: shouldResetConversation,
+          temperature: 0.72,
+          maxTokens,
         });
+        let busyRetries = 0;
+        while (genRes.skipped && genRes.reason === 'busy' && busyRetries < 8) {
+          busyRetries += 1;
+          await new Promise((resolve) => setTimeout(resolve, 180));
+          genRes = await MiLiteRtLlm.generateOneShot({
+            prompt: userPrompt,
+            systemPrompt,
+            temperature: 0.72,
+            maxTokens,
+          });
+        }
+
         const latencyMs = Math.max(1, Math.round(genRes.latencyMs || performance.now() - t0));
         const rawText = String(genRes.text ?? genRes.rawText ?? '').trim();
         const resolvedBackend =
@@ -1781,17 +1793,27 @@ class MiNativeLlmManager {
           this.npuLibsFound = genRes.npuLibsFound;
         }
 
-        const packet = parseLiteRtLlmReply(rawText, input.mood);
-        if (!packet) {
-          this.liteRtChatTurnCount = 0;
+        if (genRes.skipped) {
           this.lastLatencyMs = latencyMs;
-          this.lastError = 'LiteRT-LM returned an empty response.';
+          this.lastError = `LiteRT-LM one-shot skipped (${genRes.reason || 'busy'}).`;
           this.log('warn', 'LLM', `[LITERT-LM] ${this.lastError} (${latencyMs}ms)`);
           this.emit();
           return null;
         }
 
-        this.liteRtChatTurnCount = shouldResetConversation ? 1 : this.liteRtChatTurnCount + 1;
+        const packet = parseLiteRtLlmReply(rawText, input.mood);
+        if (!packet) {
+          this.liteRtChatTurnCount = 0;
+          this.lastLatencyMs = latencyMs;
+          this.lastError = genRes.reason
+            ? `LiteRT-LM returned empty output (${genRes.reason}).`
+            : 'LiteRT-LM returned an empty response.';
+          this.log('warn', 'LLM', `[LITERT-LM] ${this.lastError} (${latencyMs}ms)`);
+          this.emit();
+          return null;
+        }
+
+        this.liteRtChatTurnCount += 1;
         const tokenCount = Math.max(1, estimateTokenCount(rawText));
         const tokensPerSec =
           latencyMs > 0 ? Number(((tokenCount / latencyMs) * 1000).toFixed(1)) : null;
@@ -1802,7 +1824,7 @@ class MiNativeLlmManager {
         this.log(
           'ok',
           'LLM',
-          `[LITERT-LM] ${this.activeBackendDisplay || resolvedBackend} · ${latencyMs}ms · ~${tokensPerSec ?? '?'} tok/s · reply="${packet.reply.slice(0, 60)}"`,
+          `[LITERT-LM] ${this.activeBackendDisplay || resolvedBackend} · one-shot · ${latencyMs}ms · ~${tokensPerSec ?? '?'} tok/s · reply="${packet.reply.slice(0, 60)}"`,
         );
         this.emit();
 

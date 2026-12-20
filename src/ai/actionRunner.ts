@@ -49,6 +49,9 @@ import {
   formatBuiltInCortexContextForLlm,
 } from '../brain/miBuiltInResponder';
 import { miAutonomousLife } from '../brain/miAutonomousLife';
+import { miReflectionEngine } from '../brain/miReflectionEngine';
+import { miAutoSketcher } from '../character/miAutoSketcher';
+import { LLM_CHAT_EXPRESSION_TTL_MS } from '../scene/miExpressionPriority';
 import { getEffectiveButterflyCount } from '../scene/raycastVisibility';
 import {
   setAvatarFollowMe,
@@ -74,6 +77,7 @@ import {
 } from '../brain/cognitiveJsonSchema';
 import { miBrainWorker } from '../brain/miBrainWorker';
 import {
+  isEligibleFactualMemory,
   mergeCoreAndEpisodicRecall,
   miSemanticMemoryStore,
   normalizeMemoryItemsToRecords,
@@ -617,13 +621,13 @@ class ActionRunner {
    */
   private applyCognitivePlanSideEffects(
     plan: CognitiveExecutionPlan,
-    options: { allowWorldActions: boolean },
+    options: { allowWorldActions: boolean; fromUserChat?: boolean },
   ): ActionStep[] {
     if (plan.thought) {
       miMindStream.recordCurrentThought(plan.thought);
       miMindStream.pushThought('DECIDE', plan.thought, 'inner_thought', false, true);
     }
-    if (plan.memoryToAdd) {
+    if (plan.memoryToAdd && isEligibleFactualMemory(plan.memoryToAdd, 'llm_reflection')) {
       worldStore.addMemory(plan.memoryToAdd, 'fact');
       void miWorldModel.teachFact(plan.memoryToAdd, 'remembered');
       miBrainWorker.syncMemories(normalizeMemoryItemsToRecords(worldStore.getState().memories));
@@ -633,12 +637,22 @@ class ActionRunner {
       worldStore.addDiaryEntry(plan.diaryNoteToAdd, plan.mood);
     }
 
-    // Structured Slot 1 expression & physical intent directives (fallback mapper stays intact when omitted)
+    // Structured Slot 1 expression & physical intent directives:
+    // Hold LLM chat expression priority for ~7s (`LLM_CHAT_EXPRESSION_TTL_MS`) so generic
+    // dialogue-keyword emotes or passive drives cannot immediately overwrite it!
     if (plan.directiveExpr) {
-      worldStore.triggerTimedReaction(plan.directiveExpr, 4200, 'none');
+      worldStore.triggerTimedReaction(
+        plan.directiveExpr,
+        LLM_CHAT_EXPRESSION_TTL_MS,
+        'none',
+        null,
+        { priority: 'chat_llm' },
+      );
     }
     if (options.allowWorldActions && plan.directiveIntent && plan.directiveIntent !== 'none') {
-      miAutonomousLife.executeSlot1DirectiveIntent(plan.directiveIntent);
+      miAutonomousLife.executeSlot1DirectiveIntent(plan.directiveIntent, {
+        fromUserChat: Boolean(options.fromUserChat),
+      });
     }
 
     const extraSteps: ActionStep[] = [];
@@ -1006,7 +1020,7 @@ class ActionRunner {
         .filter(Boolean)
         .join(' ');
 
-      const recentExchanges = this.getRecentVoiceExchanges(3);
+      const recentExchanges = this.getRecentVoiceExchanges(8);
       onnxSenses.logVoiceFact(verifiedFact);
 
       const stLive = worldStore.getState();
@@ -1017,14 +1031,19 @@ class ActionRunner {
         weather: stLive.settings.weather,
       });
 
+      const highConfSemanticMemories = [
+        ...recalledHits
+          .filter((h) => h.similarity >= 0.62)
+          .map((h) => h.memory.text),
+        ...semanticHitsSlot1
+          .filter((h) => h.semanticSimilarity >= 0.24 && h.score >= 0.42)
+          .map((h) => h.record.text),
+      ].slice(0, 3);
+
       const liveSensoryPacket = collectLiveSensoryPacket({
         queryText: cleanInput,
         recalledMemoriesOverride:
-          semanticHitsSlot1.length > 0
-            ? semanticHitsSlot1.slice(0, 3).map((h) => h.record.text)
-            : recalledMem
-              ? [recalledMem.text]
-              : undefined,
+          highConfSemanticMemories.length > 0 ? highConfSemanticMemories : undefined,
       });
 
       const nativeGen = await miNativeLlm.generateCognitivePacket({
@@ -1047,8 +1066,12 @@ class ActionRunner {
 
       if (nativeGen) {
         onnxSenses.logVoiceRaw(nativeGen.modelLabel, nativeGen.rawText);
+        const hasPhysicalAction =
+          nativeGen.packet.action !== 'none' ||
+          (Boolean(nativeGen.packet.directiveIntent) &&
+            nativeGen.packet.directiveIntent !== 'none');
         const isSilentActionTurn =
-          nativeGen.packet.reply.trim().length === 0 && nativeGen.packet.action !== 'none';
+          nativeGen.packet.reply.trim().length === 0 && hasPhysicalAction;
 
         const isLiteRtNaturalReply =
           nativeGen.modelKey === 'litertlm' && nativeGen.packet.reply.trim().length >= 2;
@@ -1065,15 +1088,21 @@ class ActionRunner {
 
         // Accept any clean non-empty reply OR an intentional silent physical action (`r === ""` with `a !== 'none'`)
         if (verdict.accepted && (isSilentActionTurn || nativeGen.packet.reply.length >= 2)) {
+          worldStore.setThinking(false);
           const plan = cognitivePacketToExecutionPlan(nativeGen.packet, {
             allowWorldActions: true,
           });
           const actionSteps = this.applyCognitivePlanSideEffects(plan, {
             allowWorldActions: true,
+            fromUserChat: true,
           });
+          const effectiveActionLabel =
+            nativeGen.packet.directiveIntent && nativeGen.packet.directiveIntent !== 'none'
+              ? nativeGen.packet.directiveIntent
+              : nativeGen.packet.action;
           const summaryTag =
-            nativeGen.packet.action !== 'none'
-              ? `native llm · ${nativeGen.packet.action}`
+            effectiveActionLabel !== 'none'
+              ? `native llm · ${effectiveActionLabel}`
               : 'native llm';
           onnxSenses.logVoiceReply(nativeGen.modelLabel, nativeGen.tokenCount, summaryTag);
           const captureId = miDistillationStore.recordCompletedTurn({
@@ -1503,6 +1532,12 @@ class ActionRunner {
           );
         }
       }
+    }
+
+    if (!silentUser && cleanInput) {
+      const chatNow = Date.now();
+      miAutonomousLife.recordUserChatTurn(chatNow, false);
+      miReflectionEngine.recordUserChatTurn(chatNow);
     }
 
     worldStore.setThinking(true);
@@ -2083,7 +2118,7 @@ class ActionRunner {
             }
           }
 
-          if (spatialIntent.kind === 'go_to_semantic') {
+          if (spatialIntent.kind === 'go_to_semantic' && !miNativeLlm.isReady()) {
             const match = miWorldModel.resolveSemanticTarget(
               embedRes.vector,
               spatialIntent.targetPhrase,
@@ -2352,9 +2387,11 @@ class ActionRunner {
         this.running = false;
         worldStore.setChatBusy(false);
         worldStore.setThinking(false);
-        worldStore.anim.isDrawing = false;
+        if (!miAutoSketcher.isSketching()) {
+          worldStore.anim.isDrawing = false;
+          worldStore.anim.handDrawWorldPos = null;
+        }
         worldStore.anim.isCrouching = false;
-        worldStore.anim.handDrawWorldPos = null;
         worldStore.anim.handInteractTarget = null;
         worldStore.setAutoCameraTarget(null);
       }
@@ -2537,12 +2574,14 @@ class ActionRunner {
             intensity: 0.45,
           });
         }
-        worldStore.triggerTimedReaction(
-          exprCue.preset,
-          undefined,
-          exprCue.emoteCue !== 'none' ? exprCue.emoteCue : null,
-          exprCue.handPose,
-        );
+        if (!worldStore.hasActiveChatExpressionLock()) {
+          worldStore.triggerTimedReaction(
+            exprCue.preset,
+            undefined,
+            exprCue.emoteCue !== 'none' ? exprCue.emoteCue : null,
+            exprCue.handPose,
+          );
+        }
         if (exprCue.heartsAllowed && speechPriority === 'user' && miEmotionState.getGrudgeScore() < 0.35) {
           worldStore.triggerHeartBurst();
         }

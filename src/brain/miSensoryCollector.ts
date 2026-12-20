@@ -22,9 +22,11 @@ import {
   miSemanticMemoryStore,
   normalizeMemoryItemsToRecords,
 } from './miSemanticMemory';
+import { resolveEffectiveCircadianHour } from '../scene/gazeAndFocusMath';
 import {
   buildSensoryWorldPacket,
   miSensoryContext,
+  MIN_RECALLED_MEMORY_SCORE,
   resolveSkyPhaseLabel,
   type LiveAvatarWorldSnapshot,
   type SensoryWorldPacketOutput,
@@ -34,11 +36,24 @@ function resolveCurrentMiActivity(): string {
   const anim = worldStore.anim;
   if (avatarHugState.phase !== 'none') return 'hugging_user';
   if (miAutoSketcher.isSketching() || anim.isDrawing) {
-    return worldStore.getState().activeCanvas === 'easel'
+    return anim.drawingCanvas === 'easel' || worldStore.getState().activeCanvas === 'easel'
       ? 'sketching_easel'
       : 'sketching_ground';
   }
   const label = (anim.autonomousActivityLabel ?? '').toLowerCase();
+  if (anim.isMoving) {
+    if (anim.lastActionIntent === 'sketch_easel' || label.includes('easel')) return 'walking_to_easel';
+    if (anim.lastActionIntent === 'draw_ground' || anim.lastActionIntent === 'draw_nearby') return 'walking_to_ground';
+    if (anim.lastActionIntent === 'come_here' || anim.lastActionIntent === 'hug_user' || label.includes('coming over')) {
+      return 'walking_to_user';
+    }
+    if (anim.lastActionIntent === 'sit_together' || label.includes('bench')) return 'walking_to_bench';
+    if (anim.lastActionIntent === 'play_ball' || label.includes('ball')) return 'walking_to_ball';
+    if (anim.lastActionIntent === 'rest' || label.includes('picnic') || label.includes('blanket')) {
+      return 'walking_to_picnic';
+    }
+    return 'walking';
+  }
   if (label.includes('ball')) return 'playing_ball';
   if (label.includes('chime')) return 'playing_chimes';
   if (label.includes('carousel')) return 'listening_carousel';
@@ -48,7 +63,29 @@ function resolveCurrentMiActivity(): string {
   if (label.includes('bench') || anim.isSitting) return 'sitting_bench';
   if (anim.isNapping || anim.isSittingOnGround) return 'resting';
   if (label.includes('alongside') || label.includes('beside')) return 'with_user';
-  return 'roaming';
+  return 'standing_idle';
+}
+
+function resolveLastActionSummary(nowMs: number): string | null {
+  const anim = worldStore.anim;
+  if (!anim.lastActionIntent || anim.lastActionStatus === 'idle') return null;
+  const ageMs = nowMs - anim.lastActionUpdatedAt;
+  const isActive = anim.lastActionStatus === 'walking' || anim.lastActionStatus === 'executing';
+  if (!isActive && ageMs > 25_000) return null;
+
+  const label = anim.lastActionLabel || anim.lastActionIntent.replace(/_/g, ' ');
+  switch (anim.lastActionStatus) {
+    case 'walking':
+      return `walking to ${label}`;
+    case 'executing':
+      return `currently doing ${label}`;
+    case 'completed':
+      return `completed ${label}`;
+    case 'failed':
+      return `could not complete ${label} (standing idle now)`;
+    default:
+      return null;
+  }
 }
 
 function resolveLiveAvatarSnapshot(): LiveAvatarWorldSnapshot {
@@ -101,57 +138,68 @@ export function collectLiveSensoryPacket(
   const st = worldStore.getState();
   const worldOverride = miSensoryContext.getWorldOverride();
 
+  // Single source of truth for rendered sky: read directly from active worldStore preset
+  // & miConfigRef.world.skyPreset; never let real-world clock override an active sky preset.
+  const activeSkyPreset = miConfigRef.current.world.skyPreset;
+  const effectiveHour =
+    st.settings.clockMode === 'realtime' && !activeSkyPreset
+      ? resolveEffectiveCircadianHour(worldStore.anim.circadianHour, st.settings.sunHeight)
+      : null;
+
   const skyPhase =
     worldOverride?.skyPhase ??
     resolveSkyPhaseLabel(
       st.settings.timeOfDay,
       st.settings.weather,
-      miConfigRef.current.world.skyPreset,
+      activeSkyPreset,
+      effectiveHour,
+      st.settings.clockMode,
     );
 
   const miActivity = worldOverride?.miActivity ?? resolveCurrentMiActivity();
+  const lastActionSummary = resolveLastActionSummary(nowMs);
 
   const nearbyPropsWithin5m =
     worldOverride?.nearbyPropsWithin5m ??
     miWorldModel
       .getPerceivedObjects()
       .filter((o) => o.category !== 'sky' && Number.isFinite(o.distance) && o.distance <= 5.0)
-      .slice(0, 4)
+      .slice(0, 3)
       .map((o) => o.taughtNickname ?? o.canonicalName);
 
   const avatar = worldOverride?.avatar ?? resolveLiveAvatarSnapshot();
 
-  // Gather top 3–4 semantically recalled memories (Core + Episodic + Slot 2 multimodal)
+  // Gather top 2–3 semantically recalled memories ONLY when above similarity/score & margin thresholds
   const recalledMemories: string[] = [];
   if (options.recalledMemoriesOverride && options.recalledMemoriesOverride.length > 0) {
-    recalledMemories.push(...options.recalledMemoriesOverride.slice(0, 4));
+    recalledMemories.push(...options.recalledMemoriesOverride.slice(0, 3));
   } else {
     const query = (options.queryText ?? '').trim();
     const memRecords = normalizeMemoryItemsToRecords(st.memories);
     if (query && memRecords.length > 0) {
-      const merged = mergeCoreAndEpisodicRecall(query, memRecords, { limit: 4, nowMs });
+      const merged = mergeCoreAndEpisodicRecall(query, memRecords, { limit: 3, nowMs });
       for (const hit of merged.hits) {
-        recalledMemories.push(hit.record.text);
+        if (hit.semanticSimilarity >= 0.24 && hit.score >= MIN_RECALLED_MEMORY_SCORE) {
+          recalledMemories.push(hit.record.text);
+        }
       }
     } else {
       const semSnap = miSemanticMemoryStore.getSnapshot();
       for (const hit of semSnap.topHits.slice(0, 3)) {
-        recalledMemories.push(hit.text);
-      }
-      if (recalledMemories.length < 3 && memRecords.length > 0) {
-        for (const rec of memRecords.slice(-3).reverse()) {
-          if (recalledMemories.length >= 4) break;
-          recalledMemories.push(rec.text);
+        if (hit.scorePct >= Math.round(MIN_RECALLED_MEMORY_SCORE * 100)) {
+          recalledMemories.push(hit.text);
         }
       }
     }
   }
 
-  // Include top live visual perception from Slot 2 Eyes if strong
+  // Include top live visual perception from Slot 2 Eyes ONLY if both score AND top-1 vs top-2 margin are confident
   const visionSnap = miFirstPersonVision.getSnapshot();
   const topClip = visionSnap.clipInterpretations[0];
+  const secondClip = visionSnap.clipInterpretations[1];
+  const clipMargin = topClip ? topClip.score - (secondClip?.score ?? 0) : 0;
   const slot2Impressions = [...miSensoryContext.getRecentSlot2Impressions(nowMs)];
-  if (topClip && topClip.score >= 0.28) {
+  if (topClip && topClip.score >= 0.44 && (visionSnap.clipInterpretations.length <= 1 || clipMargin >= 0.1)) {
     slot2Impressions.unshift(`seeing ${topClip.label}`);
   }
 
@@ -162,6 +210,7 @@ export function collectLiveSensoryPacket(
   return buildSensoryWorldPacket({
     skyPhase,
     miActivity,
+    lastActionSummary,
     nearbyPropsWithin5m,
     avatar,
     recalledMemories,

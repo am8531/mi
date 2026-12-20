@@ -43,13 +43,7 @@ export interface Slot2ImpressionRecord {
   ts: number;
 }
 
-export type SkyPhaseLabel =
-  | 'Dawn'
-  | 'Daylight'
-  | 'Sunset'
-  | 'Twilight'
-  | 'Starry Night'
-  | 'Rain';
+export type SkyPhaseLabel = string;
 
 export type DominantMoeFacet =
   | 'cozy_gentle'
@@ -72,12 +66,22 @@ export interface LiveWorldContextSnapshot {
   updatedAt: number;
 }
 
+export interface ScoredRecalledMemory {
+  text: string;
+  score: number;
+}
+
 export interface SensoryWorldPacketInput {
   skyPhase: SkyPhaseLabel;
   miActivity: string;
+  /** Optional status of Mi's last requested action (e.g. "walking to the easel", "completed drawing at the easel"). */
+  lastActionSummary?: string | null;
   nearbyPropsWithin5m: readonly string[];
   avatar: LiveAvatarWorldSnapshot;
   recalledMemories: readonly string[];
+  /** Optional scored memories; entries below `minMemoryScore` are skipped so noisy low-score hits never enter prompts. */
+  scoredMemories?: readonly ScoredRecalledMemory[];
+  minMemoryScore?: number;
   slot2Impressions?: readonly string[];
   recentSensoryEvents: readonly SensoryEventRecord[];
   drives: Partial<WorkerHomeostaticDrives>;
@@ -97,8 +101,10 @@ export interface SensoryWorldPacketOutput {
   dominantFacet: DominantMoeFacet;
 }
 
+export const MIN_RECALLED_MEMORY_SCORE = 0.42;
+
 const DEFAULT_SENSORY_WINDOW_MS = 60_000;
-const DEFAULT_MAX_PACKET_CHARS = 1040; // ~240–265 tokens (strictly within 180–280 token budget)
+const DEFAULT_MAX_PACKET_CHARS = 920; // Compact ~140–220 token budget for fast NPU chat turns
 
 function cleanLine(text: string, maxChars: number): string {
   const normalized = (text || '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -108,37 +114,133 @@ function cleanLine(text: string, maxChars: number): string {
     : `${normalized.slice(0, Math.max(8, maxChars - 1)).trim()}…`;
 }
 
+/**
+ * Resolves a plain-English sky & weather description strictly matching the active rendered 3D scene
+ * (`skyPreset`, `timeOfDay`, and `weather` from `worldStore.ts`).
+ *
+ * Single source of truth rule:
+ * - Whenever a scene sky preset (`paper_daylight`, `overcast`, `night`, `dream`) is active,
+ *   NEVER let the real-world system clock (`circadianHour`) override bright daylight into "sunset"!
+ * - Only use `circadianHour` when NO explicit scene sky preset is active (or `skyPreset === 'auto'`)
+ *   and `clockMode === 'realtime'`.
+ */
 export function resolveSkyPhaseLabel(
   timeOfDay: TimeOfDay | string,
   weather: GardenWeather | string,
   skyPreset?: string,
+  circadianHour?: number | null,
+  clockMode?: 'manual' | 'realtime' | string,
 ): SkyPhaseLabel {
-  if (weather === 'drizzle') return 'Rain';
-  if (skyPreset === 'night') return 'Starry Night';
-  if (timeOfDay === 'twilight') return 'Twilight';
-  if (timeOfDay === 'golden') return 'Sunset';
-  if (skyPreset === 'dream') return 'Dawn';
-  return 'Daylight';
+  const preset = (skyPreset ?? '').trim().toLowerCase();
+  const tod = (timeOfDay ?? '').trim().toLowerCase();
+  const w = (weather ?? '').trim().toLowerCase();
+  const mode = (clockMode ?? 'manual').trim().toLowerCase();
+
+  let baseSky = 'bright daylight';
+
+  if (preset === 'night') {
+    baseSky = 'starry night';
+  } else if (preset === 'overcast') {
+    baseSky = tod === 'twilight' || tod === 'night' ? 'overcast twilight' : 'overcast daylight';
+  } else if (preset === 'dream') {
+    baseSky = 'soft pastel sky';
+  } else if (preset === 'paper_daylight') {
+    if (tod === 'twilight' || tod === 'night') {
+      baseSky = 'twilight';
+    } else if (tod === 'morning' || tod === 'dawn') {
+      baseSky = 'bright morning daylight';
+    } else if (tod === 'sunset' || tod === 'dusk') {
+      baseSky = 'golden sunset';
+    } else {
+      // Active rendered `paper_daylight` scene preset is ALWAYS bright daylight (never overridden by local 6pm clock!)
+      baseSky = 'bright daylight';
+    }
+  } else if (
+    mode === 'realtime' &&
+    typeof circadianHour === 'number' &&
+    Number.isFinite(circadianHour)
+  ) {
+    const h = ((circadianHour % 24) + 24) % 24;
+    if (h >= 19.8 || h < 5.0) {
+      baseSky = 'starry night';
+    } else if (h < 7.2) {
+      baseSky = 'soft dawn';
+    } else if (h < 11.2) {
+      baseSky = 'bright morning daylight';
+    } else if (h < 14.8) {
+      baseSky = 'bright daylight';
+    } else if (h < 17.4) {
+      baseSky = 'warm afternoon daylight';
+    } else {
+      baseSky = 'golden sunset';
+    }
+  } else if (tod === 'twilight' || tod === 'night') {
+    baseSky = 'twilight';
+  } else if (tod === 'morning' || tod === 'dawn') {
+    baseSky = 'bright morning daylight';
+  } else if (tod === 'sunset' || tod === 'dusk') {
+    baseSky = 'golden sunset';
+  } else {
+    baseSky = 'bright daylight';
+  }
+
+  if (w === 'drizzle') {
+    return `${baseSky}, light rain`;
+  }
+  if (w === 'petals') {
+    return `${baseSky}, drifting petals`;
+  }
+  return baseSky;
 }
 
-function bucketDriveLevel(val: number | undefined, mode: 'standard' | 'energy' | 'grudge'): string {
-  const v = typeof val === 'number' && Number.isFinite(val) ? Math.max(0, Math.min(1, val)) : 0.5;
-  if (mode === 'grudge') {
-    if (v < 0.14) return 'none';
-    if (v < 0.38) return 'mild';
-    if (v < 0.68) return 'pouty';
-    return 'high';
+/**
+ * Converts Mi's internal activity state into a factual, concrete English phrase
+ * that explicitly states `(NOT currently drawing)` whenever Mi is not actively drawing
+ * so small on-device models do not hallucinate holding charcoal/paper.
+ */
+export function describeMiActivityPlainEnglish(rawActivity: string): string {
+  const raw = cleanLine(rawActivity || '', 48);
+  const key = raw.toLowerCase();
+  if (!key || key === 'roaming' || key === 'idle' || key === 'standing' || key === 'standing_idle') {
+    return 'standing idle — NOT currently drawing';
   }
-  if (mode === 'energy') {
-    if (v < 0.34) return 'sleepy';
-    if (v < 0.68) return 'cozy';
-    return 'bright';
+  if (key === 'walking_to_easel') return 'walking to easel (NOT drawing yet)';
+  if (key === 'walking_to_ground') return 'walking to a drawing spot (NOT drawing yet)';
+  if (key === 'walking_to_user') return 'walking toward the user (NOT currently drawing)';
+  if (key === 'walking_to_bench') return 'walking to the bench (NOT currently drawing)';
+  if (key === 'walking_to_ball') return 'walking toward the ball (NOT currently drawing)';
+  if (key === 'walking_to_picnic') return 'walking to the picnic blanket (NOT currently drawing)';
+  if (key === 'walking') return 'walking across the meadow (NOT currently drawing)';
+  if (key === 'sketching_easel' || (key.includes('easel') && (key.includes('draw') || key.includes('sketch')))) {
+    return 'drawing at easel';
   }
-  if (v < 0.34) return 'low';
-  if (v < 0.68) return 'medium';
-  return 'high';
+  if (
+    key === 'sketching_ground' ||
+    ((key.includes('ground') || key.includes('floor') || key.includes('meadow')) &&
+      (key.includes('draw') || key.includes('sketch')))
+  ) {
+    return 'drawing on the ground';
+  }
+  if (key.includes('draw') || key.includes('sketch')) {
+    return raw;
+  }
+  if (key === 'hugging_user') return 'hugging the user (NOT currently drawing)';
+  if (key === 'playing_ball') return 'playing with the ball (NOT currently drawing)';
+  if (key === 'playing_chimes') return 'listening to the wind chimes (NOT currently drawing)';
+  if (key === 'listening_carousel') return 'watching the wooden carousel (NOT currently drawing)';
+  if (key === 'stargazing') return 'looking through the telescope (NOT currently drawing)';
+  if (key === 'resting_picnic') return 'resting on the picnic blanket (NOT currently drawing)';
+  if (key === 'checking_mailbox') return 'checking the mailbox (NOT currently drawing)';
+  if (key === 'sitting_bench') return 'sitting on bench (NOT currently drawing)';
+  if (key === 'resting') return 'resting quietly (NOT currently drawing)';
+  if (key === 'with_user') return 'standing beside the user (NOT currently drawing)';
+  return `${raw.replace(/_/g, ' ')} (NOT currently drawing)`;
 }
 
+/**
+ * Translates internal homeostatic drives into natural plain-English mood words
+ * with ZERO raw internal variable names (`warmth`, `curiosity`, `drive`, `grudge`, `facet`).
+ */
 export function summarizeDrivesReadable(
   drives: Partial<WorkerHomeostaticDrives>,
   grudgeOverride?: number,
@@ -147,16 +249,41 @@ export function summarizeDrivesReadable(
     typeof grudgeOverride === 'number' && Number.isFinite(grudgeOverride)
       ? Math.max(grudgeOverride, drives.grudge ?? 0)
       : (drives.grudge ?? 0);
+  const energy = typeof drives.energy === 'number' && Number.isFinite(drives.energy) ? drives.energy : 0.65;
+  const aff = typeof drives.warmth === 'number' && Number.isFinite(drives.warmth) ? drives.warmth : 0.6;
+  const trust = typeof drives.trust === 'number' && Number.isFinite(drives.trust) ? drives.trust : 0.6;
+  const play = typeof drives.playfulness === 'number' && Number.isFinite(drives.playfulness) ? drives.playfulness : 0.45;
+  const lonely = typeof drives.loneliness === 'number' && Number.isFinite(drives.loneliness) ? drives.loneliness : 0.2;
 
-  return [
-    `warmth: ${bucketDriveLevel(drives.warmth, 'standard')}`,
-    `loneliness: ${bucketDriveLevel(drives.loneliness, 'standard')}`,
-    `curiosity: ${bucketDriveLevel(drives.curiosity, 'standard')}`,
-    `playfulness: ${bucketDriveLevel(drives.playfulness, 'standard')}`,
-    `energy: ${bucketDriveLevel(drives.energy, 'energy')}`,
-    `trust: ${bucketDriveLevel(drives.trust, 'standard')}`,
-    `grudge: ${bucketDriveLevel(grudgeVal, 'grudge')}`,
-  ].join(', ');
+  const words: string[] = [];
+
+  if (energy < 0.34) {
+    words.push('sleepy');
+  } else if (energy < 0.68) {
+    words.push('relaxed');
+  } else {
+    words.push('awake');
+  }
+
+  if (grudgeVal >= 0.65) {
+    words.push('a bit grumpy');
+  } else if (grudgeVal >= 0.38) {
+    words.push('slightly pouty');
+  } else if (aff >= 0.62 || trust >= 0.65) {
+    words.push('fond of the user');
+  } else {
+    words.push('calm');
+  }
+
+  if (lonely >= 0.65) {
+    words.push('missing company');
+  } else if (play >= 0.64 && grudgeVal < 0.38) {
+    words.push('playful');
+  } else if (energy >= 0.5 && !words.includes('awake')) {
+    words.push('awake');
+  }
+
+  return Array.from(new Set(words)).slice(0, 3).join(', ');
 }
 
 export function resolveDominantMoeFacet(
@@ -192,15 +319,16 @@ export function resolveDominantMoeFacet(
 }
 
 /**
- * Pure builder producing a compact ~180–280 token Live Sensory & World Packet
- * injected cleanly into Slot 1 chat turns, reflections, and autonomous decisions.
+ * Pure builder producing a concise, factual `[LIVE SCENE]` block (2–3 plain-English lines,
+ * plus optional high-confidence recalled memories) with zero raw variable dumps.
  */
 export function buildSensoryWorldPacket(
   input: SensoryWorldPacketInput,
 ): SensoryWorldPacketOutput {
   const nowMs = input.nowMs ?? Date.now();
   const windowMs = input.sensoryWindowMs ?? DEFAULT_SENSORY_WINDOW_MS;
-  const maxChars = Math.max(360, Math.min(1120, input.maxChars ?? DEFAULT_MAX_PACKET_CHARS));
+  const maxChars = Math.max(320, Math.min(1040, input.maxChars ?? DEFAULT_MAX_PACKET_CHARS));
+  const minScore = input.minMemoryScore ?? MIN_RECALLED_MEMORY_SCORE;
 
   const driveSummary = summarizeDrivesReadable(input.drives, input.grudgeScore);
   const dominantFacet = resolveDominantMoeFacet(input.moeTraits, input.drives, input.grudgeScore);
@@ -211,30 +339,28 @@ export function buildSensoryWorldPacket(
         .map((p) => cleanLine(p, 24))
         .filter(Boolean),
     ),
-  ).slice(0, 4);
+  ).slice(0, 3);
 
-  const avatarDesc = input.avatar.present
+  const userDistPart = input.avatar.present
     ? [
-        'present',
         typeof input.avatar.distanceM === 'number' && Number.isFinite(input.avatar.distanceM)
-          ? `${input.avatar.distanceM.toFixed(1)}m away`
-          : null,
-        input.avatar.posture || 'standing',
-        input.avatar.recentGesture ? `recently ${cleanLine(input.avatar.recentGesture, 26)}` : null,
+          ? `user is ${input.avatar.distanceM.toFixed(1)}m away (${input.avatar.posture || 'standing'})`
+          : `user is nearby (${input.avatar.posture || 'standing'})`,
+        input.avatar.recentGesture ? `user just ${cleanLine(input.avatar.recentGesture, 24)}` : null,
       ]
         .filter(Boolean)
         .join(', ')
-    : 'hidden (watching from meadow camera)';
+    : 'user is watching from nearby';
 
   const filteredEvents = (input.recentSensoryEvents ?? [])
     .filter((ev) => ev && nowMs - ev.ts <= windowMs && ev.description.trim().length > 0)
-    .slice(-4)
+    .slice(-3)
     .map((ev) => cleanLine(ev.description, 52));
 
   const combinedMemories: string[] = [];
   const seenMem = new Set<string>();
   const pushMem = (raw: string) => {
-    const cleaned = cleanLine(raw, 74);
+    const cleaned = cleanLine(raw, 72);
     if (!cleaned) return;
     const key = cleaned.toLowerCase();
     if (seenMem.has(key)) return;
@@ -242,30 +368,48 @@ export function buildSensoryWorldPacket(
     combinedMemories.push(cleaned);
   };
 
-  for (const m of input.recalledMemories ?? []) {
-    if (combinedMemories.length >= 4) break;
-    pushMem(m);
+  if (input.scoredMemories && input.scoredMemories.length > 0) {
+    const qualified = [...input.scoredMemories]
+      .filter((m) => m && Number.isFinite(m.score) && m.score >= minScore)
+      .sort((a, b) => b.score - a.score);
+    for (const m of qualified) {
+      if (combinedMemories.length >= 3) break;
+      pushMem(m.text);
+    }
+  } else {
+    for (const m of input.recalledMemories ?? []) {
+      if (combinedMemories.length >= 3) break;
+      pushMem(m);
+    }
   }
   for (const imp of input.slot2Impressions ?? []) {
-    if (combinedMemories.length >= 4) break;
+    if (combinedMemories.length >= 3) break;
     pushMem(imp);
   }
 
-  const lines: string[] = [
-    '[LIVE SENSORY & WORLD PACKET]',
-    `World: sky=${input.skyPhase}; activity=${cleanLine(input.miActivity || 'roaming', 30)}; nearby(<5m)=${nearbyList.length > 0 ? nearbyList.join(', ') : 'open grass'}`,
-    `User Avatar: ${avatarDesc}`,
-    `Drives: ${driveSummary} | facet=${dominantFacet}`,
+  const activityPhrase = describeMiActivityPlainEnglish(input.miActivity);
+  const bodyDetails: string[] = [
+    `You are currently: ${activityPhrase}`,
+    userDistPart,
   ];
-
+  if (nearbyList.length > 0) {
+    bodyDetails.push(`near ${nearbyList.join(', ')}`);
+  }
   if (filteredEvents.length > 0) {
-    lines.push(`Recent senses (<60s): ${filteredEvents.join('; ')}`);
-  } else {
-    lines.push('Recent senses (<60s): calm meadow breeze');
+    bodyDetails.push(`just happened: ${filteredEvents.join('; ')}`);
   }
 
+  const lastActionClean = cleanLine(input.lastActionSummary ?? '', 84);
+  const lines: string[] = [
+    '[LIVE SCENE]',
+    `Sky: ${cleanLine(input.skyPhase || 'bright daylight', 48)}`,
+    `${bodyDetails.join('; ')}.`,
+    ...(lastActionClean ? [`Last action: ${lastActionClean}`] : []),
+    `Mood: ${driveSummary}`,
+  ];
+
   if (combinedMemories.length > 0) {
-    lines.push(`Recalled memories: ${combinedMemories.map((m, i) => `(${i + 1}) ${m}`).join(' ')}`);
+    lines.push(`Remembered: ${combinedMemories.join(' | ')}`);
   }
 
   let text = lines.join('\n');

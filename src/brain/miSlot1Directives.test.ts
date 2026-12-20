@@ -1,10 +1,15 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   parseSlot1Directives,
   stripSlot1DirectiveTags,
   SLOT1_INTENTS,
+  SLOT1_PROMPT_ACTIONS,
+  SLOT1_ACTION_EXECUTION_PARITY,
 } from './miSlot1Directives';
+import { LITERT_MI_SYSTEM_PROMPT } from './miLiteRtLlmBridge';
 
 describe('miSlot1Directives structured parser & tag stripper', () => {
   it('parses [expr:...] and [intent:...] and strips all brackets from displayed reply', () => {
@@ -25,6 +30,28 @@ describe('miSlot1Directives structured parser & tag stripper', () => {
       assert.equal(p.expr, 'teasing_wink');
       assert.equal(p.intent, intent);
       assert.equal(p.cleanReply, 'okay.');
+    }
+  });
+
+  it('guarantees 1-to-1 execution parity for every ACTION advertised in LITERT_MI_SYSTEM_PROMPT', () => {
+    const autoLifeSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/brain/miAutonomousLife.ts'),
+      'utf8',
+    );
+    for (const action of SLOT1_PROMPT_ACTIONS) {
+      assert.ok(
+        LITERT_MI_SYSTEM_PROMPT.includes(action),
+        `Prompt must advertise action "${action}"`,
+      );
+      const parity = SLOT1_ACTION_EXECUTION_PARITY[action];
+      assert.ok(parity && parity.handler.length > 0, `Missing parity entry for ${action}`);
+      if (action !== 'none') {
+        assert.match(
+          autoLifeSrc,
+          new RegExp(`case\\s+'${action}':`),
+          `miAutonomousLife.executeSlot1DirectiveIntent must handle case '${action}':`,
+        );
+      }
     }
   });
 

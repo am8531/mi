@@ -67,6 +67,7 @@ import { computePacketsPerSec } from './neuralWaveformMath';
 import {
   formatUnifiedTextForPurpose,
   scoreUnifiedImageAgainstLabels,
+  selectConfidentVisionMatches,
   UNIFIED_EMBED_DIM,
   type UnifiedTextPurpose,
 } from './unifiedSensesUtils';
@@ -2014,13 +2015,14 @@ class MiNativeSensesManager {
       labelVecs.push({ label, vector: cached });
     }
 
-    const ranked = scoreUnifiedImageAgainstLabels(imgRes.vector, labelVecs).map((r) => ({
+    const rankedAll = scoreUnifiedImageAgainstLabels(imgRes.vector, labelVecs);
+    const confident = selectConfidentVisionMatches(rankedAll, { topK: 4 }).map((r) => ({
       label: r.label,
       score: r.score,
     }));
     const latencyMs = Math.max(1, Math.round(performance.now() - t0));
     this.lastLatencyMs = latencyMs;
-    return { vector: imgRes.vector, scores: ranked, latencyMs };
+    return { vector: imgRes.vector, scores: confident, latencyMs };
   }
 }
 

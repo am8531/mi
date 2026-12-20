@@ -1119,21 +1119,24 @@ export class MiVisionBrain {
       };
     }
 
-    // Priority 2: Open-Vocabulary CLIP Zero-Shot if available & confident
-    if (clipZeroShotScores && clipZeroShotScores.length > 0 && clipZeroShotScores[0].score >= 0.24) {
+    // Priority 2: Open-Vocabulary CLIP / Slot 2 Zero-Shot ONLY when both score AND top-1 vs top-2 margin are confident
+    if (clipZeroShotScores && clipZeroShotScores.length > 0) {
       const top = clipZeroShotScores[0];
       const runner = clipZeroShotScores[1] ?? { label: 'doodle', score: 0.05 };
-      const conf = clamp(0.42 + top.score * 0.65 + (top.score - runner.score) * 0.35, 0.35, 0.98);
-      return {
-        label: top.label,
-        confidence: conf,
-        runnerUpLabel: runner.label,
-        runnerUpConfidence: clamp(runner.score, 0.02, 0.85),
-        isUserTaught: this.taughtPrototypes.some((p) => p.label === top.label),
-        source: 'clip',
-        fusedFeature: new Float32Array(fused),
-        clipEmbedding512: queryClip,
-      };
+      const margin = clipZeroShotScores.length > 1 ? top.score - runner.score : top.score;
+      if (top.score >= 0.32 && margin >= 0.08) {
+        const conf = clamp(0.42 + top.score * 0.65 + margin * 0.35, 0.35, 0.98);
+        return {
+          label: top.label,
+          confidence: conf,
+          runnerUpLabel: runner.label,
+          runnerUpConfidence: clamp(runner.score, 0.02, 0.85),
+          isUserTaught: this.taughtPrototypes.some((p) => p.label === top.label),
+          source: 'clip',
+          fusedFeature: new Float32Array(fused),
+          clipEmbedding512: queryClip,
+        };
+      }
     }
 
     // Priority 3: Local Trainable Classifier + Built-In / Taught Prototype Similarity

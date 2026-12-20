@@ -13,18 +13,38 @@
 
 import { useSyncExternalStore } from 'react';
 import type { WorkerHomeostaticDrives } from './miBrainWorkerKernel';
-import { stripLiteRtThoughtPreserveLines } from './miLiteRtLlmBridge';
+import {
+  scrubBareAndInlineEnumTokens,
+  stripLiteRtThoughtPreserveLines,
+} from './miLiteRtLlmBridge';
 import { miNativeLlm, runNativeLlmOneShot } from './miNativeLlm';
 import { collectLiveSensoryPacket } from './miSensoryCollector';
 import { miBrainWorker } from './miBrainWorker';
 import { miMindStream } from './miMindStream';
 import { miWorldModel } from './miWorldModel';
 import { miEmotionState } from './miEmotionState';
-import { normalizeMemoryItemsToRecords } from './miSemanticMemory';
+import {
+  isEligibleFactualMemory,
+  normalizeMemoryItemsToRecords,
+} from './miSemanticMemory';
 import { worldStore } from '../store/worldStore';
 
 export const MAX_REFLECTION_DRIVE_SHIFT = 0.08;
+export const POST_CHAT_REFLECTION_PAUSE_MS = 25_000;
 const AUTO_REFLECT_STORAGE_KEY = 'mi_auto_reflect_enabled_v1';
+
+/**
+ * Pure cooldown guard shared by reflection & autonomous decision background loops:
+ * pauses background LLM inference for at least `pauseMs` (default 25s) after any user chat turn.
+ */
+export function shouldPauseBackgroundAfterChat(
+  lastUserChatAtMs: number,
+  nowMs: number,
+  pauseMs = POST_CHAT_REFLECTION_PAUSE_MS,
+): boolean {
+  if (!Number.isFinite(lastUserChatAtMs) || lastUserChatAtMs <= 0) return false;
+  return nowMs - lastUserChatAtMs < pauseMs;
+}
 
 export type DriveShiftKey = keyof WorkerHomeostaticDrives;
 
@@ -72,7 +92,8 @@ function clampShift(raw: number): number {
 }
 
 function cleanFieldValue(val: string, maxLen: number): string | null {
-  const cleaned = val
+  const scrubbed = scrubBareAndInlineEnumTokens(val);
+  const cleaned = scrubbed
     .replace(/^["'`]+|["'`]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -268,9 +289,15 @@ class MiReflectionEngine {
   private lastReflectionSource: string | null = null;
   private reflectionCount = 0;
   private nextAutoReflectAt = 0;
+  private lastUserChatAt = 0;
 
   private listeners = new Set<() => void>();
   private snapshotCache: ReflectionUiSnapshot | null = null;
+
+  public recordUserChatTurn(nowMs = Date.now()): void {
+    this.lastUserChatAt = Math.max(this.lastUserChatAt, nowMs);
+    this.nextAutoReflectAt = Math.max(this.nextAutoReflectAt, nowMs + POST_CHAT_REFLECTION_PAUSE_MS);
+  }
 
   constructor() {
     miMindStream.setDeepReflectionEnabled(this.autoReflectEnabled);
@@ -391,20 +418,25 @@ class MiReflectionEngine {
       }
     }
 
-    if (parsed.coreMem) {
-      worldStore.addMemory(parsed.coreMem, 'rule');
-      void miWorldModel.teachFact(parsed.coreMem, 'remembered');
+    const safeCoreMem =
+      parsed.coreMem && isEligibleFactualMemory(parsed.coreMem, 'llm_reflection')
+        ? parsed.coreMem
+        : null;
+    if (safeCoreMem) {
+      worldStore.addMemory(safeCoreMem, 'fact');
+      void miWorldModel.teachFact(safeCoreMem, 'remembered');
       miBrainWorker.syncMemories(normalizeMemoryItemsToRecords(worldStore.getState().memories));
     }
 
-    const thoughtText = parsed.thought ?? 'quietly taking in the meadow breeze.';
+    const sanitizedThought = parsed.thought ? scrubBareAndInlineEnumTokens(parsed.thought) : '';
+    const thoughtText = sanitizedThought || 'quietly taking in the meadow breeze.';
     miMindStream.recordCurrentThought(thoughtText);
     miMindStream.pushThought('FEEL', thoughtText, `Reflection · ${sourceLabel}`, false, true);
 
     this.lastReflectionAt = nowMs;
     this.lastReflectionText = thoughtText;
     this.lastDriveShiftSummary = formatDriveShiftSummary(parsed.driveShifts);
-    this.lastCoreMem = parsed.coreMem;
+    this.lastCoreMem = safeCoreMem;
     this.lastReflectionSource = sourceLabel;
     this.reflectionCount += 1;
   }
@@ -490,18 +522,23 @@ class MiReflectionEngine {
     const ws = worldStore.getState();
     if (ws.isThinking) return;
 
+    // Hard 25-second post-chat pause across BOTH notable and quiet idle reflection triggers
+    const lastChatOrActivityAt = Math.max(this.lastUserChatAt, ws.lastActivityAt);
+    if (shouldPauseBackgroundAfterChat(lastChatOrActivityAt, nowMs, POST_CHAT_REFLECTION_PAUSE_MS)) {
+      return;
+    }
+
     const msSnap = miMindStream.getSnapshot();
     const lastRun = this.lastReflectionAt ?? 0;
 
-    // Notable emotional event (grudge spike, hug, etc.) after a 45s cooldown
+    // Notable emotional event (grudge spike, hug, etc.) after a 45s cooldown AND >= 25s post-chat
     const notablePending =
       msSnap.lastNotableEventAt > lastRun &&
       nowMs - lastRun >= 45_000 &&
       /(hug|poke|grudge|caress|sketch|mailbox)/i.test(msSnap.lastNotableEventText);
 
     // Quiet idle window (60–120s since last reflection, and >= 25s since last user input)
-    const quietIdleReady =
-      nowMs >= this.nextAutoReflectAt && nowMs - ws.lastActivityAt >= 25_000;
+    const quietIdleReady = nowMs >= this.nextAutoReflectAt;
 
     if (!notablePending && !quietIdleReady) return;
 

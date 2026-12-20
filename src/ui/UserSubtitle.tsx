@@ -864,71 +864,88 @@ export function UserSubtitle() {
                   void miDistillationStore.toggleStarCapture(newId);
                 };
 
+                const isCompanion = item.role === 'companion';
                 return (
-                  <div key={item.id} className="leading-relaxed">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
+                  <div
+                    key={item.id}
+                    data-testid={
+                      isCompanion
+                        ? 'quiet-log-companion-row'
+                        : isStageEvent
+                          ? 'quiet-log-event-row'
+                          : 'quiet-log-user-row'
+                    }
+                    className="leading-relaxed"
+                  >
+                    {isCompanion || isStageEvent ? (
+                      <>
+                        <div className="flex items-center justify-between flex-wrap gap-1">
+                          <span className="text-[#6c6a74]">
+                            {isCompanion ? 'mi:' : 'scene:'}
+                          </span>
+                          <div className="flex items-center gap-1 ml-auto">
+                            {tierLabel && (
+                              <span
+                                data-testid={`tier-tag-${item.tier}`}
+                                className="text-[10px] text-[#7c7985] whitespace-nowrap tabular-nums"
+                              >
+                                {tierLabel}
+                                {typeof item.latencyMs === 'number'
+                                  ? ` · ${item.latencyMs}ms`
+                                  : ''}
+                              </span>
+                            )}
+                            {canStar && (
+                              <button
+                                type="button"
+                                data-testid="quiet-log-star-btn"
+                                aria-label={
+                                  isStarred
+                                    ? 'Unstar Mi reply from training captures'
+                                    : 'Star Mi reply for training dataset'
+                                }
+                                aria-pressed={isStarred}
+                                onClick={handleToggleStar}
+                                title={
+                                  isStarred
+                                    ? 'Saved to distillation dataset'
+                                    : 'Star as gold turn'
+                                }
+                                className={`px-1 rounded text-[13px] leading-none transition-colors cursor-pointer ${
+                                  isStarred
+                                    ? 'text-[#b57c1a]'
+                                    : 'text-[#9c98a3] hover:text-[#313466]'
+                                }`}
+                              >
+                                {isStarred ? '★' : '☆'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
                         {isStageEvent ? (
-                          <span
+                          <div
                             data-testid="quiet-log-stage-line"
-                            className="text-[#6c6a74] italic"
+                            className="w-full block mt-1 whitespace-pre-wrap break-words text-[#6c6a74] italic"
                           >
                             {displayStageText}
-                          </span>
+                          </div>
                         ) : (
-                          <>
-                            <span className="text-[#6c6a74] mr-1.5">
-                              {item.role === 'user' ? 'you:' : 'mi:'}
-                            </span>
-                            <span
-                              className={
-                                item.role === 'user'
-                                  ? 'text-[#4e4c56]'
-                                  : 'text-[#242329] font-medium'
-                              }
-                            >
-                              {item.text}
-                            </span>
-                          </>
-                        )}
-                      </div>
-                      <div className="shrink-0 flex items-center gap-1 pt-0.5">
-                        {(item.role === 'companion' || isStageEvent) && tierLabel && (
-                          <span
-                            data-testid={`tier-tag-${item.tier}`}
-                            className="text-[10px] text-[#7c7985] whitespace-nowrap tabular-nums"
+                          <div
+                            data-testid="quiet-log-companion-text"
+                            className="w-full block mt-1 whitespace-pre-wrap break-words text-[#242329] font-medium"
                           >
-                            {tierLabel}
-                            {typeof item.latencyMs === 'number'
-                              ? ` · ${item.latencyMs}ms`
-                              : ''}
-                          </span>
+                            {item.text}
+                          </div>
                         )}
-                        {canStar && (
-                          <button
-                            type="button"
-                            data-testid="quiet-log-star-btn"
-                            aria-label={
-                              isStarred
-                                ? 'Unstar Mi reply from training captures'
-                                : 'Star Mi reply for training dataset'
-                            }
-                            aria-pressed={isStarred}
-                            onClick={handleToggleStar}
-                            title={isStarred ? 'Saved to distillation dataset' : 'Star as gold turn'}
-                            className={`px-1 rounded text-[13px] leading-none transition-colors cursor-pointer ${
-                              isStarred
-                                ? 'text-[#b57c1a]'
-                                : 'text-[#9c98a3] hover:text-[#313466]'
-                            }`}
-                          >
-                            {isStarred ? '★' : '☆'}
-                          </button>
-                        )}
+                      </>
+                    ) : (
+                      <div className="w-full whitespace-pre-wrap break-words">
+                        <span className="text-[#6c6a74] mr-1.5">you:</span>
+                        <span className="text-[#4e4c56]">{item.text}</span>
                       </div>
-                    </div>
+                    )}
                     {item.actionSummary && (
-                      <div className="text-[10px] text-[#7c7985] pl-7 mt-0.5 truncate">
+                      <div className="text-[10px] text-[#7c7985] mt-1 truncate">
                         ↳ {item.actionSummary}
                       </div>
                     )}

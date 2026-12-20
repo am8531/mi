@@ -12,8 +12,15 @@
 
 import { miConfigRef } from '../config/miTuneConfig';
 import type { MiExpressionPresetId } from '../character/miExpressionRig';
-import { stripLiteRtThoughtPreserveLines } from './miLiteRtLlmBridge';
+import {
+  scrubBareAndInlineEnumTokens,
+  stripLiteRtThoughtPreserveLines,
+} from './miLiteRtLlmBridge';
 import { miNativeLlm, runNativeLlmOneShot } from './miNativeLlm';
+import {
+  POST_CHAT_REFLECTION_PAUSE_MS,
+  shouldPauseBackgroundAfterChat,
+} from './miReflectionEngine';
 import { collectLiveSensoryPacket } from './miSensoryCollector';
 import { normalizeSlot1ExpressionPreset } from './miSlot1Directives';
 
@@ -44,6 +51,7 @@ export interface ParsedAutonomousDecision {
 }
 
 export const PROACTIVE_SPEECH_COOLDOWN_MS = 60_000;
+export const POST_CHAT_DECISION_PAUSE_MS = POST_CHAT_REFLECTION_PAUSE_MS;
 
 const ACTION_ALIASES: Record<string, AutonomousDecisionAction> = {
   roam: 'roam',
@@ -107,7 +115,8 @@ export function normalizeAutonomousDecisionAction(raw: string): AutonomousDecisi
 }
 
 function cleanOptionalText(raw: string, maxLen: number): string | null {
-  const cleaned = raw
+  const scrubbed = scrubBareAndInlineEnumTokens(raw);
+  const cleaned = scrubbed
     .replace(/^["'`]+|["'`]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -194,10 +203,10 @@ export function shouldAllowProactiveSpeech(
 
 export const AUTONOMOUS_DECISION_SYSTEM_PROMPT = [
   'You are Mi choosing what to do next by yourself in your 30m paper sketchbook meadow.',
-  'Pick ONE natural action grounded in your live mood, drives, nearby props, and friend presence.',
+  'Pick ONE natural action grounded in your live mood, nearby props, and friend presence.',
   'Reply ONLY with these 4 flat lines (no markdown, no JSON):',
   'ACTION: roam | sketch_ground | sketch_easel | offer_hug | invite_ball | sit_bench | sit_picnic | admire_user_drawing | visit_chimes | visit_carousel | wave_user | rest_sleep | keep_distance | stay_quiet',
-  'EXPR: gentle_smile | curious_tilt | sparkle_wonder | cozy_blush | sleepy_drowsy | shy_avert | daydreaming | excited_starry | pouty_cheeks | tsundere_avert',
+  'EXPR: gentle_smile | happy | shy | pouty | playful | curious | sleepy | surprised | affectionate',
   'THOUGHT: <short private reason, max 14 words>',
   'SAY: <optional brief lowercase remark max 14 words, or none>',
 ].join('\n');
@@ -214,13 +223,18 @@ export function buildAutonomousDecisionPrompts(sensoryPacketText: string): {
 
 /**
  * Runs a single non-blocking stateless Slot 1 one-shot autonomous decision tick.
- * Returns `null` if the toggle is off, Slot 1 is unloaded, NPU is busy/skipped, or output is empty,
+ * Pauses for at least 25s after any user chat turn (`POST_CHAT_DECISION_PAUSE_MS`) and
+ * returns `null` if the toggle is off, Slot 1 is unloaded, NPU is busy/skipped, or output is empty,
  * allowing `miAutonomousLife` to fall back seamlessly to the rule/GRU `miAgencyEngine`.
  */
 export async function requestLlmAutonomousDecision(
   nowMs = Date.now(),
+  lastUserChatAtMs = 0,
 ): Promise<{ decision: ParsedAutonomousDecision; backend: string } | null> {
   if (!miConfigRef.current.brain.llmAutonomousDecisions) return null;
+  if (shouldPauseBackgroundAfterChat(lastUserChatAtMs, nowMs, POST_CHAT_DECISION_PAUSE_MS)) {
+    return null;
+  }
   if (!miNativeLlm.isReady() || miNativeLlm.isChatInProgress() || miNativeLlm.isBusy()) {
     return null;
   }

@@ -13,6 +13,7 @@ import type { MiExpressionPresetId } from '../character/miExpressionRig';
 
 export const SLOT1_INTENTS = [
   'none',
+  'come_here',
   'hug_user',
   'offer_hug',
   'wave_user',
@@ -20,6 +21,7 @@ export const SLOT1_INTENTS = [
   'follow_user',
   'show_drawing',
   'draw_nearby',
+  'draw_ground',
   'sketch_easel',
   'play_ball',
   'visit_chimes',
@@ -29,6 +31,41 @@ export const SLOT1_INTENTS = [
 ] as const;
 
 export type Slot1DirectiveIntent = (typeof SLOT1_INTENTS)[number];
+
+/**
+ * Exact 10 actions advertised in `LITERT_MI_SYSTEM_PROMPT` — every entry MUST map 1-to-1
+ * to an executable branch in `miAutonomousLife.executeSlot1DirectiveIntent`.
+ */
+export const SLOT1_PROMPT_ACTIONS = [
+  'none',
+  'come_here',
+  'hug_user',
+  'sit_together',
+  'sketch_easel',
+  'draw_ground',
+  'show_drawing',
+  'play_ball',
+  'wave_user',
+  'rest',
+] as const;
+
+export type Slot1PromptAction = (typeof SLOT1_PROMPT_ACTIONS)[number];
+
+export const SLOT1_ACTION_EXECUTION_PARITY: Record<
+  Slot1PromptAction,
+  { handler: string; label: string; interruptsIdle: boolean }
+> = {
+  none: { handler: 'noop', label: 'staying nearby', interruptsIdle: false },
+  come_here: { handler: 'runWalkAlongsideUser|runComeToCamera', label: 'coming over to you', interruptsIdle: true },
+  hug_user: { handler: 'requestAvatarHug|mi_offer_hug|runComeToCamera', label: 'hugging you', interruptsIdle: true },
+  sit_together: { handler: 'mi_join_sit|sit_bench', label: 'sitting together', interruptsIdle: true },
+  sketch_easel: { handler: 'auto_draw_easel', label: 'drawing at the easel', interruptsIdle: true },
+  draw_ground: { handler: 'auto_draw_floor', label: 'drawing on the ground', interruptsIdle: true },
+  show_drawing: { handler: 'mi_show_drawing', label: 'showing drawing', interruptsIdle: true },
+  play_ball: { handler: 'mi_invite_ball', label: 'playing with the ball', interruptsIdle: true },
+  wave_user: { handler: 'mi_greet_wave', label: 'waving hello', interruptsIdle: true },
+  rest: { handler: 'rest_picnic_blanket', label: 'resting on the blanket', interruptsIdle: true },
+};
 
 export interface ParsedSlot1Directives {
   expr: MiExpressionPresetId | null;
@@ -41,7 +78,7 @@ export interface ParsedSlot1Directives {
  * Concise Slot 1 prompt addendum instructing optional inline directive tags.
  */
 export const SLOT1_DIRECTIVE_PROMPT_INSTRUCTION =
-  'Optional compact tags at start of "r": [expr:<preset>] [intent:<none|hug_user|offer_hug|wave_user|sit_together|follow_user|show_drawing|draw_nearby|sketch_easel|play_ball|visit_chimes|visit_carousel|keep_distance|rest>].';
+  'Optional compact tags at start of "r": [expr:<preset>] [intent:<none|come_here|hug_user|offer_hug|wave_user|sit_together|follow_user|show_drawing|draw_nearby|draw_ground|sketch_easel|play_ball|visit_chimes|visit_carousel|keep_distance|rest>].';
 
 const VALID_EXPRESSION_PRESETS: ReadonlySet<MiExpressionPresetId> = new Set([
   'neutral',
@@ -76,16 +113,18 @@ const VALID_EXPRESSION_PRESETS: ReadonlySet<MiExpressionPresetId> = new Set([
   'zen_peaceful',
 ]);
 
-// Friendly aliases Slot 1 models may emit (e.g. EXPR: curious_tilt, EXPR: hug_bliss, [expr:playful_wink])
+// Friendly aliases Slot 1 models may emit (e.g. EXPR: happy, EXPR: playful, EXPR: affectionate, EXPR: curious_tilt)
 const EXPR_ALIASES: Record<string, MiExpressionPresetId> = {
   neutral_calm: 'neutral',
   calm: 'neutral',
+  gentle: 'gentle_smile',
   smile: 'gentle_smile',
   happy: 'gentle_smile',
   joy: 'beaming_joy',
   joyful: 'beaming_joy',
   warm: 'cozy_warm',
   cozy: 'cozy_warm',
+  affectionate: 'cozy_warm',
   affectionate_melt: 'cozy_warm',
   hug_bliss: 'adore_brief',
   curious: 'curious_headtilt',
@@ -93,6 +132,7 @@ const EXPR_ALIASES: Record<string, MiExpressionPresetId> = {
   sparkle: 'fascinated_sparkle',
   sparkle_wonder: 'fascinated_sparkle',
   thinking: 'pondering_hmm',
+  playful: 'playful_spark',
   wink: 'teasing_wink',
   playful_wink: 'teasing_wink',
   smug: 'smug_cat',
@@ -119,6 +159,7 @@ const EXPR_ALIASES: Record<string, MiExpressionPresetId> = {
   sleepy: 'sleepy_heavy',
   sleepy_drowsy: 'sleepy_heavy',
   sleepy_blink: 'sleepy_heavy',
+  drowsy: 'sleepy_heavy',
   tired: 'sleepy_heavy',
   dreamy: 'daydreaming',
   lonely: 'lonely_wistful',
@@ -133,24 +174,37 @@ const EXPR_ALIASES: Record<string, MiExpressionPresetId> = {
 const VALID_INTENTS_SET: ReadonlySet<string> = new Set(SLOT1_INTENTS);
 
 const INTENT_ALIASES: Record<string, Slot1DirectiveIntent> = {
+  come: 'come_here',
+  come_over: 'come_here',
+  walk_here: 'come_here',
+  walk_over: 'come_here',
+  approach_user: 'come_here',
   hug: 'hug_user',
   embrace: 'hug_user',
   ask_hug: 'offer_hug',
   open_arms: 'offer_hug',
   wave: 'wave_user',
+  wave_hello: 'wave_user',
   greet: 'wave_user',
   sit: 'sit_together',
+  sit_down: 'sit_together',
+  sit_with_user: 'sit_together',
   sit_bench: 'sit_together',
   sit_picnic: 'sit_together',
   follow: 'follow_user',
   walk_with: 'follow_user',
   show_sketch: 'show_drawing',
   admire_user_drawing: 'show_drawing',
-  draw: 'draw_nearby',
-  sketch_here: 'draw_nearby',
-  sketch_ground: 'draw_nearby',
+  draw: 'draw_ground',
+  draw_floor: 'draw_ground',
+  draw_on_ground: 'draw_ground',
+  sketch_here: 'draw_ground',
+  sketch_ground: 'draw_ground',
+  sketch_floor: 'draw_ground',
   easel: 'sketch_easel',
   draw_easel: 'sketch_easel',
+  draw_on_easel: 'sketch_easel',
+  use_easel: 'sketch_easel',
   ball: 'play_ball',
   kick_ball: 'play_ball',
   invite_ball: 'play_ball',
@@ -163,7 +217,69 @@ const INTENT_ALIASES: Record<string, Slot1DirectiveIntent> = {
   rest_sleep: 'rest',
   nap: 'rest',
   sleep: 'rest',
+  stay_quiet: 'none',
 };
+
+/**
+ * Set of every known snake_case enum identifier (expressions, actions, and aliases)
+ * so parsers can reliably detect and strip leaked raw enum tokens.
+ */
+export const KNOWN_SNAKE_CASE_ENUM_TOKENS: ReadonlySet<string> = new Set([
+  ...Array.from(VALID_EXPRESSION_PRESETS).filter((k) => k.includes('_')),
+  ...Object.keys(EXPR_ALIASES).filter((k) => k.includes('_')),
+  ...Array.from(VALID_INTENTS_SET).filter((k) => k.includes('_')),
+  ...Object.keys(INTENT_ALIASES).filter((k) => k.includes('_')),
+]);
+
+export type BareTokenClassification =
+  | { kind: 'expr'; expr: MiExpressionPresetId; isSnakeCase: boolean }
+  | { kind: 'intent'; intent: Slot1DirectiveIntent; isSnakeCase: boolean }
+  | { kind: 'none_literal'; isSnakeCase: boolean }
+  | { kind: 'snake_enum'; isSnakeCase: true };
+
+/**
+ * Classifies a single trimmed token (ignoring bullets, backticks, and outer punctuation)
+ * as a known expression preset, action intent, `none` literal, or generic `word_word`
+ * snake_case enum identifier.
+ */
+export function classifyBareSlot1Token(raw: string): BareTokenClassification | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const cleaned = raw
+    .trim()
+    .replace(/^[-*•>\s]+/, '')
+    .replace(/^[`"'*_([{<]+|[`"'*_)\]}>.,!?;:]+$/g, '')
+    .trim()
+    .toLowerCase();
+
+  if (!cleaned || /\s/.test(cleaned)) return null;
+
+  const isSnakeCase = /^[a-z]+(?:_[a-z0-9]+)+$/.test(cleaned);
+  if (cleaned === 'none') {
+    return { kind: 'none_literal', isSnakeCase: false };
+  }
+
+  const intent = VALID_INTENTS_SET.has(cleaned)
+    ? (cleaned as Slot1DirectiveIntent)
+    : INTENT_ALIASES[cleaned];
+  if (intent) {
+    return intent === 'none'
+      ? { kind: 'none_literal', isSnakeCase }
+      : { kind: 'intent', intent, isSnakeCase };
+  }
+
+  const expr = VALID_EXPRESSION_PRESETS.has(cleaned as MiExpressionPresetId)
+    ? (cleaned as MiExpressionPresetId)
+    : EXPR_ALIASES[cleaned];
+  if (expr) {
+    return { kind: 'expr', expr, isSnakeCase };
+  }
+
+  if (isSnakeCase) {
+    return { kind: 'snake_enum', isSnakeCase: true };
+  }
+
+  return null;
+}
 
 export function normalizeSlot1ExpressionPreset(raw: string | null | undefined): MiExpressionPresetId | null {
   if (!raw) return null;

@@ -316,6 +316,20 @@ const BALL_WHISPERS = [
   'catch up to the ball...',
 ];
 
+export const CHAT_ACTION_PROTECTION_MS = 20_000;
+export const POST_CHAT_AUTONOMOUS_PAUSE_MS = 25_000;
+
+/**
+ * Pure guard: returns true while a user-chat-dispatched action is still inside its
+ * protection window so idle roam timers or background ticks cannot cancel or overwrite it.
+ */
+export function isWithinChatActionProtection(
+  chatActionProtectedUntilMs: number,
+  nowMs: number,
+): boolean {
+  return chatActionProtectedUntilMs > 0 && nowMs < chatActionProtectedUntilMs;
+}
+
 class MiAutonomousLife {
   private running = false;
   private currentActivity: AutonomousActivityId | null = null;
@@ -323,11 +337,39 @@ class MiAutonomousLife {
   private recentActivities: AutonomousActivityId[] = [];
   private nextScheduledAtMs = Date.now() + 9_000;
   private pausedUntilMs = 0;
+  private chatActionProtectedUntilMs = 0;
+  private lastUserChatAtMs = 0;
 
   // Co-play social awareness trackers for playable User Avatar
   private activeCoPlayMode: 'none' | 'walk_alongside' | 'sit_together' | 'pass_ball' = 'none';
   private lastSeenWaveSeq = 0;
   private lastSeenCallMiSeq = 0;
+
+  public recordUserChatTurn(nowMs = Date.now(), hasDirectiveAction = false): void {
+    this.lastUserChatAtMs = Math.max(this.lastUserChatAtMs, nowMs);
+    this.nextLlmDecisionAtMs = Math.max(
+      this.nextLlmDecisionAtMs,
+      nowMs + POST_CHAT_AUTONOMOUS_PAUSE_MS,
+    );
+    if (hasDirectiveAction) {
+      this.chatActionProtectedUntilMs = Math.max(
+        this.chatActionProtectedUntilMs,
+        nowMs + CHAT_ACTION_PROTECTION_MS,
+      );
+      this.nextScheduledAtMs = Math.max(
+        this.nextScheduledAtMs,
+        nowMs + CHAT_ACTION_PROTECTION_MS,
+      );
+    }
+  }
+
+  public isChatActionProtected(nowMs = Date.now()): boolean {
+    return isWithinChatActionProtection(this.chatActionProtectedUntilMs, nowMs);
+  }
+
+  public getLastUserChatAt(): number {
+    return this.lastUserChatAtMs;
+  }
   private lastSeenBallKickSeq = 0;
   private lastSeenClapSeq = 0;
   private lastSeenNodSeq = 0;
@@ -546,29 +588,35 @@ class MiAutonomousLife {
       st.isDraggingProp ||
       worldEditStore.isEditMode() ||
       worldStore.anim.caressOrbitLocked ||
-      nowMs < this.pausedUntilMs
+      nowMs < this.pausedUntilMs ||
+      this.isChatActionProtected(nowMs)
     ) {
       return false;
     }
 
-    // LLM-Driven Autonomous Decision Tick (every 30–60s when idle & Slot 1 NPU/GPU LLM is loaded & free)
+    // LLM-Driven Autonomous Decision Tick (every 30–60s when idle & >= 25s after user chat)
+    const lastChatOrActivityAt = Math.max(this.lastUserChatAtMs, st.lastActivityAt);
     if (
       brainCfg.llmAutonomousDecisions &&
       !this.llmDecisionPending &&
       nowMs >= this.nextLlmDecisionAtMs &&
-      nowMs - st.lastActivityAt >= 12_000 &&
+      nowMs - lastChatOrActivityAt >= POST_CHAT_AUTONOMOUS_PAUSE_MS &&
       miNativeLlm.isReady() &&
       !miNativeLlm.isChatInProgress() &&
       !miNativeLlm.isBusy()
     ) {
       this.llmDecisionPending = true;
       this.nextLlmDecisionAtMs = nowMs + 30_000 + Math.round(Math.random() * 30_000);
-      void requestLlmAutonomousDecision(nowMs)
+      void requestLlmAutonomousDecision(nowMs, lastChatOrActivityAt)
         .then((res) => {
           if (!res) return;
           const liveSt = worldStore.getState();
+          const checkNow = Date.now();
           if (
             this.isRunning() ||
+            this.isChatActionProtected(checkNow) ||
+            checkNow - Math.max(this.lastUserChatAtMs, liveSt.lastActivityAt) <
+              POST_CHAT_AUTONOMOUS_PAUSE_MS ||
             liveSt.isThinking ||
             liveSt.drawMode ||
             liveSt.isDraggingProp ||
@@ -649,7 +697,10 @@ class MiAutonomousLife {
     this.nextScheduledAtMs = nowMs + Math.round(baseMs / pace);
   }
 
-  private async executeActivity(activity: AutonomousActivityId): Promise<void> {
+  private async executeActivity(
+    activity: AutonomousActivityId,
+    options?: { forced?: boolean; preferNear?: readonly [number, number] | null },
+  ): Promise<void> {
     if (this.running) return;
     this.running = true;
     this.currentActivity = activity;
@@ -665,18 +716,33 @@ class MiAutonomousLife {
     try {
       switch (activity) {
         case 'auto_draw_easel': {
-          await miAutoSketcher.runAutoSketch({
+          worldStore.recordMiActionStatus('sketch_easel', 'walking', 'drawing at the easel');
+          const ok = await miAutoSketcher.runAutoSketch({
             preferredCanvas: 'easel',
+            forced: options?.forced,
             externalSignal: signal,
           });
+          worldStore.recordMiActionStatus(
+            'sketch_easel',
+            ok ? 'completed' : signal.aborted ? 'idle' : 'failed',
+            'drawing at the easel',
+          );
           break;
         }
 
         case 'auto_draw_floor': {
-          await miAutoSketcher.runAutoSketch({
+          worldStore.recordMiActionStatus('draw_ground', 'walking', 'drawing on the ground');
+          const ok = await miAutoSketcher.runAutoSketch({
             preferredCanvas: 'floor',
+            forced: options?.forced,
+            preferNear: options?.preferNear ?? null,
             externalSignal: signal,
           });
+          worldStore.recordMiActionStatus(
+            'draw_ground',
+            ok ? 'completed' : signal.aborted ? 'idle' : 'failed',
+            'drawing on the ground',
+          );
           break;
         }
 
@@ -980,16 +1046,16 @@ class MiAutonomousLife {
     } finally {
       if (this.controller === controller) {
         this.controller = null;
+        this.running = false;
+        this.currentActivity = null;
+        this.activeCoPlayMode = 'none';
+        worldStore.anim.soloActionPose = 'none';
+        worldStore.anim.isCrouching = false;
+        worldStore.anim.isSittingOnGround = false;
+        worldStore.anim.autonomousActivityLabel = null;
+        worldStore.anim.autonomousActivityCategory = null;
+        this.scheduleNextCooldown(Date.now());
       }
-      this.running = false;
-      this.currentActivity = null;
-      this.activeCoPlayMode = 'none';
-      worldStore.anim.soloActionPose = 'none';
-      worldStore.anim.isCrouching = false;
-      worldStore.anim.isSittingOnGround = false;
-      worldStore.anim.autonomousActivityLabel = null;
-      worldStore.anim.autonomousActivityCategory = null;
-      this.scheduleNextCooldown(Date.now());
     }
   }
 
@@ -1258,7 +1324,10 @@ class MiAutonomousLife {
     return this.activeCoPlayMode !== 'none';
   }
 
-  private async runWalkAlongsideUser(explicitCall: boolean): Promise<void> {
+  private async runWalkAlongsideUser(
+    explicitCall: boolean,
+    suppressAmbientSpeech = false,
+  ): Promise<void> {
     if (this.running) return;
     this.running = true;
     this.activeCoPlayMode = 'walk_alongside';
@@ -1272,10 +1341,12 @@ class MiAutonomousLife {
         grudge >= 0.45 ? 'Keeping a sulky distance' : 'Walking alongside you';
       worldStore.anim.autonomousActivityCategory = 'Together';
 
-      if (explicitCall) {
-        this.speakAvatarEvent('call_mi', 'ambient');
-      } else if (userAvatarState.followMeActive) {
-        this.speakAvatarEvent('walking_alongside', 'ambient');
+      if (!suppressAmbientSpeech) {
+        if (explicitCall) {
+          this.speakAvatarEvent('call_mi', 'ambient');
+        } else if (userAvatarState.followMeActive) {
+          this.speakAvatarEvent('walking_alongside', 'ambient');
+        }
       }
 
       const startedAt = performance.now();
@@ -1353,12 +1424,58 @@ class MiAutonomousLife {
     } finally {
       if (this.controller === controller) {
         this.controller = null;
+        this.running = false;
+        this.activeCoPlayMode = 'none';
+        worldStore.anim.autonomousActivityLabel = null;
+        worldStore.anim.autonomousActivityCategory = null;
+        this.scheduleNextCooldown(Date.now());
       }
-      this.running = false;
-      this.activeCoPlayMode = 'none';
-      worldStore.anim.autonomousActivityLabel = null;
-      worldStore.anim.autonomousActivityCategory = null;
-      this.scheduleNextCooldown(Date.now());
+    }
+  }
+
+  /**
+   * Walks Mi directly toward the front meadow clearing / user camera when avatar mode is off.
+   */
+  private async runComeToCamera(forHug = false): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    this.activeCoPlayMode = 'walk_alongside';
+    const controller = new AbortController();
+    this.controller = controller;
+    const { signal } = controller;
+
+    try {
+      worldStore.anim.autonomousActivityLabel = forHug ? 'Coming over for a hug' : 'Coming over to you';
+      worldStore.anim.autonomousActivityCategory = forHug ? 'Warmth' : 'Together';
+      const actionKey = forHug ? 'hug_user' : 'come_here';
+      const actionLabel = forHug ? 'hugging you' : 'coming over to you';
+      worldStore.recordMiActionStatus(actionKey, 'walking', actionLabel);
+      const targetZ = forHug ? 2.05 : 1.75;
+      const arrived = await this.walkTo(0, targetZ, [0, 1.15, 4.2], signal, 12_000, 0.35);
+      if (!arrived || signal.aborted) {
+        worldStore.recordMiActionStatus(actionKey, signal.aborted ? 'idle' : 'failed', actionLabel);
+        return;
+      }
+      worldStore.recordMiActionStatus(actionKey, 'executing', actionLabel);
+      worldStore.anim.facingAngle = 0;
+      worldStore.anim.lookTarget = [0, 1.15, 4.2];
+      if (forHug) {
+        worldStore.triggerTimedReaction('cozy_warm', 5200, 'sparkle', 'hands_hug_embrace');
+        await sleepAbortable(3200, signal);
+      } else {
+        worldStore.triggerTimedReaction('gentle_smile', 3600, 'sparkle', 'hands_rest');
+        await sleepAbortable(2400, signal);
+      }
+      worldStore.recordMiActionStatus(actionKey, 'completed', actionLabel);
+    } finally {
+      if (this.controller === controller) {
+        this.controller = null;
+        this.running = false;
+        this.activeCoPlayMode = 'none';
+        worldStore.anim.autonomousActivityLabel = null;
+        worldStore.anim.autonomousActivityCategory = null;
+        this.scheduleNextCooldown(Date.now());
+      }
     }
   }
 
@@ -1416,15 +1533,15 @@ class MiAutonomousLife {
     } finally {
       if (this.controller === controller) {
         this.controller = null;
+        this.running = false;
+        this.activeCoPlayMode = 'none';
+        worldStore.anim.isSitting = false;
+        worldStore.anim.isSittingOnGround = false;
+        worldStore.anim.soloActionPose = 'none';
+        worldStore.anim.autonomousActivityLabel = null;
+        worldStore.anim.autonomousActivityCategory = null;
+        this.scheduleNextCooldown(Date.now());
       }
-      this.running = false;
-      this.activeCoPlayMode = 'none';
-      worldStore.anim.isSitting = false;
-      worldStore.anim.isSittingOnGround = false;
-      worldStore.anim.soloActionPose = 'none';
-      worldStore.anim.autonomousActivityLabel = null;
-      worldStore.anim.autonomousActivityCategory = null;
-      this.scheduleNextCooldown(Date.now());
     }
   }
 
@@ -1478,13 +1595,13 @@ class MiAutonomousLife {
     } finally {
       if (this.controller === controller) {
         this.controller = null;
+        this.running = false;
+        this.activeCoPlayMode = 'none';
+        worldStore.anim.soloActionPose = 'none';
+        worldStore.anim.autonomousActivityLabel = null;
+        worldStore.anim.autonomousActivityCategory = null;
+        this.scheduleNextCooldown(Date.now());
       }
-      this.running = false;
-      this.activeCoPlayMode = 'none';
-      worldStore.anim.soloActionPose = 'none';
-      worldStore.anim.autonomousActivityLabel = null;
-      worldStore.anim.autonomousActivityCategory = null;
-      this.scheduleNextCooldown(Date.now());
     }
   }
 
@@ -1495,6 +1612,7 @@ class MiAutonomousLife {
   public async executeSocialInitiative(
     kind: SocialInitiativeKind,
     decision?: SocialInitiativeDecision,
+    options?: { suppressAmbientSpeech?: boolean; immediateHug?: boolean },
   ): Promise<void> {
     if (this.running) return;
     this.running = true;
@@ -1503,6 +1621,7 @@ class MiAutonomousLife {
     const { signal } = controller;
 
     const avatarOn = miConfigRef.current.avatar.avatarEnabled && userAvatarState.active;
+    const suppressSpeech = Boolean(options?.suppressAmbientSpeech);
 
     try {
       miMindStream.pushThought('DECIDE', `Autonomous social initiative: ${kind.replace(/_/g, ' ')}`);
@@ -1510,16 +1629,19 @@ class MiAutonomousLife {
       switch (kind) {
         case 'mi_offer_hug': {
           if (!avatarOn) {
-            // Avatar OFF: face camera warmly with a shy wistful line
+            // Avatar OFF: walk toward the user/camera warmly and open arms
             const line = decision?.speechLine || pickFreshFromPool(MI_OFFER_HUG_CAMERA_LINES);
             worldStore.anim.autonomousActivityLabel = 'Wants to hug you';
             worldStore.anim.autonomousActivityCategory = 'Warmth';
             miAgencyEngine.setTransientAgencyStatus(
               'Wants to hug you',
-              'Wishing you were down in the meadow for a hug',
+              'Coming over to give you a warm hug',
             );
-            worldStore.triggerTimedReaction('shy_avert', 4800, 'sparkle', 'hands_shy_fidget');
-            if (worldStore.canAcceptSpeech('ambient')) {
+            await this.walkTo(0, 2.0, [0, 1.15, 4.2], signal, 9_500, 0.35);
+            if (signal.aborted) break;
+            worldStore.anim.facingAngle = 0;
+            worldStore.triggerTimedReaction('cozy_warm', 4800, 'sparkle', 'hands_hug_embrace');
+            if (!suppressSpeech && worldStore.canAcceptSpeech('ambient')) {
               worldStore.setSpeech(line, line, 5200, 'ambient');
               soundEngine.playVoiceBlip('happy', 94, 'shy_avert');
             }
@@ -1528,18 +1650,20 @@ class MiAutonomousLife {
             break;
           }
 
-          worldStore.anim.autonomousActivityLabel = 'Thinking about coming over';
+          worldStore.anim.autonomousActivityLabel = options?.immediateHug
+            ? 'Coming over for a hug'
+            : 'Thinking about coming over';
           worldStore.anim.autonomousActivityCategory = 'Warmth';
           miAgencyEngine.setTransientAgencyStatus(
             'Wants to hug you',
-            'Walking over to ask you for a hug',
+            'Walking over to hug you',
           );
 
           const miPos = worldStore.anim.position;
           const dx = userAvatarState.x - miPos[0];
           const dz = userAvatarState.z - miPos[2];
           const dist = Math.hypot(dx, dz) || 1;
-          const stopDist = 1.05;
+          const stopDist = options?.immediateHug ? 0.92 : 1.05;
           const targetX = dist > stopDist ? userAvatarState.x - (dx / dist) * stopDist : miPos[0];
           const targetZ = dist > stopDist ? userAvatarState.z - (dz / dist) * stopDist : miPos[2];
 
@@ -1548,8 +1672,8 @@ class MiAutonomousLife {
             targetZ,
             [userAvatarState.headPos[0], userAvatarState.headPos[1], userAvatarState.headPos[2]],
             signal,
-            10_000,
-            0.35,
+            12_000,
+            0.38,
           );
           if (!arrived || signal.aborted || !userAvatarState.active) {
             miAgencyEngine.clearInitiativeState();
@@ -1567,11 +1691,31 @@ class MiAutonomousLife {
             userAvatarState.headPos[1],
             userAvatarState.headPos[2],
           ];
+
+          if (options?.immediateHug) {
+            const afterDist = Math.hypot(userAvatarState.x - afterPos[0], userAvatarState.z - afterPos[2]);
+            const cortexSnap = miBuiltInCortex.getSnapshot();
+            const st = worldStore.getState();
+            requestAvatarHug(
+              {
+                grudgeScore: miEmotionState.getGrudgeScore(),
+                loneliness: cortexSnap.moeWeights.lonely ?? 0.15,
+                shyness: cortexSnap.moeWeights.shy ?? 0.25,
+                isFirstPerson: userAvatarState.firstPerson,
+                isNightOrSleepy: st.settings.timeOfDay === 'twilight' || st.mood === 'sleepy',
+                recentHugCount: avatarHugState.recentHugCount,
+              },
+              afterDist,
+            );
+            miAgencyEngine.clearInitiativeState();
+            break;
+          }
+
           const expr = decision?.expression ?? (Math.random() < 0.5 ? 'shy_avert' : 'cozy_warm');
           const askLine = decision?.speechLine || pickFreshFromPool(MI_OFFER_HUG_LINES);
           worldStore.anim.autonomousActivityLabel = 'Wants to hug you';
           worldStore.triggerTimedReaction(expr, 8200, 'sparkle', 'hands_hug_embrace');
-          if (worldStore.canAcceptSpeech('ambient')) {
+          if (!suppressSpeech && worldStore.canAcceptSpeech('ambient')) {
             worldStore.setSpeech(askLine, askLine, 7800, 'ambient');
             soundEngine.playVoiceBlip('happy', 96, expr);
           }
@@ -1585,7 +1729,7 @@ class MiAutonomousLife {
           worldStore.anim.autonomousActivityCategory = 'Drawing';
           miAgencyEngine.setTransientAgencyStatus(
             'Showing you her sketch',
-            'Leading you back to see her fresh meadow sketch',
+            'Leading you back to see her sketch',
           );
 
           if (avatarOn) {
@@ -1609,11 +1753,11 @@ class MiAutonomousLife {
 
           const showLine = decision?.speechLine || pickFreshFromPool(MI_SHOW_DRAWING_LINES);
           worldStore.triggerTimedReaction('proud_puff', 4400, 'sparkle', 'hands_happy_clap');
-          if (worldStore.canAcceptSpeech('ambient')) {
+          if (!suppressSpeech && worldStore.canAcceptSpeech('ambient')) {
             worldStore.setSpeech(showLine, showLine, 4800, 'ambient');
             soundEngine.playVoiceBlip('happy', 102, 'proud_puff');
           }
-          await sleepAbortable(1800, signal);
+          await sleepAbortable(1400, signal);
           if (signal.aborted) break;
 
           if (sketchSpot) {
@@ -1625,10 +1769,20 @@ class MiAutonomousLife {
               10_000,
               0.6,
             );
-            if (!signal.aborted) {
-              worldStore.triggerTimedReaction('gentle_smile', 3600, 'sparkle', 'hands_rest');
-              await sleepAbortable(2200, signal);
-            }
+          } else {
+            const easelTarget = resolveMoveTarget('easel', undefined, undefined, worldStore.getState().props);
+            await this.walkTo(
+              easelTarget.dest.x,
+              easelTarget.dest.z,
+              easelTarget.lookAt ?? null,
+              signal,
+              10_000,
+              0.6,
+            );
+          }
+          if (!signal.aborted) {
+            worldStore.triggerTimedReaction('gentle_smile', 3600, 'sparkle', 'hands_rest');
+            await sleepAbortable(2200, signal);
           }
           miAgencyEngine.clearInitiativeState();
           break;
@@ -1650,7 +1804,7 @@ class MiAutonomousLife {
               seatZ,
               [userAvatarState.headPos[0], userAvatarState.headPos[1], userAvatarState.headPos[2]],
               signal,
-              9_000,
+              12_000,
               0.48,
             );
             if (!ok || signal.aborted) break;
@@ -1660,7 +1814,7 @@ class MiAutonomousLife {
           worldStore.anim.soloActionPose = 'cozy_sit';
           worldStore.triggerTimedReaction('cozy_warm', 5200, 'sparkle', 'hands_rest');
           const sitLine = decision?.speechLine || pickFreshFromPool(MI_JOIN_SIT_LINES);
-          if (worldStore.canAcceptSpeech('ambient')) {
+          if (!suppressSpeech && worldStore.canAcceptSpeech('ambient')) {
             worldStore.setSpeech(sitLine, sitLine, 4600, 'ambient');
             soundEngine.playVoiceBlip('sleepy', 88, 'cozy_warm');
           }
@@ -1672,12 +1826,16 @@ class MiAutonomousLife {
         }
 
         case 'mi_invite_ball': {
-          const bPos =
+          let bPos =
             worldStore.anim.ballWorldPos ??
             (() => {
               const bp = worldStore.getState().props.find((p) => p.kind === 'ball');
               return bp ? bp.position : null;
             })();
+          if (!bPos) {
+            const spawned = worldStore.spawnBuiltInProp('ball', undefined, 'companion');
+            bPos = spawned.position;
+          }
           if (!bPos) break;
 
           worldStore.anim.autonomousActivityLabel = 'Inviting you to play ball';
@@ -1692,7 +1850,7 @@ class MiAutonomousLife {
             bPos[2],
             [bPos[0], 0.3, bPos[2]],
             signal,
-            9_000,
+            12_000,
             0.72,
           );
           if (!ok || signal.aborted) break;
@@ -1708,7 +1866,7 @@ class MiAutonomousLife {
           worldStore.kickBall(dx / dist, dz / dist, Math.min(7.2, Math.max(4.6, dist * 0.95)));
           soundEngine.playPaperPop();
           const ballLine = decision?.speechLine || pickFreshFromPool(MI_INVITE_BALL_LINES);
-          if (worldStore.canAcceptSpeech('ambient')) {
+          if (!suppressSpeech && worldStore.canAcceptSpeech('ambient')) {
             worldStore.setSpeech(ballLine, ballLine, 4200, 'ambient');
             soundEngine.playVoiceBlip('happy', 104, 'fascinated_sparkle');
           }
@@ -1740,7 +1898,7 @@ class MiAutonomousLife {
           }
           worldStore.triggerTimedReaction('gentle_smile', 3600, 'sparkle', 'hands_happy_clap');
           const waveLine = decision?.speechLine || pickFreshFromPool(MI_GREET_WAVE_LINES);
-          if (worldStore.canAcceptSpeech('ambient')) {
+          if (!suppressSpeech && worldStore.canAcceptSpeech('ambient')) {
             worldStore.setSpeech(waveLine, waveLine, 4200, 'ambient');
             soundEngine.playVoiceBlip('happy', 100, 'gentle_smile');
           }
@@ -1752,30 +1910,51 @@ class MiAutonomousLife {
     } finally {
       if (this.controller === controller) {
         this.controller = null;
+        this.running = false;
+        worldStore.anim.soloActionPose = 'none';
+        if (!miAgencyEngine.isOfferingHug()) {
+          worldStore.anim.autonomousActivityLabel = null;
+          worldStore.anim.autonomousActivityCategory = null;
+        }
+        this.scheduleNextCooldown(Date.now());
       }
-      this.running = false;
-      worldStore.anim.soloActionPose = 'none';
-      if (!miAgencyEngine.isOfferingHug()) {
-        worldStore.anim.autonomousActivityLabel = null;
-        worldStore.anim.autonomousActivityCategory = null;
-      }
-      this.scheduleNextCooldown(Date.now());
     }
   }
 
   /**
-   * Executes a structured Slot 1 `ACTION:` / `[intent:...]` directive directly in the 3D scene.
-   * Respects Mi's lingering grudge state (e.g., gently resisting an immediate hug while grumpy).
+   * Executes a structured Slot 1 `ACTION:` / `[intent:...]` directive immediately in the 3D scene.
+   * Always interrupts Mi's current idle/roam timer and walks her straight to the target, never
+   * silently dropping valid actions from direct user chat turns due to cooldowns or `avatarOn === false`.
    */
-  public executeSlot1DirectiveIntent(intent: Slot1DirectiveIntent): void {
+  public executeSlot1DirectiveIntent(
+    intent: Slot1DirectiveIntent,
+    options?: { fromUserChat?: boolean },
+  ): void {
     if (!intent || intent === 'none') return;
     const avatarOn = miConfigRef.current.avatar.avatarEnabled && userAvatarState.active;
     const grudge = miEmotionState.getGrudgeScore();
+    const fromUserChat = Boolean(options?.fromUserChat);
+
+    if (fromUserChat) {
+      // Immediately protect user-requested chat actions for 20s so idle roam / autonomous
+      // ticks cannot cancel or overwrite what the user just asked Mi to do!
+      this.recordUserChatTurn(Date.now(), true);
+    }
+    worldStore.recordMiActionStatus(intent, 'walking', intent.replace(/_/g, ' '));
 
     switch (intent) {
+      case 'come_here':
+      case 'follow_user':
+        this.cancelCurrentForCoPlay();
+        if (avatarOn) {
+          void this.runWalkAlongsideUser(true, fromUserChat);
+        } else {
+          void this.runComeToCamera(false);
+        }
+        break;
       case 'hug_user': {
         this.cancelCurrentForCoPlay();
-        if (grudge >= 0.55) {
+        if (!fromUserChat && grudge >= 0.55) {
           worldStore.triggerTimedReaction('tsundere_avert', 3800, 'none', 'hands_hips_pout');
           miMindStream.recordCurrentThought('still a tiny bit grumpy from those pokes… maybe in a minute.');
           break;
@@ -1783,50 +1962,64 @@ class MiAutonomousLife {
         if (avatarOn) {
           const miPos = worldStore.anim.position;
           const dist = Math.hypot(userAvatarState.x - miPos[0], userAvatarState.z - miPos[2]);
-          const cortexSnap = miBuiltInCortex.getSnapshot();
-          const st = worldStore.getState();
-          requestAvatarHug(
-            {
-              grudgeScore: grudge,
-              loneliness: cortexSnap.moeWeights.lonely ?? 0.15,
-              shyness: cortexSnap.moeWeights.shy ?? 0.25,
-              isFirstPerson: userAvatarState.firstPerson,
-              isNightOrSleepy: st.settings.timeOfDay === 'twilight' || st.mood === 'sleepy',
-              recentHugCount: avatarHugState.recentHugCount,
-            },
-            dist,
-          );
+          if (dist <= 1.8) {
+            const cortexSnap = miBuiltInCortex.getSnapshot();
+            const st = worldStore.getState();
+            requestAvatarHug(
+              {
+                grudgeScore: fromUserChat ? Math.min(grudge, 0.3) : grudge,
+                loneliness: cortexSnap.moeWeights.lonely ?? 0.15,
+                shyness: cortexSnap.moeWeights.shy ?? 0.25,
+                isFirstPerson: userAvatarState.firstPerson,
+                isNightOrSleepy: st.settings.timeOfDay === 'twilight' || st.mood === 'sleepy',
+                recentHugCount: avatarHugState.recentHugCount,
+              },
+              dist,
+            );
+          } else {
+            void this.executeSocialInitiative('mi_offer_hug', undefined, {
+              suppressAmbientSpeech: fromUserChat,
+              immediateHug: true,
+            });
+          }
         } else {
-          void this.executeSocialInitiative('mi_offer_hug');
+          void this.runComeToCamera(true);
         }
         break;
       }
       case 'offer_hug':
         this.cancelCurrentForCoPlay();
-        if (grudge >= 0.55) {
+        if (!fromUserChat && grudge >= 0.55) {
           worldStore.triggerTimedReaction('tsundere_avert', 3400, 'none', 'hands_hips_pout');
         } else {
-          void this.executeSocialInitiative('mi_offer_hug');
+          void this.executeSocialInitiative('mi_offer_hug', undefined, {
+            suppressAmbientSpeech: fromUserChat,
+          });
         }
         break;
       case 'wave_user':
         this.cancelCurrentForCoPlay();
-        void this.executeSocialInitiative('mi_greet_wave');
+        void this.executeSocialInitiative('mi_greet_wave', undefined, {
+          suppressAmbientSpeech: fromUserChat,
+        });
         break;
       case 'sit_together':
         this.cancelCurrentForCoPlay();
-        void this.executeSocialInitiative('mi_join_sit');
-        break;
-      case 'follow_user':
         if (avatarOn) {
-          this.cancelCurrentForCoPlay();
-          void this.runWalkAlongsideUser(true);
+          void this.executeSocialInitiative('mi_join_sit', undefined, {
+            suppressAmbientSpeech: fromUserChat,
+          });
+        } else {
+          void this.executeActivity('sit_bench', { forced: true });
         }
         break;
       case 'show_drawing':
         this.cancelCurrentForCoPlay();
-        void this.executeSocialInitiative('mi_show_drawing');
+        void this.executeSocialInitiative('mi_show_drawing', undefined, {
+          suppressAmbientSpeech: fromUserChat,
+        });
         break;
+      case 'draw_ground':
       case 'draw_nearby': {
         this.cancelCurrentForCoPlay();
         const preferNear: [number, number] = avatarOn
@@ -1835,29 +2028,31 @@ class MiAutonomousLife {
               userAvatarState.z + Math.cos(userAvatarState.heading) * 1.65,
             ]
           : [worldStore.anim.position[0] + 1.1, worldStore.anim.position[2] + 1.2];
-        miAutoSketcher.triggerMiDrawNow('floor', preferNear);
+        void this.executeActivity('auto_draw_floor', { forced: true, preferNear });
         break;
       }
       case 'sketch_easel':
         this.cancelCurrentForCoPlay();
-        void this.executeActivity('auto_draw_easel');
+        void this.executeActivity('auto_draw_easel', { forced: true });
         break;
       case 'play_ball':
         this.cancelCurrentForCoPlay();
-        void this.executeSocialInitiative('mi_invite_ball');
+        void this.executeSocialInitiative('mi_invite_ball', undefined, {
+          suppressAmbientSpeech: fromUserChat,
+        });
         break;
       case 'visit_chimes':
         this.cancelCurrentForCoPlay();
         miSensoryContext.recordSensoryEvent('chimes', 'Mi went to ring the wind chimes');
-        void this.executeActivity('play_chimes_melody');
+        void this.executeActivity('play_chimes_melody', { forced: true });
         break;
       case 'visit_carousel':
         this.cancelCurrentForCoPlay();
-        void this.executeActivity('spin_carousel_watch');
+        void this.executeActivity('spin_carousel_watch', { forced: true });
         break;
       case 'rest':
         this.cancelCurrentForCoPlay();
-        void this.executeActivity('rest_picnic_blanket');
+        void this.executeActivity('rest_picnic_blanket', { forced: true });
         break;
       case 'keep_distance': {
         this.cancelCurrentForCoPlay();

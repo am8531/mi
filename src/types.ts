@@ -533,6 +533,12 @@ export interface CompanionAnimationState {
   reactionExpiresAt: number;
   reactionEmoteGlyph: MiEmoteGlyphKind | null;
   reactionHandPose: MiHandPoseId | null;
+  chatExpressionLockUntil: number;
+  // Live tracked status of Mi's last requested physical action for grounded [LIVE SCENE] context
+  lastActionIntent: string | null;
+  lastActionLabel: string | null;
+  lastActionStatus: 'idle' | 'walking' | 'executing' | 'completed' | 'failed';
+  lastActionUpdatedAt: number;
   // Autonomous free-will solo activity pose, live HUD activity pill, and live bouncy ball tracking
   soloActionPose: SoloActionPose;
   autonomousActivityLabel: string | null;

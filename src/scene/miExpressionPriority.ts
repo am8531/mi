@@ -31,6 +31,7 @@ export const POKE_REACTION_TTL_MS = 2500;
 export const CARESS_AFTERGLOW_TTL_MS = 1500;
 export const CARESS_HEART_GLYPH_TTL_MS = 1100;
 export const DEFAULT_TIMED_REACTION_TTL_MS = 3500;
+export const LLM_CHAT_EXPRESSION_TTL_MS = 7000;
 export const DEV_LAB_MANUAL_EMOTION_TTL_MS = 5000;
 
 export interface ExpressionPriorityInput {
