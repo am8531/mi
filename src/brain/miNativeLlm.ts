@@ -1801,7 +1801,7 @@ class MiNativeLlmManager {
           return null;
         }
 
-        const packet = parseLiteRtLlmReply(rawText, input.mood);
+        const packet = parseLiteRtLlmReply(rawText, input.mood, input.userMessage);
         if (!packet) {
           this.liteRtChatTurnCount = 0;
           this.lastLatencyMs = latencyMs;

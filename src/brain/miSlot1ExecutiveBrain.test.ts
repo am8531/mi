@@ -196,10 +196,10 @@ test('Stateless LiteRT-LM chat uses generateOneShot and rolling 6-8 sanitized tu
   // Exactly ONE fresh [LIVE SCENE] block in the prompt
   const sceneMatches = built.userPrompt.match(/\[LIVE SCENE\]/g) ?? [];
   assert.equal(sceneMatches.length, 1);
-  // Rolling window keeps last 8 turns (turns 3..10), drops turns 1..2
+  // Rolling window keeps last 6 turns (turns 5..10), drops turns 1..4
   assert.doesNotMatch(built.userPrompt, /turn 1 hello/);
-  assert.doesNotMatch(built.userPrompt, /turn 2 hello/);
-  assert.match(built.userPrompt, /turn 3 hello/);
+  assert.doesNotMatch(built.userPrompt, /turn 4 hello/);
+  assert.match(built.userPrompt, /turn 5 hello/);
   assert.match(built.userPrompt, /turn 10 hello/);
   // Zero leaked tags, thoughts, old sunset headers, or raw snake_case enum tokens in history
   assert.doesNotMatch(built.userPrompt, /golden sunset|hug_user|sleepy_drowsy|<\|thought\|>|EXPR:|ACTION:/);

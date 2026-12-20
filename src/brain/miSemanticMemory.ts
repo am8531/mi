@@ -419,11 +419,35 @@ export function rankSemanticMemories(
   return hits.slice(0, topK);
 }
 
+const STATIC_SEED_LORE_RE =
+  /quiet white paper world|sunlight filtering through|paper meadow|curious paper companion/i;
+
+/**
+ * Identifies built-in starter/lore entries that should not hijack live chat `Memory:` recall.
+ */
+export function isStaticSeedLoreMemory(text: string, id?: string): boolean {
+  if (typeof id === 'string' && (id.startsWith('seed_') || id === 'mem_init_1')) {
+    return true;
+  }
+  return STATIC_SEED_LORE_RE.test(text || '');
+}
+
+const MEMORY_RECALL_COOLDOWN_CALLS = 5;
+let memoryRecallCallCounter = 0;
+const memoryLastRecalledAtCall = new Map<string, number>();
+
+export function resetSemanticMemoryCooldownForTests(): void {
+  memoryRecallCallCounter = 0;
+  memoryLastRecalledAtCall.clear();
+}
+
 /**
  * Merges top Core Memories + Episodic Memories into a compact grounded recall string
  * suitable for Slot 1 headers, built-in replies, and Dream Consolidation.
- * Applies a top-1 vs. top-2 confidence margin check on borderline matches so noisy
- * low-confidence ties are omitted cleanly.
+ * - Excludes static seed lore entries by default (`excludeSeedLore = true`).
+ * - Uses strict default `minSemanticSimilarity = 0.42` so unrelated casual messages return empty.
+ * - Enforces a 5-call per-memory cooldown (unless `ignoreCooldown: true`) so the same memory
+ *   never repeats on consecutive turns.
  */
 export function mergeCoreAndEpisodicRecall(
   query: string,
@@ -433,6 +457,8 @@ export function mergeCoreAndEpisodicRecall(
     nowMs?: number;
     minSemanticSimilarity?: number;
     minTopMargin?: number;
+    excludeSeedLore?: boolean;
+    ignoreCooldown?: boolean;
   } = {},
 ): {
   hits: SemanticMemoryHit[];
@@ -441,10 +467,27 @@ export function mergeCoreAndEpisodicRecall(
   const limit = options.limit ?? 3;
   const nowMs = options.nowMs ?? Date.now();
   const minTopMargin = options.minTopMargin ?? 0.04;
-  const ranked = rankSemanticMemories(query, records, {
+  const excludeSeedLore = options.excludeSeedLore ?? true;
+  const ignoreCooldown = options.ignoreCooldown ?? false;
+  const currentCall = ignoreCooldown ? memoryRecallCallCounter : ++memoryRecallCallCounter;
+
+  const eligibleRecords = records.filter((rec) => {
+    if (excludeSeedLore && isStaticSeedLoreMemory(rec.text, rec.id)) {
+      return false;
+    }
+    if (!ignoreCooldown) {
+      const lastCall = memoryLastRecalledAtCall.get(rec.id);
+      if (lastCall !== undefined && currentCall - lastCall <= MEMORY_RECALL_COOLDOWN_CALLS) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const ranked = rankSemanticMemories(query, eligibleRecords, {
     topK: limit * 2,
     nowMs,
-    minSemanticSimilarity: options.minSemanticSimilarity ?? 0.24,
+    minSemanticSimilarity: options.minSemanticSimilarity ?? 0.42,
   });
 
   if (ranked.length === 0) {
@@ -478,6 +521,20 @@ export function mergeCoreAndEpisodicRecall(
 
   merged.sort((a, b) => b.score - a.score);
   const trimmed = merged.slice(0, limit);
+
+  if (!ignoreCooldown && trimmed.length > 0) {
+    for (const hit of trimmed) {
+      memoryLastRecalledAtCall.set(hit.record.id, currentCall);
+    }
+    if (memoryLastRecalledAtCall.size > 200) {
+      for (const [id, lastCall] of memoryLastRecalledAtCall) {
+        if (currentCall - lastCall > MEMORY_RECALL_COOLDOWN_CALLS) {
+          memoryLastRecalledAtCall.delete(id);
+        }
+      }
+    }
+  }
+
   const formattedHeader =
     trimmed.length > 0
       ? trimmed

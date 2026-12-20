@@ -2,19 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildSensoryWorldPacket,
+  describeMiActivityPlainEnglish,
   miSensoryContext,
   resolveDominantMoeFacet,
   resolveSkyPhaseLabel,
   summarizeDrivesReadable,
 } from './miSensoryContext';
 
-test('buildSensoryWorldPacket emits compact plain-English [LIVE SCENE] with zero raw variable names and thresholded memories', () => {
+test('buildSensoryWorldPacket emits compact plain-English [LIVE SCENE] with zero raw variable names, single closest prop, and thresholded memories', () => {
   const now = 1_700_000_000_000;
   const pkt = buildSensoryWorldPacket({
     nowMs: now,
     skyPhase: 'bright daylight',
     miActivity: 'roaming',
-    nearbyPropsWithin5m: ['wooden easel', 'wind chimes'],
+    nearbyPropsWithin5m: ['wooden easel', 'flower garden patch', 'wind chimes'],
     avatar: {
       present: true,
       distanceM: 2.3,
@@ -34,7 +35,7 @@ test('buildSensoryWorldPacket emits compact plain-English [LIVE SCENE] with zero
     ],
     drives: {
       loneliness: 0.25,
-      warmth: 0.82,
+      warmth: 0.72,
       curiosity: 0.74,
       playfulness: 0.52,
       energy: 0.65,
@@ -55,13 +56,20 @@ test('buildSensoryWorldPacket emits compact plain-English [LIVE SCENE] with zero
   assert.ok(pkt.text.length <= 920, `expected <= 920 chars, got ${pkt.text.length}`);
   assert.match(pkt.text, /^\[LIVE SCENE\]/);
   assert.match(pkt.text, /Sky: bright daylight/);
-  assert.match(pkt.text, /You are currently: standing idle — NOT currently drawing/);
+  assert.match(pkt.text, /You are currently: standing in the meadow/);
+  assert.doesNotMatch(describeMiActivityPlainEnglish('idle'), /drawing/i);
+  assert.doesNotMatch(describeMiActivityPlainEnglish('walking'), /drawing/i);
+  assert.doesNotMatch(describeMiActivityPlainEnglish('walking_to_easel'), /drawing/i);
   assert.match(pkt.text, /2\.3m away/);
-  assert.match(pkt.text, /wooden easel/);
+  // Capped to at most 1 closest prop (never floods with flower garden patch / wind chimes)
+  assert.match(pkt.text, /near wooden easel/);
+  assert.doesNotMatch(pkt.text, /flower garden patch/);
   assert.doesNotMatch(pkt.text, /stale poke from 90s ago/);
   assert.match(pkt.text, /user gently stroked Mi/);
   assert.match(pkt.text, /Friend loves drawing constellations/);
   assert.doesNotMatch(pkt.text, /Noisy unrelated low-score memory/);
+  // Baseline mood does NOT emit 'fond of the user'
+  assert.doesNotMatch(pkt.driveSummary, /fond of the user/i);
   // Must NOT leak raw internal variable names
   assert.doesNotMatch(pkt.text, /\b(warmth|curiosity|loneliness|playfulness|grudge|drive|facet)\b/i);
   assert.equal(pkt.dominantFacet, 'playful_artistic');
@@ -80,7 +88,7 @@ test('buildSensoryWorldPacket emits compact plain-English [LIVE SCENE] with zero
     recentSensoryEvents: [],
     drives: { energy: 0.7, warmth: 0.7 },
   });
-  assert.match(walkingPkt.text, /walking to easel \(NOT drawing yet\)/);
+  assert.match(walkingPkt.text, /You are currently: walking to the easel/);
   assert.match(walkingPkt.text, /Last action: walking to drawing at the easel/);
 });
 
@@ -113,6 +121,13 @@ test('helper mappers produce natural mood words, dominant MoE facets, and accura
   assert.match(drivesLine, /sleepy/i);
   assert.match(drivesLine, /pouty|grumpy/i);
   assert.doesNotMatch(drivesLine, /\b(warmth|curiosity|loneliness|playfulness|energy|trust|grudge)\b/i);
+
+  // Neutral baseline warmth (< 0.85) stays calm/relaxed; warmth >= 0.85 becomes 'warm and close'
+  const baselineMood = summarizeDrivesReadable({ energy: 0.6, warmth: 0.75, trust: 0.8 });
+  assert.doesNotMatch(baselineMood, /fond of the user|warm and close/i);
+  assert.match(baselineMood, /calm/i);
+  const highWarmthMood = summarizeDrivesReadable({ energy: 0.6, warmth: 0.88, trust: 0.8 });
+  assert.match(highWarmthMood, /warm and close/i);
 
   assert.equal(resolveDominantMoeFacet({ shy: 0.8, mischievous: 0.3 }, { grudge: 0.45 }, 0.45), 'shy_tsundere');
   assert.equal(resolveDominantMoeFacet({ dreamy: 0.75, lonely: 0.45 }), 'dreamy_reflective');

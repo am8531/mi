@@ -337,6 +337,93 @@ test('LiteRT-LM simplified prompts and forgiving plain-text parser never reject 
   assert.equal(parseLiteRtLlmReply('<|thought|>only thinking nothing else<|thought|>'), null);
 });
 
+test('buildLiteRtChatPrompts preserves verifiedFact alongside sensoryPacket, isolates inspect mode, and guards greedy-NPU actions', () => {
+  // 1. Concrete verifiedFact is preserved in [FACT] right before User: even when sensoryPacket is provided
+  const withFact = buildLiteRtChatPrompts({
+    mode: 'chat',
+    sensoryPacket: '[LIVE SCENE]\nSky: bright daylight\nYou are currently: standing in the meadow.\nMood: relaxed, calm, awake',
+    verifiedFact: 'The drawing board has a tiny sleeping cat sketched on it.',
+    recentExchanges: [{ user: 'hi mi', assistant: 'hey there.' }],
+    userMessage: 'what is on the board?',
+  });
+  assert.match(withFact.systemPrompt, /Use ACTION: none for normal conversation/i);
+  assert.match(withFact.systemPrompt, /Example 1:\nUser: how are you feeling\?\nEXPR: gentle_smile\nACTION: none/);
+  assert.match(withFact.userPrompt, /\[LIVE SCENE\]/);
+  assert.match(withFact.userPrompt, /\[FACT\]\nThe drawing board has a tiny sleeping cat sketched on it\.\n\nUser: what is on the board\?/);
+
+  // Redundant ambient "Mood: ... Near: ..." summary is NOT duplicated as [FACT]
+  const redundantFact = buildLiteRtChatPrompts({
+    mode: 'chat',
+    sensoryPacket: '[LIVE SCENE]\nSky: bright daylight\nYou are currently: standing in the meadow.\nMood: relaxed, calm, awake',
+    verifiedFact: 'Mood: cozy. Near: wooden easel.',
+    userMessage: 'how are you?',
+  });
+  assert.doesNotMatch(redundantFact.userPrompt, /\[FACT\]/);
+
+  // 2. mode: 'inspect' strips ambient sensoryPacket & Recent chat noise and emits ONLY [VERIFIED FACT] + User
+  const inspectPrompt = buildLiteRtChatPrompts({
+    mode: 'inspect',
+    sensoryPacket: '[LIVE SCENE]\nSky: bright daylight\nnear flower garden patch',
+    verifiedFact: 'The drawing board is completely blank.',
+    recentExchanges: [{ user: 'older chat noise', assistant: 'older reply noise' }],
+    userMessage: 'what do you see on the easel?',
+  });
+  assert.doesNotMatch(inspectPrompt.userPrompt, /\[LIVE SCENE\]|Recent chat:|flower garden patch|older chat noise/);
+  assert.equal(
+    inspectPrompt.userPrompt,
+    [
+      '[VERIFIED FACT]',
+      'The drawing board is completely blank.',
+      '(Answer the user using this exact fact in 1 short lowercase sentence.)',
+      'User: what do you see on the easel?',
+    ].join('\n'),
+  );
+
+  // 3. Greedy-NPU guard: downgrades stray ACTION: sit_together to none on normal chat
+  const straySit = parseLiteRtLlmReply(
+    'EXPR: affectionate\nACTION: sit_together\nSAY: feeling pretty calm today.',
+    'cozy',
+    'how are you feeling?',
+  );
+  assert.ok(straySit);
+  assert.equal(straySit.directiveIntent, 'none');
+
+  // Keeps sit_together when user actually asks to sit
+  const realSit = parseLiteRtLlmReply(
+    'EXPR: gentle_smile\nACTION: sit_together\nSAY: sure, coming over.',
+    'cozy',
+    'wanna sit on the bench?',
+  );
+  assert.ok(realSit);
+  assert.equal(realSit.directiveIntent, 'sit_together');
+
+  // Upgrades reply promising to draw right now to draw_ground (even if NPU emitted sit_together or none)
+  const drawPromiseFromNone = parseLiteRtLlmReply(
+    'EXPR: happy\nACTION: none\nSAY: i can draw a heart for you right now.',
+    'happy',
+    'can you draw something?',
+  );
+  assert.ok(drawPromiseFromNone);
+  assert.equal(drawPromiseFromNone.directiveIntent, 'draw_ground');
+
+  const drawPromiseFromStraySit = parseLiteRtLlmReply(
+    'EXPR: happy\nACTION: sit_together\nSAY: i can draw a heart for you right now.',
+    'happy',
+    'draw a heart',
+  );
+  assert.ok(drawPromiseFromStraySit);
+  assert.equal(drawPromiseFromStraySit.directiveIntent, 'draw_ground');
+
+  // Upgrades to sketch_easel when easel/board is mentioned
+  const drawEaselPromise = parseLiteRtLlmReply(
+    'EXPR: happy\nACTION: none\nSAY: sure, i will sketch a star on the easel!',
+    'happy',
+    'draw a star on the easel',
+  );
+  assert.ok(drawEaselPromise);
+  assert.equal(drawEaselPromise.directiveIntent, 'sketch_easel');
+});
+
 test('miNativeLlm Slot 1 engine mode, LiteRT backend preference (including npu), and local HF token transitions work cleanly', () => {
   const initial = miNativeLlm.getSnapshot();
   assert.equal(initial.slot1EngineMode, 'llamacpp');

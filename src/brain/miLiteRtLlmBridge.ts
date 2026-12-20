@@ -217,16 +217,22 @@ export const LITERT_MI_SYSTEM_PROMPT = [
   '- Never invent items you are not holding (no charcoal, paper, tea, mugs, etc.).',
   '- Never repeat internal words or labels from [LIVE SCENE] (such as warmth, curiosity, drive, or grudge).',
   '- Only say you are starting an action (walking over, hugging, sitting, drawing, playing ball) if you output that exact ACTION.',
+  '- Use ACTION: none for normal conversation. Only pick sit_together if the user asks to sit. Never start with "i was just thinking" or "i was just finishing".',
   'Always reply in EXACTLY these 3 lines and nothing else:',
   'EXPR: <gentle_smile | happy | shy | pouty | playful | curious | sleepy | surprised | affectionate>',
   'ACTION: <none | come_here | hug_user | sit_together | sketch_easel | draw_ground | show_drawing | play_ball | wave_user | rest>',
   'SAY: <1-2 short natural lowercase sentences>',
   'Example 1:',
+  'User: how are you feeling?',
+  'EXPR: gentle_smile',
+  'ACTION: none',
+  'SAY: feeling pretty calm today. what about you?',
+  'Example 2:',
   'User: wanna draw on the easel?',
   'EXPR: happy',
   'ACTION: sketch_easel',
   "SAY: yeah, let's head over to the easel.",
-  'Example 2:',
+  'Example 3:',
   'User: come here',
   'EXPR: gentle_smile',
   'ACTION: come_here',
@@ -421,24 +427,50 @@ export function sanitizeChatHistoryTurn(rawText: string, role: 'user' | 'assista
   return cleanedUser.slice(0, 220);
 }
 
+function isRedundantAmbientFactSummary(fact: string): boolean {
+  if (!fact) return true;
+  if (/^Mood\s*:/i.test(fact) && /\bNear\s*:/i.test(fact)) return true;
+  if (/^Mood\s*:\s*[a-z_-]+\.?$/i.test(fact)) return true;
+  return false;
+}
+
 /**
  * Pure helper: builds separate `{ systemPrompt, userPrompt }` strings for stateless
  * LiteRT-LM `generateOneShot` chat turns (reusing the already-loaded NPU/GPU Engine
  * with zero persistent KV-cache accumulation).
  * Emits:
- *   1) One short grounded system prompt with 2 concrete examples (`LITERT_MI_SYSTEM_PROMPT`)
- *   2) Exactly ONE fresh `[LIVE SCENE]` block for the current moment
- *   3) A clean rolling window of the last 6–8 sanitized `User` / `Mi` turns
- *   4) The current `User:` message
+ *   - For `mode === 'inspect'` with a non-empty `verifiedFact`: ONLY `[VERIFIED FACT]` + `User:`
+ *     so ambient scene/history never drowns out the exact inspected fact.
+ *   - For normal chat:
+ *     1) Exactly ONE fresh `[LIVE SCENE]` block (or fallback dynamic state header)
+ *     2) A clean rolling window of up to the last 6 sanitized `User` / `Mi` turns
+ *     3) A dedicated `[FACT]` block right before `User:` when `verifiedFact` is concrete
+ *     4) The current `User:` message at the very bottom
  */
 export function buildLiteRtChatPrompts(input: CognitivePromptInput): {
   systemPrompt: string;
   userPrompt: string;
 } {
-  const sections: string[] = [];
+  const verifiedFactClean = (input.verifiedFact ?? '').replace(/\s+/g, ' ').trim();
+  const userText = sanitizeChatHistoryTurn(input.userMessage ?? '', 'user') || 'hi mi.';
 
-  if (input.sensoryPacket && input.sensoryPacket.trim().length > 0) {
-    sections.push(input.sensoryPacket.trim());
+  if (input.mode === 'inspect' && verifiedFactClean.length > 0) {
+    return {
+      systemPrompt: LITERT_MI_SYSTEM_PROMPT,
+      userPrompt: [
+        '[VERIFIED FACT]',
+        verifiedFactClean,
+        '(Answer the user using this exact fact in 1 short lowercase sentence.)',
+        `User: ${userText}`,
+      ].join('\n'),
+    };
+  }
+
+  const sections: string[] = [];
+  const hasSensoryPacket = Boolean(input.sensoryPacket && input.sensoryPacket.trim().length > 0);
+
+  if (hasSensoryPacket) {
+    sections.push(input.sensoryPacket!.trim());
   } else {
     const contextLine = formatDynamicStateHeader({
       near: input.near,
@@ -456,7 +488,7 @@ export function buildLiteRtChatPrompts(input: CognitivePromptInput): {
     sections.push(contextLine);
   }
 
-  const recent = (input.recentExchanges ?? []).slice(-8);
+  const recent = (input.recentExchanges ?? []).slice(-6);
   if (recent.length > 0) {
     const historyLines: string[] = [];
     for (const turn of recent) {
@@ -470,7 +502,13 @@ export function buildLiteRtChatPrompts(input: CognitivePromptInput): {
     }
   }
 
-  const userText = sanitizeChatHistoryTurn(input.userMessage ?? '', 'user') || 'hi mi.';
+  if (verifiedFactClean.length > 0 && !isRedundantAmbientFactSummary(verifiedFactClean)) {
+    const alreadyInHeader = !hasSensoryPacket && sections[0]?.includes(verifiedFactClean);
+    if (!alreadyInHeader) {
+      sections.push(`[FACT]\n${verifiedFactClean}`);
+    }
+  }
+
   sections.push(`User: ${userText}`);
 
   return {
@@ -700,6 +738,7 @@ function scrubInlineSnakeCaseEnums(
 export function parseLiteRtLlmReply(
   rawText: string,
   fallbackMood?: string,
+  userMessage?: string,
 ): CognitivePacket | null {
   const preservedLines = stripLiteRtThoughtPreserveLines(rawText);
   if (!preservedLines) return null;
@@ -844,6 +883,32 @@ export function parseLiteRtLlmReply(
   candidate = scrubInlineSnakeCaseEnums(candidate, scrubState);
   directiveExpr = scrubState.expr;
   directiveIntent = scrubState.intent;
+
+  // 7. Greedy-NPU action guard:
+  //    - Downgrade stray `sit_together` to `none` unless user or reply actually mentions sitting/bench/blanket.
+  //    - Upgrade `none` (or downgraded `sit_together`) to `sketch_easel` / `draw_ground` when reply promises
+  //      to draw right now or the user explicitly asked to draw.
+  const userMsgText = (userMessage ?? '').trim();
+  const sitMentionRe = /\b(sit|seat|bench|blanket)\b/i;
+  if (
+    directiveIntent === 'sit_together' &&
+    !sitMentionRe.test(userMsgText) &&
+    !sitMentionRe.test(candidate)
+  ) {
+    directiveIntent = 'none';
+  }
+
+  const replyPromisesDraw = /\b(?:i(?:'ll| will| can)|let'?s)\s+(?:draw|sketch)\b/i.test(candidate);
+  const userAsksToDraw =
+    /\b(?:(?:can|could|will|would)\s+you\s+(?:please\s+)?(?:draw|sketch|doodle)|(?:wanna|want\s+to|let'?s|please)\s+(?:go\s+)?(?:draw|sketch|doodle)|^(?:draw|sketch|doodle)\b)/i.test(
+      userMsgText,
+    );
+  if (directiveIntent === 'none' && (replyPromisesDraw || userAsksToDraw)) {
+    const combinedDrawCtx = `${userMsgText} ${candidate}`;
+    directiveIntent = /\b(easel|board)\b/i.test(combinedDrawCtx)
+      ? 'sketch_easel'
+      : 'draw_ground';
+  }
 
   // Fail-safe: if reply is empty and there is no physical action, return null;
   // otherwise accept any clean non-empty text (even a single word like "night.") or silent action.

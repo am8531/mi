@@ -1,8 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  isStaticSeedLoreMemory,
   mergeCoreAndEpisodicRecall,
   rankSemanticMemories,
+  resetSemanticMemoryCooldownForTests,
   runDreamConsolidation,
   type SemanticMemoryRecord,
 } from './miSemanticMemory';
@@ -96,9 +98,11 @@ describe('miSemanticMemory hybrid concept-cluster & TF-IDF recall', () => {
   });
 
   it('merges Core + Episodic memories and produces Dream Consolidation mailbox letters', () => {
-    const merged = mergeCoreAndEpisodicRecall('cozy warm sketch in the meadow', sampleRecords, {
+    resetSemanticMemoryCooldownForTests();
+    const merged = mergeCoreAndEpisodicRecall('warm embrace bench sketch easel canvas', sampleRecords, {
       limit: 3,
       nowMs: now,
+      ignoreCooldown: true,
     });
     assert.ok(merged.hits.length >= 2);
     assert.ok(merged.hits.some((h) => h.record.tier === 'core'));
@@ -108,5 +112,102 @@ describe('miSemanticMemory hybrid concept-cluster & TF-IDF recall', () => {
     assert.ok(dream.coreInsights.length >= 2);
     assert.ok(dream.mailboxLetter.startsWith('dear you,'));
     assert.ok(dream.mailboxLetter.endsWith('— mi'));
+  });
+
+  it('skips starter seed lore memories, drops off-topic casual chat, and enforces 5-turn per-memory cooldown', () => {
+    resetSemanticMemoryCooldownForTests();
+    assert.equal(
+      isStaticSeedLoreMemory('she lives in a quiet white paper world with an easel and a ball'),
+      true,
+    );
+    assert.equal(
+      isStaticSeedLoreMemory('sunlight filtering through the pale sky feels calm'),
+      true,
+    );
+    assert.equal(isStaticSeedLoreMemory('anything else', 'seed_carousel'), true);
+    assert.equal(isStaticSeedLoreMemory('you sketched a tiny sleeping cat on the easel'), false);
+
+    const onlyStarterLore: SemanticMemoryRecord[] = [
+      {
+        id: 'mem_init_1',
+        text: 'she lives in a quiet white paper world with an easel, a bench, and a ball.',
+        tier: 'core',
+        salience: 0.9,
+        createdAt: now,
+      },
+      {
+        id: 'seed_sunlight',
+        text: 'sunlight filtering through the soft paper meadow makes the afternoon glow',
+        tier: 'core',
+        salience: 0.9,
+        createdAt: now,
+      },
+    ];
+    const loreRecords: SemanticMemoryRecord[] = [
+      ...onlyStarterLore,
+      {
+        id: 'user_cat_sketch',
+        text: 'you sketched a tiny sleeping cat with chalk on the easel canvas',
+        tier: 'episodic',
+        salience: 0.78,
+        createdAt: now - 1000,
+      },
+    ];
+
+    // Starter lore entries are excluded by default even on exact direct query
+    const loreOnlyQuery = mergeCoreAndEpisodicRecall(
+      'quiet white paper world sunlight filtering through',
+      onlyStarterLore,
+      { nowMs: now, ignoreCooldown: true },
+    );
+    assert.equal(loreOnlyQuery.hits.length, 0);
+    assert.equal(loreOnlyQuery.formattedHeader, null);
+
+    const mixedLoreQuery = mergeCoreAndEpisodicRecall(
+      'quiet white paper world sunlight filtering through',
+      loreRecords,
+      { nowMs: now, ignoreCooldown: true },
+    );
+    assert.equal(
+      mixedLoreQuery.hits.some((h) => h.record.id === 'mem_init_1' || h.record.id === 'seed_sunlight'),
+      false,
+    );
+
+    // Unrelated casual message returns empty instead of forcing off-topic memory
+    const casual = mergeCoreAndEpisodicRecall('hey how are you doing today?', loreRecords, {
+      nowMs: now,
+      ignoreCooldown: true,
+    });
+    assert.equal(casual.hits.length, 0);
+    assert.equal(casual.formattedHeader, null);
+
+    // 5-turn cooldown prevents the same memory from repeating on consecutive turns
+    const turn1 = mergeCoreAndEpisodicRecall('sleeping cat sketch on the easel', loreRecords, {
+      nowMs: now,
+    });
+    assert.equal(turn1.hits.length, 1);
+    assert.equal(turn1.hits[0].record.id, 'user_cat_sketch');
+
+    for (let i = 0; i < 5; i++) {
+      const cooled = mergeCoreAndEpisodicRecall('sleeping cat sketch on the easel', loreRecords, {
+        nowMs: now,
+      });
+      assert.equal(cooled.hits.length, 0, `expected cooldown skip on follow-up call ${i + 1}`);
+    }
+
+    // After 5 intermediate calls, the memory becomes eligible again
+    const turn7 = mergeCoreAndEpisodicRecall('sleeping cat sketch on the easel', loreRecords, {
+      nowMs: now,
+    });
+    assert.equal(turn7.hits.length, 1);
+    assert.equal(turn7.hits[0].record.id, 'user_cat_sketch');
+
+    // ignoreCooldown: true bypasses the active cooldown cleanly
+    const bypassed = mergeCoreAndEpisodicRecall('sleeping cat sketch on the easel', loreRecords, {
+      nowMs: now,
+      ignoreCooldown: true,
+    });
+    assert.equal(bypassed.hits.length, 1);
+    resetSemanticMemoryCooldownForTests();
   });
 });

@@ -194,25 +194,24 @@ export function resolveSkyPhaseLabel(
 }
 
 /**
- * Converts Mi's internal activity state into a factual, concrete English phrase
- * that explicitly states `(NOT currently drawing)` whenever Mi is not actively drawing
- * so small on-device models do not hallucinate holding charcoal/paper.
+ * Converts Mi's internal activity state into a short, factual plain-English phrase
+ * without injecting negative "NOT currently drawing" priming on idle/walking turns.
  */
 export function describeMiActivityPlainEnglish(rawActivity: string): string {
   const raw = cleanLine(rawActivity || '', 48);
   const key = raw.toLowerCase();
   if (!key || key === 'roaming' || key === 'idle' || key === 'standing' || key === 'standing_idle') {
-    return 'standing idle — NOT currently drawing';
+    return 'standing in the meadow';
   }
-  if (key === 'walking_to_easel') return 'walking to easel (NOT drawing yet)';
-  if (key === 'walking_to_ground') return 'walking to a drawing spot (NOT drawing yet)';
-  if (key === 'walking_to_user') return 'walking toward the user (NOT currently drawing)';
-  if (key === 'walking_to_bench') return 'walking to the bench (NOT currently drawing)';
-  if (key === 'walking_to_ball') return 'walking toward the ball (NOT currently drawing)';
-  if (key === 'walking_to_picnic') return 'walking to the picnic blanket (NOT currently drawing)';
-  if (key === 'walking') return 'walking across the meadow (NOT currently drawing)';
+  if (key === 'walking_to_easel') return 'walking to the easel';
+  if (key === 'walking_to_ground') return 'walking to a clear spot';
+  if (key === 'walking_to_user') return 'walking toward the user';
+  if (key === 'walking_to_bench') return 'walking to the bench';
+  if (key === 'walking_to_ball') return 'walking toward the ball';
+  if (key === 'walking_to_picnic') return 'walking to the picnic blanket';
+  if (key === 'walking') return 'walking across the meadow';
   if (key === 'sketching_easel' || (key.includes('easel') && (key.includes('draw') || key.includes('sketch')))) {
-    return 'drawing at easel';
+    return 'drawing at the easel';
   }
   if (
     key === 'sketching_ground' ||
@@ -224,22 +223,23 @@ export function describeMiActivityPlainEnglish(rawActivity: string): string {
   if (key.includes('draw') || key.includes('sketch')) {
     return raw;
   }
-  if (key === 'hugging_user') return 'hugging the user (NOT currently drawing)';
-  if (key === 'playing_ball') return 'playing with the ball (NOT currently drawing)';
-  if (key === 'playing_chimes') return 'listening to the wind chimes (NOT currently drawing)';
-  if (key === 'listening_carousel') return 'watching the wooden carousel (NOT currently drawing)';
-  if (key === 'stargazing') return 'looking through the telescope (NOT currently drawing)';
-  if (key === 'resting_picnic') return 'resting on the picnic blanket (NOT currently drawing)';
-  if (key === 'checking_mailbox') return 'checking the mailbox (NOT currently drawing)';
-  if (key === 'sitting_bench') return 'sitting on bench (NOT currently drawing)';
-  if (key === 'resting') return 'resting quietly (NOT currently drawing)';
-  if (key === 'with_user') return 'standing beside the user (NOT currently drawing)';
-  return `${raw.replace(/_/g, ' ')} (NOT currently drawing)`;
+  if (key === 'hugging_user') return 'hugging the user';
+  if (key === 'playing_ball') return 'playing with the ball';
+  if (key === 'playing_chimes') return 'listening to the wind chimes';
+  if (key === 'listening_carousel') return 'watching the wooden carousel';
+  if (key === 'stargazing') return 'looking through the telescope';
+  if (key === 'resting_picnic') return 'resting on the picnic blanket';
+  if (key === 'checking_mailbox') return 'checking the mailbox';
+  if (key === 'sitting_bench') return 'sitting on the bench';
+  if (key === 'resting') return 'resting quietly';
+  if (key === 'with_user') return 'standing beside the user';
+  return raw.replace(/_/g, ' ');
 }
 
 /**
  * Translates internal homeostatic drives into natural plain-English mood words
- * with ZERO raw internal variable names (`warmth`, `curiosity`, `drive`, `grudge`, `facet`).
+ * with ZERO raw internal variable names (`warmth`, `curiosity`, `drive`, `grudge`, `facet`)
+ * and without biasing normal baseline turns toward affectionate/sit_together.
  */
 export function summarizeDrivesReadable(
   drives: Partial<WorkerHomeostaticDrives>,
@@ -251,7 +251,6 @@ export function summarizeDrivesReadable(
       : (drives.grudge ?? 0);
   const energy = typeof drives.energy === 'number' && Number.isFinite(drives.energy) ? drives.energy : 0.65;
   const aff = typeof drives.warmth === 'number' && Number.isFinite(drives.warmth) ? drives.warmth : 0.6;
-  const trust = typeof drives.trust === 'number' && Number.isFinite(drives.trust) ? drives.trust : 0.6;
   const play = typeof drives.playfulness === 'number' && Number.isFinite(drives.playfulness) ? drives.playfulness : 0.45;
   const lonely = typeof drives.loneliness === 'number' && Number.isFinite(drives.loneliness) ? drives.loneliness : 0.2;
 
@@ -269,8 +268,8 @@ export function summarizeDrivesReadable(
     words.push('a bit grumpy');
   } else if (grudgeVal >= 0.38) {
     words.push('slightly pouty');
-  } else if (aff >= 0.62 || trust >= 0.65) {
-    words.push('fond of the user');
+  } else if (aff >= 0.85) {
+    words.push('warm and close');
   } else {
     words.push('calm');
   }
@@ -339,7 +338,7 @@ export function buildSensoryWorldPacket(
         .map((p) => cleanLine(p, 24))
         .filter(Boolean),
     ),
-  ).slice(0, 3);
+  ).slice(0, 1);
 
   const userDistPart = input.avatar.present
     ? [
