@@ -1,14 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BASE_BLINK_DURATION_SEC,
   BODY_FOLLOW_YAW_THRESHOLD_RAD,
   HEAD_PITCH_MAX_RAD,
   HEAD_PITCH_MIN_RAD,
   HEAD_YAW_CLAMP_RAD,
   POINT_FOCUS_RETICLE_RADIUS,
+  SHY_AVERT_CHIN_DIP_RAD,
+  SHY_AVERT_YAW_RAD,
+  SLEEPY_BLINK_DURATION_MULT,
   computeInkStrokeCentroidNormalized,
   computeLocalHeadLookAngles,
   computeRasterInkCentroidNormalized,
+  createBlinkCadenceState,
+  createEyesFirstGazeState,
+  createShyGazeAversionState,
   fillParabolicSightlinePoints,
   hasActiveCanvasInk,
   mapEaselCanvasNormalizedToWorld,
@@ -16,6 +23,11 @@ import {
   resolveEffectiveCircadianHour,
   resolveFocusIndicatorState,
   resolveLanternGlowFactor,
+  stepBlinkCadence,
+  stepEyesFirstGaze,
+  stepShyGazeAversion,
+  type BlinkCadenceOutput,
+  type ShyGazeAversionOutput,
 } from './gazeAndFocusMath.ts';
 
 test('computeLocalHeadLookAngles aligns +Z forward dead-center with zero offset and triggers body follow-through past 0.42 rad', () => {
@@ -214,4 +226,206 @@ test('resolveLanternGlowFactor and resolveEffectiveCircadianHour honor all toggl
   assert.equal(resolveEffectiveCircadianHour(21.5, null), 21.5);
   assert.equal(resolveEffectiveCircadianHour(21.5, 0), 6.5);
   assert.equal(resolveEffectiveCircadianHour(21.5, 1), 13.0);
+});
+
+test('stepEyesFirstGaze leads head yaw by ~120-180ms while torso trails slowly behind', () => {
+  const state = createEyesFirstGazeState();
+  const out = {
+    eyeYaw: 0,
+    eyePitch: 0,
+    headYaw: 0,
+    headPitch: 0,
+    torsoYaw: 0,
+    eyeGazeX: 0,
+    eyeGazeY: 0,
+  };
+
+  // Step 80ms toward a 0.65 rad target: eyes should have moved significantly further than head, and torso barely started
+  for (let i = 0; i < 5; i++) {
+    stepEyesFirstGaze(state, 0.65, 0.1, 0.016, 1, 1, 0, 0, out);
+  }
+  assert.ok(out.eyeYaw > out.headYaw + 0.12, `expected eyeYaw (${out.eyeYaw}) to lead headYaw (${out.headYaw})`);
+  assert.ok(out.headYaw > out.torsoYaw, `expected headYaw (${out.headYaw}) to lead torsoYaw (${out.torsoYaw})`);
+  assert.ok(out.eyeGazeX > 0.35, `expected strong leading eyeGazeX, got ${out.eyeGazeX}`);
+
+  // After 1.2s, both eye and head converge smoothly to target
+  for (let i = 0; i < 75; i++) {
+    stepEyesFirstGaze(state, 0.65, 0.1, 0.016, 1, 1, 0, 0, out);
+  }
+  assert.ok(Math.abs(out.eyeYaw - 0.65) < 0.02);
+  assert.ok(Math.abs(out.headYaw - 0.65) < 0.03);
+});
+
+test('stepShyGazeAversion triggers on sustained close stare (<= 2.2m), transitions watching -> avert -> peek_back -> watching, and respects active chat expressions', () => {
+  const state = createShyGazeAversionState(0.5); // base threshold 3.1s
+  const out: ShyGazeAversionOutput = {
+    phase: 'watching',
+    eyeYawOffsetRad: 0,
+    eyePitchOffsetRad: 0,
+    chinDipPitchRad: 0,
+    shoulderTuck: 0,
+    requestShyMicroExpression: false,
+  };
+  const fixedRng = () => 0.5; // avert 1.9s, peek_back 0.95s
+
+  // Far away (3.5m) never triggers shy aversion
+  for (let i = 0; i < 60; i++) {
+    stepShyGazeAversion(
+      state,
+      {
+        dt: 0.1,
+        userDistM: 3.5,
+        userInFront: true,
+        isIdleStanding: true,
+        isWalking: false,
+        isHugging: false,
+        shyness: 0.8,
+        isBlushing: true,
+        hasActiveChatReaction: false,
+        rng: fixedRng,
+      },
+      out,
+    );
+  }
+  assert.equal(out.phase, 'watching');
+
+  // Sustained close stare (1.5m) while blushing triggers avert within 2.4-3.0s
+  let sawAvert = false;
+  let sawPeekBack = false;
+  let returnedToWatching = false;
+  for (let i = 0; i < 90; i++) {
+    const res = stepShyGazeAversion(
+      state,
+      {
+        dt: 0.1,
+        userDistM: 1.5,
+        userInFront: true,
+        isIdleStanding: true,
+        isWalking: false,
+        isHugging: false,
+        shyness: 0.7,
+        isBlushing: true,
+        hasActiveChatReaction: false,
+        rng: fixedRng,
+      },
+      out,
+    );
+    if (res.phase === 'avert') {
+      sawAvert = true;
+      if (state.phaseElapsedSec >= 0.3) {
+        assert.ok(Math.abs(Math.abs(res.eyeYawOffsetRad) - SHY_AVERT_YAW_RAD) < 0.02);
+        assert.ok(Math.abs(res.chinDipPitchRad - SHY_AVERT_CHIN_DIP_RAD) < 0.01);
+        assert.equal(res.requestShyMicroExpression, true);
+      }
+    } else if (sawAvert && res.phase === 'peek_back') {
+      sawPeekBack = true;
+      assert.equal(res.eyeYawOffsetRad, 0);
+    } else if (sawPeekBack && res.phase === 'watching') {
+      returnedToWatching = true;
+      break;
+    }
+  }
+  assert.equal(sawAvert, true, 'expected shy avert phase');
+  assert.equal(sawPeekBack, true, 'expected peek_back phase');
+  assert.equal(returnedToWatching, true, 'expected clean return to watching');
+
+  // Active chat reaction suppresses shy micro-expression override
+  const chatState = createShyGazeAversionState(0.0);
+  for (let i = 0; i < 30; i++) {
+    stepShyGazeAversion(
+      chatState,
+      {
+        dt: 0.1,
+        userDistM: 1.4,
+        userInFront: true,
+        isIdleStanding: true,
+        isWalking: false,
+        isHugging: false,
+        shyness: 0.9,
+        isBlushing: true,
+        hasActiveChatReaction: true,
+        rng: fixedRng,
+      },
+      out,
+    );
+  }
+  assert.equal(out.phase, 'avert');
+  assert.equal(out.requestShyMicroExpression, false);
+});
+
+test('stepBlinkCadence triggers natural blink on gaze shift > 25 deg, uses jittered intervals, and slows 1.4x in sleepy/lonely/twilight', () => {
+  const state = createBlinkCadenceState(4.5);
+  const out: BlinkCadenceOutput = {
+    blinkAmount: 0,
+    phase: 'open',
+    triggeredByGazeShift: false,
+    isDoubleBlink: false,
+    blinkDurationSec: BASE_BLINK_DURATION_SEC,
+  };
+
+  // Seed initial gaze at 0 rad
+  stepBlinkCadence(
+    state,
+    {
+      dt: 0.016,
+      targetYawRad: 0,
+      targetPitchRad: 0,
+      isSleepyOrLonelyOrTwilight: false,
+      isCuriousOrStartled: false,
+      isNapping: false,
+      rng: () => 0.8,
+    },
+    out,
+  );
+  assert.equal(out.triggeredByGazeShift, false);
+
+  // Jump gaze by 35 degrees (~0.61 rad > 25 deg) -> immediate saccade-coupled blink
+  stepBlinkCadence(
+    state,
+    {
+      dt: 0.016,
+      targetYawRad: 0.61,
+      targetPitchRad: 0,
+      isSleepyOrLonelyOrTwilight: false,
+      isCuriousOrStartled: false,
+      isNapping: false,
+      rng: () => 0.8,
+    },
+    out,
+  );
+  assert.equal(out.triggeredByGazeShift, true);
+  assert.ok(out.blinkAmount > 0);
+  assert.ok(state.nextBlinkInSec >= 2.4 && state.nextBlinkInSec <= 5.8);
+
+  // Sleepy/lonely/twilight blink duration is 1.4x slower
+  const sleepyState = createBlinkCadenceState(2.4);
+  stepBlinkCadence(
+    sleepyState,
+    {
+      dt: 0.016,
+      targetYawRad: 0,
+      targetPitchRad: 0,
+      isSleepyOrLonelyOrTwilight: true,
+      isCuriousOrStartled: false,
+      isNapping: false,
+      rng: () => 0.5,
+    },
+    out,
+  );
+  stepBlinkCadence(
+    sleepyState,
+    {
+      dt: 0.016,
+      targetYawRad: 0.65,
+      targetPitchRad: 0,
+      isSleepyOrLonelyOrTwilight: true,
+      isCuriousOrStartled: false,
+      isNapping: false,
+      rng: () => 0.5,
+    },
+    out,
+  );
+  assert.ok(
+    Math.abs(out.blinkDurationSec - BASE_BLINK_DURATION_SEC * SLEEPY_BLINK_DURATION_MULT) < 1e-5,
+  );
 });

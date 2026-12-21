@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { UserAvatarRig } from '../character/UserAvatarModel';
 import {
   activateUserAvatar,
+  commitAvatarFacingYaw,
   computeFirstPersonEyeY,
   normalizeAngleDelta,
   standUpUserAvatarIfSitting,
@@ -12,6 +13,7 @@ import {
 } from '../character/userAvatarState';
 import {
   avatarHugState,
+  computeFaceTargetYaw,
   emitHugUiSnapshot,
   stepAvatarHugState,
 } from '../character/avatarHugController';
@@ -130,6 +132,8 @@ export function UserAvatar() {
     // ─── Step Full 3-Phase Physical Hug Choreography (3P & 1P) ───────────────
     let minMiDistOverride: number | null = null;
     let hugBlendTarget = 0;
+    let facingYawOverride: number | null = null;
+    let didCommitHugExitFacing = false;
 
     if (avatarHugState.phase !== 'none') {
       const cortexSnap = miBuiltInCortex.getSnapshot();
@@ -158,6 +162,7 @@ export function UserAvatar() {
 
       minMiDistOverride = hugStep.collisionDistOverride;
       hugBlendTarget = hugStep.embraceBlend;
+      facingYawOverride = !isFirstPerson ? hugStep.avatarFacingYawOverride : null;
 
       if (hugStep.cancelledByJoystick) {
         userAvatarState.activeGesture = 'none';
@@ -193,17 +198,16 @@ export function UserAvatar() {
           worldStore.anim.targetPosition = [miPos[0], miPos[1], miPos[2]];
         }
 
-        // Keep avatar & Mi turned cleanly face-to-face during embrace
+        // Keep avatar & Mi turned cleanly face-to-face during embrace AND post-hug step-back release
         if (hugStep.phase === 'embrace_resist' || hugStep.phase === 'embrace') {
           userAvatarState.activeGesture = 'hug';
-          const desiredAvatarYaw = Math.atan2(miPos[0] - userAvatarState.x, miPos[2] - userAvatarState.z);
-          if (!isFirstPerson) {
-            userAvatarState.heading += normalizeAngleDelta(desiredAvatarYaw - userAvatarState.heading) * (1 - Math.exp(-12 * dt));
-          }
-          const desiredMiYaw = Math.atan2(userAvatarState.x - miPos[0], userAvatarState.z - miPos[2]);
-          worldStore.anim.facingAngle += normalizeAngleDelta(desiredMiYaw - worldStore.anim.facingAngle) * (1 - Math.exp(-12 * dt));
         } else if (hugStep.phase === 'release') {
           userAvatarState.activeGesture = 'none';
+        }
+        if (hugStep.miFacingYawOverride !== null) {
+          worldStore.anim.facingAngle +=
+            normalizeAngleDelta(hugStep.miFacingYawOverride - worldStore.anim.facingAngle) *
+            (1 - Math.exp(-12 * dt));
         }
 
         // Fire hug dialogue + neural cortex comfort reward + Hopfield memory ONCE
@@ -283,9 +287,36 @@ export function UserAvatar() {
           emitHugUiSnapshot(nowMs);
         }
       } else {
-        // Hug finished cleanly
-        userAvatarState.activeGesture = 'none';
-        userAvatarState.walkTarget = null;
+        // Hug finished cleanly: commit final face-Mi yaw to persisted avatar state & Mi facing
+        const finalAvatarYaw =
+          hugStep.avatarFacingYawOverride ??
+          computeFaceTargetYaw(
+            userAvatarState.x,
+            userAvatarState.z,
+            miPos[0],
+            miPos[2],
+            userAvatarState.heading,
+          );
+        const finalMiYaw =
+          hugStep.miFacingYawOverride ??
+          computeFaceTargetYaw(
+            miPos[0],
+            miPos[2],
+            userAvatarState.x,
+            userAvatarState.z,
+            worldStore.anim.facingAngle,
+          );
+        if (hugStep.commitFacingOnExit) {
+          commitAvatarFacingYaw(userAvatarState, finalAvatarYaw, true);
+          worldStore.anim.facingAngle = finalMiYaw;
+          worldStore.anim.isMoving = false;
+          worldStore.anim.targetPosition = [miPos[0], miPos[1], miPos[2]];
+          didCommitHugExitFacing = true;
+          facingYawOverride = !isFirstPerson ? finalAvatarYaw : null;
+        } else {
+          userAvatarState.activeGesture = 'none';
+          userAvatarState.walkTarget = null;
+        }
         emitHugUiSnapshot(nowMs);
       }
     } else if (nowMs - lastHugUiEmitRef.current > 350 && avatarHugState.cooldownUntil > nowMs - 600) {
@@ -313,7 +344,11 @@ export function UserAvatar() {
       avatarScale: cfg.avatarScale,
       nowMs,
       minMiDistOverride,
+      facingYawOverride,
     });
+    if (didCommitHugExitFacing && !isFirstPerson && facingYawOverride !== null) {
+      userAvatarState.heading = facingYawOverride;
+    }
 
     // Smooth First-Person eye height (standing vs bench vs grass/picnic) + subtle optional walk head-bob
     if (userAvatarState.speed > 0.15 && userAvatarState.posture !== 'sit') {

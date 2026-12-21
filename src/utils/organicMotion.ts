@@ -153,3 +153,236 @@ export function advanceGazeQueue(
   }
   return { active: queue[0], nextElapsed };
 }
+
+// ============================================================================
+// Layered Idle Fidgets, Peripheral Glances & Post-Drawing Vulnerability
+// ============================================================================
+
+export type IdleFidgetKind =
+  | 'none'
+  | 'weight_shift'
+  | 'toe_sway'
+  | 'shy_tuck'
+  | 'peripheral_glance';
+
+export interface IdleFidgetSchedulerState {
+  activeKind: IdleFidgetKind;
+  nextFidgetInSec: number;
+  elapsedSec: number;
+  durationSec: number;
+  sign: number;
+  glancePropIndex: number;
+}
+
+export interface IdleFidgetInput {
+  dt: number;
+  /** True ONLY when idle standing with no active chat/speech/thinking/walk/hug/action */
+  canRun: boolean;
+  isTwilightOrShyOrLonely: boolean;
+  propCount: number;
+  rng?: () => number;
+}
+
+export interface IdleFidgetOutput {
+  activeKind: IdleFidgetKind;
+  weightShiftRollRad: number;
+  toeSwayPhase: number;
+  shyTuckAmount: number;
+  peripheralGlanceActive: boolean;
+  peripheralGlancePropIndex: number;
+  peripheralGlanceHeadWeight: number;
+}
+
+function clampRangeOrganic(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+export function createIdleFidgetSchedulerState(initialDelaySec = 5.4): IdleFidgetSchedulerState {
+  return {
+    activeKind: 'none',
+    nextFidgetInSec: clampRangeOrganic(initialDelaySec, 4.5, 9.0),
+    elapsedSec: 0,
+    durationSec: 1.8,
+    sign: 1,
+    glancePropIndex: 0,
+  };
+}
+
+/**
+ * Irregular 4.5–9.0s idle fidget & peripheral glance scheduler:
+ * - Never interrupts chat, speech, thinking, walking, drawing, hugs, or solo actions.
+ * - Favors `shy_tuck` in twilight/shy/lonely states.
+ * - `peripheral_glance` lasts 1.2–2.2s toward a nearby dynamic prop with eyes + 35% head turn.
+ */
+export function stepIdleFidgetScheduler(
+  state: IdleFidgetSchedulerState,
+  input: IdleFidgetInput,
+  out: IdleFidgetOutput = {
+    activeKind: 'none',
+    weightShiftRollRad: 0,
+    toeSwayPhase: 0,
+    shyTuckAmount: 0,
+    peripheralGlanceActive: false,
+    peripheralGlancePropIndex: -1,
+    peripheralGlanceHeadWeight: 0.35,
+  },
+): IdleFidgetOutput {
+  const safeDt = clampRangeOrganic(input.dt, 0, 0.1);
+  const rng = input.rng ?? Math.random;
+
+  if (!input.canRun) {
+    state.activeKind = 'none';
+    state.elapsedSec = 0;
+    out.activeKind = 'none';
+    out.weightShiftRollRad = 0;
+    out.toeSwayPhase = 0;
+    out.shyTuckAmount = 0;
+    out.peripheralGlanceActive = false;
+    out.peripheralGlancePropIndex = -1;
+    out.peripheralGlanceHeadWeight = 0.35;
+    return out;
+  }
+
+  if (state.activeKind === 'none') {
+    state.nextFidgetInSec -= safeDt;
+    if (state.nextFidgetInSec <= 0) {
+      const roll = clampRangeOrganic(rng(), 0, 0.9999);
+      const canGlance = input.propCount > 0;
+      if (input.isTwilightOrShyOrLonely) {
+        // Favor shy_tuck (~44%) in twilight/shy/lonely states
+        if (roll < 0.44) {
+          state.activeKind = 'shy_tuck';
+          state.durationSec = 2.0 + rng() * 1.4;
+        } else if (roll < 0.68 && canGlance) {
+          state.activeKind = 'peripheral_glance';
+          state.durationSec = 1.2 + rng() * 1.0; // 1.2–2.2s
+          state.glancePropIndex = Math.floor(rng() * input.propCount) % input.propCount;
+        } else if (roll < 0.85) {
+          state.activeKind = 'weight_shift';
+          state.durationSec = 1.8 + rng() * 1.2;
+        } else {
+          state.activeKind = 'toe_sway';
+          state.durationSec = 1.6 + rng() * 1.0;
+        }
+      } else {
+        if (roll < 0.32 && canGlance) {
+          state.activeKind = 'peripheral_glance';
+          state.durationSec = 1.2 + rng() * 1.0; // 1.2–2.2s
+          state.glancePropIndex = Math.floor(rng() * input.propCount) % input.propCount;
+        } else if (roll < 0.6) {
+          state.activeKind = 'weight_shift';
+          state.durationSec = 1.6 + rng() * 1.2;
+        } else if (roll < 0.85) {
+          state.activeKind = 'toe_sway';
+          state.durationSec = 1.5 + rng() * 1.0;
+        } else {
+          state.activeKind = 'shy_tuck';
+          state.durationSec = 1.6 + rng() * 1.0;
+        }
+      }
+      state.elapsedSec = 0;
+      state.sign = -state.sign;
+      state.nextFidgetInSec = 4.5 + clampRangeOrganic(rng(), 0, 1) * 4.5; // 4.5–9.0s
+    }
+  } else {
+    state.elapsedSec += safeDt;
+    if (state.elapsedSec >= state.durationSec) {
+      state.activeKind = 'none';
+      state.elapsedSec = 0;
+    }
+  }
+
+  out.activeKind = state.activeKind;
+  out.weightShiftRollRad = 0;
+  out.toeSwayPhase = 0;
+  out.shyTuckAmount = 0;
+  out.peripheralGlanceActive = false;
+  out.peripheralGlancePropIndex = -1;
+  out.peripheralGlanceHeadWeight = 0.35;
+
+  if (state.activeKind === 'none') return out;
+
+  const p = clampRangeOrganic(state.elapsedSec / Math.max(0.1, state.durationSec), 0, 1);
+  const env = Math.sin(p * Math.PI);
+
+  if (state.activeKind === 'weight_shift') {
+    out.weightShiftRollRad = state.sign * 0.042 * env;
+  } else if (state.activeKind === 'toe_sway') {
+    out.toeSwayPhase = state.sign * Math.sin(p * Math.PI * 2) * env;
+  } else if (state.activeKind === 'shy_tuck') {
+    out.shyTuckAmount = 0.85 * env;
+  } else if (state.activeKind === 'peripheral_glance') {
+    out.peripheralGlanceActive = true;
+    out.peripheralGlancePropIndex = state.glancePropIndex;
+    out.peripheralGlanceHeadWeight = 0.35;
+  }
+
+  return out;
+}
+
+export const POST_DRAWING_VULNERABILITY_WINDOW_MS = 45_000;
+export const POST_DRAWING_EASEL_MAX_DIST_M = 2.0;
+export const POST_DRAWING_USER_MAX_DIST_M = 2.4;
+
+export interface PostDrawingVulnerabilityInput {
+  nowMs: number;
+  lastEaselDrawCompletedAtMs: number;
+  miDistToEaselM: number;
+  userDistToMiM: number;
+  isIdleStanding: boolean;
+  hasActiveChatReaction: boolean;
+  elapsedSec: number;
+}
+
+export interface PostDrawingVulnerabilityOutput {
+  active: boolean;
+  peekAtUser: boolean;
+  chinDipRad: number;
+  shoulderTuck: number;
+  requestShyMicroExpression: boolean;
+}
+
+/**
+ * Post-Easel Drawing Vulnerability:
+ * Within 45s after finishing an easel drawing, when Mi stands near the easel (<= 2.0m)
+ * and the user approaches within 2.4m, she alternates shy peeks between her drawing
+ * and the user with a gentle chin dip and shoulder tuck.
+ */
+export function evaluatePostDrawingVulnerability(
+  input: PostDrawingVulnerabilityInput,
+  out: PostDrawingVulnerabilityOutput = {
+    active: false,
+    peekAtUser: false,
+    chinDipRad: 0,
+    shoulderTuck: 0,
+    requestShyMicroExpression: false,
+  },
+): PostDrawingVulnerabilityOutput {
+  const ageMs = input.nowMs - input.lastEaselDrawCompletedAtMs;
+  const active =
+    input.isIdleStanding &&
+    input.lastEaselDrawCompletedAtMs > 0 &&
+    ageMs >= 0 &&
+    ageMs <= POST_DRAWING_VULNERABILITY_WINDOW_MS &&
+    input.miDistToEaselM <= POST_DRAWING_EASEL_MAX_DIST_M &&
+    input.userDistToMiM <= POST_DRAWING_USER_MAX_DIST_M;
+
+  if (!active) {
+    out.active = false;
+    out.peekAtUser = false;
+    out.chinDipRad = 0;
+    out.shoulderTuck = 0;
+    out.requestShyMicroExpression = false;
+    return out;
+  }
+
+  // Alternate gently between glancing at her easel drawing and peeking at the user
+  const cycle = Math.sin(input.elapsedSec * 0.9);
+  out.active = true;
+  out.peekAtUser = cycle >= 0;
+  out.chinDipRad = (5 * Math.PI) / 180;
+  out.shoulderTuck = 0.72;
+  out.requestShyMicroExpression = !input.hasActiveChatReaction;
+  return out;
+}
+

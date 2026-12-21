@@ -220,5 +220,6 @@ export function collectLiveSensoryPacket(
     moeTraits: cortexSnap.moeWeights,
     grudgeScore,
     nowMs,
+    userMessage: options.queryText,
   });
 }

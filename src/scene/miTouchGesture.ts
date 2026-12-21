@@ -336,3 +336,23 @@ export function selectMiCaressReaction(
     hearts: true,
   };
 }
+
+export const POKE_STARTLE_SHOULDER_HIKE_MS = 90;
+export const POKE_STARTLE_FLASH_MS = 350;
+
+export interface MiPokeStartleFlinchSpec {
+  shoulderHikeMs: number;
+  startleFlashMs: number;
+  flashExpression: 'startled_pinprick';
+  settlesInto: 'shy' | 'pouty';
+}
+
+export function getPokeStartleFlinchSpec(streak = 1): MiPokeStartleFlinchSpec {
+  return {
+    shoulderHikeMs: POKE_STARTLE_SHOULDER_HIKE_MS,
+    startleFlashMs: POKE_STARTLE_FLASH_MS,
+    flashExpression: 'startled_pinprick',
+    settlesInto: streak >= 2 ? 'pouty' : 'shy',
+  };
+}
+

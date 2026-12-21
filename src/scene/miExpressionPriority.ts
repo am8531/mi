@@ -54,6 +54,10 @@ export interface ExpressionPriorityInput {
   showEmoteGlyphs: boolean;
   // Layer B: optional lingering emotional state (grudge, warm afterglow, smug, wistful)
   lingeringEmotion?: string | null;
+  // Soft non-overriding micro-expressions (shy gaze aversion, post-drawing check-in)
+  microExpression?: string | null;
+  // Crisp 350ms fast-touch startled_pinprick flash before settling into shy/pouty
+  isStartleFlashNow?: boolean;
   // Priority 2: calm resting context
   isNapping: boolean;
   isDrawing: boolean;
@@ -123,6 +127,14 @@ export function resolveExpressionPriority(
     return res;
   }
 
+  if (input.isStartleFlashNow) {
+    res.emotion = 'startled_pinprick';
+    res.tier = 'reaction';
+    res.immediate = true;
+    res.emoteOverride = 'exclaim';
+    return res;
+  }
+
   if (input.isPokeReactionNow) {
     res.emotion = input.pokeEmotionKind;
     res.tier = 'reaction';
@@ -174,6 +186,16 @@ export function resolveExpressionPriority(
   const lingering = input.lingeringEmotion?.trim().toLowerCase();
   if (lingering && lingering !== 'neutral' && !input.isNapping) {
     res.emotion = lingering;
+    res.tier = 'resting';
+    res.immediate = false;
+    res.emoteOverride = input.isQuestionEmoteNow ? 'question' : undefined;
+    return res;
+  }
+
+  // Soft non-overriding micro-expression (e.g. shy gaze aversion / post-drawing check-in)
+  const micro = input.microExpression?.trim().toLowerCase();
+  if (micro && micro !== 'neutral' && !input.isNapping && !input.isThinking && !input.isDrawing) {
+    res.emotion = micro;
     res.tier = 'resting';
     res.immediate = false;
     res.emoteOverride = input.isQuestionEmoteNow ? 'question' : undefined;

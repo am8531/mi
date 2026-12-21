@@ -66,6 +66,7 @@ import {
   type Slot1EngineMode,
 } from './miLiteRtLlmBridge';
 import { miNativeSenses } from './miNativeSenses';
+import { miPromptConfig } from './miPromptConfig';
 import { estimateTokenCount, type VoiceChatMessage } from './voicePromptAndParser';
 
 export {
@@ -1744,6 +1745,8 @@ class MiNativeLlmManager {
       return null;
     }
 
+    const { sampling } = miPromptConfig.getConfig();
+
     if (this.activeEngine === 'litertlm') {
       const modelLabel = this.getActiveModelLabel() ?? 'LiteRT-LM';
       const badgeLabel = formatNativeModelBadgeName(modelLabel);
@@ -1752,7 +1755,10 @@ class MiNativeLlmManager {
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
       ];
-      const maxTokens = Math.max(80, Math.min(220, Math.round(input.maxTokens ?? 140)));
+      const maxTokens = Math.max(
+        32,
+        Math.min(320, Math.round(input.maxTokens ?? sampling.maxTokens)),
+      );
 
       this.chatInProgress = true;
       miNativeSenses.setLlmBusy(true);
@@ -1761,22 +1767,21 @@ class MiNativeLlmManager {
         // Stateless one-shot chat turn: reuses the already-loaded NPU/GPU Engine via a fresh
         // temporary Conversation with ZERO reload and ZERO stale [LIVE SCENE] or malformed-turn
         // KV-cache accumulation. If a background one-shot is finishing, politely retry briefly.
-        let genRes = await MiLiteRtLlm.generateOneShot({
+        const oneShotReq = {
           prompt: userPrompt,
           systemPrompt,
-          temperature: 0.72,
+          temperature: sampling.temperature,
+          topP: sampling.topP,
+          topK: sampling.topK,
+          seed: sampling.seed,
           maxTokens,
-        });
+        };
+        let genRes = await MiLiteRtLlm.generateOneShot(oneShotReq);
         let busyRetries = 0;
         while (genRes.skipped && genRes.reason === 'busy' && busyRetries < 8) {
           busyRetries += 1;
           await new Promise((resolve) => setTimeout(resolve, 180));
-          genRes = await MiLiteRtLlm.generateOneShot({
-            prompt: userPrompt,
-            systemPrompt,
-            temperature: 0.72,
-            maxTokens,
-          });
+          genRes = await MiLiteRtLlm.generateOneShot(oneShotReq);
         }
 
         const latencyMs = Math.max(1, Math.round(genRes.latencyMs || performance.now() - t0));
@@ -1859,7 +1864,7 @@ class MiNativeLlmManager {
     const modelKey: NativeGgufModelKey | 'custom' = this.activeModelKey ?? 'custom';
     const modelLabel = this.getActiveModelLabel() ?? 'Native GGUF';
     const badgeLabel = formatNativeModelBadgeName(modelLabel);
-    const maxTokens = input.maxTokens ?? 130;
+    const maxTokens = Math.max(32, Math.min(320, Math.round(input.maxTokens ?? sampling.maxTokens)));
 
     this.chatInProgress = true;
     miNativeSenses.setLlmBusy(true);
@@ -1922,10 +1927,12 @@ class MiNativeLlmManager {
       const payload1 = buildChatCompletionsRequestBody(messages1, {
         maxTokens,
         cachePrompt: true,
-        temperature: 0.72,
-        topP: 0.9,
-        minP: 0.06,
-        repeatPenalty: 1.12,
+        temperature: sampling.temperature,
+        topP: sampling.topP,
+        topK: sampling.topK,
+        minP: sampling.minP,
+        repeatPenalty: sampling.repeatPenalty,
+        seed: sampling.seed,
         useCognitiveJsonSchema: true,
         includeChatTemplateKwargs: false,
       });
@@ -1976,10 +1983,12 @@ class MiNativeLlmManager {
       const payload2 = buildChatCompletionsRequestBody(messages1, {
         maxTokens,
         cachePrompt: true,
-        temperature: 0.72,
-        topP: 0.9,
-        minP: 0.06,
-        repeatPenalty: 1.12,
+        temperature: sampling.temperature,
+        topP: sampling.topP,
+        topK: sampling.topK,
+        minP: sampling.minP,
+        repeatPenalty: sampling.repeatPenalty,
+        seed: sampling.seed,
         useCognitiveJsonSchema: false,
         includeChatTemplateKwargs: false,
       });

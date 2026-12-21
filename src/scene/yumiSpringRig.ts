@@ -753,3 +753,320 @@ export function stepPhysicsBlocks(
 
   return outEvents;
 }
+
+// ============================================================================
+// Pre-Walk Anticipation & Stop Settle, Fast-Touch Startle Flinch & Mood Physics
+// ============================================================================
+
+export const WALK_ANTICIPATION_MIN_SEC = 0.22;
+export const WALK_ANTICIPATION_MAX_SEC = 0.36;
+export const WALK_ANTICIPATION_RELUCTANT_MIN_SEC = 0.5;
+export const WALK_ANTICIPATION_RELUCTANT_MAX_SEC = 0.65;
+export const WALK_ANTICIPATION_LEAN_RAD = (4 * Math.PI) / 180; // +4° forward lean
+
+export type WalkMotionPhase = 'idle' | 'anticipating' | 'walking';
+
+export interface WalkMotionPolishState {
+  phase: WalkMotionPhase;
+  anticipationElapsedSec: number;
+  anticipationDurationSec: number;
+  reluctant: boolean;
+  sideGlanceSign: number;
+  settlePitchSpring: Spring1D;
+  settleSquashSpring: Spring1D;
+  wasMoving: boolean;
+  peakSpeed: number;
+}
+
+export interface WalkMotionPolishInput {
+  dt: number;
+  wantsMove: boolean;
+  isKeyWalking: boolean;
+  grudgeScore: number;
+  shyness: number;
+  currentSpeed: number;
+  rng?: () => number;
+}
+
+export interface WalkMotionPolishOutput {
+  phase: WalkMotionPhase;
+  holdStride: boolean;
+  anticipationLeanRad: number;
+  sideGlanceYawRad: number;
+  settleForwardPitchRad: number;
+  settleScaleYOffset: number;
+}
+
+export function createWalkMotionPolishState(): WalkMotionPolishState {
+  return {
+    phase: 'idle',
+    anticipationElapsedSec: 0,
+    anticipationDurationSec: 0.28,
+    reluctant: false,
+    sideGlanceSign: 1,
+    settlePitchSpring: createSpring1D(0),
+    settleSquashSpring: createSpring1D(0),
+    wasMoving: false,
+    peakSpeed: 0,
+  };
+}
+
+/**
+ * Pre-Walk Anticipation & Stop Settle:
+ * - Starting a walk from idle enters a 220–360ms anticipation beat (extended to
+ *   500–650ms with a small side-glance when grudge >= 0.4 or shyness >= 0.7) with
+ *   a subtle +4° forward lean before full stride begins.
+ * - Direct WASD key walking skips the hold so keyboard control remains immediate.
+ * - On arrival (`wasMoving` true -> false), injects a damped forward-and-back
+ *   settle impulse into second-order springs.
+ */
+export function stepWalkMotionPolish(
+  state: WalkMotionPolishState,
+  input: WalkMotionPolishInput,
+  out: WalkMotionPolishOutput = {
+    phase: 'idle',
+    holdStride: false,
+    anticipationLeanRad: 0,
+    sideGlanceYawRad: 0,
+    settleForwardPitchRad: 0,
+    settleScaleYOffset: 0,
+  },
+): WalkMotionPolishOutput {
+  const safeDt = clampNumber(input.dt, 0, 0.08);
+  const rng = input.rng ?? Math.random;
+
+  if (input.wantsMove) {
+    if (input.isKeyWalking) {
+      state.phase = 'walking';
+      state.anticipationElapsedSec = 0;
+      state.reluctant = false;
+    } else if (state.phase === 'idle') {
+      const isReluctant = input.grudgeScore >= 0.4 || input.shyness >= 0.7;
+      state.phase = 'anticipating';
+      state.anticipationElapsedSec = 0;
+      state.reluctant = isReluctant;
+      state.sideGlanceSign = -state.sideGlanceSign;
+      const u = clampNumber(rng(), 0, 1);
+      state.anticipationDurationSec = isReluctant
+        ? WALK_ANTICIPATION_RELUCTANT_MIN_SEC +
+          u * (WALK_ANTICIPATION_RELUCTANT_MAX_SEC - WALK_ANTICIPATION_RELUCTANT_MIN_SEC)
+        : WALK_ANTICIPATION_MIN_SEC +
+          u * (WALK_ANTICIPATION_MAX_SEC - WALK_ANTICIPATION_MIN_SEC);
+    } else if (state.phase === 'anticipating') {
+      state.anticipationElapsedSec += safeDt;
+      if (state.anticipationElapsedSec >= state.anticipationDurationSec) {
+        state.phase = 'walking';
+      }
+    }
+    if (state.phase === 'walking') {
+      state.peakSpeed = Math.max(state.peakSpeed, Math.max(0, input.currentSpeed));
+    }
+  } else {
+    // Arrival transition: inject damped forward-and-back settle impulse
+    if (state.wasMoving && state.phase === 'walking') {
+      const speedFactor = clampNumber(Math.max(0.55, state.peakSpeed / 1.8), 0.55, 1.35);
+      state.settlePitchSpring.vel += 1.45 * speedFactor;
+      state.settleSquashSpring.vel -= 0.42 * speedFactor;
+    }
+    state.phase = 'idle';
+    state.anticipationElapsedSec = 0;
+    state.reluctant = false;
+    state.peakSpeed = 0;
+  }
+
+  state.wasMoving = input.wantsMove && state.phase === 'walking';
+
+  // Step stop-settle springs back toward 0
+  stepSpring1D(state.settlePitchSpring, 0, 118, 13.5, safeDt);
+  stepSpring1D(state.settleSquashSpring, 0, 165, 16.0, safeDt);
+
+  let anticipationLeanRad = 0;
+  let sideGlanceYawRad = 0;
+  if (state.phase === 'anticipating') {
+    const p = clampNumber(
+      state.anticipationElapsedSec / Math.max(0.05, state.anticipationDurationSec),
+      0,
+      1,
+    );
+    // Smooth ramp into +4° forward lean before first stride
+    anticipationLeanRad = WALK_ANTICIPATION_LEAN_RAD * Math.sin(p * Math.PI * 0.5);
+    if (state.reluctant) {
+      sideGlanceYawRad = state.sideGlanceSign * 0.26 * Math.sin(p * Math.PI);
+    }
+  }
+
+  out.phase = state.phase;
+  out.holdStride = state.phase === 'anticipating';
+  out.anticipationLeanRad = anticipationLeanRad;
+  out.sideGlanceYawRad = sideGlanceYawRad;
+  out.settleForwardPitchRad = clampNumber(state.settlePitchSpring.pos, -0.09, 0.11);
+  out.settleScaleYOffset = clampNumber(state.settleSquashSpring.pos, -0.06, 0.05);
+  return out;
+}
+
+export const STARTLE_FLINCH_HIKE_SEC = 0.09; // 90ms upward shoulder hike
+export const STARTLE_FLINCH_FLASH_SEC = 0.35; // 350ms startled_pinprick micro-flash
+
+export interface StartleFlinchState {
+  active: boolean;
+  elapsedSec: number;
+  shoulderHikeSpring: Spring1D;
+  recoilPitchSpring: Spring1D;
+}
+
+export interface StartleFlinchOutput {
+  active: boolean;
+  isStartleFlashNow: boolean;
+  shoulderHikeOffset: number;
+  torsoRecoilPitchRad: number;
+}
+
+export function createStartleFlinchState(): StartleFlinchState {
+  return {
+    active: false,
+    elapsedSec: 0,
+    shoulderHikeSpring: createSpring1D(0),
+    recoilPitchSpring: createSpring1D(0),
+  };
+}
+
+/**
+ * Triggers a crisp 90ms upward shoulder hike + slight torso recoil impulse
+ * paired with a 350ms `startled_pinprick` micro-flash before settling.
+ */
+export function triggerStartleFlinch(state: StartleFlinchState): void {
+  state.active = true;
+  state.elapsedSec = 0;
+  state.shoulderHikeSpring.vel = Math.max(state.shoulderHikeSpring.vel, 2.65);
+  state.recoilPitchSpring.vel = Math.min(state.recoilPitchSpring.vel, -1.85);
+}
+
+export function stepStartleFlinch(
+  state: StartleFlinchState,
+  dt: number,
+  out: StartleFlinchOutput = {
+    active: false,
+    isStartleFlashNow: false,
+    shoulderHikeOffset: 0,
+    torsoRecoilPitchRad: 0,
+  },
+): StartleFlinchOutput {
+  const safeDt = clampNumber(dt, 0, 0.08);
+  if (state.active) {
+    state.elapsedSec += safeDt;
+    const hikeTarget = state.elapsedSec < STARTLE_FLINCH_HIKE_SEC ? 0.14 : 0;
+    const recoilTarget = state.elapsedSec < STARTLE_FLINCH_HIKE_SEC ? -0.075 : 0;
+    stepSpring1D(state.shoulderHikeSpring, hikeTarget, 340, 24, safeDt);
+    stepSpring1D(state.recoilPitchSpring, recoilTarget, 220, 18, safeDt);
+    if (
+      state.elapsedSec > 0.7 &&
+      Math.abs(state.shoulderHikeSpring.pos) < 0.002 &&
+      Math.abs(state.recoilPitchSpring.pos) < 0.002
+    ) {
+      state.active = false;
+      state.shoulderHikeSpring.pos = 0;
+      state.shoulderHikeSpring.vel = 0;
+      state.recoilPitchSpring.pos = 0;
+      state.recoilPitchSpring.vel = 0;
+    }
+  }
+
+  out.active = state.active;
+  out.isStartleFlashNow = state.active && state.elapsedSec < STARTLE_FLINCH_FLASH_SEC;
+  out.shoulderHikeOffset = clampNumber(state.shoulderHikeSpring.pos, -0.02, 0.18);
+  out.torsoRecoilPitchRad = clampNumber(state.recoilPitchSpring.pos, -0.11, 0.04);
+  return out;
+}
+
+export const MOOD_LOW_ENERGY_BREATH_SCALE = 0.72;
+export const MOOD_LOW_ENERGY_CHIN_DIP_RAD = (6 * Math.PI) / 180; // -6° chin dip (+X pitch dips chin)
+export const MOOD_BRIGHT_BOUNCE_SCALE = 1.12;
+
+export interface MoodMotionPhysicsInput {
+  mood: string;
+  dominantEmotion: string;
+  isTwilightOrNight: boolean;
+  isLonely: boolean;
+}
+
+export interface MoodMotionPhysics {
+  breathRateScale: number;
+  springStiffnessScale: number;
+  springDampingScale: number;
+  baselineChinDipRad: number;
+  bounceScale: number;
+  postureSlumpOffset: number;
+}
+
+/**
+ * Smoothly modulates breathing rate, spring stiffness/damping, baseline chin pitch,
+ * and walk/idle bounce by mood and ambient lighting:
+ * - lonely / sleepy / twilight -> 0.72x breathing, softer damping, -6° chin dip
+ * - happy / playful / excited -> 1.12x bounce & brighter upright posture
+ */
+export function computeMoodMotionPhysics(
+  input: MoodMotionPhysicsInput,
+  out: MoodMotionPhysics = {
+    breathRateScale: 1,
+    springStiffnessScale: 1,
+    springDampingScale: 1,
+    baselineChinDipRad: 0,
+    bounceScale: 1,
+    postureSlumpOffset: 0,
+  },
+): MoodMotionPhysics {
+  const m = (input.mood || '').toLowerCase();
+  const d = (input.dominantEmotion || '').toLowerCase();
+
+  const isLowEnergy =
+    input.isTwilightOrNight ||
+    input.isLonely ||
+    m === 'sleepy' ||
+    m === 'sad' ||
+    d === 'sleepy' ||
+    d === 'sleepy_drowsy' ||
+    d === 'sleepy_heavy' ||
+    d === 'lonely' ||
+    d === 'melancholy';
+
+  const isBright =
+    !isLowEnergy &&
+    (m === 'happy' ||
+      m === 'playful' ||
+      m === 'excited' ||
+      d === 'happy' ||
+      d === 'playful' ||
+      d === 'playful_wink' ||
+      d === 'joyful_giddy' ||
+      d === 'excited' ||
+      d === 'fascinated_sparkle');
+
+  if (isLowEnergy) {
+    out.breathRateScale = MOOD_LOW_ENERGY_BREATH_SCALE;
+    out.springStiffnessScale = 0.78;
+    out.springDampingScale = 0.84;
+    out.baselineChinDipRad = MOOD_LOW_ENERGY_CHIN_DIP_RAD;
+    out.bounceScale = 0.85;
+    out.postureSlumpOffset = 0.055;
+    return out;
+  }
+
+  if (isBright) {
+    out.breathRateScale = 1.08;
+    out.springStiffnessScale = 1.12;
+    out.springDampingScale = 0.96;
+    out.baselineChinDipRad = -(2.2 * Math.PI) / 180; // brighter lifted chin
+    out.bounceScale = MOOD_BRIGHT_BOUNCE_SCALE;
+    out.postureSlumpOffset = -0.04;
+    return out;
+  }
+
+  out.breathRateScale = 1.0;
+  out.springStiffnessScale = 1.0;
+  out.springDampingScale = 1.0;
+  out.baselineChinDipRad = 0;
+  out.bounceScale = 1.0;
+  out.postureSlumpOffset = 0;
+  return out;
+}
+

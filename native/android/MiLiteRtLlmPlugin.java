@@ -234,17 +234,30 @@ public class MiLiteRtLlmPlugin extends Plugin {
     }
 
     private ConversationConfig buildConversationConfig(String systemPrompt) {
-        return buildConversationConfig(systemPrompt, 0.8f);
+        return buildConversationConfig(systemPrompt, 40, 0.95f, 0.8f, -1);
     }
 
     private ConversationConfig buildConversationConfig(String systemPrompt, float temperature) {
+        return buildConversationConfig(systemPrompt, 40, 0.95f, temperature, -1);
+    }
+
+    private ConversationConfig buildConversationConfig(
+        String systemPrompt,
+        int topK,
+        float topP,
+        float temperature,
+        int seed
+    ) {
         Contents systemInstruction = (systemPrompt != null && !systemPrompt.trim().isEmpty())
             ? Contents.Companion.of(systemPrompt.trim())
             : null;
-        float safeTemp = Float.isNaN(temperature) ? 0.8f : Math.max(0.05f, Math.min(1.5f, temperature));
-        SamplerConfig samplerConfig = Math.abs(safeTemp - 0.8f) < 0.001f
-            ? new SamplerConfig(40, 0.95f, 0.8f, 0)
-            : new SamplerConfig(40, 0.95f, safeTemp, 0);
+        int safeTopK = Math.max(1, Math.min(200, topK));
+        float safeTopP = Float.isNaN(topP) ? 0.95f : Math.max(0.05f, Math.min(1.0f, topP));
+        float safeTemp = Float.isNaN(temperature) ? 0.72f : Math.max(0.0f, Math.min(2.0f, temperature));
+        int safeSeed = seed < 0
+            ? (new java.util.Random().nextInt(Integer.MAX_VALUE - 1) + 1)
+            : seed;
+        SamplerConfig samplerConfig = new SamplerConfig(safeTopK, safeTopP, safeTemp, safeSeed);
         Map<String, Object> extraContext = new HashMap<>();
         extraContext.put("enable_thinking", Boolean.FALSE);
         return new ConversationConfig(
@@ -480,8 +493,14 @@ public class MiLiteRtLlmPlugin extends Plugin {
     public void generateOneShot(PluginCall call) {
         final String prompt = call.getString("prompt");
         final String systemPrompt = call.getString("systemPrompt", null);
-        final Float tempBoxed = call.getFloat("temperature", 0.68f);
-        final float temperature = tempBoxed != null ? tempBoxed : 0.68f;
+        final Integer topKBoxed = call.getInt("topK", 40);
+        final int topK = topKBoxed != null ? topKBoxed : 40;
+        final Float topPBoxed = call.getFloat("topP", 0.95f);
+        final float topP = topPBoxed != null ? topPBoxed : 0.95f;
+        final Float tempBoxed = call.getFloat("temperature", 0.72f);
+        final float temperature = tempBoxed != null ? tempBoxed : 0.72f;
+        final Integer seedBoxed = call.getInt("seed", -1);
+        final int seed = seedBoxed != null ? seedBoxed : -1;
         final Integer maxTokensBoxed = call.getInt("maxTokens", 140);
         final int maxTokens = maxTokensBoxed != null ? maxTokensBoxed : 140;
 
@@ -529,7 +548,13 @@ public class MiLiteRtLlmPlugin extends Plugin {
                 }
 
                 long t0 = System.currentTimeMillis();
-                ConversationConfig tempConfig = buildConversationConfig(systemPrompt, temperature);
+                ConversationConfig tempConfig = buildConversationConfig(
+                    systemPrompt,
+                    topK,
+                    topP,
+                    temperature,
+                    seed
+                );
                 tempConv = engine.createConversation(tempConfig);
                 Message reply = tempConv.sendMessage(prompt.trim());
                 String raw = reply != null ? reply.toString() : "";

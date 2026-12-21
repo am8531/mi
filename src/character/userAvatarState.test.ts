@@ -369,3 +369,71 @@ test('sanitizeMiTuneConfig preserves avatar + First-Person defaults and clamps i
   assert.equal(clamped.avatar.firstPersonLookSensitivity, 2.2);
   assert.equal(clamped.avatar.firstPersonHeadBob, false);
 });
+
+test('facingYawOverride prevents reverse step-back auto-facing and commitAvatarFacingYaw holds orientation in idle', async () => {
+  const { commitAvatarFacingYaw } = await import('./userAvatarState');
+  const faceMiYaw = Math.atan2(0 - 0, 0 - 1.0); // PI (facing -Z toward Mi at origin)
+  const st = makeState({
+    x: 0,
+    z: 0.65,
+    heading: faceMiYaw,
+    walkTarget: { x: 0, z: 1.25 }, // moving backward (+Z, away from Mi)
+  });
+
+  // Step backward toward +Z while locked to faceMiYaw (-Z)
+  for (let i = 0; i < 15; i++) {
+    stepAvatarMovement(st, {
+      joyX: 0,
+      joyY: 0,
+      camForwardX: 0,
+      camForwardZ: -1,
+      camRightX: 1,
+      camRightZ: 0,
+      dt: 0.033,
+      clearingRadius: 30,
+      miX: 0,
+      miZ: 0,
+      colliders: [],
+      moveSpeedScale: 1.0,
+      avatarScale: 1.08,
+      nowMs: 1000 + i * 33,
+      minMiDistOverride: 0.56,
+      facingYawOverride: faceMiYaw,
+    });
+  }
+  assert.ok(st.z > 0.9, `expected avatar to step backward toward +Z, got z=${st.z}`);
+  assert.ok(
+    Math.abs(normalizeAngleDelta(st.heading - faceMiYaw)) < 0.05,
+    `expected heading to stay locked to faceMiYaw while backing up, got ${st.heading}`,
+  );
+
+  // Commit final yaw on exit: clears velocity/target and holds heading across subsequent idle frames
+  commitAvatarFacingYaw(st, faceMiYaw, true);
+  assert.equal(st.walkTarget, null);
+  assert.equal(st.vx, 0);
+  assert.equal(st.vz, 0);
+  assert.equal(st.speed, 0);
+
+  for (let i = 0; i < 10; i++) {
+    stepAvatarMovement(st, {
+      joyX: 0,
+      joyY: 0,
+      camForwardX: 0,
+      camForwardZ: -1,
+      camRightX: 1,
+      camRightZ: 0,
+      dt: 0.033,
+      clearingRadius: 30,
+      miX: 0,
+      miZ: 0,
+      colliders: [],
+      moveSpeedScale: 1.0,
+      avatarScale: 1.08,
+      nowMs: 2000 + i * 33,
+    });
+  }
+  assert.ok(
+    Math.abs(normalizeAngleDelta(st.heading - faceMiYaw)) < 0.01,
+    `expected committed heading to hold steady on idle frames, got ${st.heading}`,
+  );
+});

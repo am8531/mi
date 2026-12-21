@@ -49,6 +49,8 @@ export interface AvatarHugRuntimeState {
   hudLabel: string;
   miStandsStubborn: boolean;
   wasFirstPersonAtStart: boolean;
+  lastFaceMiYaw: number;
+  lastMiFaceAvatarYaw: number;
 }
 
 export interface AvatarHugUiSnapshot {
@@ -79,6 +81,12 @@ export interface HugStepOutput {
   avatarMoveTarget: [number, number] | null;
   /** Desired Mi walk target [x, z] during approach (null if Mi stands stubbornly or already close). */
   miMoveTarget: [number, number] | null;
+  /** Explicit yaw pointing user avatar toward Mi during embrace & post-hug step-back release. */
+  avatarFacingYawOverride: number | null;
+  /** Explicit yaw pointing Mi toward user avatar during embrace & post-hug step-back release. */
+  miFacingYawOverride: number | null;
+  /** True on the single frame release finishes cleanly so callers commit final face-to-face yaw. */
+  commitFacingOnExit: boolean;
   /** True on the single frame the embrace begins (normal) or softens (grudge resist -> embrace). */
   fireHeartBurstNow: boolean;
   /** True on the single frame the hug dialogue + cortex comfort reward should fire. */
@@ -99,6 +107,21 @@ export interface HugStepOutput {
   collisionDistOverride: number | null;
   /** Accurate HUD status pill text while hug is active, or empty string when inactive. */
   hudLabel: string;
+}
+
+export function computeFaceTargetYaw(
+  fromX: number,
+  fromZ: number,
+  toX: number,
+  toZ: number,
+  fallbackYaw = 0,
+): number {
+  const dx = toX - fromX;
+  const dz = toZ - fromZ;
+  if (dx * dx + dz * dz < 1e-8) {
+    return fallbackYaw;
+  }
+  return Math.atan2(dx, dz);
 }
 
 export function createInitialHugState(): AvatarHugRuntimeState {
@@ -123,6 +146,8 @@ export function createInitialHugState(): AvatarHugRuntimeState {
     hudLabel: '',
     miStandsStubborn: false,
     wasFirstPersonAtStart: false,
+    lastFaceMiYaw: Math.PI,
+    lastMiFaceAvatarYaw: 0,
   };
 }
 
@@ -255,6 +280,9 @@ export function stepAvatarHugState(
     cancelledByJoystick: false,
     avatarMoveTarget: null,
     miMoveTarget: null,
+    avatarFacingYawOverride: null,
+    miFacingYawOverride: null,
+    commitFacingOnExit: false,
     fireHeartBurstNow: false,
     fireHugReactionNow: false,
     fireGrudgeSoftenNow: false,
@@ -286,6 +314,23 @@ export function stepAvatarHugState(
   const dist = Math.hypot(dx, dz);
   const nx = dist > 0.001 ? dx / dist : 0;
   const nz = dist > 0.001 ? dz / dist : 1;
+
+  const faceMiYaw = computeFaceTargetYaw(
+    input.avatarX,
+    input.avatarZ,
+    input.miX,
+    input.miZ,
+    state.lastFaceMiYaw,
+  );
+  const miFaceAvatarYaw = computeFaceTargetYaw(
+    input.miX,
+    input.miZ,
+    input.avatarX,
+    input.avatarZ,
+    state.lastMiFaceAvatarYaw,
+  );
+  state.lastFaceMiYaw = faceMiYaw;
+  state.lastMiFaceAvatarYaw = miFaceAvatarYaw;
 
   const targetDist = input.isFirstPerson ? HUG_TARGET_DIST_1P : HUG_TARGET_DIST_3P;
   const releaseDist = input.isFirstPerson ? HUG_RELEASE_DIST_1P : HUG_RELEASE_DIST_3P;
@@ -345,6 +390,8 @@ export function stepAvatarHugState(
     out.miExpression = phaseElapsed < 550 ? 'tsundere_avert' : 'flustered_blush';
     state.hudLabel = 'Reluctantly letting you hug her';
     out.hudLabel = state.hudLabel;
+    out.avatarFacingYawOverride = faceMiYaw;
+    out.miFacingYawOverride = miFaceAvatarYaw;
 
     if (phaseElapsed >= HUG_RESIST_MS) {
       state.phase = 'embrace';
@@ -400,6 +447,8 @@ export function stepAvatarHugState(
     out.miEmbraceBlend = blend;
     out.miExpression = state.activeExpression;
     out.hudLabel = state.hudLabel;
+    out.avatarFacingYawOverride = faceMiYaw;
+    out.miFacingYawOverride = miFaceAvatarYaw;
 
     if (phaseElapsed >= state.embraceDurationMs) {
       state.phase = 'release';
@@ -432,13 +481,16 @@ export function stepAvatarHugState(
       state.releaseTargetAvatarZ - input.avatarZ,
     );
     out.avatarMoveTarget =
-      distToRelease > 0.08 ? [state.releaseTargetAvatarX, state.releaseTargetAvatarZ] : null;
+      distToRelease > 0.03 ? [state.releaseTargetAvatarX, state.releaseTargetAvatarZ] : null;
     out.embraceBlend = Math.max(0, 1 - phaseElapsed / 260);
     out.miEmbraceBlend = out.embraceBlend;
     out.miExpression = state.afterglowExpression;
     out.hudLabel = 'Warm after a hug';
+    // Keep both characters facing each other during the entire post-hug step-back!
+    out.avatarFacingYawOverride = faceMiYaw;
+    out.miFacingYawOverride = miFaceAvatarYaw;
 
-    if (phaseElapsed >= HUG_RELEASE_DURATION_MS || distToRelease <= 0.08) {
+    if (phaseElapsed >= HUG_RELEASE_DURATION_MS || distToRelease <= 0.03) {
       state.phase = 'none';
       state.phaseStartedAt = input.nowMs;
       state.activeExpression = null;
@@ -449,6 +501,7 @@ export function stepAvatarHugState(
       out.embraceBlend = 0;
       out.miEmbraceBlend = 0;
       out.hudLabel = '';
+      out.commitFacingOnExit = true;
     } else {
       out.phase = 'release';
     }

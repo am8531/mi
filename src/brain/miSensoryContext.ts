@@ -17,6 +17,7 @@ import type { GardenWeather, TimeOfDay } from '../types';
 import type { CortexMoeTrait } from './miBuiltInCortex';
 import type { WorkerHomeostaticDrives } from './miBrainWorkerKernel';
 import { estimateTokenCount } from './voicePromptAndParser';
+import { miPromptConfig } from './miPromptConfig';
 
 export type SensoryEventKind =
   | 'touch_caress'
@@ -90,6 +91,13 @@ export interface SensoryWorldPacketInput {
   nowMs?: number;
   sensoryWindowMs?: number;
   maxChars?: number;
+  /** Optional current user message; used to surface Sky line on demand when includeSky is false. */
+  userMessage?: string;
+  includeSky?: boolean;
+  includeActivity?: boolean;
+  includeNearbyProps?: boolean;
+  includeMood?: boolean;
+  includeMemories?: boolean;
 }
 
 export interface SensoryWorldPacketOutput {
@@ -317,9 +325,17 @@ export function resolveDominantMoeFacet(
   return best;
 }
 
+const SKY_WEATHER_TIME_QUERY_RE =
+  /\b(sky|weather|cloud|clouds|rain|raining|drizzle|sun|sunlight|sunset|sunrise|dawn|dusk|twilight|night|day|daylight|daytime|morning|afternoon|evening|stars|starry|moon|light|lighting|dark|bright|time|petals|wind|breeze)\b/i;
+
+export function userMessageAsksAboutSky(userMessage?: string): boolean {
+  return SKY_WEATHER_TIME_QUERY_RE.test(userMessage ?? '');
+}
+
 /**
  * Pure builder producing a concise, factual `[LIVE SCENE]` block (2–3 plain-English lines,
  * plus optional high-confidence recalled memories) with zero raw variable dumps.
+ * Respects `miPromptConfig.getConfig().context` toggles (with per-call override support).
  */
 export function buildSensoryWorldPacket(
   input: SensoryWorldPacketInput,
@@ -329,16 +345,26 @@ export function buildSensoryWorldPacket(
   const maxChars = Math.max(320, Math.min(1040, input.maxChars ?? DEFAULT_MAX_PACKET_CHARS));
   const minScore = input.minMemoryScore ?? MIN_RECALLED_MEMORY_SCORE;
 
+  const ctxCfg = miPromptConfig.getConfig().context;
+  const includeSky =
+    (input.includeSky ?? ctxCfg.includeSky) || userMessageAsksAboutSky(input.userMessage);
+  const includeActivity = input.includeActivity ?? ctxCfg.includeActivity;
+  const includeNearbyProps = input.includeNearbyProps ?? ctxCfg.includeNearbyProps;
+  const includeMood = input.includeMood ?? ctxCfg.includeMood;
+  const includeMemories = input.includeMemories ?? ctxCfg.includeMemories;
+
   const driveSummary = summarizeDrivesReadable(input.drives, input.grudgeScore);
   const dominantFacet = resolveDominantMoeFacet(input.moeTraits, input.drives, input.grudgeScore);
 
-  const nearbyList = Array.from(
-    new Set(
-      (input.nearbyPropsWithin5m ?? [])
-        .map((p) => cleanLine(p, 24))
-        .filter(Boolean),
-    ),
-  ).slice(0, 1);
+  const nearbyList = includeNearbyProps
+    ? Array.from(
+        new Set(
+          (input.nearbyPropsWithin5m ?? [])
+            .map((p) => cleanLine(p, 24))
+            .filter(Boolean),
+        ),
+      ).slice(0, 1)
+    : [];
 
   const userDistPart = input.avatar.present
     ? [
@@ -357,57 +383,66 @@ export function buildSensoryWorldPacket(
     .map((ev) => cleanLine(ev.description, 52));
 
   const combinedMemories: string[] = [];
-  const seenMem = new Set<string>();
-  const pushMem = (raw: string) => {
-    const cleaned = cleanLine(raw, 72);
-    if (!cleaned) return;
-    const key = cleaned.toLowerCase();
-    if (seenMem.has(key)) return;
-    seenMem.add(key);
-    combinedMemories.push(cleaned);
-  };
+  if (includeMemories) {
+    const seenMem = new Set<string>();
+    const pushMem = (raw: string) => {
+      const cleaned = cleanLine(raw, 72);
+      if (!cleaned) return;
+      const key = cleaned.toLowerCase();
+      if (seenMem.has(key)) return;
+      seenMem.add(key);
+      combinedMemories.push(cleaned);
+    };
 
-  if (input.scoredMemories && input.scoredMemories.length > 0) {
-    const qualified = [...input.scoredMemories]
-      .filter((m) => m && Number.isFinite(m.score) && m.score >= minScore)
-      .sort((a, b) => b.score - a.score);
-    for (const m of qualified) {
-      if (combinedMemories.length >= 3) break;
-      pushMem(m.text);
+    if (input.scoredMemories && input.scoredMemories.length > 0) {
+      const qualified = [...input.scoredMemories]
+        .filter((m) => m && Number.isFinite(m.score) && m.score >= minScore)
+        .sort((a, b) => b.score - a.score);
+      for (const m of qualified) {
+        if (combinedMemories.length >= 3) break;
+        pushMem(m.text);
+      }
+    } else {
+      for (const m of input.recalledMemories ?? []) {
+        if (combinedMemories.length >= 3) break;
+        pushMem(m);
+      }
     }
-  } else {
-    for (const m of input.recalledMemories ?? []) {
+    for (const imp of input.slot2Impressions ?? []) {
       if (combinedMemories.length >= 3) break;
-      pushMem(m);
+      pushMem(imp);
     }
-  }
-  for (const imp of input.slot2Impressions ?? []) {
-    if (combinedMemories.length >= 3) break;
-    pushMem(imp);
   }
 
   const activityPhrase = describeMiActivityPlainEnglish(input.miActivity);
-  const bodyDetails: string[] = [
-    `You are currently: ${activityPhrase}`,
-    userDistPart,
-  ];
-  if (nearbyList.length > 0) {
+  const bodyDetails: string[] = [];
+  if (includeActivity) {
+    bodyDetails.push(`You are currently: ${activityPhrase}`);
+  }
+  bodyDetails.push(userDistPart);
+  if (includeNearbyProps && nearbyList.length > 0) {
     bodyDetails.push(`near ${nearbyList.join(', ')}`);
   }
   if (filteredEvents.length > 0) {
     bodyDetails.push(`just happened: ${filteredEvents.join('; ')}`);
   }
 
-  const lastActionClean = cleanLine(input.lastActionSummary ?? '', 84);
-  const lines: string[] = [
-    '[LIVE SCENE]',
-    `Sky: ${cleanLine(input.skyPhase || 'bright daylight', 48)}`,
-    `${bodyDetails.join('; ')}.`,
-    ...(lastActionClean ? [`Last action: ${lastActionClean}`] : []),
-    `Mood: ${driveSummary}`,
-  ];
+  const lastActionClean = includeActivity ? cleanLine(input.lastActionSummary ?? '', 84) : '';
+  const lines: string[] = ['[LIVE SCENE]'];
+  if (includeSky) {
+    lines.push(`Sky: ${cleanLine(input.skyPhase || 'bright daylight', 48)}`);
+  }
+  if (bodyDetails.length > 0) {
+    lines.push(`${bodyDetails.join('; ')}.`);
+  }
+  if (lastActionClean) {
+    lines.push(`Last action: ${lastActionClean}`);
+  }
+  if (includeMood) {
+    lines.push(`Mood: ${driveSummary}`);
+  }
 
-  if (combinedMemories.length > 0) {
+  if (includeMemories && combinedMemories.length > 0) {
     lines.push(`Remembered: ${combinedMemories.join(' | ')}`);
   }
 

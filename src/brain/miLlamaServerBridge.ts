@@ -185,6 +185,7 @@ export interface ChatCompletionPayloadOptions {
   minP?: number;
   topK?: number;
   repeatPenalty?: number;
+  seed?: number;
   cachePrompt?: boolean;
   useCognitiveJsonSchema?: boolean;
   includeChatTemplateKwargs?: boolean;
@@ -213,6 +214,10 @@ export function buildChatCompletionsRequestBody(
 
   if (typeof options.topK === 'number') {
     payload.top_k = options.topK;
+  }
+
+  if (typeof options.seed === 'number' && Number.isFinite(options.seed) && options.seed >= 0) {
+    payload.seed = Math.trunc(options.seed);
   }
 
   // Never mix chat_template_kwargs with response_format on LFM3 / llama-server

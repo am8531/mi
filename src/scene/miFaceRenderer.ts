@@ -216,8 +216,8 @@ export function renderComicFaceCanvas(
   const baseEyeY = 204;
   const mouthY = 314;
 
-  const gx = safeNum(gazeX, 0, -1, 1) * 24;
-  const gy = safeNum(gazeY, 0, -1, 1) * 14;
+  const gx = safeNum(gazeX, 0, -1, 1) * 26;
+  const gy = safeNum(gazeY, 0, -1, 1) * 16;
 
   const eyelidDroop = safeNum(expr.eyelidDroop, 0.24, 0, 1);
   const browTilt = safeNum(expr.browTilt, 0, -1, 1);

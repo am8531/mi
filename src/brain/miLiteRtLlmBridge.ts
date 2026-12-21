@@ -34,6 +34,11 @@ import {
 } from './miSlot1Directives';
 import type { MiExpressionPresetId } from '../character/miExpressionRig';
 import type { VoiceChatMessage } from './voicePromptAndParser';
+import {
+  composeEffectiveSystemPrompt,
+  miPromptConfig,
+  type MiPromptConfig,
+} from './miPromptConfig';
 
 export type Slot1EngineMode = 'llamacpp' | 'litertlm';
 export type LiteRtLlmPreferredBackend = 'npu' | 'gpu' | 'auto' | 'cpu';
@@ -57,6 +62,10 @@ export interface LiteRtLlmGenerateOptions {
   prompt: string;
   systemPrompt?: string;
   resetConversation?: boolean;
+  temperature?: number;
+  topP?: number;
+  topK?: number;
+  seed?: number;
 }
 
 export interface LiteRtLlmGenerateResult {
@@ -97,6 +106,9 @@ export interface LiteRtLlmOneShotOptions {
   prompt: string;
   systemPrompt?: string;
   temperature?: number;
+  topP?: number;
+  topK?: number;
+  seed?: number;
   maxTokens?: number;
 }
 
@@ -447,16 +459,21 @@ function isRedundantAmbientFactSummary(fact: string): boolean {
  *     3) A dedicated `[FACT]` block right before `User:` when `verifiedFact` is concrete
  *     4) The current `User:` message at the very bottom
  */
-export function buildLiteRtChatPrompts(input: CognitivePromptInput): {
+export function buildLiteRtChatPrompts(
+  input: CognitivePromptInput,
+  configOverride?: MiPromptConfig,
+): {
   systemPrompt: string;
   userPrompt: string;
 } {
+  const cfg = configOverride ?? miPromptConfig.getConfig();
+  const systemPrompt = composeEffectiveSystemPrompt(cfg.prompts) || LITERT_MI_SYSTEM_PROMPT;
   const verifiedFactClean = (input.verifiedFact ?? '').replace(/\s+/g, ' ').trim();
   const userText = sanitizeChatHistoryTurn(input.userMessage ?? '', 'user') || 'hi mi.';
 
   if (input.mode === 'inspect' && verifiedFactClean.length > 0) {
     return {
-      systemPrompt: LITERT_MI_SYSTEM_PROMPT,
+      systemPrompt,
       userPrompt: [
         '[VERIFIED FACT]',
         verifiedFactClean,
@@ -488,7 +505,8 @@ export function buildLiteRtChatPrompts(input: CognitivePromptInput): {
     sections.push(contextLine);
   }
 
-  const recent = (input.recentExchanges ?? []).slice(-6);
+  const turnLimit = Math.max(0, Math.min(12, Math.round(cfg.context.historyTurns)));
+  const recent = turnLimit > 0 ? (input.recentExchanges ?? []).slice(-turnLimit) : [];
   if (recent.length > 0) {
     const historyLines: string[] = [];
     for (const turn of recent) {
@@ -509,10 +527,15 @@ export function buildLiteRtChatPrompts(input: CognitivePromptInput): {
     }
   }
 
+  const authorsNoteClean = (cfg.prompts.authorsNote ?? '').trim();
+  if (authorsNoteClean.length > 0) {
+    sections.push(`[NOTE]\n${authorsNoteClean}`);
+  }
+
   sections.push(`User: ${userText}`);
 
   return {
-    systemPrompt: LITERT_MI_SYSTEM_PROMPT,
+    systemPrompt,
     userPrompt: sections.join('\n\n'),
   };
 }
@@ -884,30 +907,32 @@ export function parseLiteRtLlmReply(
   directiveExpr = scrubState.expr;
   directiveIntent = scrubState.intent;
 
-  // 7. Greedy-NPU action guard:
+  // 7. Greedy-NPU action guard (controlled by miPromptConfig.context.actionGuardEnabled):
   //    - Downgrade stray `sit_together` to `none` unless user or reply actually mentions sitting/bench/blanket.
   //    - Upgrade `none` (or downgraded `sit_together`) to `sketch_easel` / `draw_ground` when reply promises
   //      to draw right now or the user explicitly asked to draw.
-  const userMsgText = (userMessage ?? '').trim();
-  const sitMentionRe = /\b(sit|seat|bench|blanket)\b/i;
-  if (
-    directiveIntent === 'sit_together' &&
-    !sitMentionRe.test(userMsgText) &&
-    !sitMentionRe.test(candidate)
-  ) {
-    directiveIntent = 'none';
-  }
+  if (miPromptConfig.getConfig().context.actionGuardEnabled) {
+    const userMsgText = (userMessage ?? '').trim();
+    const sitMentionRe = /\b(sit|seat|bench|blanket)\b/i;
+    if (
+      directiveIntent === 'sit_together' &&
+      !sitMentionRe.test(userMsgText) &&
+      !sitMentionRe.test(candidate)
+    ) {
+      directiveIntent = 'none';
+    }
 
-  const replyPromisesDraw = /\b(?:i(?:'ll| will| can)|let'?s)\s+(?:draw|sketch)\b/i.test(candidate);
-  const userAsksToDraw =
-    /\b(?:(?:can|could|will|would)\s+you\s+(?:please\s+)?(?:draw|sketch|doodle)|(?:wanna|want\s+to|let'?s|please)\s+(?:go\s+)?(?:draw|sketch|doodle)|^(?:draw|sketch|doodle)\b)/i.test(
-      userMsgText,
-    );
-  if (directiveIntent === 'none' && (replyPromisesDraw || userAsksToDraw)) {
-    const combinedDrawCtx = `${userMsgText} ${candidate}`;
-    directiveIntent = /\b(easel|board)\b/i.test(combinedDrawCtx)
-      ? 'sketch_easel'
-      : 'draw_ground';
+    const replyPromisesDraw = /\b(?:i(?:'ll| will| can)|let'?s)\s+(?:draw|sketch)\b/i.test(candidate);
+    const userAsksToDraw =
+      /\b(?:(?:can|could|will|would)\s+you\s+(?:please\s+)?(?:draw|sketch|doodle)|(?:wanna|want\s+to|let'?s|please)\s+(?:go\s+)?(?:draw|sketch|doodle)|^(?:draw|sketch|doodle)\b)/i.test(
+        userMsgText,
+      );
+    if (directiveIntent === 'none' && (replyPromisesDraw || userAsksToDraw)) {
+      const combinedDrawCtx = `${userMsgText} ${candidate}`;
+      directiveIntent = /\b(easel|board)\b/i.test(combinedDrawCtx)
+        ? 'sketch_easel'
+        : 'draw_ground';
+    }
   }
 
   // Fail-safe: if reply is empty and there is no physical action, return null;

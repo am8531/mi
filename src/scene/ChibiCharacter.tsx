@@ -44,25 +44,36 @@ import {
   getMusicNoteTexture,
   getStormCloudBoilFrames,
 } from './StudioMaterials';
+import { miAutonomousLife } from '../brain/miAutonomousLife';
 import {
   advanceGazeQueue,
   buildFloorScanSequence,
   buildWorldSurveySequence,
+  createIdleFidgetSchedulerState,
+  evaluatePostDrawingVulnerability,
   sampleAperiodicWave,
   sampleMicroShift,
+  stepIdleFidgetScheduler,
   type GazeWaypoint,
+  type IdleFidgetInput,
+  type IdleFidgetOutput,
+  type PostDrawingVulnerabilityInput,
+  type PostDrawingVulnerabilityOutput,
 } from '../utils/organicMotion';
 import {
   computeNightFactor,
   computeSpeakOpenPulse,
   createEmotionTransitionState,
+  createThinkingTellState,
   getRigZoneHoverLabel,
   mapHairColorToHex,
   mapRigZoneToTouchZone,
   resolveRigFaceChannels,
   selectBestRigHitbox,
   stepEmotionTransition,
+  stepThinkingTell,
   type MiRigHitboxZone,
+  type ThinkingTellOutput,
 } from './miRigBridge';
 import {
   resolveExpressionPriority,
@@ -80,20 +91,42 @@ import {
   HEAD_PITCH_MAX_RAD as YUMI_HEAD_PITCH_MAX_RAD,
   HEAD_YAW_MAX_RAD as YUMI_HEAD_YAW_MAX_RAD,
   clampOrbHandPosition,
+  computeMoodMotionPhysics,
   createGazeHysteresisState,
   createPoutTurnAwayState,
   createSpring1D,
+  createStartleFlinchState,
+  createWalkMotionPolishState,
   samplePoutTurnAway,
   stepAngleSpring,
   stepGazeHysteresis,
+  stepStartleFlinch,
+  stepWalkMotionPolish,
   triggerPoutTurnAway,
+  triggerStartleFlinch,
+  type MoodMotionPhysics,
+  type MoodMotionPhysicsInput,
+  type StartleFlinchOutput,
+  type WalkMotionPolishInput,
+  type WalkMotionPolishOutput,
 } from './yumiSpringRig';
 import {
   HEAD_PITCH_MAX_RAD,
   HEAD_PITCH_MIN_RAD,
   HEAD_YAW_CLAMP_RAD,
   computeLocalHeadLookAngles,
+  createBlinkCadenceState,
+  createEyesFirstGazeState,
+  createShyGazeAversionState,
+  stepBlinkCadence,
+  stepEyesFirstGaze,
+  stepShyGazeAversion,
+  type BlinkCadenceInput,
+  type BlinkCadenceOutput,
+  type EyesFirstGazeOutput,
   type LocalHeadLookResult,
+  type ShyGazeAversionInput,
+  type ShyGazeAversionOutput,
 } from './gazeAndFocusMath';
 import { getCachedPropBounds } from './propBoundsRegistry';
 import {
@@ -107,12 +140,14 @@ import { isMultiTouchNavigationActive } from './cameraNavMath';
 import {
   computeVelocityTiltAndBank,
   dampSpring,
-  dampSpringAngle,
   footstepPuffBus,
 } from '../world/miMeadowPolish';
 
 const _vecA = new THREE.Vector3();
 const _gazeWorldTuple: [number, number, number] = [0, 0, 0];
+const _walkLookTuple: [number, number, number] = [0, 0.72, 0];
+const _peripheralGlanceTuple: [number, number, number] = [0, 0.5, 0];
+const _easelLookTuple: [number, number, number] = [-3.85, 1.45, -2.1];
 const _proj = new THREE.Vector3();
 const _miScreenProj = new THREE.Vector3();
 const _miScreenProjTop = new THREE.Vector3();
@@ -138,6 +173,13 @@ const _localTarget = new THREE.Vector3();
 const _eyeLookTarget = new THREE.Vector3();
 const _toFocusFromEye = new THREE.Vector3();
 const _localLookOut: LocalHeadLookResult = {
+  rawYaw: 0,
+  rawPitch: 0,
+  targetHeadYaw: 0,
+  targetHeadPitch: 0,
+  shouldTurnBody: false,
+};
+const _peripheralLookOut: LocalHeadLookResult = {
   rawYaw: 0,
   rawPitch: 0,
   targetHeadYaw: 0,
@@ -335,10 +377,9 @@ export function ChibiCharacter() {
 
   const headingRef = useRef(0);
   const prevHeadingRef = useRef(0);
+  const prevHugPhaseRef = useRef(avatarHugState.phase);
   const walkSpeedRampRef = useRef({ value: 0, vel: { value: 0 } });
   const bankRollSpringRef = useRef({ value: 0, vel: { value: 0 } });
-  const headYawSpringRef = useRef({ value: 0, vel: { value: 0 } });
-  const headPitchSpringRef = useRef({ value: 0, vel: { value: 0 } });
   const bodyYawSpringRef = useRef(createSpring1D(0));
   const poutStateRef = useRef(createPoutTurnAwayState());
   const prevPoutSeqRef = useRef(0);
@@ -346,10 +387,151 @@ export function ChibiCharacter() {
   const poutOutRef = useRef({ active: false, targetBodyYaw: 0, targetHeadLocalYaw: 0 });
   const gazeHysteresisRef = useRef(createGazeHysteresisState());
   const handClampOutRef = useRef({ x: 0, y: 0, z: 0 });
+
+  // Zero-allocation Yumi micro-behavior state & scratch outputs
+  const eyesFirstGazeRef = useRef(createEyesFirstGazeState());
+  const eyesFirstOutRef = useRef<EyesFirstGazeOutput>({
+    eyeYaw: 0,
+    eyePitch: 0,
+    headYaw: 0,
+    headPitch: 0,
+    torsoYaw: 0,
+    eyeGazeX: 0,
+    eyeGazeY: 0,
+  });
+  const shyGazeRef = useRef(createShyGazeAversionState(0.4));
+  const shyGazeInRef = useRef<ShyGazeAversionInput>({
+    dt: 0.016,
+    userDistM: 5,
+    userInFront: false,
+    isIdleStanding: true,
+    isWalking: false,
+    isHugging: false,
+    shyness: 0.25,
+    isBlushing: false,
+    hasActiveChatReaction: false,
+  });
+  const shyGazeOutRef = useRef<ShyGazeAversionOutput>({
+    phase: 'watching',
+    eyeYawOffsetRad: 0,
+    eyePitchOffsetRad: 0,
+    chinDipPitchRad: 0,
+    shoulderTuck: 0,
+    requestShyMicroExpression: false,
+  });
+  const blinkCadenceRef = useRef(createBlinkCadenceState(3.2));
+  const blinkInRef = useRef<BlinkCadenceInput>({
+    dt: 0.016,
+    targetYawRad: 0,
+    targetPitchRad: 0,
+    isSleepyOrLonelyOrTwilight: false,
+    isCuriousOrStartled: false,
+    isNapping: false,
+    blinkRateScale: 1,
+  });
+  const blinkOutRef = useRef<BlinkCadenceOutput>({
+    blinkAmount: 0,
+    phase: 'open',
+    triggeredByGazeShift: false,
+    isDoubleBlink: false,
+    blinkDurationSec: 0.115,
+  });
+  const prevBlinkClosedRef = useRef(0);
+  const thinkingTellRef = useRef(createThinkingTellState());
+  const thinkingOutRef = useRef<ThinkingTellOutput>({
+    blend: 0,
+    headRollRad: 0,
+    headPitchRad: 0,
+    eyeYawBiasRad: 0,
+    eyePitchBiasRad: 0,
+    torsoShiftRollRad: 0,
+    handHeightOffset: 0,
+    handAsymmetry: 0,
+  });
+  const walkPolishRef = useRef(createWalkMotionPolishState());
+  const walkPolishInRef = useRef<WalkMotionPolishInput>({
+    dt: 0.016,
+    wantsMove: false,
+    isKeyWalking: false,
+    grudgeScore: 0,
+    shyness: 0.2,
+    currentSpeed: 0,
+  });
+  const walkPolishOutRef = useRef<WalkMotionPolishOutput>({
+    phase: 'idle',
+    holdStride: false,
+    anticipationLeanRad: 0,
+    sideGlanceYawRad: 0,
+    settleForwardPitchRad: 0,
+    settleScaleYOffset: 0,
+  });
+  const startleFlinchRef = useRef(createStartleFlinchState());
+  const startleOutRef = useRef<StartleFlinchOutput>({
+    active: false,
+    isStartleFlashNow: false,
+    shoulderHikeOffset: 0,
+    torsoRecoilPitchRad: 0,
+  });
+  const moodPhysicsInRef = useRef<MoodMotionPhysicsInput>({
+    mood: 'curious',
+    dominantEmotion: 'neutral',
+    isTwilightOrNight: false,
+    isLonely: false,
+  });
+  const moodPhysicsTargetRef = useRef<MoodMotionPhysics>({
+    breathRateScale: 1,
+    springStiffnessScale: 1,
+    springDampingScale: 1,
+    baselineChinDipRad: 0,
+    bounceScale: 1,
+    postureSlumpOffset: 0,
+  });
+  const smoothMoodPhysicsRef = useRef<MoodMotionPhysics>({
+    breathRateScale: 1,
+    springStiffnessScale: 1,
+    springDampingScale: 1,
+    baselineChinDipRad: 0,
+    bounceScale: 1,
+    postureSlumpOffset: 0,
+  });
+  const idleFidgetRef = useRef(createIdleFidgetSchedulerState(5.4));
+  const idleFidgetInRef = useRef<IdleFidgetInput>({
+    dt: 0.016,
+    canRun: true,
+    isTwilightOrShyOrLonely: false,
+    propCount: 0,
+  });
+  const idleFidgetOutRef = useRef<IdleFidgetOutput>({
+    activeKind: 'none',
+    weightShiftRollRad: 0,
+    toeSwayPhase: 0,
+    shyTuckAmount: 0,
+    peripheralGlanceActive: false,
+    peripheralGlancePropIndex: -1,
+    peripheralGlanceHeadWeight: 0.35,
+  });
+  const postDrawInRef = useRef<PostDrawingVulnerabilityInput>({
+    nowMs: 0,
+    lastEaselDrawCompletedAtMs: 0,
+    miDistToEaselM: 99,
+    userDistToMiM: 99,
+    isIdleStanding: false,
+    hasActiveChatReaction: false,
+    elapsedSec: 0,
+  });
+  const postDrawOutRef = useRef<PostDrawingVulnerabilityOutput>({
+    active: false,
+    peekAtUser: false,
+    chinDipRad: 0,
+    shoulderTuck: 0,
+    requestShyMicroExpression: false,
+  });
+
   const exprPriorityInRef = useRef<ExpressionPriorityInput>({
     nowMs: 0,
     manualOverride: null,
     isBonkedNow: false,
+    isStartleFlashNow: false,
     isPokeReactionNow: false,
     pokeEmotionKind: 'pouty',
     pokeEmoteKind: 'exclaim',
@@ -362,6 +544,7 @@ export function ChibiCharacter() {
     reactionEmoteGlyph: null,
     isQuestionEmoteNow: false,
     showEmoteGlyphs: true,
+    microExpression: null,
     isNapping: false,
     isDrawing: false,
     isThinking: false,
@@ -733,8 +916,58 @@ export function ChibiCharacter() {
       if (keys.has('KeyA') || keys.has('ArrowLeft')) keyInputX -= 1;
     }
 
+    // Keep Mi's internal headingRef synchronized with hug-committed facing so she never snaps away after a hug ends
+    const hugPhaseNow = avatarHugState.phase;
+    if (
+      hugPhaseNow === 'embrace' ||
+      hugPhaseNow === 'embrace_resist' ||
+      hugPhaseNow === 'release'
+    ) {
+      headingRef.current = anim.facingAngle;
+      bodyYawSpringRef.current.pos = anim.facingAngle;
+      bodyYawSpringRef.current.vel = 0;
+    } else if (prevHugPhaseRef.current !== 'none' && hugPhaseNow === 'none') {
+      headingRef.current = anim.facingAngle;
+      bodyYawSpringRef.current.pos = anim.facingAngle;
+      bodyYawSpringRef.current.vel = 0;
+    }
+    prevHugPhaseRef.current = hugPhaseNow;
+
+    const moeWeightsLive = miBrainRuntime.getExpertWeightsRef();
+    const grudgeLive = miEmotionState.getGrudgeScore();
+    // Float32Array expert order: [0]=playful, [1]=shy, [2]=lonely, [3]=mischievous, [4]=dreamy, [5]=quirky
+    const shynessLive = moeWeightsLive[1] ?? 0.2;
+    const lonelinessLive = moeWeightsLive[2] ?? 0.15;
+    const isTwilightLive =
+      storeState.settings.timeOfDay === 'twilight' || computeNightFactor(anim.ambientLightLevel) > 0.5;
+
+    // Mood-weighted motion physics (smoothly damped: breathing rate, spring stiffness/damping, chin dip, bounce)
+    const mpIn = moodPhysicsInRef.current;
+    mpIn.mood = mood;
+    mpIn.dominantEmotion = domEmotion;
+    mpIn.isTwilightOrNight = isTwilightLive;
+    mpIn.isLonely = lonelinessLive >= 0.45;
+    const mpTarget = computeMoodMotionPhysics(mpIn, moodPhysicsTargetRef.current);
+    const smMood = smoothMoodPhysicsRef.current;
+    smMood.breathRateScale = THREE.MathUtils.damp(smMood.breathRateScale, mpTarget.breathRateScale, 2.8, dt);
+    smMood.springStiffnessScale = THREE.MathUtils.damp(smMood.springStiffnessScale, mpTarget.springStiffnessScale, 2.8, dt);
+    smMood.springDampingScale = THREE.MathUtils.damp(smMood.springDampingScale, mpTarget.springDampingScale, 2.8, dt);
+    smMood.baselineChinDipRad = THREE.MathUtils.damp(smMood.baselineChinDipRad, mpTarget.baselineChinDipRad, 2.8, dt);
+    smMood.bounceScale = THREE.MathUtils.damp(smMood.bounceScale, mpTarget.bounceScale, 2.8, dt);
+    smMood.postureSlumpOffset = THREE.MathUtils.damp(smMood.postureSlumpOffset, mpTarget.postureSlumpOffset, 2.8, dt);
+
     const isKeyWalking = keyInputX !== 0 || keyInputZ !== 0;
     let headLeadAngle = 0;
+
+    // Pre-Walk Anticipation & Stop Settle (220–360ms beat, 500–650ms when grumpy/shy, +4° lean, damped stop settle)
+    const wpIn = walkPolishInRef.current;
+    wpIn.dt = dt;
+    wpIn.wantsMove = isKeyWalking || anim.isMoving;
+    wpIn.isKeyWalking = isKeyWalking;
+    wpIn.grudgeScore = grudgeLive;
+    wpIn.shyness = shynessLive;
+    wpIn.currentSpeed = walkSpeedRampRef.current.value;
+    const walkPolish = stepWalkMotionPolish(walkPolishRef.current, wpIn, walkPolishOutRef.current);
 
     // Gentle critically-damped walk speed ramp (no robotic 0 -> max snap on start or stop)
     const distToTarget = anim.isMoving
@@ -744,7 +977,7 @@ export function ChibiCharacter() {
       anim.isMoving && distToTarget < 0.65 ? Math.max(0.32, distToTarget / 0.65) : 1.0;
     const desiredWalkSpeed = isKeyWalking
       ? walkSpeed
-      : anim.isMoving
+      : anim.isMoving && !walkPolish.holdStride
         ? walkSpeed * arriveEase
         : 0;
     const smoothWalkSpeed = dampSpring(
@@ -797,48 +1030,68 @@ export function ChibiCharacter() {
         }
       }
     } else if (anim.isMoving) {
-      // 1b. Deliberate waddle toward destination with obstacle avoidance
-      const ignoreId = anim.isSitting ? 'bench' : undefined;
-      const step = computeAvoidanceStep(
-        { x: anim.position[0], z: anim.position[2] },
-        { x: anim.targetPosition[0], z: anim.targetPosition[2] },
-        activeStepSpeed * dt,
-        storeState.props,
-        ignoreId,
-      );
-      anim.position[0] = step.next.x;
-      anim.position[2] = step.next.z;
-
-      let dAngle = step.heading - headingRef.current;
-      while (dAngle > Math.PI) dAngle -= Math.PI * 2;
-      while (dAngle < -Math.PI) dAngle += Math.PI * 2;
-      headLeadAngle = THREE.MathUtils.clamp(dAngle * 0.58, -0.45, 0.45);
-      headingRef.current = stepAngleSpring(
-        bodyYawSpringRef.current,
-        step.heading,
-        BODY_YAW_SPRING_STIFFNESS * 1.6,
-        BODY_YAW_SPRING_DAMPING * 1.15,
-        dt,
-      );
-
-      walkCycleRef.current += dt * (activeStepSpeed * 3.8);
-      const beat = Math.floor(walkCycleRef.current / Math.PI);
-      if (beat !== lastStepBeatRef.current) {
-        lastStepBeatRef.current = beat;
-        soundEngine.playFootstep();
-        if (activeStepSpeed > 0.55) {
-          footstepPuffBus.emit(
-            anim.position[0],
-            anim.position[2],
-            Math.sin(headingRef.current) * activeStepSpeed,
-            Math.cos(headingRef.current) * activeStepSpeed,
-            0.88,
+      if (walkPolish.holdStride) {
+        // Pre-walk anticipation beat: eyes & body orient toward destination before stepping out
+        const toDx = anim.targetPosition[0] - anim.position[0];
+        const toDz = anim.targetPosition[2] - anim.position[2];
+        if (Math.hypot(toDx, toDz) > 0.05) {
+          const destHeading = Math.atan2(toDx, toDz);
+          let dAngle = destHeading - headingRef.current;
+          while (dAngle > Math.PI) dAngle -= Math.PI * 2;
+          while (dAngle < -Math.PI) dAngle += Math.PI * 2;
+          headLeadAngle = THREE.MathUtils.clamp(dAngle * 0.65, -0.5, 0.5);
+          headingRef.current = stepAngleSpring(
+            bodyYawSpringRef.current,
+            destHeading,
+            BODY_YAW_SPRING_STIFFNESS * 1.15 * smMood.springStiffnessScale,
+            BODY_YAW_SPRING_DAMPING * 1.1 * smMood.springDampingScale,
+            dt,
           );
         }
-      }
+      } else {
+        // 1b. Deliberate waddle toward destination with obstacle avoidance
+        const ignoreId = anim.isSitting ? 'bench' : undefined;
+        const step = computeAvoidanceStep(
+          { x: anim.position[0], z: anim.position[2] },
+          { x: anim.targetPosition[0], z: anim.targetPosition[2] },
+          activeStepSpeed * dt,
+          storeState.props,
+          ignoreId,
+        );
+        anim.position[0] = step.next.x;
+        anim.position[2] = step.next.z;
 
-      if (step.arrived) {
-        anim.isMoving = false;
+        let dAngle = step.heading - headingRef.current;
+        while (dAngle > Math.PI) dAngle -= Math.PI * 2;
+        while (dAngle < -Math.PI) dAngle += Math.PI * 2;
+        headLeadAngle = THREE.MathUtils.clamp(dAngle * 0.58, -0.45, 0.45);
+        headingRef.current = stepAngleSpring(
+          bodyYawSpringRef.current,
+          step.heading,
+          BODY_YAW_SPRING_STIFFNESS * 1.6 * smMood.springStiffnessScale,
+          BODY_YAW_SPRING_DAMPING * 1.15 * smMood.springDampingScale,
+          dt,
+        );
+
+        walkCycleRef.current += dt * (activeStepSpeed * 3.8);
+        const beat = Math.floor(walkCycleRef.current / Math.PI);
+        if (beat !== lastStepBeatRef.current) {
+          lastStepBeatRef.current = beat;
+          soundEngine.playFootstep();
+          if (activeStepSpeed > 0.55) {
+            footstepPuffBus.emit(
+              anim.position[0],
+              anim.position[2],
+              Math.sin(headingRef.current) * activeStepSpeed,
+              Math.cos(headingRef.current) * activeStepSpeed,
+              0.88,
+            );
+          }
+        }
+
+        if (step.arrived) {
+          anim.isMoving = false;
+        }
       }
     }
 
@@ -885,12 +1138,14 @@ export function ChibiCharacter() {
       miRig.triggerHop(anim.hopTriggerStrength || 1.0);
     }
 
-    // Strictly separated poke flinch vs. gentle caress squish impulses
+    // Strictly separated poke flinch (90ms shoulder hike + torso recoil + 350ms startled_pinprick flash) vs. gentle caress squish
     if (anim.pokeReactionSeq !== prevPokeSeqRef.current) {
       prevPokeSeqRef.current = anim.pokeReactionSeq;
       petBurstStartRef.current = -10;
       miRig.triggerPop(0.11);
+      triggerStartleFlinch(startleFlinchRef.current);
     }
+    const startleOut = stepStartleFlinch(startleFlinchRef.current, dt, startleOutRef.current);
     if (anim.caressSquishSeq !== prevCaressSquishSeqRef.current) {
       prevCaressSquishSeqRef.current = anim.caressSquishSeq;
       miRig.triggerPop(-0.07);
@@ -984,6 +1239,13 @@ export function ChibiCharacter() {
       rawLookPoint = _gazeWorldTuple;
       immediateGaze = true;
       miGazeIsOnAvatar = true;
+    } else if (walkPolish.holdStride && anim.isMoving) {
+      // Eyes-first pre-walk anticipation: snap eyes immediately toward walk destination
+      _walkLookTuple[0] = anim.targetPosition[0];
+      _walkLookTuple[1] = 0.72;
+      _walkLookTuple[2] = anim.targetPosition[2];
+      rawLookPoint = _walkLookTuple;
+      immediateGaze = true;
     } else if (anim.gazeQueue.length > 0) {
       const res = advanceGazeQueue(anim.gazeQueue, animGazeElapsedRef.current, dt);
       animGazeElapsedRef.current = res.nextElapsed;
@@ -1255,7 +1517,7 @@ export function ChibiCharacter() {
     }
 
     const moodTilt =
-      mood === 'confused' || isThinking
+      mood === 'confused'
         ? 0.19
         : mood === 'smug'
           ? -0.08
@@ -1278,6 +1540,135 @@ export function ChibiCharacter() {
                 : 0;
 
     const nowPerfMs = performance.now();
+    const nowWallMs = Date.now();
+
+    // Live "Thinking" tell (gentle ±9° roll, +4° upward pitch, eyes up-and-away, subtle weight shift & hand fidget)
+    const thinkingOut = stepThinkingTell(
+      thinkingTellRef.current,
+      storeState.isThinking,
+      anim.isTypingSpeech,
+      dt,
+      thinkingOutRef.current,
+    );
+
+    // User proximity & facing check (zero allocations) for Shy Gaze Aversion & Post-Drawing Vulnerability
+    const avatarOnLive = tune.avatar.avatarEnabled && userAvatarState.active;
+    const userPosX = avatarOnLive ? userAvatarState.x : camera.position.x;
+    const userPosZ = avatarOnLive ? userAvatarState.z : camera.position.z;
+    const toUserDx = userPosX - anim.position[0];
+    const toUserDz = userPosZ - anim.position[2];
+    const userDistM = Math.hypot(toUserDx, toUserDz);
+    const miFwdX = Math.sin(headingRef.current);
+    const miFwdZ = Math.cos(headingRef.current);
+    const userInFront =
+      userDistM > 0.05 && (toUserDx * miFwdX + toUserDz * miFwdZ) / userDistM > 0.35;
+
+    const isIdleStandingNow =
+      !walkingNow &&
+      !anim.isMoving &&
+      !isKeyWalking &&
+      !seatedNow &&
+      !anim.isDrawing &&
+      !anim.isNapping &&
+      !anim.isWindingCarousel &&
+      !anim.isSwingingNet &&
+      !anim.isCrouching &&
+      avatarHugState.phase === 'none';
+
+    const hasActiveChatOrReactionNow =
+      storeState.isThinking ||
+      anim.isTypingSpeech ||
+      storeState.speechVisible ||
+      nowPerfMs < anim.bonkedUntil ||
+      nowPerfMs < anim.pokeReactionUntil ||
+      nowPerfMs < anim.caressEmotionUntil ||
+      nowPerfMs < anim.startledUntil ||
+      Boolean(anim.reactionEmotion && nowPerfMs < anim.reactionExpiresAt);
+
+    // Shy Gaze Aversion (sustained close stare within 2.2m -> avert 1.4–2.4s -> peek_back 0.7–1.2s)
+    const sgIn = shyGazeInRef.current;
+    sgIn.dt = dt;
+    sgIn.userDistM = userDistM;
+    sgIn.userInFront = userInFront;
+    sgIn.isIdleStanding = isIdleStandingNow;
+    sgIn.isWalking = walkingNow;
+    sgIn.isHugging = avatarHugState.phase !== 'none';
+    sgIn.shyness = shynessLive;
+    sgIn.isBlushing = smoothFaceRef.current.blushIntensity >= 0.45;
+    sgIn.hasActiveChatReaction = hasActiveChatOrReactionNow;
+    const shyOut = stepShyGazeAversion(shyGazeRef.current, sgIn, shyGazeOutRef.current);
+
+    // Post-Easel Drawing Vulnerability (within 45s after easel sketch, <= 2.0m of easel, user <= 2.4m)
+    const pdIn = postDrawInRef.current;
+    pdIn.nowMs = nowWallMs;
+    pdIn.lastEaselDrawCompletedAtMs = miAutonomousLife.getLastEaselDrawCompletedAtMs();
+    pdIn.miDistToEaselM = Math.hypot(
+      anim.position[0] - LANDMARKS.easelFront.x,
+      anim.position[2] - LANDMARKS.easelFront.z,
+    );
+    pdIn.userDistToMiM = userDistM;
+    pdIn.isIdleStanding = isIdleStandingNow;
+    pdIn.hasActiveChatReaction = hasActiveChatOrReactionNow;
+    pdIn.elapsedSec = t;
+    const postDrawOut = evaluatePostDrawingVulnerability(pdIn, postDrawOutRef.current);
+
+    // Irregular 4.5–9.0s Idle Fidgets & Peripheral Glances (never interrupts chat or actions)
+    const ifIn = idleFidgetInRef.current;
+    ifIn.dt = dt;
+    ifIn.canRun =
+      isIdleStandingNow &&
+      !hasActiveChatOrReactionNow &&
+      shyOut.phase === 'watching' &&
+      !postDrawOut.active;
+    ifIn.isTwilightOrShyOrLonely = isTwilightLive || shynessLive >= 0.45 || lonelinessLive >= 0.45;
+    ifIn.propCount = storeState.props.length;
+    const idleFidget = stepIdleFidgetScheduler(idleFidgetRef.current, ifIn, idleFidgetOutRef.current);
+
+    // Peripheral glance toward a nearby dynamic prop (eyes + 35% head turn) or post-drawing peek
+    let peripheralEyeYawBias = 0;
+    let peripheralEyePitchBias = 0;
+    if (idleFidget.peripheralGlanceActive && rootRef.current && storeState.props.length > 0) {
+      const propIdx = idleFidget.peripheralGlancePropIndex % storeState.props.length;
+      const targetProp = storeState.props[propIdx];
+      if (targetProp) {
+        _peripheralGlanceTuple[0] = targetProp.position[0];
+        _peripheralGlanceTuple[1] = Math.max(0.42, targetProp.position[1] + 0.32);
+        _peripheralGlanceTuple[2] = targetProp.position[2];
+        _localTarget.set(_peripheralGlanceTuple[0], _peripheralGlanceTuple[1], _peripheralGlanceTuple[2]);
+        rootRef.current.worldToLocal(_localTarget);
+        computeLocalHeadLookAngles(_localTarget, miRig.headPivot.position, _peripheralLookOut);
+        targetHeadYaw = THREE.MathUtils.clamp(
+          targetHeadYaw + _peripheralLookOut.targetHeadYaw * idleFidget.peripheralGlanceHeadWeight,
+          -HEAD_YAW_CLAMP_RAD,
+          HEAD_YAW_CLAMP_RAD,
+        );
+        targetHeadPitch = THREE.MathUtils.clamp(
+          targetHeadPitch + _peripheralLookOut.targetHeadPitch * idleFidget.peripheralGlanceHeadWeight,
+          HEAD_PITCH_MIN_RAD,
+          HEAD_PITCH_MAX_RAD,
+        );
+        peripheralEyeYawBias = _peripheralLookOut.targetHeadYaw * (1 - idleFidget.peripheralGlanceHeadWeight);
+        peripheralEyePitchBias = _peripheralLookOut.targetHeadPitch * (1 - idleFidget.peripheralGlanceHeadWeight);
+      }
+    } else if (postDrawOut.active && rootRef.current && !postDrawOut.peekAtUser) {
+      // Gently peek back at her fresh easel drawing
+      _localTarget.set(_easelLookTuple[0], _easelLookTuple[1], _easelLookTuple[2]);
+      rootRef.current.worldToLocal(_localTarget);
+      computeLocalHeadLookAngles(_localTarget, miRig.headPivot.position, _peripheralLookOut);
+      targetHeadYaw = THREE.MathUtils.clamp(
+        _peripheralLookOut.targetHeadYaw * 0.55,
+        -HEAD_YAW_CLAMP_RAD,
+        HEAD_YAW_CLAMP_RAD,
+      );
+      targetHeadPitch = THREE.MathUtils.clamp(
+        _peripheralLookOut.targetHeadPitch * 0.55,
+        HEAD_PITCH_MIN_RAD,
+        HEAD_PITCH_MAX_RAD,
+      );
+      peripheralEyeYawBias = _peripheralLookOut.targetHeadYaw * 0.45;
+      peripheralEyePitchBias = _peripheralLookOut.targetHeadPitch * 0.45;
+    }
+
     const caressLeanRemMs = Math.max(0, anim.caressLeanUntil - nowPerfMs);
     const caressLeanRoll =
       caressLeanRemMs > 0
@@ -1285,7 +1676,13 @@ export function ChibiCharacter() {
         : 0;
     const microLean = sampleMicroShift(t, 1.4);
     const targetHeadRoll = THREE.MathUtils.clamp(
-      moodTilt + gestureTilt + waypointTilt + caressLeanRoll + microLean * 0.035 + rigHeadRoll,
+      moodTilt +
+        thinkingOut.headRollRad +
+        gestureTilt +
+        waypointTilt +
+        caressLeanRoll +
+        microLean * 0.035 +
+        rigHeadRoll,
       -0.45,
       0.45,
     );
@@ -1294,26 +1691,70 @@ export function ChibiCharacter() {
     if (anim.headPitchOverride !== null && !hasPitchOverride) {
       anim.headPitchOverride = null;
     }
+    const extraChinPitch =
+      smMood.baselineChinDipRad +
+      shyOut.chinDipPitchRad +
+      postDrawOut.chinDipRad +
+      thinkingOut.headPitchRad;
     const clampedPitch = hasPitchOverride
       ? THREE.MathUtils.clamp(anim.headPitchOverride!, HEAD_PITCH_MIN_RAD, 0.52)
       : activeLookPoint
-        ? THREE.MathUtils.clamp(targetHeadPitch, HEAD_PITCH_MIN_RAD, HEAD_PITCH_MAX_RAD)
-        : THREE.MathUtils.clamp(targetHeadPitch + moodPitch, HEAD_PITCH_MIN_RAD, 0.52);
+        ? THREE.MathUtils.clamp(targetHeadPitch + extraChinPitch, HEAD_PITCH_MIN_RAD, 0.52)
+        : THREE.MathUtils.clamp(
+            targetHeadPitch + moodPitch + extraChinPitch,
+            HEAD_PITCH_MIN_RAD,
+            0.52,
+          );
 
+    // Eyes-First Saccades (fast eye spring leading head by ~120–180ms + slow torso follow)
+    const totalEyeYawBias =
+      shyOut.eyeYawOffsetRad +
+      thinkingOut.eyeYawBiasRad +
+      walkPolish.sideGlanceYawRad +
+      peripheralEyeYawBias;
+    const totalEyePitchBias =
+      shyOut.eyePitchOffsetRad + thinkingOut.eyePitchBiasRad + peripheralEyePitchBias;
+    const eyesFirstOut = stepEyesFirstGaze(
+      eyesFirstGazeRef.current,
+      targetHeadYaw,
+      clampedPitch,
+      dt,
+      smMood.springStiffnessScale,
+      smMood.springDampingScale,
+      totalEyeYawBias,
+      totalEyePitchBias,
+      eyesFirstOutRef.current,
+    );
+
+    // Subtle body weight shift / toe-sway roll overlay when idle
+    if (rootRef.current) {
+      const idleRollOverlay =
+        (walkingNow ? bankRollSpringRef.current.value : bankRollSpringRef.current.value * 0.25) +
+        thinkingOut.torsoShiftRollRad +
+        idleFidget.weightShiftRollRad +
+        idleFidget.toeSwayPhase * 0.022;
+      rootRef.current.rotation.z = idleRollOverlay;
+    }
+
+    const effectiveGazeX = THREE.MathUtils.clamp(
+      computedGazeX * 0.35 + eyesFirstOut.eyeGazeX * 0.78,
+      -1,
+      1,
+    );
     const effectiveGazeY = hasPitchOverride
       ? THREE.MathUtils.clamp(-anim.headPitchOverride! * 0.9, -0.45, 0.45)
-      : computedGazeY;
+      : THREE.MathUtils.clamp(computedGazeY * 0.35 + eyesFirstOut.eyeGazeY * 0.78, -0.88, 0.92);
 
     idleGlanceCurrentRef.current[0] = THREE.MathUtils.damp(
       idleGlanceCurrentRef.current[0],
-      computedGazeX,
-      16.0,
+      effectiveGazeX,
+      26.0,
       dt,
     );
     idleGlanceCurrentRef.current[1] = THREE.MathUtils.damp(
       idleGlanceCurrentRef.current[1],
       effectiveGazeY,
-      16.0,
+      26.0,
       dt,
     );
 
@@ -1376,6 +1817,7 @@ export function ChibiCharacter() {
     epIn.nowMs = nowPerfMs;
     epIn.manualOverride = manualOverride;
     epIn.isBonkedNow = isBonkedNow;
+    epIn.isStartleFlashNow = startleOut.isStartleFlashNow;
     epIn.isPokeReactionNow = isPokeReactionNow;
     epIn.pokeEmotionKind = anim.pokeEmotionKind;
     epIn.pokeEmoteKind = anim.pokeEmoteKind;
@@ -1390,6 +1832,8 @@ export function ChibiCharacter() {
     epIn.showEmoteGlyphs = storeState.settings.showEmoteGlyphs;
     epIn.lingeringEmotion =
       emoRes.layer === 'lingering' || emoRes.layer === 'acute' ? emoRes.preset : null;
+    epIn.microExpression =
+      shyOut.requestShyMicroExpression || postDrawOut.requestShyMicroExpression ? 'shy' : null;
     epIn.isNapping = anim.isNapping;
     epIn.isDrawing = anim.isDrawing;
     epIn.isThinking = storeState.isThinking;
@@ -1534,6 +1978,43 @@ export function ChibiCharacter() {
 
     const rigView = expressionRigRef.current!.step(rIn);
 
+    // Blink Coupling & Irregular Cadence (triggers on >25° gaze shift, jittered 2.4–5.8s, double-blink, 1.4x slower in sleepy/lonely/twilight)
+    const bIn = blinkInRef.current;
+    bIn.dt = dt;
+    bIn.targetYawRad = targetHeadYaw + totalEyeYawBias;
+    bIn.targetPitchRad = clampedPitch + totalEyePitchBias;
+    bIn.isSleepyOrLonelyOrTwilight =
+      isTwilightLive ||
+      lonelinessLive >= 0.45 ||
+      mood === 'sleepy' ||
+      domEmotion === 'sleepy_drowsy' ||
+      domEmotion === 'lonely' ||
+      liveEmotion === 'sleepy_drowsy' ||
+      liveEmotion === 'sleepy_heavy';
+    bIn.isCuriousOrStartled =
+      mood === 'curious' ||
+      mood === 'surprised' ||
+      isStartledNow ||
+      startleOut.isStartleFlashNow ||
+      isInspectingNow;
+    bIn.isNapping = anim.isNapping;
+    bIn.blinkRateScale = sf.blinkRateScale;
+    const blinkOut = stepBlinkCadence(blinkCadenceRef.current, bIn, blinkOutRef.current);
+    const combinedBlink = Math.max(rigView.blinkClosed, blinkOut.blinkAmount);
+    if (Math.abs(combinedBlink - prevBlinkClosedRef.current) > 0.002) {
+      rigView.blinkClosed = combinedBlink;
+      rigView.dirty = true;
+      prevBlinkClosedRef.current = combinedBlink;
+    } else {
+      rigView.blinkClosed = combinedBlink;
+    }
+
+    const totalShoulderTuck = Math.max(
+      shyOut.shoulderTuck,
+      idleFidget.shyTuckAmount,
+      postDrawOut.shoulderTuck,
+    );
+
     miRig.update(dt, {
       emotion: liveEmotion,
       isWalking: walkingNow,
@@ -1564,20 +2045,8 @@ export function ChibiCharacter() {
       outlineThickness: tune.world.inkOutlineThickness,
       nightFactor: computeNightFactor(anim.ambientLightLevel),
 
-      headYawOffset: (headYawSpringRef.current.value = dampSpringAngle(
-        headYawSpringRef.current.value,
-        targetHeadYaw,
-        headYawSpringRef.current.vel,
-        0.11,
-        dt,
-      )),
-      headPitchOffset: (headPitchSpringRef.current.value = dampSpring(
-        headPitchSpringRef.current.value,
-        clampedPitch,
-        headPitchSpringRef.current.vel,
-        0.11,
-        dt,
-      )),
+      headYawOffset: eyesFirstOut.headYaw,
+      headPitchOffset: eyesFirstOut.headPitch,
       headTiltRollZ: targetHeadRoll,
       eyeDartX: idleGlanceCurrentRef.current[0],
       eyeDartY: idleGlanceCurrentRef.current[1],
@@ -1589,19 +2058,55 @@ export function ChibiCharacter() {
       blushIntensity: sf.blushIntensity,
       blinkRateScale: sf.blinkRateScale,
 
-      torsoLeanForward:
+      torsoLeanForward: THREE.MathUtils.clamp(
         safeNum(rig.torsoLeanForward, 0, -0.24, 0.28) +
-        motionTilt.forwardLeanRad +
-        (anim.isCrouching ? 0.14 : anim.isNapping ? 0.12 : 0),
-      torsoSlump: safeNum(rig.torsoSlump, 0, -0.12, 0.25),
-      shoulderAngleAway: safeNum(rig.shoulderAngleAway, 0, -0.55, 0.55),
-      walkBounceAmp: safeNum(rig.walkBounceAmp, 1, 0.45, 1.75) * tune.bodyAudio.stepBounceScale,
+          motionTilt.forwardLeanRad +
+          walkPolish.anticipationLeanRad +
+          walkPolish.settleForwardPitchRad +
+          startleOut.torsoRecoilPitchRad +
+          (anim.isCrouching ? 0.14 : anim.isNapping ? 0.12 : 0),
+        -0.22,
+        0.26,
+      ),
+      torsoSlump: THREE.MathUtils.clamp(
+        safeNum(rig.torsoSlump, 0, -0.12, 0.25) +
+          smMood.postureSlumpOffset +
+          totalShoulderTuck * 0.045 -
+          walkPolish.settleScaleYOffset * 0.6,
+        -0.12,
+        0.28,
+      ),
+      shoulderAngleAway: THREE.MathUtils.clamp(
+        safeNum(rig.shoulderAngleAway, 0, -0.55, 0.55) + eyesFirstOut.torsoYaw * 0.65,
+        -0.55,
+        0.55,
+      ),
+      walkBounceAmp:
+        safeNum(rig.walkBounceAmp, 1, 0.45, 1.75) *
+        tune.bodyAudio.stepBounceScale *
+        smMood.bounceScale,
       walkStrideCadence: strideCadence,
-      handHeightOffset: safeNum(rig.handHeightOffset, 0, -0.16, 0.2) + shrugAmount * 0.12,
-      handSpread: safeNum(rig.handSpread, 0, -0.2, 0.26) + shrugAmount * 0.14,
-      handAsymmetry: safeNum(rig.handAsymmetry, 0, -1, 1),
+      handHeightOffset:
+        safeNum(rig.handHeightOffset, 0, -0.16, 0.2) +
+        shrugAmount * 0.12 +
+        thinkingOut.handHeightOffset +
+        startleOut.shoulderHikeOffset +
+        totalShoulderTuck * 0.04,
+      handSpread:
+        safeNum(rig.handSpread, 0, -0.2, 0.26) +
+        shrugAmount * 0.14 -
+        totalShoulderTuck * 0.09,
+      handAsymmetry: THREE.MathUtils.clamp(
+        safeNum(rig.handAsymmetry, 0, -1, 1) + thinkingOut.handAsymmetry,
+        -1,
+        1,
+      ),
       cloakSwayAmp: safeNum(rig.cloakSwayAmp, 1, 0.4, 1.8),
-      breathSpeed: safeNum(rig.breathSpeed, 1, 0.55, 1.65),
+      breathSpeed: THREE.MathUtils.clamp(
+        safeNum(rig.breathSpeed, 1, 0.55, 1.65) * smMood.breathRateScale,
+        0.48,
+        1.75,
+      ),
       headTurnSpeed: tune.bodyAudio.headTurnSpeed,
       maxCloakTiltDeg: tune.bodyAudio.maxCloakTiltDeg,
       blinkIntervalSec: tune.bodyAudio.blinkIntervalSec,

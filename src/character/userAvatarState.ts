@@ -591,6 +591,38 @@ export interface AvatarStepInput {
   nowMs: number;
   /** Optional safe collision radius override (used during active Hug so characters can embrace without jittering). */
   minMiDistOverride?: number | null;
+  /** Optional explicit facing yaw lock (e.g. keep facing Mi while stepping backward out of a hug). */
+  facingYawOverride?: number | null;
+}
+
+/**
+ * Explicitly commits a persisted facing yaw to `userAvatarState` (e.g. on hug exit)
+ * and clears residual movement velocity/walk target so the avatar holds a natural
+ * face-to-face orientation smoothly until the user inputs a new move or action.
+ */
+export function commitAvatarFacingYaw(
+  state: UserAvatarRuntimeState,
+  yaw: number,
+  clearMovement = true,
+): void {
+  if (Number.isFinite(yaw)) {
+    if (!state.firstPerson) {
+      state.heading = yaw;
+      state.fpYaw = yaw;
+    } else {
+      state.heading = state.fpYaw;
+    }
+  }
+  if (clearMovement) {
+    state.walkTarget = null;
+    state.vx = 0;
+    state.vz = 0;
+    state.speed = 0;
+    state.activeGesture = 'none';
+    if (state.posture !== 'sit') {
+      state.posture = 'idle';
+    }
+  }
 }
 
 export interface AvatarStepResult {
@@ -741,11 +773,20 @@ export function stepAvatarMovement(
     state.activeGesture = 'none';
   }
 
-  const moving = actualSpeed > 0.12;
+  const hasFacingOverride =
+    typeof input.facingYawOverride === 'number' && Number.isFinite(input.facingYawOverride);
+
+  const moving = actualSpeed > 0.12 && (isTryingToMove || hasJoy || state.walkTarget !== null);
   if (moving) {
     state.lastMovedAt = input.nowMs;
     if (state.firstPerson) {
       state.heading = state.fpYaw;
+    } else if (hasFacingOverride) {
+      // Explicitly hold facing target (e.g. facing Mi while stepping back after a hug)
+      // instead of spinning 180° into the reverse step-back velocity vector.
+      const diff = normalizeAngleDelta(input.facingYawOverride! - state.heading);
+      const turnAlpha = 1 - Math.exp(-13.5 * dt);
+      state.heading += diff * turnAlpha;
     } else {
       const targetHeading = Math.atan2(actualDx, actualDz);
       const diff = normalizeAngleDelta(targetHeading - state.heading);
@@ -759,6 +800,10 @@ export function stepAvatarMovement(
   } else {
     if (state.firstPerson) {
       state.heading = state.fpYaw;
+    } else if (hasFacingOverride) {
+      const diff = normalizeAngleDelta(input.facingYawOverride! - state.heading);
+      const turnAlpha = 1 - Math.exp(-12.0 * dt);
+      state.heading += diff * turnAlpha;
     }
     if (state.activeGesture === 'hug') {
       state.y = 0;

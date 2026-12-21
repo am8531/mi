@@ -385,6 +385,11 @@ class MiAutonomousLife {
   private nextLlmDecisionAtMs = Date.now() + 34_000;
   private llmDecisionPending = false;
   private lastProactiveSpeechAtMs = 0;
+  private lastEaselDrawCompletedAtMs = 0;
+
+  public getLastEaselDrawCompletedAtMs(): number {
+    return this.lastEaselDrawCompletedAtMs;
+  }
 
   public isRunning(): boolean {
     return this.running || miAutoSketcher.isSketching();
@@ -489,9 +494,7 @@ class MiAutonomousLife {
     const clamped = clampToIsland(x, z);
     worldStore.anim.targetPosition = [clamped.x, 0, clamped.z];
     worldStore.anim.isMoving = true;
-    if (lookAt) {
-      worldStore.anim.lookTarget = lookAt;
-    }
+    worldStore.anim.lookTarget = lookAt ?? [clamped.x, 0.72, clamped.z];
     const start = Date.now();
     while (!signal.aborted && Date.now() - start < maxWaitMs) {
       const dx = clamped.x - worldStore.anim.position[0];
@@ -722,6 +725,9 @@ class MiAutonomousLife {
             forced: options?.forced,
             externalSignal: signal,
           });
+          if (ok && !signal.aborted) {
+            this.lastEaselDrawCompletedAtMs = Date.now();
+          }
           worldStore.recordMiActionStatus(
             'sketch_easel',
             ok ? 'completed' : signal.aborted ? 'idle' : 'failed',

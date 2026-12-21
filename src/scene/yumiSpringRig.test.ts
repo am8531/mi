@@ -9,20 +9,27 @@ import {
   HEAD_SPRING_STIFFNESS,
   HEAD_YAW_MAX_RAD,
   IMPULSE_HOP_MAX_Y,
+  MOOD_BRIGHT_BOUNCE_SCALE,
+  MOOD_LOW_ENERGY_BREATH_SCALE,
+  MOOD_LOW_ENERGY_CHIN_DIP_RAD,
   ORB_HAND_MIN_Y,
   POUT_HOLD_SEC,
   POUT_PEEK_ANGLE_RAD,
   QUESTION_EMOTE_COOLDOWN_MS,
   SPEECH_AUTO_FADE_MS,
+  WALK_ANTICIPATION_LEAN_RAD,
   canAcceptSpeechTrigger,
   canTriggerQuestionEmote,
   clampOrbHandPosition,
+  computeMoodMotionPhysics,
   createEmoteSlotState,
   createGazeHysteresisState,
   createHopSquashState,
   createPoutTurnAwayState,
   createSpeechQueueState,
   createSpring1D,
+  createStartleFlinchState,
+  createWalkMotionPolishState,
   isShortRefusalText,
   markSpeechFinished,
   markSpeechStarted,
@@ -35,10 +42,20 @@ import {
   stepHopSquash,
   stepPhysicsBlocks,
   stepSpring1D,
+  stepStartleFlinch,
+  stepWalkMotionPolish,
   triggerImpulseHop,
   triggerPoutTurnAway,
+  triggerStartleFlinch,
   type PhysicsBlock,
+  type WalkMotionPolishOutput,
 } from './yumiSpringRig.ts';
+import { createThinkingTellState, stepThinkingTell } from './miRigBridge.ts';
+import {
+  createIdleFidgetSchedulerState,
+  evaluatePostDrawingVulnerability,
+  stepIdleFidgetScheduler,
+} from '../utils/organicMotion.ts';
 
 describe('yumiSpringRig', () => {
   it('converges second-order damped springs smoothly without exploding on large dt', () => {
@@ -296,5 +313,172 @@ describe('yumiSpringRig', () => {
       if (ev.bonkedMi) bonked = true;
     }
     assert.equal(bonked, true, 'expected block falling on Mi head to trigger bonkedMi');
+  });
+
+  it('modulates breathing, spring stiffness/damping, chin dip, and bounce via mood-weighted motion physics', () => {
+    const sleepy = computeMoodMotionPhysics({
+      mood: 'sleepy',
+      dominantEmotion: 'sleepy_drowsy',
+      isTwilightOrNight: true,
+      isLonely: false,
+    });
+    assert.equal(sleepy.breathRateScale, MOOD_LOW_ENERGY_BREATH_SCALE);
+    assert.ok(Math.abs(sleepy.baselineChinDipRad - MOOD_LOW_ENERGY_CHIN_DIP_RAD) < 1e-5);
+    assert.ok(sleepy.springDampingScale < 1.0);
+
+    const happy = computeMoodMotionPhysics({
+      mood: 'happy',
+      dominantEmotion: 'playful',
+      isTwilightOrNight: false,
+      isLonely: false,
+    });
+    assert.equal(happy.bounceScale, MOOD_BRIGHT_BOUNCE_SCALE);
+    assert.ok(happy.baselineChinDipRad < 0, 'happy posture lifts chin gently');
+    assert.ok(happy.postureSlumpOffset < 0);
+  });
+
+  it('runs pre-walk anticipation (extended when grumpy/shy) with +4 deg lean and injects damped settle impulse on stop', () => {
+    const normal = createWalkMotionPolishState();
+    const out: WalkMotionPolishOutput = {
+      phase: 'idle',
+      holdStride: false,
+      anticipationLeanRad: 0,
+      sideGlanceYawRad: 0,
+      settleForwardPitchRad: 0,
+      settleScaleYOffset: 0,
+    };
+
+    // Start walk from idle -> enters anticipating beat (290ms with rng=0.5)
+    stepWalkMotionPolish(
+      normal,
+      {
+        dt: 0.05,
+        wantsMove: true,
+        isKeyWalking: false,
+        grudgeScore: 0,
+        shyness: 0.2,
+        currentSpeed: 0,
+        rng: () => 0.5,
+      },
+      out,
+    );
+    assert.equal(out.phase, 'anticipating');
+    assert.equal(out.holdStride, true);
+    assert.equal(out.sideGlanceYawRad, 0);
+
+    // Mid-anticipation (3 x 50ms = 150ms) leans forward up toward +4 deg
+    for (let i = 0; i < 3; i++) {
+      stepWalkMotionPolish(
+        normal,
+        { dt: 0.05, wantsMove: true, isKeyWalking: false, grudgeScore: 0, shyness: 0.2, currentSpeed: 0, rng: () => 0.5 },
+        out,
+      );
+    }
+    assert.ok(out.anticipationLeanRad > 0.02 && out.anticipationLeanRad <= WALK_ANTICIPATION_LEAN_RAD + 1e-4);
+
+    // After 0.35s total (4 more 50ms steps), enters walking
+    for (let i = 0; i < 4; i++) {
+      stepWalkMotionPolish(
+        normal,
+        { dt: 0.05, wantsMove: true, isKeyWalking: false, grudgeScore: 0, shyness: 0.2, currentSpeed: 1.9, rng: () => 0.5 },
+        out,
+      );
+    }
+    assert.equal(out.phase, 'walking');
+    assert.equal(out.holdStride, false);
+
+    // Stop moving -> injects forward-and-back damped settle impulse
+    stepWalkMotionPolish(
+      normal,
+      { dt: 0.04, wantsMove: false, isKeyWalking: false, grudgeScore: 0, shyness: 0.2, currentSpeed: 0 },
+      out,
+    );
+    assert.ok(out.settleForwardPitchRad > 0.01, `expected forward settle pitch impulse, got ${out.settleForwardPitchRad}`);
+
+    // Grumpy walk (grudge >= 0.4) extends anticipation to 500-650ms with side-glance
+    const grumpy = createWalkMotionPolishState();
+    stepWalkMotionPolish(
+      grumpy,
+      { dt: 0.05, wantsMove: true, isKeyWalking: false, grudgeScore: 0.65, shyness: 0.2, currentSpeed: 0, rng: () => 0.5 },
+      out,
+    );
+    assert.ok(grumpy.anticipationDurationSec >= 0.5 && grumpy.anticipationDurationSec <= 0.65);
+    for (let i = 0; i < 5; i++) {
+      stepWalkMotionPolish(
+        grumpy,
+        { dt: 0.05, wantsMove: true, isKeyWalking: false, grudgeScore: 0.65, shyness: 0.2, currentSpeed: 0, rng: () => 0.5 },
+        out,
+      );
+    }
+    assert.equal(out.holdStride, true);
+    assert.ok(Math.abs(out.sideGlanceYawRad) > 0.1, 'expected shy/grumpy side-glance during reluctance beat');
+  });
+
+  it('triggers crisp 90ms poke startle shoulder hike, torso recoil, and 350ms startled_pinprick flash', () => {
+    const flinch = createStartleFlinchState();
+    triggerStartleFlinch(flinch);
+    const out = stepStartleFlinch(flinch, 0.05);
+    assert.equal(out.active, true);
+    assert.equal(out.isStartleFlashNow, true);
+    assert.ok(out.shoulderHikeOffset > 0.05, `expected crisp upward shoulder hike, got ${out.shoulderHikeOffset}`);
+    assert.ok(out.torsoRecoilPitchRad < -0.02, `expected backward torso recoil, got ${out.torsoRecoilPitchRad}`);
+
+    // Past 350ms, startle flash turns off cleanly so expression settles into shy/pouty
+    let later = out;
+    for (let i = 0; i < 8; i++) {
+      later = stepStartleFlinch(flinch, 0.05);
+    }
+    assert.equal(later.isStartleFlashNow, false);
+  });
+
+  it('steps live thinking tell, idle fidget scheduler, and post-drawing vulnerability cleanly', () => {
+    const think = createThinkingTellState();
+    let tOut = stepThinkingTell(think, true, false, 0.05);
+    for (let i = 0; i < 10; i++) {
+      tOut = stepThinkingTell(think, true, false, 0.05);
+    }
+    assert.ok(Math.abs(tOut.headRollRad) > 0.08);
+    assert.ok(tOut.headPitchRad < -0.03, 'thinking tilts chin slightly upward');
+    assert.ok(tOut.eyePitchBiasRad < -0.05, 'thinking eyes glance upward');
+
+    // Idle fidget scheduler never runs while chatting/acting, and favors shy_tuck in twilight
+    const fidget = createIdleFidgetSchedulerState(4.5);
+    const blocked = stepIdleFidgetScheduler(fidget, {
+      dt: 0.1,
+      canRun: false,
+      isTwilightOrShyOrLonely: true,
+      propCount: 3,
+      rng: () => 0.2,
+    });
+    assert.equal(blocked.activeKind, 'none');
+
+    let triggeredKind = 'none';
+    for (let i = 0; i < 55; i++) {
+      const f = stepIdleFidgetScheduler(fidget, {
+        dt: 0.1,
+        canRun: true,
+        isTwilightOrShyOrLonely: true,
+        propCount: 3,
+        rng: () => 0.2,
+      });
+      if (f.activeKind !== 'none') {
+        triggeredKind = f.activeKind;
+        break;
+      }
+    }
+    assert.equal(triggeredKind, 'shy_tuck');
+
+    // Post-drawing vulnerability triggers within 45s near easel & close user
+    const vuln = evaluatePostDrawingVulnerability({
+      nowMs: 100_000,
+      lastEaselDrawCompletedAtMs: 80_000,
+      miDistToEaselM: 1.4,
+      userDistToMiM: 1.8,
+      isIdleStanding: true,
+      hasActiveChatReaction: false,
+      elapsedSec: 1.0,
+    });
+    assert.equal(vuln.active, true);
+    assert.equal(vuln.requestShyMicroExpression, true);
   });
 });

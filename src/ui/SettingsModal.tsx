@@ -11,6 +11,7 @@ import { miTuneStore } from '../config/miTuneConfig';
 import { createDefaultSettings } from '../utils/saveValidation';
 import { miFirstPersonVision } from '../brain/miFirstPersonVision';
 import { miNativeSenses } from '../brain/miNativeSenses';
+import { miPromptConfig } from '../brain/miPromptConfig';
 import { WorldGroundTab } from './settings/WorldGroundTab';
 import { CameraFocusTab } from './settings/CameraFocusTab';
 import { BrainInferenceTab } from './settings/BrainInferenceTab';
@@ -19,6 +20,7 @@ import { SensesTab } from './settings/SensesTab';
 import { BodyAudioTab } from './settings/BodyAudioTab';
 import { AvatarCoPlayTab } from './settings/AvatarCoPlayTab';
 import { EnginesDevTab } from './settings/EnginesDevTab';
+import { PromptTab } from './settings/PromptTab';
 
 type SettingsTab =
   | 'world'
@@ -28,7 +30,8 @@ type SettingsTab =
   | 'memory'
   | 'senses'
   | 'body'
-  | 'engines';
+  | 'engines'
+  | 'prompt';
 
 const TAB_ITEMS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: 'world', label: 'World' },
@@ -39,6 +42,7 @@ const TAB_ITEMS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: 'senses', label: 'Senses' },
   { id: 'body', label: 'Body' },
   { id: 'engines', label: 'Engines' },
+  { id: 'prompt', label: 'Prompt' },
 ];
 
 export function SettingsModal() {
@@ -79,6 +83,7 @@ function SettingsModalContent() {
 
   const handleConfirmResetAll = () => {
     miTuneStore.resetAll();
+    miPromptConfig.resetToDefault();
     worldStore.updateSettings(createDefaultSettings());
     miFirstPersonVision.setFocusLineEnabled(false);
     miNativeSenses.setLiveEyesEnabled(true);
@@ -109,7 +114,7 @@ function SettingsModalContent() {
                 deep control center
               </h2>
               <p className="font-sketch-mono text-[10.5px] text-[#6c6a74] truncate">
-                world · camera · avatar · brain · memory · senses · body · engines
+                world · camera · avatar · brain · memory · senses · body · engines · prompt
               </p>
             </div>
           </div>
@@ -124,11 +129,11 @@ function SettingsModalContent() {
           </button>
         </div>
 
-        {/* 8-Category Scannable Tab Bar (2 clean rows of 4) */}
+        {/* 9-Category Scannable Tab Bar (3 clean rows of 3) */}
         <div
           role="tablist"
           aria-label="Deep Control Categories"
-          className="grid grid-cols-4 gap-1 p-2 border-b border-[#242329]/16 bg-[#f1efe9] shrink-0"
+          className="grid grid-cols-3 gap-1 p-2 border-b border-[#242329]/16 bg-[#f1efe9] shrink-0"
         >
           {TAB_ITEMS.map(({ id, label }) => {
             const active = tab === id;
@@ -162,6 +167,7 @@ function SettingsModalContent() {
           {tab === 'senses' && <SensesTab />}
           {tab === 'body' && <BodyAudioTab />}
           {tab === 'engines' && <EnginesDevTab />}
+          {tab === 'prompt' && <PromptTab />}
         </div>
 
         {/* Global Settings Export / Import / Reset All Footer */}
@@ -218,7 +224,7 @@ function SettingsModalContent() {
               className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#fef2f2] border border-[#962f26]/40"
             >
               <span className="font-sketch-mono text-[10.5px] text-[#962f26]">
-                Reset all 8 categories to default?
+                Reset all 9 categories to default?
               </span>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button

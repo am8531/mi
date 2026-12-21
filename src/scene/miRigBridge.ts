@@ -327,3 +327,96 @@ export function resolveRigFaceChannels(params: {
     blinkRateScale: clampRange(params.rawExpr.blinkRateScale, 1, 0.45, 1.85),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Live "Thinking" Tell (Zero-Allocation Procedural Micro-Behavior)
+// ---------------------------------------------------------------------------
+
+export const THINKING_HEAD_ROLL_RAD = (9 * Math.PI) / 180; // ±9° gentle head roll
+export const THINKING_HEAD_PITCH_UP_RAD = -(4 * Math.PI) / 180; // +4° upward pitch (negative X = chin up)
+
+export interface ThinkingTellState {
+  blend: number;
+  elapsedSec: number;
+  rollSign: number;
+  wasThinking: boolean;
+}
+
+export interface ThinkingTellOutput {
+  blend: number;
+  headRollRad: number;
+  headPitchRad: number;
+  eyeYawBiasRad: number;
+  eyePitchBiasRad: number;
+  torsoShiftRollRad: number;
+  handHeightOffset: number;
+  handAsymmetry: number;
+}
+
+export function createThinkingTellState(): ThinkingTellState {
+  return {
+    blend: 0,
+    elapsedSec: 0,
+    rollSign: 1,
+    wasThinking: false,
+  };
+}
+
+/**
+ * Steps Mi's live "Thinking" physical tell while `isThinking` is true:
+ * - Gentle head roll (±9°) + slight upward pitch (+4°)
+ * - Eyes glance up-and-away ("finding words")
+ * - Subtle hip/torso weight shift + low-amplitude hand/arm fidget
+ * - Smoothly blends back to 0 (eyes returning to user) as reply starts speaking.
+ */
+export function stepThinkingTell(
+  state: ThinkingTellState,
+  isThinking: boolean,
+  isSpeaking: boolean,
+  dt: number,
+  out: ThinkingTellOutput = {
+    blend: 0,
+    headRollRad: 0,
+    headPitchRad: 0,
+    eyeYawBiasRad: 0,
+    eyePitchBiasRad: 0,
+    torsoShiftRollRad: 0,
+    handHeightOffset: 0,
+    handAsymmetry: 0,
+  },
+): ThinkingTellOutput {
+  const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.08) : 0;
+
+  if (isThinking && !state.wasThinking) {
+    state.rollSign = -state.rollSign;
+    state.elapsedSec = 0;
+  }
+  state.wasThinking = isThinking;
+
+  const targetBlend = isThinking ? 1 : 0;
+  const dampRate = isThinking ? 5.2 : isSpeaking ? 9.5 : 6.5;
+  state.blend += (targetBlend - state.blend) * (1 - Math.exp(-dampRate * safeDt));
+  if (state.blend < 0.001 && !isThinking) {
+    state.blend = 0;
+  }
+
+  if (state.blend > 0) {
+    state.elapsedSec += safeDt;
+  }
+
+  const b = state.blend;
+  const sway = Math.sin(state.elapsedSec * 1.45);
+  const fidget = Math.sin(state.elapsedSec * 2.65 + 0.7);
+  const eyeDrift = Math.sin(state.elapsedSec * 0.95);
+
+  out.blend = b;
+  out.headRollRad = b * state.rollSign * THINKING_HEAD_ROLL_RAD * (0.88 + 0.12 * sway);
+  out.headPitchRad = b * THINKING_HEAD_PITCH_UP_RAD;
+  out.eyeYawBiasRad = b * state.rollSign * (0.24 + 0.08 * eyeDrift);
+  out.eyePitchBiasRad = b * -0.19; // Upward eye drift on 2D face canvas (negative Y = up)
+  out.torsoShiftRollRad = b * state.rollSign * 0.028 * (0.65 + 0.35 * sway);
+  out.handHeightOffset = b * (0.032 + 0.014 * fidget);
+  out.handAsymmetry = b * state.rollSign * (0.22 + 0.12 * Math.cos(state.elapsedSec * 1.9));
+  return out;
+}
+

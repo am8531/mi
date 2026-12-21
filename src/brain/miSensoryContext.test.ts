@@ -14,6 +14,7 @@ test('buildSensoryWorldPacket emits compact plain-English [LIVE SCENE] with zero
   const pkt = buildSensoryWorldPacket({
     nowMs: now,
     skyPhase: 'bright daylight',
+    includeSky: true,
     miActivity: 'roaming',
     nearbyPropsWithin5m: ['wooden easel', 'flower garden patch', 'wind chimes'],
     avatar: {
