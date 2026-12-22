@@ -220,6 +220,10 @@ export interface MiRigInput {
   carryEffortPhase?: 'none' | 'squat_grab' | 'holding' | 'windup_throw';
   /** Acceleration/deceleration forward/backward momentum lean (radians). */
   bodyAccelPitch?: number;
+  /** Context-specific side body lean (contrapposto weight shift, radians). */
+  contextLeanSide?: number;
+  /** Context-specific forward/back torso lean (leaning in curiously vs. recoiling, radians). */
+  contextLeanFwd?: number;
 }
 
 export interface MiPalette {
@@ -1627,8 +1631,9 @@ class MiFaceCanvas {
     const isPeeking = Boolean(params.isPeeking);
     const isCheering = Boolean(params.isCheering);
 
+    const blinkStage = blinkAmt > 0.70 ? 2 : blinkAmt > 0.26 ? 1 : 0;
     const key = [
-      'carousel_v8_lower_blush',
+      'carousel_v9_weighted_micro',
       emo,
       isDizzy ? 1 : 0,
       isPeeking ? 1 : 0,
@@ -1636,7 +1641,7 @@ class MiFaceCanvas {
       Math.round(params.eyeDartX * 16),
       Math.round(params.eyeDartY * 16),
       Math.round(params.eyeSquintHappy * 10),
-      blinkAmt > 0.5 ? 1 : 0,
+      blinkStage,
     ].join('|');
 
     if (key === this.lastDrawKey) return;
@@ -1831,8 +1836,8 @@ class MiFaceCanvas {
       ctx.beginPath();
       ctx.arc(mouthX, mouthY - 4, 7.5, 0, Math.PI * 2);
       ctx.fill();
-    } else if (isPeeking || blinkAmt > 0.5 || isSleepingClosed) {
-      // 2. Blink / Peeking / Napping: smooth calm closed ink lashes with soft outer wing, mouthless
+    } else if (isPeeking || blinkStage === 2 || isSleepingClosed) {
+      // 2. Full Blink / Peeking / Napping: smooth calm closed ink lashes with soft outer wing, mouthless
       ctx.lineWidth = 11.5;
       for (const s of sides) {
         ctx.beginPath();
@@ -1840,6 +1845,11 @@ class MiFaceCanvas {
         ctx.quadraticCurveTo(s.x, eyeY + 15, s.x - s.sign * 35, eyeY + 7);
         ctx.quadraticCurveTo(s.x - s.sign * 43, eyeY + 5, s.x - s.sign * 48, eyeY - 1);
         ctx.stroke();
+      }
+    } else if (blinkStage === 1) {
+      // 2b. Weighted Half-Blink Transition Frame (gives every blink tangible eyelid weight!)
+      for (const s of sides) {
+        drawSlicedPill(s.x, eyeY + 3, s.sign, 0.62, -0.02, 2.2);
       }
     } else if (isDrowsyLidded) {
       // 3. Sleepy / Drowsy (awake): heavy low-lidded flat ovals shifted slightly down, mouthless
@@ -3157,13 +3167,45 @@ export class MiCharacterRig {
   private prevStepIdx = 0;
   private lastAutoPopTime = -10;
   private lastEmotion = 'neutral';
+  private lastEmotionCategory = 'neutral';
   private wasSpeaking = false;
+  private prevSpeakOpen = 0;
+  private speakBeatSide = 1;
   private smoothHeadYaw = 0;
+  private headYawVel = 0;
   private smoothHeadPitch = 0;
+  private headPitchVel = 0;
   private smoothHeadRoll = 0;
+  private headRollVel = 0;
   private smoothBodyYaw = 0;
+  private prevBodyYaw = 0;
+  // 2nd-order contrapposto torso lean springs (organic occasional leans, NOT robotic sine waves!)
+  private bodyLeanX = 0;
+  private bodyLeanXVel = 0;
+  private bodyLeanZ = 0;
+  private bodyLeanZVel = 0;
+  // Organic posture & hand micro-state (holds calmly for 4.5–9.5s before naturally shifting weight)
+  private postureHoldTimer = 3.2;
+  private postureLeanXTarget = 0;
+  private postureLeanZTarget = 0;
+  private postureHeadTiltTarget = 0;
+  private restHandPoseIdx = 0;
+  private restHandPoseTimer = 4.6;
+  // Micro-saccade eye hold (holds steady 2.2–5.2s then makes tiny natural darts)
+  private microEyeX = 0;
+  private microEyeY = 0;
+  private microEyeTargetX = 0;
+  private microEyeTargetY = 0;
+  private microEyeHoldTimer = 2.8;
+  // Weighted 3-phase blink envelope (closing -> hold -> relaxed open + occasional double-blink)
+  private blinkPhaseTimer = 0;
+  private blinkActive = false;
+  private blinkDoublePending = false;
+  // Independent 2nd-order 3D mass-spring-damper per hand (natural left/right asymmetry & turn lag!)
   private smoothLeftHand = new THREE.Vector3(-0.33, 0.47, 0.23);
+  private leftHandVel = new THREE.Vector3(0, 0, 0);
   private smoothRightHand = new THREE.Vector3(0.33, 0.47, 0.23);
+  private rightHandVel = new THREE.Vector3(0, 0, 0);
   private currentPalette: MiPalette = { ...BASE_PALETTE };
 
   constructor() {
@@ -3478,16 +3520,82 @@ export class MiCharacterRig {
     const emoLower = emo.toLowerCase();
     const isSpeaking = Boolean(input.isSpeaking);
 
-    if (emo !== this.lastEmotion) {
+    // Emotion-category physical weight impulses (every expression change physically moves her mass!)
+    const emoCategory =
+      emoLower === 'surprised' || emoLower === 'startled' || emoLower === 'startled_pinprick' || emoLower === 'dramatic_gasp' || emoLower === 'awe_struck'
+        ? 'surprised'
+        : emoLower === 'annoyed' || emoLower === 'pouty' || emoLower === 'pouty_cheeks' || emoLower === 'sulky' || emoLower === 'huffy_glare' || emoLower === 'tsundere_avert'
+          ? 'mad'
+          : emoLower === 'sad' || emoLower === 'lonely' || emoLower === 'wistful' || emoLower === 'lonely_wistful' || emoLower === 'gloomy_shadow' || emoLower === 'touched_teary'
+            ? 'sad'
+            : emoLower === 'happy' || emoLower === 'beaming_joy' || emoLower === 'joyful_giddy' || emoLower === 'giggling_squint' || emoLower === 'playful_spark' || emoLower === 'proud_puff'
+              ? 'happy'
+              : emoLower === 'smug' || emoLower === 'smug_cat' || emoLower === 'scheming_grin' || emoLower === 'mischievous'
+                ? 'smug'
+                : emoLower === 'shy' || emoLower === 'shy_avert' || emoLower === 'bashful_flustered' || emoLower === 'flustered_blush' || emoLower === 'embarrassed_hide'
+                  ? 'shy'
+                  : emoLower === 'sleepy' || emoLower === 'sleepy_drowsy' || emoLower === 'sleepy_heavy'
+                    ? 'sleepy'
+                    : emoLower === 'curious' || emoLower === 'curious_headtilt' || emoLower === 'confused' || emoLower === 'confused_tilt' || emoLower === 'quizzical_onebrow' || emoLower === 'pondering_hmm'
+                      ? 'curious'
+                      : 'neutral';
+
+    if (emoCategory !== this.lastEmotionCategory) {
+      this.lastEmotionCategory = emoCategory;
+      const tiltDir = this.elapsed % 2 > 1 ? 1 : -1;
+      if (emoCategory === 'surprised') {
+        this.triggerPop(0.088);
+        this.headPitchVel -= 2.3;
+        this.headRollVel += tiltDir * 1.4;
+        this.bodyLeanXVel -= 1.35;
+        this.leftHandVel.x -= 0.7;
+        this.rightHandVel.x += 0.7;
+        this.leftHandVel.y += 0.55;
+        this.rightHandVel.y += 0.55;
+      } else if (emoCategory === 'mad') {
+        this.triggerPop(-0.072);
+        this.headPitchVel += 1.55;
+        this.headRollVel -= 1.75;
+        this.bodyLeanZVel -= 0.85;
+      } else if (emoCategory === 'sad') {
+        this.triggerPop(-0.048);
+        this.headPitchVel += 1.05;
+        this.headRollVel += 1.15;
+        this.bodyLeanXVel += 0.65;
+        this.leftHandVel.y -= 0.45;
+        this.rightHandVel.y -= 0.45;
+      } else if (emoCategory === 'happy') {
+        this.triggerPop(0.068);
+        this.headRollVel += tiltDir * 1.55;
+        this.leftHandVel.y += 0.42;
+        this.rightHandVel.y += 0.48;
+      } else if (emoCategory === 'smug') {
+        this.headPitchVel -= 1.15;
+        this.headRollVel -= 1.55;
+        this.bodyLeanZVel += 0.95;
+      } else if (emoCategory === 'curious') {
+        // Weighted gravity fall into curious head tilt + gentle lean in!
+        this.headRollVel += tiltDir * 1.95;
+        this.bodyLeanXVel += 0.85;
+      } else if (emoCategory === 'shy') {
+        this.triggerPop(-0.038);
+        this.headPitchVel += 1.25;
+        this.leftHandVel.x += 0.45;
+        this.rightHandVel.x -= 0.45;
+      } else if (emoCategory === 'sleepy') {
+        this.headPitchVel += 1.15;
+      }
+      this.lastAutoPopTime = this.elapsed;
+    } else if (emo !== this.lastEmotion) {
       if (this.elapsed - this.lastAutoPopTime > 0.85) {
-        this.triggerPop(0.045);
+        this.triggerPop(0.032);
         this.lastAutoPopTime = this.elapsed;
       }
-      this.lastEmotion = emo;
     }
+    this.lastEmotion = emo;
     if (isSpeaking && !this.wasSpeaking) {
       if (this.elapsed - this.lastAutoPopTime > 0.45) {
-        this.triggerPop(0.05);
+        this.triggerPop(0.042);
         this.lastAutoPopTime = this.elapsed;
       }
     }
@@ -3539,9 +3647,11 @@ export class MiCharacterRig {
       -this.smoothWalkBlend * plantPulse * (0.056 + carryWeight * 0.036) * this.smoothWalkAmp;
     if (isCarouselMode && this.smoothWalkBlend > 0.35 && stepIndex !== this.prevStepIdx) {
       this.prevStepIdx = stepIndex;
-      // Inject tactile downward mass impulse into head & carried object springs on each footfall!
+      // Inject tactile downward mass impulse into head, carried object, AND floating hand springs on each footfall!
       this.headLagPitchVel += (0.55 + carryWeight * 0.45) * this.smoothWalkAmp;
       this.carrySagVel -= (0.42 + carryWeight * 0.65) * this.smoothWalkAmp;
+      this.leftHandVel.y -= (0.28 + carryWeight * 0.25) * this.smoothWalkAmp;
+      this.rightHandVel.y -= (0.31 + carryWeight * 0.25) * this.smoothWalkAmp;
     }
 
     const walkHop =
@@ -3592,6 +3702,44 @@ export class MiCharacterRig {
     const accelPitchTarget = clamp(input.bodyAccelPitch ?? 0, -0.16, 0.18);
     this.smoothAccelPitch = lerp(this.smoothAccelPitch, accelPitchTarget, 1.0 - Math.exp(-9.0 * dt));
 
+    // Organic occasional contrapposto weight shifts & leans (holds steadily 4.8–9.8s, NOT robotic sine waves!)
+    if (!isWalking && !isSitting && carriedWorldObj === 'none') {
+      this.postureHoldTimer -= dt;
+      if (this.postureHoldTimer <= 0) {
+        this.postureHoldTimer = 4.8 + Math.random() * 5.2;
+        const rollPick = Math.random();
+        if (rollPick < 0.32) {
+          // Serene centered stillness
+          this.postureLeanZTarget = 0;
+          this.postureLeanXTarget = 0.01;
+          this.postureHeadTiltTarget = 0;
+        } else if (rollPick < 0.68) {
+          // Gentle contrapposto weight shift onto one foot + opposite soft head balance
+          const side = Math.random() < 0.5 ? -1 : 1;
+          this.postureLeanZTarget = side * (0.032 + Math.random() * 0.026);
+          this.postureLeanXTarget = (Math.random() - 0.35) * 0.035;
+          this.postureHeadTiltTarget = -side * (0.045 + Math.random() * 0.045);
+        } else {
+          // Subtle attentive forward lean
+          this.postureLeanZTarget = (Math.random() - 0.5) * 0.024;
+          this.postureLeanXTarget = 0.042 + Math.random() * 0.028;
+          this.postureHeadTiltTarget = (Math.random() - 0.5) * 0.075;
+        }
+      }
+    } else {
+      this.postureLeanXTarget = 0;
+      this.postureLeanZTarget = 0;
+      this.postureHeadTiltTarget = 0;
+    }
+
+    // 2nd-order heavy torso lean springs (combines context lean + contrapposto shift with true mass!)
+    const targetBodyLeanX = clamp((input.contextLeanFwd ?? 0) + this.postureLeanXTarget, -0.14, 0.18);
+    const targetBodyLeanZ = clamp((input.contextLeanSide ?? 0) + this.postureLeanZTarget, -0.11, 0.11);
+    this.bodyLeanXVel += (-38.0 * (this.bodyLeanX - targetBodyLeanX) - 10.6 * this.bodyLeanXVel) * dt;
+    this.bodyLeanX = clamp(this.bodyLeanX + this.bodyLeanXVel * dt, -0.18, 0.22);
+    this.bodyLeanZVel += (-34.0 * (this.bodyLeanZ - targetBodyLeanZ) - 10.2 * this.bodyLeanZVel) * dt;
+    this.bodyLeanZ = clamp(this.bodyLeanZ + this.bodyLeanZVel * dt, -0.14, 0.14);
+
     // Orbiting yellow cartoon dizzy stars around Yumi's hat brim (Short "Cheater" & block bonks)
     const showDizzyStars = Boolean(input.isDizzy);
     this.dizzyStarsGroup.visible = showDizzyStars;
@@ -3605,7 +3753,7 @@ export class MiCharacterRig {
     const idleSway =
       (1.0 - this.smoothWalkBlend * 0.6) *
       Math.sin(this.elapsed * 1.25) *
-      (isCarouselMode ? 0.005 : 0.012) *
+      (isCarouselMode ? 0.0025 : 0.012) *
       clamp(input.cloakSwayAmp ?? 1.0, 0, 1.4);
 
     const slump = clamp(input.torsoSlump ?? 0, 0, 1);
@@ -3613,16 +3761,17 @@ export class MiCharacterRig {
       clamp(input.torsoLeanForward ?? 0, -0.16, 0.20) +
       slump * 0.05 +
       effortPitch +
-      this.smoothAccelPitch;
+      this.smoothAccelPitch +
+      this.bodyLeanX;
 
     const scaleBase = clamp(input.characterScale ?? 1.0, 0.75, 1.35);
     const finalScaleY = scaleBase * popY * (1.0 + breath + walkStepSquash + squatScaleY - slump * 0.025);
     const finalScaleXZ = scaleBase * popXZ * (1.0 - (breath + walkStepSquash + squatScaleY) * 0.48);
     this.bodyGroup.scale.set(finalScaleXZ, finalScaleY, finalScaleXZ);
     this.bodyGroup.position.y = Math.max(-0.08, -0.04 * this.smoothSitBlend + walkHop + squatDropY);
-    const maxTiltRad = (clamp(input.maxCloakTiltDeg ?? 8.5, 4.0, 13.0) * Math.PI) / 180;
-    this.bodyGroup.rotation.z = clamp(walkWaddle + idleSway, -maxTiltRad, maxTiltRad);
-    this.bodyGroup.rotation.x = clamp(leanFwd, -0.22, 0.32);
+    const maxTiltRad = (clamp(input.maxCloakTiltDeg ?? 9.5, 4.0, 14.0) * Math.PI) / 180;
+    this.bodyGroup.rotation.z = clamp(walkWaddle + idleSway + this.bodyLeanZ, -maxTiltRad, maxTiltRad);
+    this.bodyGroup.rotation.x = clamp(leanFwd, -0.22, 0.34);
 
     // Show & gently swing cute dangling legs while sitting on the bench!
     this.sittingLegsGroup.visible = this.smoothSitBlend > 0.35;
@@ -3665,31 +3814,48 @@ export class MiCharacterRig {
     const isSadHead =
       emoLower === 'sad' || emoLower === 'lonely' || emoLower === 'wistful' || emoLower === 'lonely_wistful' || emoLower === 'gloomy_shadow';
     const targetHeadPitch =
-      clamp((input.headPitchOffset ?? 0) + exprPitchBias + hugPitchBias, -0.32, 0.36) + slump * 0.05 + (isSadHead ? 0.08 : 0);
-    const targetHeadRoll = clamp((input.headTiltRollZ ?? 0) + exprTiltRoll + hugRollBias, -0.28, 0.28);
+      clamp((input.headPitchOffset ?? 0) + exprPitchBias + hugPitchBias, -0.32, 0.38) + slump * 0.05 + (isSadHead ? 0.09 : 0);
+    const targetHeadRoll = clamp(
+      (input.headTiltRollZ ?? 0) + exprTiltRoll + hugRollBias + this.postureHeadTiltTarget,
+      -0.34,
+      0.34,
+    );
     const targetShoulderYaw = clamp(
       (input.shoulderAngleAway ?? 0) + (activeHandPose === 'hands_tsundere_turn' ? -0.18 : 0),
       -0.32,
       0.32,
     );
 
-    const headSpeed = clamp(input.headTurnSpeed ?? 10.5, 3.5, 20.0);
-    const headLerp = 1.0 - Math.exp(-headSpeed * dt);
+    // True 2nd-Order Weighted Chibi Head Springs (real rotational mass + soft organic settle overshoot!)
+    const headSpeedScale = clamp((input.headTurnSpeed ?? 10.5) / 10.5, 0.55, 1.65);
+    const kYaw = 82.0 * headSpeedScale;
+    const dYaw = 14.8 * Math.sqrt(headSpeedScale);
+    const kTilt = (isSadHead || emoCategory === 'sleepy' ? 48.0 : 68.0) * headSpeedScale;
+    const dTilt = (isSadHead || emoCategory === 'sleepy' ? 11.8 : 12.6) * Math.sqrt(headSpeedScale);
+
+    this.headYawVel += (-kYaw * (this.smoothHeadYaw - targetHeadYaw) - dYaw * this.headYawVel) * dt;
+    this.smoothHeadYaw = clamp(this.smoothHeadYaw + this.headYawVel * dt, -1.05, 1.05);
+
+    this.headPitchVel += (-kTilt * (this.smoothHeadPitch - targetHeadPitch) - dTilt * this.headPitchVel) * dt;
+    this.smoothHeadPitch = clamp(this.smoothHeadPitch + this.headPitchVel * dt, -0.42, 0.48);
+
+    this.headRollVel += (-kTilt * (this.smoothHeadRoll - targetHeadRoll) - dTilt * this.headRollVel) * dt;
+    this.smoothHeadRoll = clamp(this.smoothHeadRoll + this.headRollVel * dt, -0.38, 0.38);
+
     const bodyLerp = 1.0 - Math.exp(-4.8 * dt);
-    this.smoothHeadYaw = lerp(this.smoothHeadYaw, targetHeadYaw, headLerp);
-    this.smoothHeadPitch = lerp(this.smoothHeadPitch, targetHeadPitch, headLerp);
-    this.smoothHeadRoll = lerp(this.smoothHeadRoll, targetHeadRoll, headLerp);
+    this.prevBodyYaw = this.smoothBodyYaw;
     this.smoothBodyYaw = lerp(
       this.smoothBodyYaw,
       targetShoulderYaw + targetHeadYaw * 0.22,
       bodyLerp
     );
+    const bodyYawRate = (this.smoothBodyYaw - this.prevBodyYaw) / Math.max(dt, 0.004);
 
     this.bodyGroup.rotation.y = this.smoothBodyYaw;
     this.headPivot.rotation.set(
       this.smoothHeadPitch + this.headLagPitch,
       this.smoothHeadYaw - this.smoothBodyYaw,
-      this.smoothHeadRoll - walkWaddle * 0.42
+      this.smoothHeadRoll - walkWaddle * 0.42 - this.bodyLeanZ * 0.35
     );
 
     // Update butterfly hat perch anchor height smoothly based on hat state
@@ -3720,12 +3886,38 @@ export class MiCharacterRig {
       }
     }
 
-    // Silky-smooth floating puff-hand poses + prop animations
+    // Organic Non-Scripted Hand Motion (hold-based micro-postures + phrase-beat impulses + independent 2nd-order mass springs!)
     const spread = clamp(input.handSpread ?? 0, -0.08, 0.22);
     const hHeight = clamp(input.handHeightOffset ?? 0, -0.08, 0.16);
     const asym = clamp(input.handAsymmetry ?? 0, -1, 1);
-    const bobL = Math.sin(this.breathPhase * 1.1) * 0.014;
-    const bobR = Math.sin(this.breathPhase * 1.1 + 1.2) * 0.014;
+    // Tiny organic breath lift ONLY (70% quieter than old scripted sine wave!)
+    const bobL = Math.sin(this.breathPhase * 0.92) * (isCarouselMode ? 0.0055 : 0.014);
+    const bobR = Math.sin(this.breathPhase * 0.87 + 1.45) * (isCarouselMode ? 0.0055 : 0.014);
+
+    // Slowly cycle organic resting hand micro-postures every 4.6–9.8s and HOLD calmly (never oscillating!)
+    if (!isWalking && carriedWorldObj === 'none' && activeProp === 'none') {
+      this.restHandPoseTimer -= dt;
+      if (this.restHandPoseTimer <= 0) {
+        this.restHandPoseTimer = 4.6 + Math.random() * 5.4;
+        const nextPose = Math.floor(Math.random() * 6);
+        this.restHandPoseIdx = nextPose === this.restHandPoseIdx ? (nextPose + 1) % 6 : nextPose;
+      }
+    }
+
+    // Phrase-punctuated speaking hand beat impulses driven by REAL speech cadence (NOT Math.sin(t * 7.2)!)
+    const liveSpeakOpen = clamp(input.speakOpen ?? 0, 0, 1);
+    if (isSpeaking && liveSpeakOpen > 0.36 && this.prevSpeakOpen <= 0.36 && carriedWorldObj === 'none') {
+      this.speakBeatSide = -this.speakBeatSide;
+      const beatAmp = 0.28 + Math.random() * 0.22;
+      if (this.speakBeatSide > 0) {
+        this.rightHandVel.y += beatAmp;
+        this.rightHandVel.z += beatAmp * 0.55;
+      } else {
+        this.leftHandVel.y += beatAmp * 0.85;
+        this.leftHandVel.z += beatAmp * 0.45;
+      }
+    }
+    this.prevSpeakOpen = liveSpeakOpen;
 
     const isCarrying = Boolean(input.isCarrying);
     const isWinding = Boolean(input.isWindingCarousel);
@@ -3736,7 +3928,7 @@ export class MiCharacterRig {
     const isShyOrSad =
       emoLower === 'shy' || emoLower === 'bashful_flustered' || isSadHead;
 
-    const speakGest = isSpeaking ? Math.sin(this.elapsed * 7.2) * 0.024 : 0;
+    const speakGest = isCarouselMode ? 0 : isSpeaking ? Math.sin(this.elapsed * 7.2) * 0.024 : 0;
 
     let lx: number, ly: number, lz: number;
     let rx: number, ry: number, rz: number;
@@ -3983,36 +4175,98 @@ export class MiCharacterRig {
       ry = 0.40 + bobR * 0.5;
       rz = 0.28;
     } else {
-      // Turnaround resting hands: chunky faceted white puff orbs framing the front cloak split
+      // Organic Living Resting Hands (asymmetric contrapposto micro-postures + emotion weight, zero sine loops!)
       const restX = isCarouselMode ? 0.27 : 0.33;
       const restY = isCarouselMode ? 0.44 : 0.47;
       const restZ = isCarouselMode ? 0.31 : 0.23;
-      const baseX = clamp(restX + spread * 0.42 + this.smoothWalkBlend * 0.04, 0.22, 0.46);
-      const baseY = restY + hHeight - slump * 0.04;
-      const baseZ = restZ + this.smoothSitBlend * 0.08 + (isSpeaking ? 0.04 : 0);
-      const swingZ = this.smoothWalkBlend * Math.sin(this.walkCyclePhase) * 0.09;
+      const baseX = clamp(restX + spread * 0.42 + this.smoothWalkBlend * 0.04, 0.21, 0.46);
+      const baseY = restY + hHeight - slump * 0.045;
+      const baseZ = restZ + this.smoothSitBlend * 0.08 + (isSpeaking ? 0.035 : 0);
+      const swingZ = this.smoothWalkBlend * Math.sin(this.walkCyclePhase) * 0.095;
 
-      lx = -baseX + asym * 0.025;
-      ly = baseY + bobL + asym * 0.025 + speakGest * 0.5;
-      lz = baseZ + swingZ;
+      // Subtle hold-based asymmetric resting hand offsets when standing calmly in Project Carousel
+      let pLx = 0, pLy = 0, pLz = 0, pRx = 0, pRy = 0, pRz = 0;
+      if (isCarouselMode && !isWalking) {
+        if (emoCategory === 'sad') {
+          // Heavy low inward droop when lonely/sad
+          pLx = 0.07; pLy = -0.055; pLz = -0.01;
+          pRx = -0.06; pRy = -0.062; pRz = 0.0;
+        } else if (emoCategory === 'mad') {
+          // Stubborn firm waist tuck when grumpy/pouty
+          pLx = -0.03; pLy = -0.02; pLz = -0.10;
+          pRx = 0.03; pRy = -0.01; pRz = -0.10;
+        } else if (emoCategory === 'smug') {
+          // Casual cocked hip-rest on right, loose on left
+          pLx = 0.02; pLy = 0.025; pLz = 0.04;
+          pRx = 0.04; pRy = -0.03; pRz = -0.09;
+        } else if (emoCategory === 'curious') {
+          // Attentive slight forward poise
+          pLx = 0.02; pLy = 0.01; pLz = 0.04;
+          pRx = -0.01; pRy = 0.05; pRz = 0.075;
+        } else if (this.restHandPoseIdx === 0) {
+          // Grounded natural asymmetric rest
+          pLx = -0.01; pLy = -0.022; pLz = -0.015;
+          pRx = 0.015; pRy = 0.018; pRz = 0.035;
+        } else if (this.restHandPoseIdx === 1) {
+          // Tender bow-tuck (left near burgundy ribbon, right relaxed low)
+          pLx = 0.11; pLy = 0.095; pLz = 0.06;
+          pRx = 0.01; pRy = -0.025; pRz = -0.01;
+        } else if (this.restHandPoseIdx === 2) {
+          // Cozy demure front clasp in front of skirt
+          pLx = 0.125; pLy = 0.02; pLz = 0.055;
+          pRx = -0.125; pRy = 0.014; pRz = 0.05;
+        } else if (this.restHandPoseIdx === 3) {
+          // Quiet curious poise (right poised gently forward, left resting)
+          pLx = -0.02; pLy = -0.015; pLz = -0.02;
+          pRx = -0.01; pRy = 0.068; pRz = 0.085;
+        } else if (this.restHandPoseIdx === 4) {
+          // Grounded winter cloak tuck (low & snug!)
+          pLx = 0.035; pLy = -0.048; pLz = -0.02;
+          pRx = -0.03; pRy = -0.042; pRz = -0.02;
+        } else {
+          // Reflective collar hover (right lightly raised, left resting low)
+          pLx = 0.02; pLy = -0.03; pLz = -0.01;
+          pRx = -0.085; pRy = 0.125; pRz = 0.065;
+        }
+      }
 
-      rx = baseX + asym * 0.025;
-      ry = baseY + bobR - asym * 0.025 - speakGest * 0.5;
-      rz = baseZ - swingZ;
+      lx = -baseX + asym * 0.022 + pLx;
+      ly = baseY + bobL + asym * 0.022 + speakGest * 0.5 + pLy;
+      lz = baseZ + swingZ + pLz;
+
+      rx = baseX + asym * 0.022 + pRx;
+      ry = baseY + bobR - asym * 0.022 - speakGest * 0.5 + pRy;
+      rz = baseZ - swingZ + pRz;
     }
 
-    const handLerp = 1.0 - Math.exp(-9.5 * dt);
-    this.smoothLeftHand.x = lerp(this.smoothLeftHand.x, lx, handLerp);
-    this.smoothLeftHand.y = lerp(this.smoothLeftHand.y, ly, handLerp);
-    this.smoothLeftHand.z = lerp(this.smoothLeftHand.z, lz, handLerp);
-    this.smoothRightHand.x = lerp(this.smoothRightHand.x, rx, handLerp);
-    this.smoothRightHand.y = lerp(this.smoothRightHand.y, ry, handLerp);
-    this.smoothRightHand.z = lerp(this.smoothRightHand.z, rz, handLerp);
+    // Independent 2nd-Order 3D Mass-Spring-Damper per Hand (natural left/right asymmetry + body-turn inertial drag!)
+    const handWeightScale = emoCategory === 'sad' || emoCategory === 'sleepy' ? 0.68 : 1.0 - carryWeight * 0.25;
+    const kHandL = 56.0 * handWeightScale;
+    const dHandL = 10.6 * Math.sqrt(handWeightScale);
+    const kHandR = 64.0 * handWeightScale;
+    const dHandR = 11.4 * Math.sqrt(handWeightScale);
 
+    // Centrifugal/inertial trail when Yumi turns her cloak!
+    const turnDragX = clamp(-bodyYawRate * 0.042, -0.45, 0.45);
+    this.leftHandVel.x += (-kHandL * (this.smoothLeftHand.x - lx) - dHandL * this.leftHandVel.x + turnDragX) * dt;
+    this.leftHandVel.y += (-kHandL * (this.smoothLeftHand.y - ly) - dHandL * this.leftHandVel.y) * dt;
+    this.leftHandVel.z += (-kHandL * (this.smoothLeftHand.z - lz) - dHandL * this.leftHandVel.z) * dt;
+    this.smoothLeftHand.x += this.leftHandVel.x * dt;
+    this.smoothLeftHand.y += this.leftHandVel.y * dt;
+    this.smoothLeftHand.z += this.leftHandVel.z * dt;
+
+    this.rightHandVel.x += (-kHandR * (this.smoothRightHand.x - rx) - dHandR * this.rightHandVel.x + turnDragX) * dt;
+    this.rightHandVel.y += (-kHandR * (this.smoothRightHand.y - ry) - dHandR * this.rightHandVel.y) * dt;
+    this.rightHandVel.z += (-kHandR * (this.smoothRightHand.z - rz) - dHandR * this.rightHandVel.z) * dt;
+    this.smoothRightHand.x += this.rightHandVel.x * dt;
+    this.smoothRightHand.y += this.rightHandVel.y * dt;
+    this.smoothRightHand.z += this.rightHandVel.z * dt;
+
+    const handRotLerp = 1.0 - Math.exp(-9.5 * dt);
     this.leftHand.position.copy(this.smoothLeftHand);
     this.rightHand.position.copy(this.smoothRightHand);
-    this.rightHand.rotation.x = lerp(this.rightHand.rotation.x, rightRotX, handLerp);
-    this.rightHand.rotation.y = lerp(this.rightHand.rotation.y, rightRotY, handLerp);
+    this.rightHand.rotation.x = lerp(this.rightHand.rotation.x, rightRotX, handRotLerp);
+    this.rightHand.rotation.y = lerp(this.rightHand.rotation.y, rightRotY, handRotLerp);
 
     // Floating 6 FPS comic emote glyph
     const glyphKind = this.resolveEmoteGlyph(input);
@@ -4029,17 +4283,49 @@ export class MiCharacterRig {
     const shadowScale = scaleBase * clamp(groundedPress - walkHop * 2.1, 0.72, 1.24);
     this.contactShadow.scale.set(shadowScale, shadowScale, 1);
 
-    // Fast comic blink
+    // Weighted 3-Phase Eyelid Blink Envelope (closing -> heavy hold -> relaxed opening + natural double-blink!)
     const blinkRate = clamp(input.blinkRateScale ?? 1.0, 0.3, 2.2);
     const baseBlinkInterval = clamp(input.blinkIntervalSec ?? 3.8, 1.5, 8.0);
-    this.blinkTimer -= dt * blinkRate;
-    if (this.blinkTimer <= 0) {
-      this.blinkClosed = 1;
-      if (this.blinkTimer <= -0.095) {
+    const heavyBlinkDur = isSadHead || emoCategory === 'sleepy' ? 0.24 : 0.175;
+    if (!this.blinkActive) {
+      this.blinkTimer -= dt * blinkRate;
+      this.blinkClosed = 0;
+      if (this.blinkTimer <= 0) {
+        this.blinkActive = true;
+        this.blinkPhaseTimer = 0;
+      }
+    } else {
+      this.blinkPhaseTimer += dt;
+      const u = this.blinkPhaseTimer / heavyBlinkDur;
+      if (u < 0.24) {
+        this.blinkClosed = u / 0.24; // brisk weighted close
+      } else if (u < 0.54) {
+        this.blinkClosed = 1.0; // calm closed hold
+      } else if (u < 1.0) {
+        this.blinkClosed = 1.0 - (u - 0.54) / 0.46; // softer relaxed opening
+      } else {
+        this.blinkActive = false;
         this.blinkClosed = 0;
-        this.blinkTimer = baseBlinkInterval * (0.65 + Math.random() * 0.7);
+        if (!this.blinkDoublePending && Math.random() < 0.18) {
+          this.blinkDoublePending = true;
+          this.blinkTimer = 0.14;
+        } else {
+          this.blinkDoublePending = false;
+          this.blinkTimer = baseBlinkInterval * (0.65 + Math.random() * 0.85);
+        }
       }
     }
+
+    // Subtle Living Micro-Saccade Eye Holds (holds rock-steady 2.4–5.4s, then snaps softly by tiny natural ±0.08)
+    this.microEyeHoldTimer -= dt;
+    if (this.microEyeHoldTimer <= 0) {
+      this.microEyeHoldTimer = 2.4 + Math.random() * 3.0;
+      this.microEyeTargetX = (Math.random() - 0.5) * 0.16;
+      this.microEyeTargetY = (Math.random() - 0.5) * 0.10;
+    }
+    const microEyeEase = 1.0 - Math.exp(-22.0 * dt);
+    this.microEyeX = lerp(this.microEyeX, this.microEyeTargetX, microEyeEase);
+    this.microEyeY = lerp(this.microEyeY, this.microEyeTargetY, microEyeEase);
 
     let speakOpen = clamp(input.speakOpen ?? 0, 0, 1);
     if (isSpeaking && input.speakOpen === undefined) {
@@ -4048,11 +4334,15 @@ export class MiCharacterRig {
       speakOpen = syl * (0.35 + 0.65 * mod);
     }
 
+    const effectiveBlink = Math.max(
+      this.blinkClosed,
+      input.expressionRig ? input.expressionRig.blinkClosed : 0,
+    );
     this.faceCanvas.render({
       emotion: emo,
       inkHex: this.currentPalette.outline,
-      eyeDartX: input.eyeDartX ?? 0,
-      eyeDartY: input.eyeDartY ?? 0,
+      eyeDartX: clamp((input.eyeDartX ?? 0) + (isCarouselMode ? this.microEyeX : 0), -1, 1),
+      eyeDartY: clamp((input.eyeDartY ?? 0) + (isCarouselMode ? this.microEyeY : 0), -1, 1),
       eyelidDroop: input.eyelidDroop ?? 0,
       eyeSquintHappy: input.eyeSquintHappy ?? 0,
       browTilt: input.browTilt ?? 0,
@@ -4060,7 +4350,7 @@ export class MiCharacterRig {
       mouthOpen: input.mouthOpen ?? 0,
       speakOpen: isCarouselMode ? 0 : input.expressionRig ? 0 : speakOpen,
       blushIntensity: input.blushIntensity ?? 0.30,
-      blinkClosed: input.expressionRig ? input.expressionRig.blinkClosed : this.blinkClosed,
+      blinkClosed: effectiveBlink,
       rigView: input.expressionRig,
       carouselMode: isCarouselMode,
       isDizzy: showDizzyStars,

@@ -381,6 +381,8 @@ export function ChibiCharacter() {
   const prevHeadingRef = useRef(0);
   const prevHorizSpeedRef = useRef(0);
   const prevBodyRecoilSeqRef = useRef(0);
+  const chatTiltSignRef = useRef(1);
+  const prevChatEngagedRef = useRef(false);
   const prevHugPhaseRef = useRef(avatarHugState.phase);
   const walkSpeedRampRef = useRef({ value: 0, vel: { value: 0 } });
   const bankRollSpringRef = useRef({ value: 0, vel: { value: 0 } });
@@ -1555,16 +1557,86 @@ export function ChibiCharacter() {
       computedGazeY = THREE.MathUtils.clamp(computedGazeY + shyStrength * 0.36, -0.8, 0.88);
     }
 
-    const moodTilt =
-      mood === 'confused'
-        ? 0.19
-        : mood === 'smug'
-          ? -0.08
-          : mood === 'curious'
-            ? 0.1
-            : musicPlayingNow
-              ? sampleAperiodicWave(t, 6.2) * 0.12
-              : 0;
+    // Context-Unique Weighted Head Tilts & Attentive Torso Leans (unique tilt & lean for every situation!)
+    if (isUserEngagedInChat && !prevChatEngagedRef.current) {
+      // Fresh gentle tilt direction each time a conversation starts so listening feels personal!
+      chatTiltSignRef.current = Math.random() < 0.5 ? 1 : -1;
+    }
+    prevChatEngagedRef.current = isUserEngagedInChat;
+
+    const focusId = anim.focusTarget?.id?.toLowerCase() ?? '';
+    const isMirrorFocus = focusId.includes('mirror');
+    const isFloorPropFocus =
+      focusId.includes('ball') ||
+      focusId.includes('block') ||
+      focusId.includes('cup') ||
+      focusId.includes('shell') ||
+      focusId.includes('tic') ||
+      focusId.includes('garden') ||
+      focusId.includes('flower') ||
+      focusId.includes('carousel');
+    const isTallFocus =
+      focusId.includes('tree') ||
+      focusId.includes('pine') ||
+      focusId.includes('butterfl') ||
+      focusId.includes('mailbox') ||
+      focusId.includes('sky');
+
+    let contextTiltRad = 0;
+    let contextLeanFwd = 0;
+    let contextLeanSide = 0;
+
+    if (isMirrorFocus && !walkingNow) {
+      // Ep 11 Mirror Test: deep alternating quizzical tilt (slowly switches side every ~3.6s as if testing reflection!)
+      const mirrorSide = Math.sin(t * 0.85) >= 0 ? 1 : -1;
+      contextTiltRad = mirrorSide * 0.22;
+      contextLeanFwd = 0.075;
+      contextLeanSide = -mirrorSide * 0.032;
+    } else if (isUserEngagedInChat && !anim.isDrawing && !anim.isNapping) {
+      // Warm attentive listening lean + steady personal head tilt while talking/typing
+      contextTiltRad = chatTiltSignRef.current * 0.095;
+      contextLeanFwd = 0.052;
+      contextLeanSide = -chatTiltSignRef.current * 0.022;
+    } else if (isFloorPropFocus && !walkingNow) {
+      // Peering down curiously at a small prop on the disc
+      contextTiltRad = 0.155;
+      contextLeanFwd = 0.088;
+      contextLeanSide = -0.025;
+    } else if (isTallFocus && !walkingNow) {
+      // Wonder tilt looking up at pine tree / butterflies / mailbox
+      contextTiltRad = -0.135;
+      contextLeanFwd = -0.042;
+      contextLeanSide = 0.028;
+    } else if (musicPlayingNow && !walkingNow) {
+      // Dreamy slow weighted sway-tilt listening to Carousel 01
+      const waltzPulse = Math.sin(t * 1.65);
+      contextTiltRad = waltzPulse * 0.145;
+      contextLeanSide = -waltzPulse * 0.038;
+      contextLeanFwd = 0.022;
+    }
+
+    // Emotion-weighted head tilt & torso lean overlays (synced 1:1 with live Brain Observatory mood!)
+    let moodTilt = contextTiltRad;
+    if (mood === 'confused' || domEmotion === 'curious') {
+      moodTilt += contextTiltRad === 0 ? 0.165 : 0.04;
+      contextLeanFwd += 0.038;
+    } else if (mood === 'smug' || domEmotion === 'smug' || domEmotion === 'mischievous') {
+      moodTilt = -0.115;
+      contextLeanSide += 0.052;
+      contextLeanFwd -= 0.03;
+    } else if (mood === 'annoyed' || domEmotion === 'pouty' || domEmotion === 'sulky') {
+      moodTilt = -0.135;
+      contextLeanSide -= 0.042;
+      contextLeanFwd += 0.032;
+    } else if (mood === 'sad' || domEmotion === 'lonely' || domEmotion === 'wistful') {
+      moodTilt = 0.125;
+      contextLeanFwd += 0.068;
+      contextLeanSide -= 0.024;
+    } else if (mood === 'surprised' || domEmotion === 'startled') {
+      moodTilt = 0.11;
+      contextLeanFwd -= 0.078;
+    }
+
     const moodPitch =
       anim.isDrawing && anim.drawingCanvas === 'floor'
         ? 0.34
@@ -1572,11 +1644,15 @@ export function ChibiCharacter() {
           ? 0.08
           : anim.isNapping
             ? 0.26 + sampleAperiodicWave(t, 3.2) * 0.03
-            : mood === 'sad'
-              ? 0.11
-              : mood === 'sleepy'
-                ? 0.18 + sampleAperiodicWave(t, 4.4) * 0.045
-                : 0;
+            : mood === 'sad' || domEmotion === 'lonely' || domEmotion === 'wistful'
+              ? 0.135
+              : mood === 'annoyed' || domEmotion === 'pouty' || domEmotion === 'sulky'
+                ? 0.095
+                : mood === 'smug' || domEmotion === 'smug'
+                  ? -0.065
+                  : mood === 'sleepy' || domEmotion === 'sleepy_drowsy'
+                    ? 0.18 + sampleAperiodicWave(t, 4.4) * 0.045
+                    : 0;
 
     const nowPerfMs = performance.now();
     const nowWallMs = Date.now();
@@ -2128,6 +2204,8 @@ export function ChibiCharacter() {
       carryWeight: effectiveCarryWeight,
       carryEffortPhase: carouselLiveRef.carryEffortPhase,
       bodyAccelPitch,
+      contextLeanFwd,
+      contextLeanSide,
       emoteGlyphOverride:
         carouselLiveRef.enabled && storeState.isThinking ? 'none' : emoteOverride,
       emoteTriggerSeq,
