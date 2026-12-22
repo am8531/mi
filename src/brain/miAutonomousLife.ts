@@ -21,10 +21,13 @@ import {
 } from '../store/carouselStore';
 import {
   CAROUSEL_ACTION_LABELS,
-  CAROUSEL_AMBIENT_WHISPERS,
   carouselYumiNet,
   type CarouselActionId,
 } from './carouselYumiNet';
+import {
+  pickCarouselActivityBundle,
+  type CarouselDialogueActivity,
+} from './carouselDialogueBank';
 import { miConfigRef } from '../config/miTuneConfig';
 import { clampToIsland, resolveMoveTarget } from '../utils/navigation';
 import { meadowPropInteractions } from '../scene/MeadowPlayProps';
@@ -648,22 +651,25 @@ class MiAutonomousLife {
     }
 
     // Two-way autonomous social initiative check (35s–90s cooldown-gated, respects initiative setting)
-    // Bypass legacy 3D meadow avatar hugs/doodle invites when Project Carousel mode is active.
-    const hasBall = st.props.some((p) => p.kind === 'ball');
+    // Active in BOTH Legacy Meadow AND Project Carousel (masked only in Ep 7 white_void)!
+    const hasBall = carouselLiveRef.enabled
+      ? carouselLiveRef.era !== 'white_void'
+      : st.props.some((p) => p.kind === 'ball');
     const cortexSnap = miBuiltInCortex.getSnapshot();
-    const initiative = carouselLiveRef.enabled
-      ? null
-      : miAgencyEngine.evaluateNextInitiative({
-          nowMs,
-          initiativeLevel: brainCfg.miInitiativeLevel ?? 'balanced',
-          drives: workerSnap.drives,
-          moeTraits: cortexSnap.moeWeights,
-          avatarEnabled: avatarOnNow,
-          avatarDistanceM: avatarOnNow ? distToAvatarNow : null,
-          hasBall,
-          isBusyOrDrawing: miAutoSketcher.isSketching() || worldStore.anim.isDrawing,
-          isInConversation: st.isThinking || isRunnerBusy,
-        });
+    const initiative =
+      carouselLiveRef.enabled && carouselLiveRef.era === 'white_void'
+        ? null
+        : miAgencyEngine.evaluateNextInitiative({
+            nowMs,
+            initiativeLevel: brainCfg.miInitiativeLevel ?? 'balanced',
+            drives: workerSnap.drives,
+            moeTraits: cortexSnap.moeWeights,
+            avatarEnabled: avatarOnNow,
+            avatarDistanceM: avatarOnNow ? distToAvatarNow : null,
+            hasBall,
+            isBusyOrDrawing: miAutoSketcher.isSketching() || worldStore.anim.isDrawing,
+            isInConversation: st.isThinking || isRunnerBusy,
+          });
 
     if (initiative) {
       void this.executeSocialInitiative(initiative.kind, initiative);
@@ -723,6 +729,59 @@ class MiAutonomousLife {
     this.nextScheduledAtMs = nowMs + Math.round(baseMs / pace);
   }
 
+  private speakCarouselActivity(
+    activity: CarouselDialogueActivity,
+    defaultMood: 'neutral' | 'curious' | 'happy' | 'smug' | 'annoyed' | 'sad' | 'sleepy' | 'surprised',
+  ): void {
+    const cs = carouselStore.getSnapshot();
+    const grudge = miEmotionState.getGrudgeScore();
+    const yumiSnap = carouselYumiNet.getSnapshot();
+    const butterfliesPresent =
+      cs.era !== 'white_void' &&
+      getEffectiveButterflyCount(
+        miConfigRef.current.world.butterflyCount,
+        worldStore.getState().settings.ambientLife,
+      ) > 0;
+    const bundle = pickCarouselActivityBundle(
+      activity,
+      grudge >= 0.45 ? 'annoyed' : yumiSnap.topEmotion || defaultMood,
+      {
+        grudgeScore: grudge,
+        era: cs.era,
+        butterfliesPresent,
+        flowerCount: cs.viewerFlowers.length,
+        noteCount: cs.treeNotes.length,
+        mailCount: cs.mailArchive.length,
+        wearingHat: cs.yumiWearHat,
+        pokeCount: miEmotionState.getRecentPokeCount(),
+      },
+    );
+
+    worldStore.triggerTimedReaction(
+      bundle.expression,
+      3600,
+      bundle.emoteCue,
+      bundle.posture,
+    );
+    if (bundle.dizzyMs) carouselStore.triggerYumiDizzy(bundle.dizzyMs);
+    if (bundle.cheeringMs) carouselStore.triggerYumiCheering(bundle.cheeringMs);
+    if (bundle.peekingMs) carouselStore.triggerYumiPeeking(bundle.peekingMs);
+
+    if (!miConfigRef.current.brain.unpromptedWhispersEnabled) return;
+    if (!worldStore.canAcceptSpeech('ambient')) return;
+    if (Math.random() > 0.62) return;
+    worldStore.setSpeech(bundle.text, bundle.text, 4000, 'ambient');
+    const voiceMood: 'curious' | 'happy' | 'annoyed' | 'sleepy' =
+      bundle.mood === 'annoyed'
+        ? 'annoyed'
+        : bundle.mood === 'sleepy'
+          ? 'sleepy'
+          : bundle.mood === 'happy' || bundle.mood === 'smug'
+            ? 'happy'
+            : 'curious';
+    soundEngine.playVoiceBlip(voiceMood, 94, bundle.expression);
+  }
+
   private async executeCarouselAction(action: CarouselActionId): Promise<void> {
     if (this.running) return;
     this.running = true;
@@ -730,6 +789,8 @@ class MiAutonomousLife {
     this.controller = controller;
     const signal = controller.signal;
     const st = worldStore.getState();
+    const brainCfg = miConfigRef.current.brain;
+    const grudge = miEmotionState.getGrudgeScore();
 
     miMindStream.pushThought('DECIDE', `Carousel net: ${CAROUSEL_ACTION_LABELS[action]}`);
 
@@ -743,9 +804,8 @@ class MiAutonomousLife {
           const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
           if (!ok || signal.aborted) break;
           carouselStore.bumpMirrorInspect();
-          worldStore.triggerTimedReaction('curious_headtilt', 3400, 'none');
-          this.maybeWhisper(CAROUSEL_AMBIENT_WHISPERS.inspect_mirror, 'curious');
-          await sleepAbortable(2400, signal);
+          this.speakCarouselActivity('mirror', 'curious');
+          await sleepAbortable(2600, signal);
           break;
         }
         case 'roll_ball': {
@@ -762,7 +822,7 @@ class MiAutonomousLife {
           worldStore.anim.soloActionPose = 'kicking';
           const inward = Math.atan2(-bPos[0], -bPos[2]) + (Math.random() - 0.5) * 1.25;
           worldStore.kickBall(Math.cos(inward), Math.sin(inward), 4.2 + Math.random() * 1.8);
-          this.maybeWhisper(CAROUSEL_AMBIENT_WHISPERS.roll_ball, 'happy');
+          this.speakCarouselActivity('ball', grudge >= 0.45 ? 'annoyed' : 'happy');
           await sleepAbortable(650, signal);
           worldStore.anim.soloActionPose = 'none';
           await sleepAbortable(1300, signal);
@@ -775,18 +835,20 @@ class MiAutonomousLife {
           if (!worldStore.getState().carouselSpinning) {
             worldStore.windCarousel('companion');
           }
-          worldStore.triggerTimedReaction('gentle_smile', 3600, 'music');
-          this.maybeWhisper(CAROUSEL_AMBIENT_WHISPERS.wind_carousel, 'happy');
-          await sleepAbortable(2600, signal);
+          this.speakCarouselActivity('carousel', 'happy');
+          await sleepAbortable(2800, signal);
           break;
         }
         case 'sit_gazebo_bench': {
           const target = resolveMoveTarget('bench', undefined, undefined, st.props);
+          worldStore.anim.autonomousActivityLabel =
+            grudge >= 0.45 ? 'Sulking under the gazebo' : 'Sitting under the gazebo';
+          worldStore.anim.autonomousActivityCategory = 'Resting';
           const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
           if (!ok || signal.aborted) break;
           worldStore.anim.isSitting = true;
-          this.maybeWhisper(CAROUSEL_AMBIENT_WHISPERS.sit_gazebo_bench, 'curious');
-          await sleepAbortable(4200, signal);
+          this.speakCarouselActivity('gazebo_bench', grudge >= 0.45 ? 'annoyed' : 'neutral');
+          await sleepAbortable(4600, signal);
           worldStore.anim.isSitting = false;
           break;
         }
@@ -795,9 +857,8 @@ class MiAutonomousLife {
           const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
           if (!ok || signal.aborted) break;
           worldStore.anim.isCrouching = true;
-          worldStore.triggerTimedReaction('gentle_smile', 3200, 'none');
-          this.maybeWhisper(CAROUSEL_AMBIENT_WHISPERS.warm_by_lantern, 'happy');
-          await sleepAbortable(2500, signal);
+          this.speakCarouselActivity('lantern', 'happy');
+          await sleepAbortable(2600, signal);
           worldStore.anim.isCrouching = false;
           break;
         }
@@ -806,8 +867,8 @@ class MiAutonomousLife {
           const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
           if (!ok || signal.aborted) break;
           worldStore.anim.isCrouching = true;
-          this.maybeWhisper(CAROUSEL_AMBIENT_WHISPERS.admire_crayon_garden, 'happy');
-          await sleepAbortable(2300, signal);
+          this.speakCarouselActivity('garden', 'happy');
+          await sleepAbortable(2400, signal);
           worldStore.anim.isCrouching = false;
           break;
         }
@@ -815,25 +876,69 @@ class MiAutonomousLife {
           const target = resolveMoveTarget('mailbox', undefined, undefined, st.props);
           const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
           if (!ok || signal.aborted) break;
-          this.maybeWhisper(CAROUSEL_AMBIENT_WHISPERS.check_mailbox, 'curious');
-          await sleepAbortable(1800, signal);
+          soundEngine.playMailboxLatch();
+          // Full reflection/dream mailbox letter upgrade active in Project Carousel too!
+          let letterText = await miReflectionEngine.generatePersonalMailboxLetter();
+          if (!letterText && !signal.aborted) {
+            const dreamRes = await miBrainWorker.consolidateDreamsAsync();
+            letterText = dreamRes?.mailboxLetter ?? null;
+          }
+          if (letterText && !signal.aborted) {
+            const existing = worldStore.getState().mailboxLetters;
+            if (!existing.includes(letterText)) {
+              worldStore.leaveMailboxNote(letterText, 'companion');
+              miSensoryContext.recordSensoryEvent('world', 'Yumi tucked a handwritten note in the mailbox');
+            }
+          }
+          this.speakCarouselActivity('mailbox', 'curious');
+          await sleepAbortable(2200, signal);
           break;
         }
         case 'study_easel_sketch': {
+          // Full Legacy Auto-Sketcher upgrade: autonomously sketch on Carousel Easel or Floor!
+          const nowMs = Date.now();
+          const drawFreq = Math.max(0.25, Math.min(2.0, brainCfg.autoDrawFrequency || 1.0));
+          const drawCooldownMs = Math.round(48_000 / drawFreq);
+          if (
+            brainCfg.autonomousDrawingEnabled &&
+            carouselLiveRef.era !== 'white_void' &&
+            nowMs - this.lastEaselDrawCompletedAtMs >= drawCooldownMs &&
+            Math.random() < 0.55
+          ) {
+            const useEasel = Math.random() < 0.65;
+            worldStore.recordMiActionStatus(
+              useEasel ? 'sketch_easel' : 'draw_ground',
+              'walking',
+              useEasel ? 'sketching on the easel' : 'drawing on the floor',
+            );
+            const drew = await miAutoSketcher.runAutoSketch({
+              preferredCanvas: useEasel ? 'easel' : 'floor',
+              externalSignal: signal,
+            });
+            if (drew && !signal.aborted) {
+              this.lastEaselDrawCompletedAtMs = Date.now();
+            }
+            worldStore.recordMiActionStatus(
+              useEasel ? 'sketch_easel' : 'draw_ground',
+              drew ? 'completed' : signal.aborted ? 'idle' : 'failed',
+              useEasel ? 'sketching on the easel' : 'drawing on the floor',
+            );
+            break;
+          }
+
           const target = resolveMoveTarget('easel', undefined, undefined, st.props);
           const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
           if (!ok || signal.aborted) break;
-          worldStore.triggerTimedReaction('curious_headtilt', 3000, 'none');
-          this.maybeWhisper(CAROUSEL_AMBIENT_WHISPERS.study_easel_sketch, 'curious');
-          await sleepAbortable(2300, signal);
+          this.speakCarouselActivity('easel_sketch', 'curious');
+          await sleepAbortable(2400, signal);
           break;
         }
         case 'play_tictactoe_ponder': {
           const target = resolveMoveTarget('tictactoe', undefined, undefined, st.props);
           const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
           if (!ok || signal.aborted) break;
-          this.maybeWhisper(CAROUSEL_AMBIENT_WHISPERS.play_tictactoe_ponder, 'curious');
-          await sleepAbortable(2100, signal);
+          this.speakCarouselActivity('tictactoe', 'curious');
+          await sleepAbortable(2200, signal);
           break;
         }
         case 'play_shell_cups': {
@@ -844,35 +949,40 @@ class MiAutonomousLife {
             carouselStore.startShellGame();
             carouselStore.triggerYumiDizzy(2400);
           }
-          worldStore.triggerTimedReaction('smug_cat', 2800, 'none');
-          this.maybeWhisper(CAROUSEL_AMBIENT_WHISPERS.play_shell_cups, 'curious');
-          await sleepAbortable(2200, signal);
+          this.speakCarouselActivity('shell_cups', 'smug');
+          await sleepAbortable(2400, signal);
           break;
         }
         case 'read_pine_notes': {
           const target = resolveMoveTarget('pine_tree', undefined, undefined, st.props);
           const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
           if (!ok || signal.aborted) break;
-          worldStore.triggerTimedReaction('gentle_smile', 3200, 'none');
-          this.maybeWhisper(CAROUSEL_AMBIENT_WHISPERS.read_pine_notes, 'happy');
-          await sleepAbortable(2400, signal);
+          this.speakCarouselActivity('pine_tree', 'happy');
+          await sleepAbortable(2500, signal);
           break;
         }
         case 'count_blocks': {
           const target = resolveMoveTarget('blocks', undefined, undefined, st.props);
           const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
           if (!ok || signal.aborted) break;
-          worldStore.anim.isCrouching = true;
-          this.maybeWhisper(CAROUSEL_AMBIENT_WHISPERS.count_blocks, 'curious');
-          await sleepAbortable(2100, signal);
-          worldStore.anim.isCrouching = false;
+          if (grudge >= 0.45) {
+            worldStore.anim.soloActionPose = 'kicking';
+            carouselStore.triggerBlocksTopple();
+            this.speakCarouselActivity('blocks', 'annoyed');
+            await sleepAbortable(1600, signal);
+            worldStore.anim.soloActionPose = 'none';
+          } else {
+            worldStore.anim.isCrouching = true;
+            this.speakCarouselActivity('blocks', 'curious');
+            await sleepAbortable(2200, signal);
+            worldStore.anim.isCrouching = false;
+          }
           break;
         }
         case 'watch_butterflies': {
           worldStore.anim.lookTarget = [0.4, 2.2, -0.4];
-          worldStore.triggerTimedReaction('curious_headtilt', 2800, 'none');
-          this.maybeWhisper(CAROUSEL_AMBIENT_WHISPERS.watch_butterflies, 'curious');
-          await sleepAbortable(2200, signal);
+          this.speakCarouselActivity('butterflies', 'curious');
+          await sleepAbortable(2300, signal);
           break;
         }
         case 'gaze_disc_edge':
@@ -886,8 +996,8 @@ class MiAutonomousLife {
             signal,
           );
           if (!ok || signal.aborted) break;
-          this.maybeWhisper(CAROUSEL_AMBIENT_WHISPERS.gaze_disc_edge, 'curious');
-          await sleepAbortable(2200, signal);
+          this.speakCarouselActivity('snow_and_edge', carouselLiveRef.era === 'white_void' ? 'sad' : 'curious');
+          await sleepAbortable(2300, signal);
           break;
         }
       }
@@ -2254,8 +2364,12 @@ class MiAutonomousLife {
         break;
       case 'visit_chimes':
         this.cancelCurrentForCoPlay();
-        miSensoryContext.recordSensoryEvent('chimes', 'Mi went to ring the wind chimes');
-        void this.executeActivity('play_chimes_melody', { forced: true });
+        if (carouselLiveRef.enabled) {
+          void this.executeActivity('spin_carousel_watch', { forced: true });
+        } else {
+          miSensoryContext.recordSensoryEvent('chimes', 'Mi went to ring the wind chimes');
+          void this.executeActivity('play_chimes_melody', { forced: true });
+        }
         break;
       case 'visit_carousel':
         this.cancelCurrentForCoPlay();
@@ -2263,7 +2377,10 @@ class MiAutonomousLife {
         break;
       case 'rest':
         this.cancelCurrentForCoPlay();
-        void this.executeActivity('rest_picnic_blanket', { forced: true });
+        void this.executeActivity(
+          carouselLiveRef.enabled ? 'sit_bench' : 'rest_picnic_blanket',
+          { forced: true },
+        );
         break;
       case 'keep_distance': {
         this.cancelCurrentForCoPlay();
@@ -2343,14 +2460,18 @@ class MiAutonomousLife {
         void this.executeActivity('sit_bench');
         break;
       case 'sit_picnic':
-        void this.executeActivity('rest_picnic_blanket');
+        void this.executeActivity(carouselLiveRef.enabled ? 'sit_bench' : 'rest_picnic_blanket');
         break;
       case 'admire_user_drawing':
         void this.executeSocialInitiative('mi_show_drawing');
         break;
       case 'visit_chimes':
-        miSensoryContext.recordSensoryEvent('chimes', 'Mi visited the wind chimes');
-        void this.executeActivity('play_chimes_melody');
+        if (carouselLiveRef.enabled) {
+          void this.executeActivity('spin_carousel_watch');
+        } else {
+          miSensoryContext.recordSensoryEvent('chimes', 'Mi visited the wind chimes');
+          void this.executeActivity('play_chimes_melody');
+        }
         break;
       case 'visit_carousel':
         void this.executeActivity('spin_carousel_watch');
@@ -2359,7 +2480,7 @@ class MiAutonomousLife {
         void this.executeSocialInitiative('mi_greet_wave');
         break;
       case 'rest_sleep':
-        void this.executeActivity('rest_picnic_blanket');
+        void this.executeActivity(carouselLiveRef.enabled ? 'sit_bench' : 'rest_picnic_blanket');
         break;
       case 'keep_distance':
         this.executeSlot1DirectiveIntent('keep_distance');

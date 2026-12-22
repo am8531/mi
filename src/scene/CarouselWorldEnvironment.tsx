@@ -18,11 +18,14 @@ import {
 import { getSoftContactShadowTexture } from './StudioMaterials';
 import {
   CAROUSEL_DISC_RADIUS,
+  CAROUSEL_WALKABLE_RADIUS,
   carouselLiveRef,
   useCarouselStore,
 } from '../store/carouselStore';
 import { worldStore } from '../store/worldStore';
 import { worldEditStore } from '../store/worldEditStore';
+import { miConfigRef } from '../config/miTuneConfig';
+import { setAvatarWalkTarget, userAvatarState } from '../character/userAvatarState';
 import { soundEngine } from '../audio/soundEngine';
 import { miBrainRuntime } from '../brain/miBrainRuntime';
 
@@ -226,6 +229,15 @@ export function CarouselFloatingDisc() {
     soundEngine.unlock();
     worldStore.selectProp(null);
     worldStore.setFocusTarget(null, { gaze: false });
+
+    // When Walk With Yumi avatar mode is active, tapping the disc walks your avatar there!
+    if (miConfigRef.current.avatar.avatarEnabled && userAvatarState.active) {
+      setAvatarWalkTarget(e.point.x, e.point.z, CAROUSEL_WALKABLE_RADIUS);
+      worldStore.triggerWalkRipple(e.point.x, e.point.z);
+      soundEngine.playPaperPop();
+      return;
+    }
+
     worldStore.pokeGround(e.point.x, e.point.z);
     miBrainRuntime.recordTouchGesture('floor_tap', {
       worldPos: [e.point.x, 0, e.point.z],

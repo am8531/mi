@@ -2274,10 +2274,15 @@ class ActionRunner {
       // Native LLM First: when Slot 1 Native LLM is running, route ALL normal conversation
       // ("hi mi!", "do you like night or day", opinions, memories, roleplay) straight to Native LLM
       // instead of letting the loose offline intent matcher hijack chat!
+      const isCarouselSpecificTopic =
+        carouselLiveRef.enabled &&
+        /\b(mirror|reflection|cups?|shell|cheat|cheater|snow|winter|pine|blocks?|lantern|crayon|flowers?|mail|postcard|carousel|tic\s*tac\s*toe|hat|void|hug|who\s+are\s+you|how\s+are\s+you|joke|story|secret)\b/i.test(
+          cleanInput,
+        );
       const useOfflineRouter =
         !forceCloudGemini &&
         !nativeLlmReady &&
-        !carouselLiveRef.enabled &&
+        !isCarouselSpecificTopic &&
         Boolean(cleanInput) &&
         (st.settings.offlineFirstRouting || st.settings.localFastActions || isOffline);
 

@@ -1,0 +1,202 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  CAROUSEL_DIALOGUE_REGISTRY,
+  getCarouselDialogueBankStats,
+  pickCarouselActivityBundle,
+  pickCarouselTouchBundle,
+  type CarouselDialogueActivity,
+  type CarouselDialogueMood,
+} from './carouselDialogueBank';
+import {
+  CarouselYumiNet,
+  resetCarouselDialogueHistory,
+  synthesizeCarouselYumiReply,
+} from './carouselYumiNet';
+import { MiBuiltInCortex } from './miBuiltInCortex';
+import { carouselStore } from '../store/carouselStore';
+import { resetDialogueHistory } from './miDialogueBank';
+import { INITIAL_USER_AVATAR_PRESENCE } from '../character/userAvatarPresence';
+
+const ALL_MOODS: readonly CarouselDialogueMood[] = [
+  'neutral',
+  'curious',
+  'happy',
+  'smug',
+  'annoyed',
+  'sad',
+  'sleepy',
+  'surprised',
+];
+
+const FORBIDDEN_PATTERN =
+  /\b(ko-?fi|planted\s+by|meadow|atelier|pinwheel|puddle|potted\s+sprout|storybook|picnic\s+blanket|wind\s+chimes?|telescope|streetlamp)\b/i;
+
+describe('CarouselDialogueBank — 1,000+ Mood- & Expression-Synced Project Carousel Dialogues', () => {
+  it('contains strictly >= 1,000 genuinely unique lowercase Yumi lines across all activities & moods with ZERO Ko-fi/flower-name/legacy leaks', () => {
+    const stats = getCarouselDialogueBankStats();
+    assert.ok(
+      stats.uniqueCount >= 1000,
+      `Expected >= 1,000 unique Project Carousel dialogues, got ${stats.uniqueCount}`,
+    );
+    assert.equal(stats.moodsPerActivity, 8);
+    assert.ok(stats.activityCount >= 18, `Expected >= 18 activity categories, got ${stats.activityCount}`);
+
+    for (const line of stats.allUniqueLines) {
+      assert.equal(line, line.toLowerCase(), `Line must be strictly lowercase: "${line}"`);
+      assert.ok(line.length >= 6, `Line too short: "${line}"`);
+      assert.doesNotMatch(line, FORBIDDEN_PATTERN, `Forbidden word leaked in "${line}"`);
+      assert.doesNotMatch(line, /@[a-z0-9_]+/i, `Username/flower-name handle leaked in "${line}"`);
+    }
+  });
+
+  it('syncs every (activity, mood) bundle to valid facial expressions, hand postures, emotes, and gestures', () => {
+    resetDialogueHistory();
+    const activities = Object.keys(CAROUSEL_DIALOGUE_REGISTRY) as CarouselDialogueActivity[];
+    for (const act of activities) {
+      for (const mood of ALL_MOODS) {
+        const b = pickCarouselActivityBundle(act, mood, {
+          era: 'ep12_winter',
+          butterfliesPresent: true,
+          userName: 'Mina',
+          prop: 'the lantern',
+          pokeCount: 3,
+        });
+        assert.ok(b.text.length >= 4, `Empty bundle text for ${act}/${mood}`);
+        assert.equal(b.text, b.text.toLowerCase());
+        assert.ok(b.expression.length > 0);
+        assert.ok(b.posture.length > 0);
+        assert.ok(b.emoteCue.length > 0);
+        assert.ok(b.gesture.length > 0);
+        assert.ok(b.lingeringCategory.length > 0);
+      }
+    }
+
+    // Touch escalation sync checks
+    const poke1 = pickCarouselTouchBundle('poke', { tier: 1, pokeCount: 1 });
+    assert.equal(poke1.mood, 'surprised');
+    const poke4 = pickCarouselTouchBundle('poke', { tier: 4, pokeCount: 7 });
+    assert.equal(poke4.mood, 'annoyed');
+    assert.equal(poke4.heartsAllowed, false);
+    const caressWarm = pickCarouselTouchBundle('caress', {});
+    assert.equal(caressWarm.mood, 'happy');
+    assert.equal(caressWarm.heartsAllowed, true);
+  });
+
+  it('respects butterfliesPresent=false, era=white_void, and zero consecutive repeats across 40 picks', () => {
+    resetDialogueHistory();
+
+    // butterfliesPresent === false must NEVER mention butterflies
+    for (let i = 0; i < 20; i++) {
+      const b = pickCarouselActivityBundle('butterflies', 'curious', {
+        butterfliesPresent: false,
+        era: 'ep12_winter',
+      });
+      assert.doesNotMatch(b.text, /butterfl/i, `Leaked butterfly mention when disabled: "${b.text}"`);
+    }
+
+    // white_void masks prop pools cleanly
+    const voidBundle = pickCarouselActivityBundle('garden', 'happy', {
+      era: 'white_void',
+      butterfliesPresent: false,
+    });
+    assert.equal(voidBundle.mood, 'sad');
+    assert.doesNotMatch(voidBundle.text, /crayon|flower|petal/i);
+
+    // Zero consecutive repeats across 40 picks of chat_mood
+    let prev = '';
+    for (let i = 0; i < 40; i++) {
+      const b = pickCarouselActivityBundle('chat_mood', ALL_MOODS[i % ALL_MOODS.length], {
+        era: 'ep12_winter',
+        seed: i * 13,
+      });
+      assert.notEqual(b.text, prev, `Consecutive repeat at iteration ${i}: "${b.text}"`);
+      prev = b.text;
+    }
+  });
+
+  it('restores full Legacy smartness in Project Carousel mode (auto-doodle recall, grudge continuity, choices, topic reasoning, avatar co-play)', () => {
+    carouselStore.setEnabled(true);
+    carouselStore.setEra('ep12_winter');
+    resetCarouselDialogueHistory();
+
+    const cortex = new MiBuiltInCortex({ enablePersistence: false });
+    const yumiNet = new CarouselYumiNet({ enablePersistence: false });
+
+    // 1. Auto-doodle working memory recall
+    const doodleRes = synthesizeCarouselYumiReply(
+      {
+        userText: 'what did you draw?',
+        timeOfDay: 'morning',
+        weather: 'breeze',
+        lastAutoDoodle: { label: 'a sleepy cat', canvas: 'easel', at: Date.now() },
+      },
+      cortex,
+      yumiNet,
+    );
+    assert.match(doodleRes.reply, /sleepy cat/);
+    assert.match(doodleRes.reply, /easel/);
+
+    // 2. Grudge continuity until apologized to
+    const grumpyRes = synthesizeCarouselYumiReply(
+      {
+        userText: 'hey there',
+        timeOfDay: 'morning',
+        weather: 'breeze',
+        grudgeScore: 0.72,
+        recentPokeCount: 5,
+      },
+      cortex,
+      yumiNet,
+    );
+    assert.equal(grumpyRes.mood, 'annoyed');
+    assert.equal(grumpyRes.heartsAllowed, false);
+
+    // 3. Choice reasoning ("winter or summer?")
+    const choiceRes = synthesizeCarouselYumiReply(
+      {
+        userText: 'do you prefer winter or summer?',
+        timeOfDay: 'morning',
+        weather: 'breeze',
+        grudgeScore: 0,
+      },
+      cortex,
+      yumiNet,
+    );
+    assert.match(choiceRes.reply, /winter|summer/);
+
+    // 4. Topic-aware conversation ("what do you think about constellations?")
+    const topicRes = synthesizeCarouselYumiReply(
+      {
+        userText: 'what do you think about constellations?',
+        timeOfDay: 'morning',
+        weather: 'breeze',
+        grudgeScore: 0,
+      },
+      cortex,
+      yumiNet,
+    );
+    assert.match(topicRes.reply, /constellations/);
+
+    // 5. Avatar co-play hug awareness
+    const hugRes = synthesizeCarouselYumiReply(
+      {
+        userText: 'can i hug you?',
+        timeOfDay: 'morning',
+        weather: 'breeze',
+        grudgeScore: 0,
+        avatarPresence: {
+          ...INITIAL_USER_AVATAR_PRESENCE,
+          active: true,
+          distanceToMi: 1.4,
+          isFirstPerson: false,
+          isMiLookingAtUser: true,
+          recentHugCount: 0,
+        },
+      },
+      cortex,
+      yumiNet,
+    );
+    assert.equal(hugRes.handPose, 'hands_hug_embrace');
+  });
+});

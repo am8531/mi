@@ -2941,18 +2941,25 @@ export function SketchbookWorld() {
 
         {carousel.enabled ? (
           <>
+            <WorldEditSceneController />
             <CarouselAtmosphere shadowsEnabled={shadowsEnabled && !swWebGL} />
             <CarouselFloatingDisc />
             <CarouselMonochromeRocksAndSpikes />
             <CarouselSnowAndFootprints />
             <CarouselSketchySun />
             <CarouselCanonicalProps />
+            {carousel.era !== 'white_void' && <FootstepDustPuffs />}
             <WalkRippleIndicator />
+            <Sketchbook3DFocusIndicator />
             <TripleRingInspectRipple />
-            {carousel.era !== 'white_void' && <PerchingOrigamiButterflies />}
+            {carousel.era !== 'white_void' && (effectiveButterflyCount > 0 || hasCaughtButterfly) && (
+              <PerchingOrigamiButterflies />
+            )}
             <StackablePhysicsBlocks />
-            {drawMode && <FloorCanvas />}
+            {carousel.era !== 'white_void' && <FloorCanvas />}
+            {carousel.era !== 'white_void' && <InteractiveProps />}
             <ChibiCharacter />
+            <UserAvatar />
             <CameraRig />
           </>
         ) : (

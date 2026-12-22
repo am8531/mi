@@ -254,6 +254,8 @@ export const carouselLiveRef = {
   /** Live cup shuffle animation timer & target offsets. */
   cupLiftProgress: [0, 0, 0] as [number, number, number],
   cupOrder: [0, 1, 2] as [number, number, number],
+  /** Incremented whenever Yumi autonomously knocks over the wooden blocks. */
+  blocksToppleSeq: 0,
 };
 
 function loadPersisted(): Partial<
@@ -447,6 +449,10 @@ class CarouselStore {
   public triggerYumiPeeking(durationMs = 1900): void {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     carouselLiveRef.yumiPeekingUntil = Math.max(carouselLiveRef.yumiPeekingUntil, now + durationMs);
+  }
+
+  public triggerBlocksTopple(): void {
+    carouselLiveRef.blocksToppleSeq += 1;
   }
 
   public triggerYumiCheering(durationMs = 2600): void {

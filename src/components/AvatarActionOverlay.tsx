@@ -36,6 +36,7 @@ import {
 } from '../character/avatarHugController';
 import { useWorldStore, worldStore } from '../store/worldStore';
 import { useWorldEditStore, worldEditStore } from '../store/worldEditStore';
+import { CAROUSEL_ANCHORS, carouselLiveRef, useCarouselStore } from '../store/carouselStore';
 import {
   setAvatarWalkModeEnabled,
   setFirstPersonPovEnabled,
@@ -182,6 +183,12 @@ function resolveBenchAndPicnicCoords(): {
   bench: [number, number, number] | null;
   picnic: [number, number, number] | null;
 } {
+  if (carouselLiveRef.enabled) {
+    return {
+      bench: [CAROUSEL_ANCHORS.benchSeat[0], 0, CAROUSEL_ANCHORS.benchSeat[2]],
+      picnic: null,
+    };
+  }
   const benchTr = worldEditStore.getBuiltInTransform('bench');
   const picnicTr = worldEditStore.getBuiltInTransform('picnic');
   const benchPos: [number, number, number] | null = benchTr.hidden
@@ -227,6 +234,8 @@ export function AvatarActionOverlay() {
   });
 
   const tuneCfg = useMiTuneConfig();
+  const carousel = useCarouselStore();
+  const isCarouselHud = carousel.enabled && !carousel.showLegacyHud;
   const avatarCfg = tuneCfg.avatar;
   const showJoystick = tuneCfg.camera.showCameraJoystick;
   const drawMode = useWorldStore((s) => s.drawMode);
@@ -309,10 +318,13 @@ export function AvatarActionOverlay() {
   }, [drawMode, editMode, activeDrawer]);
 
   const showBar =
-    (avatarCfg.avatarEnabled || avatarCfg.showInteractionBarWhenAvatarOff || panelOpen) &&
+    (avatarCfg.avatarEnabled ||
+      (!isCarouselHud && avatarCfg.showInteractionBarWhenAvatarOff) ||
+      panelOpen) &&
     !editMode &&
     !drawMode &&
-    activeDrawer === 'none';
+    activeDrawer === 'none' &&
+    !(isCarouselHud && (carousel.creatorDrawerOpen || Boolean(carousel.activeMailCard)));
 
   if (!showBar) return null;
 

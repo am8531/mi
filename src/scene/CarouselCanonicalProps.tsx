@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
+import type { DrawOperation } from '../types';
 import {
   CAROUSEL_INK,
   CAROUSEL_LANTERN_AMBER,
@@ -12,6 +13,7 @@ import {
   getYumiAbstractPaintingTexture,
 } from './carouselMaterials';
 import {
+  ESPRESSO_INK,
   getCharmHeartBoilFrames,
   getMusicNoteTexture,
   getSoftContactShadowTexture,
@@ -25,9 +27,78 @@ import {
   useCarouselStore,
   type CarouselViewerFlower,
 } from '../store/carouselStore';
-import { useWorldStore, worldStore } from '../store/worldStore';
+import { useWorldStore, worldStore, type CanvasBridge } from '../store/worldStore';
 import { worldEditStore } from '../store/worldEditStore';
 import { soundEngine } from '../audio/soundEngine';
+import {
+  buildOperationPaths,
+  drawInkStroke,
+  drawInkText,
+  drawStampGrid,
+  drawStampHangman,
+  drawStampStar,
+  eraseInkRegion,
+  exportCanvasWithCoordGrid,
+} from '../utils/inkEngine';
+import { miBrainRuntime } from '../brain/miBrainRuntime';
+import { miCortexRuntime } from '../brain/miCortexRuntime';
+import { miEmotionState } from '../brain/miEmotionState';
+import {
+  pickCarouselActivityBundle,
+  type CarouselDialogueActivity,
+  type CarouselDialogueMood,
+} from '../brain/carouselDialogueBank';
+import {
+  computeInkStrokeCentroidNormalized,
+  computeRasterInkCentroidNormalized,
+  hasActiveCanvasInk,
+} from './gazeAndFocusMath';
+import { registerPropObjectBounds, unregisterPropObjectBounds } from './propBoundsRegistry';
+
+const CAROUSEL_EASEL_CANVAS_SIZE = 512;
+
+function mapCarouselEaselNormToWorld(nx: number, ny: number): [number, number, number] {
+  const [ex, ey, ez] = CAROUSEL_ANCHORS.easel;
+  const rotY = 0.62;
+  const lx = (nx - 0.5) * 0.9;
+  const ly = (0.5 - ny) * 0.9;
+  const lz = 0.135;
+  const cosR = Math.cos(rotY);
+  const sinR = Math.sin(rotY);
+  return [
+    ex + lx * cosR + lz * sinR,
+    ey + 1.28 + ly,
+    ez - lx * sinR + lz * cosR,
+  ];
+}
+
+function speakCarouselPropReaction(
+  activity: CarouselDialogueActivity,
+  mood: CarouselDialogueMood,
+  options?: { durationMs?: number; overrideText?: string; forceHearts?: boolean },
+) {
+  const cs = carouselStore.getSnapshot();
+  const bundle = pickCarouselActivityBundle(activity, mood, {
+    grudgeScore: miEmotionState.getGrudgeScore(),
+    era: cs.era,
+    flowerCount: cs.viewerFlowers.length,
+    noteCount: cs.treeNotes.length,
+    mailCount: cs.mailArchive.length,
+    wearingHat: cs.yumiWearHat,
+  });
+  const dur = options?.durationMs ?? 3800;
+  worldStore.triggerTimedReaction(bundle.expression, dur, bundle.emoteCue, bundle.posture);
+  if (bundle.dizzyMs) carouselStore.triggerYumiDizzy(bundle.dizzyMs);
+  if (bundle.cheeringMs) carouselStore.triggerYumiCheering(bundle.cheeringMs);
+  if (bundle.peekingMs) carouselStore.triggerYumiPeeking(bundle.peekingMs);
+  worldStore.speakReaction({
+    text: options?.overrideText ?? bundle.text,
+    mood: bundle.mood,
+    gesture: bundle.gesture,
+    hearts: options?.forceHearts ?? (bundle.heartsAllowed && bundle.mood === 'happy'),
+    durationMs: dur,
+  });
+}
 
 const NOOP_RAYCAST: THREE.Object3D['raycast'] = () => {};
 
@@ -274,12 +345,7 @@ function CarouselGazeboBenchAndMusicBox() {
               CAROUSEL_ANCHORS.benchSeat[2] + 0.55,
               true,
             );
-            worldStore.speakReaction({
-              text: '...a quiet place to sit.',
-              mood: 'happy',
-              gesture: 'sit',
-              durationMs: 3600,
-            });
+            speakCarouselPropReaction('gazebo_bench', 'happy', { durationMs: 3600 });
           }}
         >
           {/* 3 Horizontal Seat Slats */}
@@ -624,13 +690,7 @@ function CarouselCrayonGarden() {
           CAROUSEL_ANCHORS.garden[2] - 0.15,
           false,
         );
-        worldStore.speakReaction({
-          text: '...another colorful flower.',
-          mood: 'happy',
-          gesture: 'hop',
-          hearts: true,
-          durationMs: 3600,
-        });
+        speakCarouselPropReaction('garden', 'happy', { durationMs: 3600, forceHearts: true });
       }}
     >
       {/* Organic mixed-media crayon-scribble flowers growing directly out of the disc (zero boxes, zero names!) */}
@@ -664,13 +724,7 @@ function CarouselCrayonGarden() {
             0.45,
             CAROUSEL_ANCHORS.garden[2],
           ];
-          worldStore.speakReaction({
-            text: '...a little water for them.',
-            mood: 'happy',
-            gesture: 'tilt',
-            hearts: true,
-            durationMs: 3600,
-          });
+          speakCarouselPropReaction('garden', 'happy', { durationMs: 3600, forceHearts: true });
         }}
       >
         <mesh position={[0, 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
@@ -745,8 +799,34 @@ function boilJitter(seed: number, boilFrame: number, amp: number): number {
 function CarouselEaselAndTicTacToe() {
   const ticTacToe = useCarouselStore().ticTacToe;
   const customEaselDataUrl = useCarouselStore().customEaselDataUrl;
+  const drawMode = useWorldStore((s) => s.drawMode);
+  const activeCanvas = useWorldStore((s) => s.activeCanvas);
+
+  const easelGroupRef = useRef<THREE.Group>(null);
+  const isDrawingRef = useRef(false);
+  const strokePointsRef = useRef<[number, number][]>([]);
+  const recentUserStrokesRef = useRef<[number, number][][]>([]);
+  const lastStampRef = useRef<'grid' | 'hangman' | 'star' | 'blank' | null>(null);
+  const undoStackRef = useRef<ImageData[]>([]);
+  const hasInkPixelsRef = useRef(false);
+  const inkCentroidWorldRef = useRef<[number, number, number] | null>(null);
+  const lastUserDrawAtRef = useRef<number>(0);
+  const [hasLiveEaselInk, setHasLiveEaselInk] = useState(false);
+
   const outlineMat = useMemo(() => getCarouselOutlineMaterial(), []);
   const defaultPaintingTex = useMemo(() => getYumiAbstractPaintingTexture(), []);
+
+  const { easelCanvas, easelCtx, easelLiveTex } = useMemo(() => {
+    const c = document.createElement('canvas');
+    c.width = CAROUSEL_EASEL_CANVAS_SIZE;
+    c.height = CAROUSEL_EASEL_CANVAS_SIZE;
+    const context = c.getContext('2d', { willReadFrequently: true })!;
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    return { easelCanvas: c, easelCtx: context, easelLiveTex: tex };
+  }, []);
 
   const customEaselTex = useMemo(() => {
     if (!customEaselDataUrl) return null;
@@ -773,7 +853,346 @@ function CarouselEaselAndTicTacToe() {
     [],
   );
 
-  useEffect(() => () => woodMat.dispose(), [woodMat]);
+  useEffect(() => {
+    registerPropObjectBounds('easel', easelGroupRef.current, { minRadius: 0.65, maxRadius: 1.05 });
+    return () => {
+      unregisterPropObjectBounds('easel');
+      woodMat.dispose();
+    };
+  }, [woodMat]);
+
+  const pushEaselUndo = () => {
+    try {
+      const snap = easelCtx.getImageData(
+        0,
+        0,
+        CAROUSEL_EASEL_CANVAS_SIZE,
+        CAROUSEL_EASEL_CANVAS_SIZE,
+      );
+      undoStackRef.current.push(snap);
+      if (undoStackRef.current.length > 15) undoStackRef.current.shift();
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const recomputeEaselInkMetrics = () => {
+    const strokeCentroid = computeInkStrokeCentroidNormalized(recentUserStrokesRef.current);
+    let rasterInfo: { centroid: [number, number]; inkSamples: number } | null = null;
+    try {
+      const img = easelCtx.getImageData(
+        0,
+        0,
+        CAROUSEL_EASEL_CANVAS_SIZE,
+        CAROUSEL_EASEL_CANVAS_SIZE,
+      );
+      rasterInfo = computeRasterInkCentroidNormalized(
+        img.data,
+        CAROUSEL_EASEL_CANVAS_SIZE,
+        CAROUSEL_EASEL_CANVAS_SIZE,
+        8,
+      );
+    } catch {
+      rasterInfo = null;
+    }
+    hasInkPixelsRef.current = rasterInfo !== null && rasterInfo.inkSamples > 0;
+    const hasStamp = lastStampRef.current !== null && lastStampRef.current !== 'blank';
+    const active = hasActiveCanvasInk(
+      recentUserStrokesRef.current.length,
+      hasStamp,
+      hasInkPixelsRef.current,
+    );
+    setHasLiveEaselInk(active);
+    if (!active) {
+      inkCentroidWorldRef.current = null;
+      return;
+    }
+    const norm = strokeCentroid ?? rasterInfo?.centroid ?? [0.5, 0.5];
+    inkCentroidWorldRef.current = mapCarouselEaselNormToWorld(norm[0], norm[1]);
+  };
+
+  useEffect(() => {
+    const bridge: CanvasBridge = {
+      getSnapshotWithGrid: () => {
+        const { visionResolution, visionCoordGrid } = worldStore.getState().settings;
+        return exportCanvasWithCoordGrid(easelCanvas, visionResolution, visionCoordGrid);
+      },
+      getRawDataUrl: () => easelCanvas.toDataURL('image/png'),
+      loadDataUrl: (dataUrl) => {
+        easelCtx.clearRect(0, 0, CAROUSEL_EASEL_CANVAS_SIZE, CAROUSEL_EASEL_CANVAS_SIZE);
+        recentUserStrokesRef.current = [];
+        lastStampRef.current = null;
+        if (!dataUrl) {
+          hasInkPixelsRef.current = false;
+          inkCentroidWorldRef.current = null;
+          setHasLiveEaselInk(false);
+          easelLiveTex.needsUpdate = true;
+          return;
+        }
+        const img = new Image();
+        img.onload = () => {
+          easelCtx.clearRect(0, 0, CAROUSEL_EASEL_CANVAS_SIZE, CAROUSEL_EASEL_CANVAS_SIZE);
+          easelCtx.drawImage(img, 0, 0, CAROUSEL_EASEL_CANVAS_SIZE, CAROUSEL_EASEL_CANVAS_SIZE);
+          easelLiveTex.needsUpdate = true;
+          recomputeEaselInkMetrics();
+        };
+        img.src = dataUrl;
+      },
+      clear: () => {
+        pushEaselUndo();
+        easelCtx.clearRect(0, 0, CAROUSEL_EASEL_CANVAS_SIZE, CAROUSEL_EASEL_CANVAS_SIZE);
+        recentUserStrokesRef.current = [];
+        lastStampRef.current = null;
+        hasInkPixelsRef.current = false;
+        inkCentroidWorldRef.current = null;
+        setHasLiveEaselInk(false);
+        easelLiveTex.needsUpdate = true;
+        worldStore.markCanvasDirty('easel');
+        miCortexRuntime.onCanvasClearedOrStamped('easel', null);
+      },
+      undo: () => {
+        const prev = undoStackRef.current.pop();
+        if (prev) {
+          easelCtx.putImageData(prev, 0, 0);
+          recentUserStrokesRef.current.pop();
+          easelLiveTex.needsUpdate = true;
+          recomputeEaselInkMetrics();
+          worldStore.markCanvasDirty('easel');
+        }
+      },
+      applyStamp: (stamp) => {
+        pushEaselUndo();
+        easelCtx.clearRect(0, 0, CAROUSEL_EASEL_CANVAS_SIZE, CAROUSEL_EASEL_CANVAS_SIZE);
+        recentUserStrokesRef.current = [];
+        lastStampRef.current = stamp === 'blank' ? null : stamp;
+        if (stamp === 'grid') {
+          drawStampGrid(easelCtx);
+          worldStore.recordPhysicalEvent('[user stamped 3x3 grid on easel]');
+        } else if (stamp === 'hangman') {
+          drawStampHangman(easelCtx);
+          worldStore.recordPhysicalEvent('[user stamped hangman gallows on easel]');
+        } else if (stamp === 'star') {
+          drawStampStar(easelCtx);
+          worldStore.recordPhysicalEvent('[user stamped dot-to-dot star on easel]');
+        } else {
+          worldStore.recordPhysicalEvent('[user cleared easel canvas]');
+        }
+        soundEngine.playPaperPop();
+        easelLiveTex.needsUpdate = true;
+        recomputeEaselInkMetrics();
+        worldStore.markCanvasDirty('easel');
+        miCortexRuntime.onCanvasClearedOrStamped('easel', lastStampRef.current);
+      },
+      getCanvasElement: () => easelCanvas,
+      getRecentUserStrokes: () => recentUserStrokesRef.current.map((s) => [...s]),
+      getLastStamp: () => lastStampRef.current,
+      getInkStrokeCount: () => recentUserStrokesRef.current.length,
+      hasInk: () =>
+        hasActiveCanvasInk(
+          recentUserStrokesRef.current.length,
+          lastStampRef.current !== null && lastStampRef.current !== 'blank',
+          hasInkPixelsRef.current,
+        ),
+      getInkCentroidWorld: () =>
+        inkCentroidWorldRef.current
+          ? [
+              inkCentroidWorldRef.current[0],
+              inkCentroidWorldRef.current[1],
+              inkCentroidWorldRef.current[2],
+            ]
+          : null,
+      animateOperation: async (
+        op: DrawOperation,
+        onHandMove: (nx: number, ny: number) => void,
+        signal: AbortSignal,
+      ) => {
+        pushEaselUndo();
+        if (op.op === 'clear') {
+          easelCtx.clearRect(0, 0, CAROUSEL_EASEL_CANVAS_SIZE, CAROUSEL_EASEL_CANVAS_SIZE);
+          recentUserStrokesRef.current = [];
+          lastStampRef.current = null;
+          hasInkPixelsRef.current = false;
+          inkCentroidWorldRef.current = null;
+          setHasLiveEaselInk(false);
+          easelLiveTex.needsUpdate = true;
+          return;
+        }
+        if (op.op === 'erase_region') {
+          const nx = op.x ?? 0.5;
+          const ny = op.y ?? 0.5;
+          onHandMove(nx, ny);
+          eraseInkRegion(easelCtx, nx, ny, op.r ?? 0.08);
+          soundEngine.playPenScratch();
+          easelLiveTex.needsUpdate = true;
+          recomputeEaselInkMetrics();
+          await new Promise((r) => setTimeout(r, 140));
+          return;
+        }
+        if (op.op === 'text' && op.value) {
+          const nx = op.x ?? 0.5;
+          const ny = op.y ?? 0.5;
+          onHandMove(nx, ny);
+          drawInkText(easelCtx, op.value, nx, ny, op.size ?? 0.08, op.color ?? ESPRESSO_INK);
+          soundEngine.playPenScratch();
+          easelLiveTex.needsUpdate = true;
+          recomputeEaselInkMetrics();
+          await new Promise((r) => setTimeout(r, 200));
+          return;
+        }
+
+        const paths = buildOperationPaths(
+          op,
+          CAROUSEL_EASEL_CANVAS_SIZE,
+          CAROUSEL_EASEL_CANVAS_SIZE,
+        );
+        for (const pts of paths) {
+          if (signal.aborted || pts.length < 2) break;
+          const chunkSize = Math.max(1, Math.ceil(pts.length / 10));
+          for (let i = 0; i < pts.length - 1; i += chunkSize) {
+            if (signal.aborted) break;
+            const end = Math.min(pts.length, i + chunkSize + 1);
+            const slice = pts.slice(i, end);
+            drawInkStroke(easelCtx, slice, {
+              color: op.color ?? ESPRESSO_INK,
+              baseWidth: 5.2,
+              jitter: 1.15,
+              seed: 1400 + i * 23,
+            });
+            const tip = slice[slice.length - 1];
+            onHandMove(
+              tip[0] / CAROUSEL_EASEL_CANVAS_SIZE,
+              tip[1] / CAROUSEL_EASEL_CANVAS_SIZE,
+            );
+            soundEngine.playPenScratch();
+            setHasLiveEaselInk(true);
+            easelLiveTex.needsUpdate = true;
+            await new Promise((r) => setTimeout(r, 34));
+          }
+        }
+        recomputeEaselInkMetrics();
+      },
+      beginAutoSketch: (clearFirst = false) => {
+        pushEaselUndo();
+        if (clearFirst) {
+          easelCtx.clearRect(0, 0, CAROUSEL_EASEL_CANVAS_SIZE, CAROUSEL_EASEL_CANVAS_SIZE);
+          recentUserStrokesRef.current = [];
+          lastStampRef.current = null;
+          hasInkPixelsRef.current = false;
+          inkCentroidWorldRef.current = null;
+          easelLiveTex.needsUpdate = true;
+        }
+        setHasLiveEaselInk(true);
+      },
+      drawAutoStrokeSegment: (from, to, color, width) => {
+        const p0: [number, number] = [
+          from[0] * CAROUSEL_EASEL_CANVAS_SIZE,
+          from[1] * CAROUSEL_EASEL_CANVAS_SIZE,
+        ];
+        const p1: [number, number] = [
+          to[0] * CAROUSEL_EASEL_CANVAS_SIZE,
+          to[1] * CAROUSEL_EASEL_CANVAS_SIZE,
+        ];
+        drawInkStroke(easelCtx, [p0, p1], {
+          color: color || ESPRESSO_INK,
+          baseWidth: Math.max(2.6, Math.min(8.5, 4.6 * (width || 1))),
+          jitter: 0.9,
+          seed: Math.round((from[0] + to[1]) * 10000),
+        });
+        hasInkPixelsRef.current = true;
+        setHasLiveEaselInk(true);
+        easelLiveTex.needsUpdate = true;
+      },
+      finishAutoSketch: () => {
+        recomputeEaselInkMetrics();
+        easelLiveTex.needsUpdate = true;
+      },
+      getLastUserDrawAt: () => lastUserDrawAtRef.current,
+    };
+
+    worldStore.registerCanvas('easel', bridge);
+    return () => {
+      worldStore.registerCanvas('easel', null);
+      easelLiveTex.dispose();
+    };
+  }, [easelCanvas, easelCtx, easelLiveTex]);
+
+  const uvToEaselPixel = (uv: THREE.Vector2): [number, number] => [
+    uv.x * CAROUSEL_EASEL_CANVAS_SIZE,
+    (1 - uv.y) * CAROUSEL_EASEL_CANVAS_SIZE,
+  ];
+
+  const handleEaselPointerDown = (e: ThreeEvent<PointerEvent>) => {
+    if (worldEditStore.isEditMode()) return;
+    if (!drawMode || activeCanvas !== 'easel' || !e.uv) return;
+    e.stopPropagation();
+    soundEngine.unlock();
+    worldStore.onUserInterrupt?.('draw');
+    lastUserDrawAtRef.current = Date.now();
+    pushEaselUndo();
+    isDrawingRef.current = true;
+    const pt = uvToEaselPixel(e.uv);
+    strokePointsRef.current = [pt];
+    const st = worldStore.getState();
+    const penWidth = st.brushSize === 'fine' ? 3.2 : st.brushSize === 'bold' ? 10 : 5.5;
+    drawInkStroke(easelCtx, [pt], {
+      color: st.inkColor,
+      baseWidth: st.eraserMode ? 18 : penWidth,
+      jitter: 0.9,
+      eraser: st.eraserMode,
+    });
+    soundEngine.playPenScratch();
+    setHasLiveEaselInk(true);
+    easelLiveTex.needsUpdate = true;
+    miCortexRuntime.onUserStrokeStarted('easel');
+    miBrainRuntime.recordUserDrawing(true, [e.point.x, e.point.y, e.point.z]);
+  };
+
+  const handleEaselPointerMove = (e: ThreeEvent<PointerEvent>) => {
+    if (!isDrawingRef.current || !drawMode || activeCanvas !== 'easel' || !e.uv) return;
+    e.stopPropagation();
+    const pt = uvToEaselPixel(e.uv);
+    const prev = strokePointsRef.current[strokePointsRef.current.length - 1];
+    if (prev && Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) < 3) return;
+    strokePointsRef.current.push(pt);
+    const st = worldStore.getState();
+    const penWidth = st.brushSize === 'fine' ? 3.2 : st.brushSize === 'bold' ? 10 : 5.5;
+    drawInkStroke(easelCtx, prev ? [prev, pt] : [pt], {
+      color: st.inkColor,
+      baseWidth: st.eraserMode ? 18 : penWidth,
+      jitter: 1.0,
+      eraser: st.eraserMode,
+    });
+    soundEngine.playPenScratch();
+    easelLiveTex.needsUpdate = true;
+    miBrainRuntime.recordUserDrawing(true, [e.point.x, e.point.y, e.point.z]);
+  };
+
+  const finishEaselStroke = () => {
+    if (!isDrawingRef.current) return;
+    isDrawingRef.current = false;
+    const pts = strokePointsRef.current;
+    strokePointsRef.current = [];
+    if (pts.length >= 2 && !worldStore.getState().eraserMode) {
+      recentUserStrokesRef.current.push(
+        pts.map(([x, y]) => [x / CAROUSEL_EASEL_CANVAS_SIZE, y / CAROUSEL_EASEL_CANVAS_SIZE]),
+      );
+      if (recentUserStrokesRef.current.length > 28) {
+        recentUserStrokesRef.current.shift();
+      }
+    }
+    recomputeEaselInkMetrics();
+    worldStore.markCanvasDirty('easel');
+    worldStore.recordPhysicalEvent('[user drew on easel]');
+    if (inkCentroidWorldRef.current) {
+      worldStore.anim.lookTarget = [
+        inkCentroidWorldRef.current[0],
+        inkCentroidWorldRef.current[1],
+        inkCentroidWorldRef.current[2],
+      ];
+    }
+    miBrainRuntime.recordUserDrawing(false, null);
+    miCortexRuntime.onUserStrokeFinished('easel');
+  };
 
   // Persistent reusable 640x512 canvas & texture (left 512px = 3x3 grid, right 128px = Ep 6 outside O!)
   const { tttCtx, tttTex } = useMemo(() => {
@@ -998,51 +1417,19 @@ function CarouselEaselAndTicTacToe() {
     ];
 
     if (res.cheatKind === 'outside_o') {
-      worldStore.speakReaction({
-        text: '...do i get it?',
-        mood: 'smug',
-        gesture: 'tilt',
-        durationMs: 4200,
-      });
+      speakCarouselPropReaction('tictactoe', 'smug', { durationMs: 4200 });
     } else if (res.cheatKind === 'scribble_x') {
-      worldStore.speakReaction({
-        text: "that one doesn't count.",
-        mood: 'annoyed',
-        gesture: 'shrug',
-        durationMs: 4200,
-      });
+      speakCarouselPropReaction('tictactoe', 'annoyed', { durationMs: 4200 });
     } else if (res.winner === 'draw') {
       carouselStore.triggerYumiCheering(2400);
-      worldStore.speakReaction({
-        text: 'then we both won.',
-        mood: 'happy',
-        gesture: 'hop',
-        hearts: true,
-        durationMs: 4200,
-      });
+      speakCarouselPropReaction('tictactoe', 'happy', { durationMs: 4200, forceHearts: true });
     } else if (res.winner === 'O') {
       carouselStore.triggerYumiCheering(2600);
-      worldStore.speakReaction({
-        text: 'oh. three in a row.',
-        mood: 'happy',
-        gesture: 'hop',
-        hearts: true,
-        durationMs: 4000,
-      });
+      speakCarouselPropReaction('tictactoe', 'happy', { durationMs: 4000, forceHearts: true });
     } else if (res.winner === 'X') {
-      worldStore.speakReaction({
-        text: 'you beat me... again.',
-        mood: 'annoyed',
-        gesture: 'tilt',
-        durationMs: 4000,
-      });
+      speakCarouselPropReaction('tictactoe', 'annoyed', { durationMs: 4000 });
     } else {
-      worldStore.speakReaction({
-        text: 'my turn.',
-        mood: 'curious',
-        gesture: 'tilt',
-        durationMs: 2600,
-      });
+      speakCarouselPropReaction('tictactoe', 'curious', { durationMs: 2800 });
     }
   };
 
@@ -1063,8 +1450,9 @@ function CarouselEaselAndTicTacToe() {
         <meshBasicMaterial map={tttTex} transparent depthWrite={false} toneMapped={false} />
       </mesh>
 
-      {/* Ep 5 Minimalist 3-Legged Halftone Easel holding Yumi's abstract black-ink painting */}
+      {/* Ep 5 Minimalist 3-Legged Halftone Easel holding Yumi's abstract black-ink painting + full live CanvasBridge */}
       <group
+        ref={easelGroupRef}
         position={CAROUSEL_ANCHORS.easel}
         rotation={[0, 0.62, 0]}
         onPointerOver={(e) => {
@@ -1111,16 +1499,22 @@ function CarouselEaselAndTicTacToe() {
           <mesh material={outlineMat} scale={[1.04, 1.04, 1.45]}>
             <boxGeometry args={[0.96, 0.96, 0.042]} />
           </mesh>
-          <mesh position={[0, 0, 0.023]}>
+          <mesh
+            position={[0, 0, 0.023]}
+            onPointerDown={handleEaselPointerDown}
+            onPointerMove={handleEaselPointerMove}
+            onPointerUp={finishEaselStroke}
+            onPointerLeave={finishEaselStroke}
+          >
             <planeGeometry args={[0.9, 0.9]} />
             <meshBasicMaterial
-              map={customEaselTex ? undefined : defaultPaintingTex}
+              map={customEaselTex || hasLiveEaselInk || (drawMode && activeCanvas === 'easel') ? undefined : defaultPaintingTex}
               color="#faf9f5"
               toneMapped={false}
             />
           </mesh>
-          {customEaselTex && (
-            <mesh position={[0, 0, 0.026]}>
+          {customEaselTex && !hasLiveEaselInk && (
+            <mesh position={[0, 0, 0.026]} raycast={NOOP_RAYCAST}>
               <planeGeometry args={[0.9, 0.9]} />
               <meshBasicMaterial
                 map={customEaselTex}
@@ -1130,6 +1524,21 @@ function CarouselEaselAndTicTacToe() {
               />
             </mesh>
           )}
+          <mesh
+            position={[0, 0, 0.029]}
+            onPointerDown={handleEaselPointerDown}
+            onPointerMove={handleEaselPointerMove}
+            onPointerUp={finishEaselStroke}
+            onPointerLeave={finishEaselStroke}
+          >
+            <planeGeometry args={[0.9, 0.9]} />
+            <meshBasicMaterial
+              map={easelLiveTex}
+              transparent
+              depthWrite={false}
+              toneMapped={false}
+            />
+          </mesh>
         </group>
       </group>
     </group>
@@ -1534,12 +1943,7 @@ function CarouselStandingMirror() {
         const now = performance.now();
         if (mirrorFallen) {
           carouselStore.toggleMirrorFallen(false);
-          worldStore.speakReaction({
-            text: "...okay. it's standing again.",
-            mood: 'curious',
-            gesture: 'tilt',
-            durationMs: 3200,
-          });
+          speakCarouselPropReaction('mirror', 'happy', { durationMs: 3400 });
           lastTapAtRef.current = 0;
           return;
         }
@@ -1552,18 +1956,12 @@ function CarouselStandingMirror() {
             0.25,
             CAROUSEL_ANCHORS.mirror[2],
           ];
-          worldStore.speakReaction({
-            text: 'did it fall down?',
-            mood: 'surprised',
-            gesture: 'hop',
-            durationMs: 3800,
-          });
+          speakCarouselPropReaction('mirror', 'surprised', { durationMs: 3800 });
           return;
         }
         lastTapAtRef.current = now;
 
         const seq = carouselStore.bumpMirrorInspect();
-        const line = MIRROR_TEST_LINES[(seq - 1) % MIRROR_TEST_LINES.length];
         worldStore.commandWalkTo(
           CAROUSEL_ANCHORS.mirror[0] - 1.25,
           CAROUSEL_ANCHORS.mirror[2] + 0.65,
@@ -1574,12 +1972,11 @@ function CarouselStandingMirror() {
           1.05,
           CAROUSEL_ANCHORS.mirror[2],
         ];
-        worldStore.speakReaction({
-          text: line,
-          mood: seq % 2 === 1 ? 'confused' : 'annoyed',
-          gesture: 'tilt',
-          durationMs: 4200,
-        });
+        speakCarouselPropReaction(
+          'mirror',
+          seq >= 4 ? (seq % 2 === 0 ? 'smug' : 'happy') : seq % 2 === 1 ? 'curious' : 'annoyed',
+          { durationMs: 4200 },
+        );
       }}
     >
       {/* Contact Shadow */}
@@ -1839,11 +2236,9 @@ function CarouselMailbox() {
           1.05,
           CAROUSEL_ANCHORS.mailbox[2],
         ];
-        worldStore.speakReaction({
-          text: `...a letter from ${card.author.toLowerCase()}.`,
-          mood: 'curious',
-          gesture: 'tilt',
+        speakCarouselPropReaction('mailbox', 'happy', {
           durationMs: 4200,
+          overrideText: Math.random() < 0.35 ? `...a letter from ${card.author.toLowerCase()}.` : undefined,
         });
       }}
     >
@@ -2045,6 +2440,7 @@ function CarouselShellCupsBallAndBlocks() {
     };
   }, [cupMat, cupInnerMat, cupRimMat, ballMat, blockMat, blockGeo, blockEdgesGeo, edgeMat]);
 
+  const lastToppleSeqRef = useRef(carouselLiveRef.blocksToppleSeq);
   const triggerToppleBlocks = () => {
     const bodies = blockBodiesRef.current;
     blocksScatteredRef.current = true;
@@ -2330,6 +2726,10 @@ function CarouselShellCupsBallAndBlocks() {
     }
 
     // --- C. Live 3D Rigid-Body Topple/Tumble & Spring Re-Stack for the 3 Halftone Blocks ---
+    if (carouselLiveRef.blocksToppleSeq !== lastToppleSeqRef.current) {
+      lastToppleSeqRef.current = carouselLiveRef.blocksToppleSeq;
+      triggerToppleBlocks();
+    }
     if (worldStore.physicsBlocks.length !== lastBlockCountRef.current) {
       lastBlockCountRef.current = worldStore.physicsBlocks.length;
       if (!blocksScatteredRef.current) {
@@ -2432,12 +2832,7 @@ function CarouselShellCupsBallAndBlocks() {
         CAROUSEL_ANCHORS.shellCups[2] - 0.62,
         false,
       );
-      worldStore.speakReaction({
-        text: '...watch closely. which cup has it?',
-        mood: 'smug',
-        gesture: 'tilt',
-        durationMs: 3800,
-      });
+      speakCarouselPropReaction('shell_cups', 'smug', { durationMs: 3800 });
       return;
     }
 
@@ -2446,29 +2841,13 @@ function CarouselShellCupsBallAndBlocks() {
       const cheat = Math.random() < 0.3;
       const result = carouselStore.pickShellCup(cupIndex, cheat);
       if (result === 'yumi_cheated') {
-        worldStore.speakReaction({
-          text: "...what? i didn't move it.",
-          mood: 'smug',
-          gesture: 'shrug',
-          durationMs: 4200,
-        });
+        speakCarouselPropReaction('shell_cups', 'surprised', { durationMs: 4200 });
       } else if (result === 'won') {
         // Exact Short "Cheater" celebration: BOTH hands raised high beside her plum hat (`^ ^` + `u`)!
         carouselStore.triggerYumiCheering(2600);
-        worldStore.speakReaction({
-          text: 'oh. you found it.',
-          mood: 'happy',
-          gesture: 'hop',
-          hearts: true,
-          durationMs: 3800,
-        });
+        speakCarouselPropReaction('shell_cups', 'happy', { durationMs: 3800, forceHearts: true });
       } else {
-        worldStore.speakReaction({
-          text: 'nope. wrong cup.',
-          mood: 'smug',
-          gesture: 'tilt',
-          durationMs: 3500,
-        });
+        speakCarouselPropReaction('shell_cups', 'smug', { durationMs: 3500 });
       }
     }
   };
@@ -2578,12 +2957,7 @@ function CarouselShellCupsBallAndBlocks() {
           ) + (Math.random() - 0.5) * 0.7;
           ballVelRef.current.set(Math.cos(ang) * 4.4, 3.4, Math.sin(ang) * 4.4);
           worldStore.anim.lookTarget = [ballPosRef.current.x, 0.28, ballPosRef.current.z];
-          worldStore.speakReaction({
-            text: 'it is the ball.',
-            mood: 'curious',
-            gesture: 'tilt',
-            durationMs: 3200,
-          });
+          speakCarouselPropReaction('ball', 'happy', { durationMs: 3400 });
         }}
       >
         <mesh
@@ -2635,20 +3009,10 @@ function CarouselShellCupsBallAndBlocks() {
               CAROUSEL_ANCHORS.blocks[2] + 0.45,
               false,
             );
-            worldStore.speakReaction({
-              text: 'the blocks are mean.',
-              mood: 'annoyed',
-              gesture: 'shrug',
-              durationMs: 4000,
-            });
+            speakCarouselPropReaction('blocks', 'annoyed', { durationMs: 4000 });
           } else {
             blocksRestackingRef.current = true;
-            worldStore.speakReaction({
-              text: '...okay. stacked again.',
-              mood: 'happy',
-              gesture: 'tilt',
-              durationMs: 3200,
-            });
+            speakCarouselPropReaction('blocks', 'happy', { durationMs: 3400 });
           }
         }}
       >

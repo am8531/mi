@@ -1,22 +1,34 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowUp,
   BookOpen,
   Boxes,
   Brain,
+  Camera,
+  Check,
   ChevronLeft,
   ChevronRight,
   CupSoda,
   Eye,
+  EyeOff,
   Flame,
   Flower2,
+  Gamepad2,
+  Gift,
   Grid3X3,
+  Hand,
+  Heart,
   Mail,
   Menu,
+  Move,
   PenTool,
+  PersonStanding,
   RotateCcw,
   Settings,
+  SlidersHorizontal,
   Sparkles,
+  Tag,
+  Users,
   Volume2,
   VolumeX,
   X,
@@ -28,9 +40,33 @@ import {
   type CarouselEra,
 } from '../store/carouselStore';
 import { useWorldStore, worldStore } from '../store/worldStore';
+import { worldEditStore } from '../store/worldEditStore';
+import { miTuneStore, useMiTuneConfig } from '../config/miTuneConfig';
+import {
+  setAvatarWalkModeEnabled,
+  setFirstPersonPovEnabled,
+} from './settings/AvatarCoPlayTab';
+import { openAvatarActionsPanel } from '../components/AvatarActionOverlay';
 import { actionRunner } from '../ai/actionRunner';
 import { soundEngine } from '../audio/soundEngine';
 import { miFirstPersonVision } from '../brain/miFirstPersonVision';
+import { miCortexRuntime } from '../brain/miCortexRuntime';
+import { miEmotionState } from '../brain/miEmotionState';
+import { miAgencyEngine, useAgencySnapshot } from '../brain/miAgencyEngine';
+import {
+  EARS_INTENTS,
+  EARS_INTENT_LABELS,
+  type EarsIntentId,
+} from '../brain/miEarsBrain';
+import {
+  QUICK_TEACH_CHIP_TTL_MS,
+  isQuickTeachChipVisible,
+} from '../brain/observatoryMath';
+import {
+  pickCarouselActivityBundle,
+  type CarouselDialogueActivity,
+  type CarouselDialogueMood,
+} from '../brain/carouselDialogueBank';
 
 const ERA_OPTIONS: ReadonlyArray<{
   id: CarouselEra;
@@ -43,30 +79,155 @@ const ERA_OPTIONS: ReadonlyArray<{
   { id: 'twilight', label: 'Twilight', sub: 'indigo sky · warm lantern' },
 ];
 
+const CAMERA_LABELS = {
+  auto: 'Auto',
+  mi: 'Yumi',
+  focus: 'Focus',
+  wide: 'Wide',
+  avatar: 'Avatar',
+  together: 'Together',
+  first_person: '1st POV',
+  free: 'Free',
+  floor: 'Floor',
+  easel: 'Easel',
+} as const;
+
+function speakSyncedHudReaction(
+  activity: CarouselDialogueActivity,
+  mood: CarouselDialogueMood,
+  durationMs = 3800,
+) {
+  const cs = carouselStore.getSnapshot();
+  const bundle = pickCarouselActivityBundle(activity, mood, {
+    grudgeScore: miEmotionState.getGrudgeScore(),
+    era: cs.era,
+    flowerCount: cs.viewerFlowers.length,
+    noteCount: cs.treeNotes.length,
+    mailCount: cs.mailArchive.length,
+    wearingHat: cs.yumiWearHat,
+  });
+  worldStore.triggerTimedReaction(bundle.expression, durationMs, bundle.emoteCue, bundle.posture);
+  if (bundle.dizzyMs) carouselStore.triggerYumiDizzy(bundle.dizzyMs);
+  if (bundle.cheeringMs) carouselStore.triggerYumiCheering(bundle.cheeringMs);
+  if (bundle.peekingMs) carouselStore.triggerYumiPeeking(bundle.peekingMs);
+  worldStore.speakReaction(
+    {
+      text: bundle.text,
+      mood: bundle.mood,
+      gesture: bundle.gesture,
+      hearts: bundle.heartsAllowed && bundle.mood === 'happy',
+      durationMs,
+    },
+    'user',
+  );
+}
+
 /**
- * Pure, minimal, mobile-Android-first Project Carousel HUD:
- * - Bottom center: pale creator subtitle strip + ONE crisp minimalist white rounded input box
- * - Top-right: ONE discreet 42x42 touch button opening the Creator Drawer (plus optional Ep 1 status card)
+ * Pure, minimal, mobile-Android-first Project Carousel HUD upgraded with ALL Legacy features:
+ * - Bottom center: transient smart chips (Hug Offer, Error Fix, Local Route / Teach Action,
+ *   8s Quick-Teach Sketch) + pale creator subtitle + ONE crisp white rounded input box
+ * - Top-right: discreet Cinema Mode eye button + ONE 42x42 touch button opening the Creator Drawer
  * - Right/center overlay: Tilted handwritten `!mail` viewer postcard (`ep04_mail_card.png`)
+ * - Full slide-over Creator Drawer with Co-Play (Walk With Yumi, 1st POV, Joystick, Actions & Look),
+ *   Camera Focus, Pocket & Toys, Floor/Easel Sketching, Yumi Auto-Sketch, Edit Layout, World Eras & Mail!
  */
 export function CarouselHud() {
   const carousel = useCarouselStore();
+  const tuneCfg = useMiTuneConfig();
+  const agency = useAgencySnapshot();
   const userSubtitle = useWorldStore((s) => s.userSubtitle);
   const drawMode = useWorldStore((s) => s.drawMode);
   const activeDrawer = useWorldStore((s) => s.activeDrawer);
+  const cameraFocus = useWorldStore((s) => s.cameraFocus);
   const isThinking = useWorldStore((s) => s.isThinking);
   const isChatBusy = useWorldStore((s) => s.isChatBusy);
   const muted = useWorldStore((s) => s.settings.muted);
   const heldProp = useWorldStore((s) => s.heldProp);
   const mood = useWorldStore((s) => s.mood);
   const portableLanternCarried = useWorldStore((s) => s.portableLanternCarried);
+  const statusError = useWorldStore((s) => s.statusError);
+  const localFeedback = useWorldStore((s) => s.lastLocalRouteFeedback);
+  const doodlePrompt = useWorldStore((s) => s.doodleTeachPrompt);
+  const floorDataUrl = useWorldStore((s) => s.floorDataUrl);
+  const easelDataUrl = useWorldStore((s) => s.easelDataUrl);
+  const lastActiveCanvas = useWorldStore((s) => s.lastActiveCanvas);
 
   const [inputText, setInputText] = useState('');
   const [mailDraft, setMailDraft] = useState('');
   const [mailAuthor, setMailAuthor] = useState('@viewer');
+  const [teachMenuOpen, setTeachMenuOpen] = useState(false);
+  const [teachIntent, setTeachIntent] = useState<EarsIntentId>('landmark_lamp');
+  const [quickTeachOpen, setQuickTeachOpen] = useState(false);
+  const [quickTeachDraft, setQuickTeachDraft] = useState('');
+  const [drawingFinishedAt, setDrawingFinishedAt] = useState<number | null>(null);
+  const [quickTeachDismissedAt, setQuickTeachDismissedAt] = useState<number | null>(null);
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+
+  const prevDrawModeRef = useRef(drawMode);
+  const prevPromptRef = useRef(doodlePrompt);
 
   const isTurnActive = isThinking || isChatBusy;
   const anySystemModalOpen = activeDrawer !== 'none' || drawMode;
+
+  const resolvedTeachCanvas: 'easel' | 'floor' =
+    lastActiveCanvas === 'easel' && easelDataUrl
+      ? 'easel'
+      : floorDataUrl
+        ? 'floor'
+        : easelDataUrl
+          ? 'easel'
+          : doodlePrompt?.canvas ?? 'floor';
+
+  // Detect finishing a drawing so the 8s Quick-Teach Sketch chip pops gently
+  useEffect(() => {
+    const wasDrawing = prevDrawModeRef.current;
+    prevDrawModeRef.current = drawMode;
+    if (wasDrawing && !drawMode && (floorDataUrl || easelDataUrl)) {
+      const now = Date.now();
+      setDrawingFinishedAt(now);
+      setNowTick(now);
+      setQuickTeachOpen(false);
+    }
+  }, [drawMode, floorDataUrl, easelDataUrl]);
+
+  useEffect(() => {
+    if (doodlePrompt && doodlePrompt !== prevPromptRef.current && !drawMode) {
+      prevPromptRef.current = doodlePrompt;
+      const now = Date.now();
+      setDrawingFinishedAt(now);
+      setNowTick(now);
+      setQuickTeachOpen(false);
+    } else if (!doodlePrompt) {
+      prevPromptRef.current = null;
+    }
+  }, [doodlePrompt, drawMode]);
+
+  useEffect(() => {
+    if (drawingFinishedAt === null || quickTeachOpen) return;
+    const remaining = QUICK_TEACH_CHIP_TTL_MS - (Date.now() - drawingFinishedAt);
+    if (remaining <= 0) {
+      setNowTick(Date.now());
+      return;
+    }
+    const id = window.setTimeout(() => {
+      setNowTick(Date.now());
+    }, remaining + 40);
+    return () => window.clearTimeout(id);
+  }, [drawingFinishedAt, quickTeachOpen]);
+
+  const showQuickTeachChip =
+    !drawMode &&
+    activeDrawer === 'none' &&
+    !statusError &&
+    !carousel.creatorDrawerOpen &&
+    (quickTeachOpen || isQuickTeachChipVisible(drawingFinishedAt, quickTeachDismissedAt, nowTick));
+
+  const showHugOfferPrompt =
+    Boolean(agency.pendingHugOffer) &&
+    !drawMode &&
+    activeDrawer === 'none' &&
+    !statusError &&
+    !carousel.creatorDrawerOpen;
 
   const handleChatSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -86,24 +247,27 @@ export function CarouselHud() {
     actionRunner.handleTurn(trimmed);
   };
 
+  const handleQuickTeachSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const label = quickTeachDraft.trim();
+    if (!label) return;
+    soundEngine.unlock();
+    void miCortexRuntime.teachCurrentCanvasByLabel(label, resolvedTeachCanvas);
+    setQuickTeachDraft('');
+    setQuickTeachOpen(false);
+    setQuickTeachDismissedAt(Date.now());
+  };
+
   const handleMailComposerSubmit = (e: FormEvent) => {
     e.preventDefault();
     const msg = mailDraft.trim();
     if (!msg) return;
     soundEngine.unlock();
-    const card = carouselStore.deliverNewMail(msg, mailAuthor.trim() || '@viewer');
+    carouselStore.deliverNewMail(msg, mailAuthor.trim() || '@viewer');
     setMailDraft('');
     carouselStore.setCreatorDrawerOpen(false);
     worldStore.equipHeldProp('letter', 'user');
-    worldStore.speakReaction(
-      {
-        text: `...a letter from ${card.author.toLowerCase()}.`,
-        mood: 'curious',
-        gesture: 'tilt',
-        durationMs: 4200,
-      },
-      'user',
-    );
+    speakSyncedHudReaction('mailbox', 'happy', 4200);
   };
 
   const handlePlantFlower = () => {
@@ -115,51 +279,20 @@ export function CarouselHud() {
       CAROUSEL_ANCHORS.garden[2] - 0.15,
       false,
     );
-    worldStore.speakReaction(
-      {
-        text: '...a new crayon flower.',
-        mood: 'happy',
-        gesture: 'hop',
-        hearts: true,
-        durationMs: 3800,
-      },
-      'user',
-    );
+    speakSyncedHudReaction('garden', 'happy', 3800);
   };
 
   const handleSelectEra = (era: CarouselEra) => {
     soundEngine.unlock();
     carouselStore.setEra(era);
     if (era === 'white_void') {
-      worldStore.speakReaction(
-        {
-          text: "there's nothing here.",
-          mood: 'confused',
-          gesture: 'tilt',
-          durationMs: 4400,
-        },
-        'user',
-      );
+      speakSyncedHudReaction('snow_and_edge', 'sad', 4400);
     } else if (era === 'ep12_winter') {
-      worldStore.speakReaction(
-        {
-          text: '...it is snowing again.',
-          mood: 'curious',
-          gesture: 'tilt',
-          durationMs: 3600,
-        },
-        'user',
-      );
+      speakSyncedHudReaction('snow_and_edge', 'curious', 3600);
     } else if (era === 'twilight') {
-      worldStore.speakReaction(
-        {
-          text: '...the lantern looks warmer in the dark.',
-          mood: 'happy',
-          gesture: 'tilt',
-          durationMs: 3800,
-        },
-        'user',
-      );
+      speakSyncedHudReaction('lantern', 'happy', 3800);
+    } else {
+      speakSyncedHudReaction('snow_and_edge', 'happy', 3600);
     }
   };
 
@@ -178,6 +311,9 @@ export function CarouselHud() {
   };
 
   const isDarkSky = carousel.era === 'twilight';
+  const avatarEnabled = tuneCfg.avatar.avatarEnabled;
+  const firstPersonEnabled = cameraFocus === 'first_person';
+  const showJoystick = tuneCfg.camera.showCameraJoystick;
 
   return (
     <>
@@ -188,7 +324,7 @@ export function CarouselHud() {
           className="fixed z-20 pointer-events-none select-none rounded-xl bg-white/92 border-[1.5px] border-[#1E1D20] px-3.5 py-2 shadow-[0_3px_12px_rgba(30,29,32,0.08)]"
           style={{
             top: 'max(0.75rem, env(safe-area-inset-top))',
-            right: 'calc(max(0.75rem, env(safe-area-inset-right)) + 52px)',
+            right: 'calc(max(0.75rem, env(safe-area-inset-right)) + 100px)',
           }}
         >
           <div className="flex items-center gap-2">
@@ -202,33 +338,57 @@ export function CarouselHud() {
         </div>
       )}
 
-      {/* 2. Single Discreet Top-Right Corner Touch Button (42x42px) */}
+      {/* 2. Discreet Top-Right Corner Controls: Cinema Mode Eye + Creator Drawer Menu */}
       {!anySystemModalOpen && (
-        <button
-          type="button"
-          data-testid="carousel-creator-btn"
-          aria-label={carousel.creatorDrawerOpen ? 'Close creator tools' : 'Open creator tools'}
-          onClick={() => {
-            soundEngine.unlock();
-            soundEngine.playPaperPop();
-            carouselStore.setCreatorDrawerOpen(!carousel.creatorDrawerOpen);
-          }}
-          className={`fixed z-30 w-[42px] h-[42px] rounded-xl flex items-center justify-center border-[1.5px] transition-all cursor-pointer ${
-            isDarkSky
-              ? 'bg-[#272a3e]/80 text-[#f6f5f0] border-[#f6f5f0]/35 hover:bg-[#323650]'
-              : 'bg-white/75 text-[#1E1D20] border-[#1E1D20]/30 hover:bg-white/95 hover:border-[#1E1D20]'
-          } shadow-[0_2px_10px_rgba(30,29,32,0.08)]`}
+        <div
+          className="fixed z-30 flex items-center gap-1.5"
           style={{
             top: 'max(0.75rem, env(safe-area-inset-top))',
             right: 'max(0.75rem, env(safe-area-inset-right))',
           }}
         >
-          {carousel.creatorDrawerOpen ? (
-            <X className="w-[18px] h-[18px]" />
-          ) : (
-            <Menu className="w-[18px] h-[18px]" />
+          {!carousel.creatorDrawerOpen && (
+            <button
+              type="button"
+              data-testid="carousel-zen-btn"
+              aria-label="Enter Cinema / Zen mode"
+              title="Cinema / Photo Mode (H)"
+              onClick={() => {
+                soundEngine.unlock();
+                soundEngine.playPaperPop();
+                worldStore.setZenMode(true);
+              }}
+              className={`w-[42px] h-[42px] rounded-xl flex items-center justify-center border-[1.5px] transition-all cursor-pointer ${
+                isDarkSky
+                  ? 'bg-[#272a3e]/80 text-[#f6f5f0] border-[#f6f5f0]/35 hover:bg-[#323650]'
+                  : 'bg-white/75 text-[#1E1D20] border-[#1E1D20]/30 hover:bg-white/95 hover:border-[#1E1D20]'
+              } shadow-[0_2px_10px_rgba(30,29,32,0.08)]`}
+            >
+              <EyeOff className="w-[17px] h-[17px]" />
+            </button>
           )}
-        </button>
+          <button
+            type="button"
+            data-testid="carousel-creator-btn"
+            aria-label={carousel.creatorDrawerOpen ? 'Close creator tools' : 'Open creator tools'}
+            onClick={() => {
+              soundEngine.unlock();
+              soundEngine.playPaperPop();
+              carouselStore.setCreatorDrawerOpen(!carousel.creatorDrawerOpen);
+            }}
+            className={`w-[42px] h-[42px] rounded-xl flex items-center justify-center border-[1.5px] transition-all cursor-pointer ${
+              isDarkSky
+                ? 'bg-[#272a3e]/80 text-[#f6f5f0] border-[#f6f5f0]/35 hover:bg-[#323650]'
+                : 'bg-white/75 text-[#1E1D20] border-[#1E1D20]/30 hover:bg-white/95 hover:border-[#1E1D20]'
+            } shadow-[0_2px_10px_rgba(30,29,32,0.08)]`}
+          >
+            {carousel.creatorDrawerOpen ? (
+              <X className="w-[18px] h-[18px]" />
+            ) : (
+              <Menu className="w-[18px] h-[18px]" />
+            )}
+          </button>
+        </div>
       )}
 
       {/* 3. Tilted Handwritten `!mail` Viewer Postcard (`ep04_mail_card.png`) */}
@@ -301,14 +461,255 @@ export function CarouselHud() {
         </div>
       )}
 
-      {/* 4. Bottom-Center Pure Project Carousel Creator Subtitle + White Input Box */}
+      {/* 4. Bottom-Center Pure Project Carousel Smart Chips + Subtitle + White Input Box */}
       {!anySystemModalOpen && (
         <div
-          className="fixed bottom-0 left-1/2 -translate-x-1/2 z-20 w-[min(430px,calc(100vw-24px))] flex flex-col items-center gap-2 pointer-events-none"
+          className="fixed bottom-0 left-1/2 -translate-x-1/2 z-20 w-[min(436px,calc(100vw-24px))] flex flex-col items-center gap-2 pointer-events-none"
           style={{
             paddingBottom: 'max(0.85rem, env(safe-area-inset-bottom))',
           }}
         >
+          {/* Transient 8s Autonomous Hug Offer Prompt */}
+          {showHugOfferPrompt && agency.pendingHugOffer && (
+            <div
+              role="dialog"
+              aria-label="Yumi is asking for a hug"
+              data-testid="mi-hug-offer-prompt"
+              className="pointer-events-auto self-center max-w-full px-3 sm:px-3.5 py-2 rounded-2xl bg-[#fffdf8]/96 backdrop-blur-md border-[1.5px] border-[#1E1D20]/80 shadow-[0_10px_26px_rgba(30,29,32,0.16)] flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5 animate-whisper-fade"
+            >
+              <div className="flex items-center gap-1.5 min-w-0 max-w-full">
+                <Heart className="w-3.5 h-3.5 text-[#b84c65] fill-[#b84c65]/25 shrink-0" />
+                <span className="font-sketch-mono text-[11px] text-[#1E1D20] truncate max-w-[230px]">
+                  {agency.pendingHugOffer.speechLine}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  data-testid="mi-hug-offer-accept"
+                  onClick={() => {
+                    soundEngine.unlock();
+                    miAgencyEngine.acceptHugOffer();
+                  }}
+                  className="px-2.5 py-1 rounded-full bg-[#b84c65] hover:bg-[#9f3d55] text-[#fffdf8] border border-[#8c3248] font-sketch-mono text-[10.5px] font-semibold whitespace-nowrap transition-colors cursor-pointer"
+                >
+                  Hug Back
+                </button>
+                <button
+                  type="button"
+                  data-testid="mi-hug-offer-decline"
+                  onClick={() => {
+                    soundEngine.unlock();
+                    miAgencyEngine.declineHugOffer('not_now');
+                  }}
+                  className="px-2.5 py-1 rounded-full bg-[#f4f0e6] hover:bg-[#eae3d3] text-[#1E1D20] border border-[#1E1D20]/30 font-sketch-mono text-[10.5px] font-medium whitespace-nowrap transition-colors cursor-pointer"
+                >
+                  Not Now
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Transient Connection / Model Error Banner */}
+          {statusError && (
+            <div
+              role="alert"
+              data-testid="connection-error-banner"
+              className="pointer-events-auto w-full px-3.5 py-2.5 rounded-2xl bg-[#FAF8F2]/96 border-[1.5px] border-[#1E1D20]/75 text-[#1E1D20] shadow-[0_6px_20px_rgba(30,29,32,0.14)] flex items-start gap-2 animate-whisper-fade"
+            >
+              <p className="flex-1 min-w-0 font-sketch-mono text-[11px] leading-snug text-[#5a2f52] break-words">
+                {statusError}
+              </p>
+              <button
+                type="button"
+                onClick={() => worldStore.setActiveDrawer('settings')}
+                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#1E1D20]/10 text-[10px] font-sketch-mono text-[#1E1D20] hover:bg-[#1E1D20]/18 cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3 h-3" />
+                <span>Fix</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss error"
+                onClick={() => worldStore.setStatusError(null)}
+                className="shrink-0 p-1 rounded-full hover:bg-[#1E1D20]/10 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Transient Local Route Feedback + Inline Teach Action Chip */}
+          {localFeedback && !statusError && !carousel.creatorDrawerOpen && (
+            <div
+              data-testid="local-route-feedback-chip"
+              className="pointer-events-auto w-full px-3 py-1.5 rounded-2xl bg-white/94 border border-[#1E1D20]/35 shadow-[0_4px_14px_rgba(30,29,32,0.1)] flex flex-col gap-1.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1.5 font-sketch-mono text-[10px] text-[#43414c]">
+                <span className="truncate">
+                  <strong className="text-[#1E1D20]">
+                    local {localFeedback.backend === 'onnx' ? 'onnx' : 'brain'} · {localFeedback.latencyMs}ms
+                  </strong>{' '}
+                  ({localFeedback.intentLabel})
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    data-testid="ask-gemini-instead-btn"
+                    onClick={() => {
+                      setTeachMenuOpen(false);
+                      void actionRunner.escalateLastToGemini(localFeedback.userText);
+                    }}
+                    className="px-2 py-0.5 rounded-full bg-[#1E1D20]/8 hover:bg-[#1E1D20]/15 text-[#1E1D20] cursor-pointer"
+                  >
+                    ask Gemini instead
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="teach-action-toggle-btn"
+                    onClick={() => {
+                      setTeachIntent(localFeedback.intent as EarsIntentId);
+                      setTeachMenuOpen((v) => !v);
+                    }}
+                    className="px-2 py-0.5 rounded-full bg-[#1E1D20]/8 hover:bg-[#1E1D20]/15 text-[#1E1D20] cursor-pointer"
+                  >
+                    teach action
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Dismiss local route note"
+                    onClick={() => {
+                      setTeachMenuOpen(false);
+                      worldStore.setLastLocalRouteFeedback(null);
+                    }}
+                    className="p-0.5 rounded-full hover:bg-[#1E1D20]/10 text-[#6c6a74] cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+              {teachMenuOpen && (
+                <div className="flex items-center gap-1.5 pt-1 border-t border-[#1E1D20]/12">
+                  <select
+                    aria-label="Choose action to teach Yumi"
+                    value={teachIntent}
+                    onChange={(e) => setTeachIntent(e.target.value as EarsIntentId)}
+                    className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-[#FAF8F2] border border-[#1E1D20]/25 font-sketch-mono text-[10px] text-[#1E1D20]"
+                  >
+                    {EARS_INTENTS.map((id) => (
+                      <option key={id} value={id}>
+                        {EARS_INTENT_LABELS[id]}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    data-testid="save-taught-action-btn"
+                    onClick={() => {
+                      setTeachMenuOpen(false);
+                      void actionRunner.teachLastPhraseAndExecute(
+                        localFeedback.userText,
+                        teachIntent,
+                      );
+                    }}
+                    className="px-2.5 py-1 rounded-full bg-[#1E1D20] text-[#FAF8F2] font-sketch-mono text-[10px] cursor-pointer shrink-0"
+                  >
+                    Learn
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Transient 8-Second Quick-Teach Sketch Chip (ONLY right after finishing a drawing) */}
+          {showQuickTeachChip && (
+            <div
+              data-testid="quick-teach-chip"
+              className="pointer-events-auto self-center max-w-full px-3 py-1.5 rounded-full bg-white/95 border border-[#1E1D20]/45 shadow-[0_4px_14px_rgba(30,29,32,0.12)] flex items-center gap-2 animate-whisper-fade"
+            >
+              {!quickTeachOpen ? (
+                <>
+                  <Tag className="w-3.5 h-3.5 text-[#1E1D20] shrink-0" />
+                  <span className="text-[11px] font-medium text-[#1E1D20] truncate">
+                    {doodlePrompt?.guess
+                      ? `Yumi guesses "${doodlePrompt.guess}"`
+                      : 'Name this sketch for Yumi?'}
+                  </span>
+                  {doodlePrompt?.guess && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEngine.unlock();
+                        miCortexRuntime.confirmCurrentDoodleGuess();
+                        setQuickTeachDismissedAt(Date.now());
+                      }}
+                      className="px-2 py-0.5 rounded-full bg-emerald-700/12 text-emerald-800 text-[10.5px] font-medium inline-flex items-center gap-0.5 whitespace-nowrap cursor-pointer"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>Yes</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setQuickTeachOpen(true)}
+                    className="px-2.5 py-0.5 rounded-full bg-[#1E1D20] text-[#FAF8F2] text-[10.5px] font-medium whitespace-nowrap cursor-pointer"
+                  >
+                    Teach Yumi
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      miFirstPersonVision.setActiveTab('vision');
+                      miFirstPersonVision.setInspectorOpen(true);
+                      setQuickTeachDismissedAt(Date.now());
+                    }}
+                    className="text-[10.5px] text-[#1E1D20]/75 hover:text-[#1E1D20] underline underline-offset-2 whitespace-nowrap cursor-pointer"
+                  >
+                    Vision
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Dismiss quick teach prompt"
+                    onClick={() => setQuickTeachDismissedAt(Date.now())}
+                    className="p-0.5 rounded-full text-[#1E1D20]/60 hover:bg-[#1E1D20]/10 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </>
+              ) : (
+                <form onSubmit={handleQuickTeachSubmit} className="flex items-center gap-1.5 w-full">
+                  <input
+                    type="text"
+                    autoFocus
+                    value={quickTeachDraft}
+                    onChange={(e) => setQuickTeachDraft(e.target.value)}
+                    placeholder="What did you draw?"
+                    maxLength={28}
+                    className="w-40 sm:w-48 bg-transparent text-xs text-[#1E1D20] placeholder:text-[#1E1D20]/45 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!quickTeachDraft.trim()}
+                    className="px-2.5 py-0.5 rounded-full bg-[#1E1D20] text-[#FAF8F2] text-[10.5px] font-medium disabled:opacity-40 cursor-pointer"
+                  >
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Close quick teach input"
+                    onClick={() => {
+                      setQuickTeachOpen(false);
+                      setQuickTeachDismissedAt(Date.now());
+                    }}
+                    className="p-0.5 rounded-full text-[#1E1D20]/60 hover:bg-[#1E1D20]/10 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
+
           {/* Pale translucent creator subtitle line directly above the input box */}
           {userSubtitle && (
             <div
@@ -333,7 +734,14 @@ export function CarouselHud() {
               data-testid="chat-input"
               aria-label="Talk to Yumi"
               value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                if (nextVal.length > inputText.length) {
+                  soundEngine.unlock();
+                  soundEngine.playKeyClick();
+                }
+                setInputText(nextVal);
+              }}
               disabled={isTurnActive}
               placeholder="say something..."
               maxLength={280}
@@ -364,7 +772,7 @@ export function CarouselHud() {
             aria-label="Project Carousel Creator Tools"
             data-testid="carousel-creator-drawer"
             onClick={(e) => e.stopPropagation()}
-            className="fixed top-0 right-0 bottom-0 w-[min(342px,90vw)] bg-[#FAF8F2] border-l-[1.5px] border-[#1E1D20] shadow-[-10px_0_32px_rgba(30,29,32,0.16)] flex flex-col"
+            className="fixed top-0 right-0 bottom-0 w-[min(346px,90vw)] bg-[#FAF8F2] border-l-[1.5px] border-[#1E1D20] shadow-[-10px_0_32px_rgba(30,29,32,0.16)] flex flex-col"
             style={{
               paddingTop: 'max(0.85rem, env(safe-area-inset-top))',
               paddingBottom: 'max(0.85rem, env(safe-area-inset-bottom))',
@@ -424,7 +832,198 @@ export function CarouselHud() {
                 </div>
               </section>
 
-              {/* Section B: Send !mail Postcard */}
+              {/* Section B: Co-Play, Avatar & Camera (All Legacy Upgrades!) */}
+              <section>
+                <h3 className="text-[10px] font-sketch-mono uppercase tracking-[0.12em] text-[#6a6870] mb-2">
+                  Co-Play & Camera
+                </h3>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    data-testid="carousel-walk-with-yumi-btn"
+                    onClick={() => {
+                      soundEngine.unlock();
+                      soundEngine.playPaperPop();
+                      setAvatarWalkModeEnabled(!avatarEnabled);
+                      if (!avatarEnabled) {
+                        carouselStore.setCreatorDrawerOpen(false);
+                      }
+                    }}
+                    className={`min-h-[42px] px-2.5 py-1.5 rounded-xl border text-[12px] font-medium flex items-center gap-2 cursor-pointer ${
+                      avatarEnabled
+                        ? 'bg-[#1E1D20] text-white border-[#1E1D20]'
+                        : 'bg-white text-[#1E1D20] border-[#1E1D20]/30 hover:border-[#1E1D20]'
+                    }`}
+                  >
+                    <PersonStanding className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{avatarEnabled ? 'Avatar: On' : 'Walk With Yumi'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="carousel-first-person-btn"
+                    onClick={() => {
+                      soundEngine.unlock();
+                      soundEngine.playPaperPop();
+                      setFirstPersonPovEnabled(!firstPersonEnabled);
+                      if (!firstPersonEnabled) {
+                        carouselStore.setCreatorDrawerOpen(false);
+                      }
+                    }}
+                    className={`min-h-[42px] px-2.5 py-1.5 rounded-xl border text-[12px] font-medium flex items-center gap-2 cursor-pointer ${
+                      firstPersonEnabled
+                        ? 'bg-[#4D3248] text-white border-[#1E1D20]'
+                        : 'bg-white text-[#1E1D20] border-[#1E1D20]/30 hover:border-[#1E1D20]'
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{firstPersonEnabled ? '1st POV: On' : '1st-Person POV'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="carousel-joystick-toggle-btn"
+                    onClick={() => {
+                      soundEngine.unlock();
+                      soundEngine.playPaperPop();
+                      miTuneStore.updateCategory('camera', { showCameraJoystick: !showJoystick });
+                    }}
+                    className={`min-h-[42px] px-2.5 py-1.5 rounded-xl border text-[12px] font-medium flex items-center gap-2 cursor-pointer ${
+                      showJoystick
+                        ? 'bg-[#1E1D20] text-white border-[#1E1D20]'
+                        : 'bg-white text-[#1E1D20] border-[#1E1D20]/30 hover:border-[#1E1D20]'
+                    }`}
+                  >
+                    <Gamepad2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{showJoystick ? 'Joystick: On' : 'Joystick: Off'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="carousel-camera-focus-btn"
+                    onClick={() => {
+                      soundEngine.unlock();
+                      soundEngine.playPaperPop();
+                      worldStore.cycleCameraFocus();
+                    }}
+                    className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[12px] font-medium text-[#1E1D20] flex items-center gap-2 cursor-pointer"
+                  >
+                    <Camera className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Cam: {CAMERA_LABELS[cameraFocus]}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="carousel-coplay-panel-btn"
+                    onClick={() => {
+                      soundEngine.unlock();
+                      soundEngine.playPaperPop();
+                      carouselStore.setCreatorDrawerOpen(false);
+                      openAvatarActionsPanel('actions');
+                    }}
+                    className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[12px] font-medium text-[#1E1D20] flex items-center gap-2 cursor-pointer"
+                  >
+                    <Users className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Co-Play & Look</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.unlock();
+                      carouselStore.setCreatorDrawerOpen(false);
+                      worldStore.setZenMode(true);
+                    }}
+                    className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[12px] font-medium text-[#1E1D20] flex items-center gap-2 cursor-pointer"
+                  >
+                    <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Cinema Mode</span>
+                  </button>
+                </div>
+              </section>
+
+              {/* Section C: Sketching, Pocket & World Tools */}
+              <section>
+                <h3 className="text-[10px] font-sketch-mono uppercase tracking-[0.12em] text-[#6a6870] mb-2">
+                  Sketching, Pocket & Layout
+                </h3>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.unlock();
+                      carouselStore.setCreatorDrawerOpen(false);
+                      worldStore.setActiveCanvas('easel');
+                      worldStore.setDrawMode(true);
+                    }}
+                    className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[12px] font-medium text-[#1E1D20] flex items-center gap-2 cursor-pointer"
+                  >
+                    <PenTool className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Draw Easel</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.unlock();
+                      carouselStore.setCreatorDrawerOpen(false);
+                      worldStore.setActiveCanvas('floor');
+                      worldStore.setDrawMode(true);
+                    }}
+                    className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[12px] font-medium text-[#1E1D20] flex items-center gap-2 cursor-pointer"
+                  >
+                    <PenTool className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Draw Floor</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isTurnActive}
+                    onClick={() => {
+                      soundEngine.unlock();
+                      carouselStore.setCreatorDrawerOpen(false);
+                      void miCortexRuntime.triggerTestSketchNow();
+                    }}
+                    className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[12px] font-medium text-[#1E1D20] flex items-center gap-2 disabled:opacity-45 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Yumi Sketch</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="carousel-pocket-btn"
+                    onClick={() => {
+                      soundEngine.unlock();
+                      carouselStore.setCreatorDrawerOpen(false);
+                      worldStore.setActiveDrawer('gift');
+                    }}
+                    className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[12px] font-medium text-[#1E1D20] flex items-center gap-2 cursor-pointer"
+                  >
+                    <Gift className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Pocket & Toys</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.unlock();
+                      carouselStore.setCreatorDrawerOpen(false);
+                      worldStore.triggerMiPoke();
+                    }}
+                    className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[12px] font-medium text-[#1E1D20] flex items-center gap-2 cursor-pointer"
+                  >
+                    <Hand className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Poke Yumi</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="carousel-edit-layout-btn"
+                    onClick={() => {
+                      soundEngine.unlock();
+                      carouselStore.setCreatorDrawerOpen(false);
+                      worldEditStore.setEditMode(true);
+                    }}
+                    className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[12px] font-medium text-[#1E1D20] flex items-center gap-2 cursor-pointer"
+                  >
+                    <Move className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Edit Layout</span>
+                  </button>
+                </div>
+              </section>
+
+              {/* Section D: Send !mail Postcard */}
               <section>
                 <div className="flex items-center justify-between mb-2">
                   <h3 className="text-[10px] font-sketch-mono uppercase tracking-[0.12em] text-[#6a6870]">
@@ -474,7 +1073,7 @@ export function CarouselHud() {
                 </form>
               </section>
 
-              {/* Section C: Interactive World Props & Mini-Games */}
+              {/* Section E: Interactive World Props & Mini-Games */}
               <section>
                 <h3 className="text-[10px] font-sketch-mono uppercase tracking-[0.12em] text-[#6a6870] mb-2">
                   Props & Mini-Games
@@ -486,6 +1085,7 @@ export function CarouselHud() {
                       soundEngine.unlock();
                       worldStore.windCarousel('user');
                       carouselStore.setCreatorDrawerOpen(false);
+                      speakSyncedHudReaction('carousel', 'happy', 3800);
                     }}
                     className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[12px] font-medium text-[#1E1D20] flex items-center gap-2 cursor-pointer"
                   >
@@ -503,15 +1103,7 @@ export function CarouselHud() {
                         CAROUSEL_ANCHORS.shellCups[2] - 0.65,
                         false,
                       );
-                      worldStore.speakReaction(
-                        {
-                          text: '...watch closely. which cup has it?',
-                          mood: 'smug',
-                          gesture: 'tilt',
-                          durationMs: 4000,
-                        },
-                        'user',
-                      );
+                      speakSyncedHudReaction('shell_cups', 'smug', 4000);
                     }}
                     className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[12px] font-medium text-[#1E1D20] flex items-center gap-2 cursor-pointer"
                   >
@@ -524,15 +1116,7 @@ export function CarouselHud() {
                       soundEngine.unlock();
                       carouselStore.resetTicTacToe();
                       carouselStore.setCreatorDrawerOpen(false);
-                      worldStore.speakReaction(
-                        {
-                          text: '...fresh grid. your turn.',
-                          mood: 'curious',
-                          gesture: 'tilt',
-                          durationMs: 3200,
-                        },
-                        'user',
-                      );
+                      speakSyncedHudReaction('tictactoe', 'curious', 3400);
                     }}
                     className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[12px] font-medium text-[#1E1D20] flex items-center gap-2 cursor-pointer"
                   >
@@ -547,15 +1131,7 @@ export function CarouselHud() {
                       const nextHat = !carousel.yumiWearHat;
                       carouselStore.setYumiWearHat(nextHat);
                       soundEngine.playPaperPop();
-                      worldStore.speakReaction(
-                        {
-                          text: nextHat ? '...i like my hat.' : '...a little chilly without it.',
-                          mood: nextHat ? 'happy' : 'curious',
-                          gesture: 'tilt',
-                          durationMs: 3200,
-                        },
-                        'user',
-                      );
+                      speakSyncedHudReaction('hat_and_style', nextHat ? 'happy' : 'curious', 3400);
                     }}
                     className={`min-h-[42px] px-2.5 py-1.5 rounded-xl border text-[12px] font-medium flex items-center gap-2 cursor-pointer ${
                       carousel.yumiWearHat
@@ -571,6 +1147,7 @@ export function CarouselHud() {
                     onClick={() => {
                       soundEngine.unlock();
                       worldStore.togglePortableLantern('toggle_carry');
+                      speakSyncedHudReaction('lantern', 'happy', 3400);
                     }}
                     className={`min-h-[42px] px-2.5 py-1.5 rounded-xl border text-[12px] font-medium flex items-center gap-2 cursor-pointer ${
                       portableLanternCarried
@@ -613,32 +1190,17 @@ export function CarouselHud() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      soundEngine.unlock();
-                      carouselStore.setCreatorDrawerOpen(false);
-                      worldStore.setActiveCanvas('easel');
-                      worldStore.setDrawMode(true);
-                    }}
+                    data-testid="carousel-plant-flower-btn"
+                    onClick={handlePlantFlower}
                     className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[12px] font-medium text-[#1E1D20] flex items-center gap-2 cursor-pointer"
                   >
-                    <PenTool className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">Sketch Easel</span>
+                    <Flower2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Plant Flower</span>
                   </button>
                 </div>
-
-                {/* Plant a crayon flower (clean, zero names) */}
-                <button
-                  type="button"
-                  data-testid="carousel-plant-flower-btn"
-                  onClick={handlePlantFlower}
-                  className="mt-2 w-full min-h-[40px] rounded-xl bg-white border-[1.5px] border-[#1E1D20] text-[12px] font-medium text-[#1E1D20] flex items-center justify-center gap-1.5 cursor-pointer hover:bg-[#1E1D20] hover:text-white transition-colors"
-                >
-                  <Flower2 className="w-3.5 h-3.5" />
-                  <span>Plant Crayon Flower</span>
-                </button>
               </section>
 
-              {/* Section D: Panels & System */}
+              {/* Section F: Panels & System */}
               <section>
                 <h3 className="text-[10px] font-sketch-mono uppercase tracking-[0.12em] text-[#6a6870] mb-2">
                   Memory, Brain & Android Engines

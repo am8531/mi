@@ -59,6 +59,14 @@ import {
 } from './miBuiltInCortex';
 import { miEmotionState, type LingeringCategory } from './miEmotionState';
 import type { BuiltInReplyResult, BuiltInSceneContext } from './miBuiltInResponder';
+import {
+  pickCarouselActivityBundle,
+  type CarouselDialogueActivity,
+  type CarouselDialogueContext,
+  type CarouselDialogueMood,
+  type CarouselSyncedDialogue,
+} from './carouselDialogueBank';
+import { resetDialogueHistory } from './miDialogueBank';
 
 export const CAROUSEL_SENSORY_DIM = 48;
 export const CAROUSEL_GRU_DIM = 32;
@@ -1110,6 +1118,50 @@ const recentCarouselReplies: string[] = [];
 
 export function resetCarouselDialogueHistory(): void {
   recentCarouselReplies.length = 0;
+  resetDialogueHistory();
+}
+
+function extractConversationTopic(cleanText: string): string | null {
+  const m =
+    cleanText.match(
+      /\b(?:about|think of|think about|like|love|hate|prefer|feel about|opinion on|favorite)\s+(?:the\s+|a\s+|an\s+|my\s+)?([a-z0-9][a-z0-9\s'-]{1,26}?)(?:[?!.,]|$)/i,
+    ) ??
+    cleanText.match(/\b(?:is|are|was|were)\s+([a-z][a-z'-]{2,18})\s+(?:good|bad|real|cool|nice|pretty|weird|fun)\b/i);
+  if (!m) return null;
+  const raw = m[1].trim().toLowerCase().replace(/\s+/g, ' ');
+  const blocked = new Set([
+    'it',
+    'that',
+    'this',
+    'me',
+    'you',
+    'here',
+    'there',
+    'now',
+    'today',
+    'anything',
+    'something',
+    'nothing',
+    'what',
+    'doing',
+  ]);
+  if (raw.length < 2 || blocked.has(raw)) return null;
+  if (/\b(ko-?fi|planted\s+by|meadow|atelier|pinwheel|puddle|storybook)\b/i.test(raw)) {
+    return null;
+  }
+  return raw;
+}
+
+function extractChoiceOptions(lower: string): [string, string] | null {
+  const m = lower.match(
+    /\b(?:do you (?:like|prefer|want)|which is better|rather|pick|choose)?\s*(?:between\s+)?([a-z][a-z\s'-]{1,16}?)\s+or\s+([a-z][a-z\s'-]{1,16}?)(?:[?!.,]|$)/i,
+  );
+  if (!m) return null;
+  const a = m[1].trim().replace(/^(?:the|a|an|is|are|would you)\s+/i, '');
+  const b = m[2].trim().replace(/^(?:the|a|an)\s+/i, '');
+  if (a.length < 2 || b.length < 2 || a.length > 18 || b.length > 18) return null;
+  if (/\b(ko-?fi|meadow|puddle|atelier|pinwheel|storybook)\b/i.test(`${a} ${b}`)) return null;
+  return [a, b];
 }
 
 function pickCarouselLine(pool: readonly string[], seedHint = 0): string {
@@ -1213,23 +1265,44 @@ export function synthesizeCarouselYumiReply(
     ctx.grudgeScore ?? miEmotionState.getGrudgeScore(),
     ctx.sulkyActive ? 0.5 : 0,
   );
-  const sulky = Boolean(ctx.sulkyActive || liveGrudge >= 0.45);
+  const livePokeCount = Math.max(1, ctx.recentPokeCount ?? miEmotionState.getRecentPokeCount());
+  const sulky = Boolean(ctx.sulkyActive || liveGrudge >= 0.42);
+  const butterfliesPresent = cs.era !== 'white_void' && ctx.butterflyNearby !== false;
+  const rawFocus = ctx.focusedObject ?? ctx.nearestLandmark;
+  const safeFocus =
+    rawFocus &&
+    (!butterfliesPresent && /butterfl/i.test(rawFocus)
+      ? null
+      : /clearing|meadow|none|puddle|pinwheel|sprout|chime|telescope|picnic/i.test(rawFocus)
+        ? null
+        : rawFocus);
+  const focusPhrase = safeFocus
+    ? `the ${safeFocus.toLowerCase().replace(/^the\s+/, '')}`
+    : cs.era === 'ep12_winter'
+      ? 'the lantern'
+      : 'the carousel';
 
   // 1. Run 128-dim Built-In Cortex so Hopfield associative memory & Observatory telemetry stay live
+  const introducedName = extractNameInline(text);
+  const knownName = introducedName ?? ctx.userName ?? null;
+  const nameTag = knownName ? `, ${knownName.toLowerCase()}` : '';
+
   const cortexTurn = cortex.processEvent({
     text: text || 'quiet',
     slot2Embedding: ctx.slot2Embedding ?? null,
     drives: ctx.drives,
     eventLabel: `carousel · ${text.slice(0, 22) || 'idle'}`,
-    storeInHopfield: text.split(/\s+/).filter(Boolean).length >= 3,
+    storeInHopfield: Boolean(introducedName) || text.split(/\s+/).filter(Boolean).length >= 3,
     hopfieldMeta: {
-      topic: lower.replace(/[?!.]+$/g, '').slice(0, 42) || 'carousel disc',
-      emotionTag: sulky ? 'pouty' : 'curious',
-      landmark: (ctx.focusedObject ?? 'disc').slice(0, 24),
+      topic: introducedName
+        ? `user name: ${introducedName}`
+        : lower.replace(/[?!.]+$/g, '').slice(0, 42) || 'carousel disc',
+      emotionTag: sulky ? 'pouty' : ctx.currentMood ?? 'curious',
+      landmark: (safeFocus ?? 'disc').slice(0, 24),
       snippet: text.slice(0, 96),
-      rewardValence: /\b(sorry|love|warm|nice|pretty|thank|thanks|good)\b/.test(lower)
-        ? 0.65
-        : /\b(mean|bad|hate|shut up|poke|bonk)\b/.test(lower)
+      rewardValence: /\b(sorry|love|warm|nice|pretty|thank|thanks|good|cute|sweet|hug|friend)\b/.test(lower)
+        ? 0.72
+        : /\b(mean|bad|hate|shut up|poke|bonk|stupid|annoying)\b/.test(lower)
           ? -0.55
           : 0.2,
     },
@@ -1250,7 +1323,7 @@ export function synthesizeCarouselYumiReply(
       creatorRecentChat: 1.0,
       hasActiveMail: Boolean(cs.activeMailCard),
       mirrorInspectCount: cs.mirrorInspectSeq,
-      butterfliesVisible: cs.era !== 'white_void',
+      butterfliesVisible: butterfliesPresent,
       wearingHat: cs.yumiWearHat,
       grudgeScore: liveGrudge,
       drives: {
@@ -1258,7 +1331,7 @@ export function synthesizeCarouselYumiReply(
         loneliness: ctx.drives?.loneliness ?? yumiNet.drives.loneliness,
         mischief: yumiNet.drives.mischief,
         warmth: ctx.drives?.affection ?? yumiNet.drives.warmth,
-        patience: sulky ? 0.22 : yumiNet.drives.patience,
+        patience: sulky ? 0.2 : yumiNet.drives.patience,
         energy: ctx.drives?.energy ?? yumiNet.drives.energy,
       },
     },
@@ -1267,7 +1340,7 @@ export function synthesizeCarouselYumiReply(
   );
 
   // Feed tiny online TD(0) reinforcement from conversational valence
-  if (/\b(love|thank|thanks|cute|warm|nice|good job|pretty|miss you|sorry)\b/.test(lower)) {
+  if (/\b(love|thank|thanks|cute|warm|nice|good job|pretty|miss you|sorry|hug)\b/.test(lower)) {
     yumiNet.learnFromReward(0.35, 'creator_warmth');
   } else if (/\b(cheater|cheat|caught you|bonk|poke|mean|stupid)\b/.test(lower)) {
     yumiNet.learnFromReward(-0.22, 'creator_tease');
@@ -1278,28 +1351,98 @@ export function synthesizeCarouselYumiReply(
     text.length * 7 +
     cs.mirrorInspectSeq * 3 +
     Math.round(yumiOut.gruNorm * 31) +
-    (ctx.userName?.length ?? 0) * 5;
-  const nameTag = ctx.userName ? `, ${ctx.userName.toLowerCase()}` : '';
-  const topHopfield = cortexTurn.hopfieldHits[0] ?? null;
+    (knownName?.length ?? 0) * 5;
 
-  let reply = '...still here.';
+  const filteredHopfield = butterfliesPresent
+    ? cortexTurn.hopfieldHits
+    : cortexTurn.hopfieldHits.filter(
+        (h) => !/butterfl/i.test(h.meta.topic) && !/butterfl/i.test(h.meta.snippet),
+      );
+  const topHopfield =
+    filteredHopfield.find(
+      (h) =>
+        h.meta.snippet.toLowerCase() !== lower &&
+        h.cosineSimilarity >= 0.44 &&
+        !/\b(ko-?fi|planted\s+by|meadow|atelier|pinwheel|puddle|storybook)\b/i.test(h.meta.topic),
+    ) ?? null;
+
+  const bankCtx: CarouselDialogueContext = {
+    prop: focusPhrase,
+    weather: cs.era === 'ep12_winter' ? 'snow' : ctx.weather,
+    timeOfDay: cs.era === 'twilight' ? 'twilight' : ctx.timeOfDay,
+    userName: knownName,
+    memoryTopic:
+      topHopfield?.meta.topic ??
+      (ctx.recentTopic && (butterfliesPresent || !/butterfl/i.test(ctx.recentTopic))
+        ? ctx.recentTopic
+        : null),
+    pokeCount: livePokeCount,
+    seed: seedHint,
+    butterfliesPresent,
+    grudgeScore: liveGrudge,
+    era: cs.era,
+    mirrorInspections: cs.mirrorInspectSeq,
+    flowerCount: cs.viewerFlowers.length,
+    noteCount: cs.treeNotes.length,
+    mailCount: cs.mailArchive.length,
+    wearingHat: cs.yumiWearHat,
+    isFirstPerson: ctx.avatarPresence?.isFirstPerson ?? false,
+    recentHugCount: ctx.avatarPresence?.recentHugCount ?? 0,
+  };
+
+  const pickSynced = (
+    activity: CarouselDialogueActivity,
+    moodOverride?: CarouselDialogueMood,
+    extra?: Partial<CarouselDialogueContext>,
+  ): CarouselSyncedDialogue =>
+    pickCarouselActivityBundle(activity, moodOverride ?? yumiOut.topEmotion, {
+      ...bankCtx,
+      ...extra,
+    });
+
+  let reply = '';
   let strategy: CortexDialogueStrategy = 'quiet_presence';
   let emo: CarouselEmotionId = yumiOut.topEmotion;
   let gesture: CompanionGesture = 'tilt';
   let forcedPreset: MiExpressionPresetId | null = null;
+  let forcedSecondaryTint: MiExpressionPresetId | null = null;
   let forcedHandPose: MiHandPoseId | null = null;
   let forcedEmote: MiEmoteGlyphKind = 'none';
   let forcedRig: MiEmotionName | null = null;
+  let forcedLingering: LingeringCategory | null = null;
+  let forcedHeartsAllowed: boolean | null = null;
   let thought = `carousel net · ${CAROUSEL_EXPERT_LABELS[dominantExpert]}`;
   let carouselAction: CarouselReplyActionDirective | undefined;
 
-  const introducedName = extractNameInline(text);
+  const applyBundle = (b: CarouselSyncedDialogue) => {
+    reply = b.text;
+    emo =
+      b.mood === 'happy' ||
+      b.mood === 'smug' ||
+      b.mood === 'annoyed' ||
+      b.mood === 'sad' ||
+      b.mood === 'sleepy' ||
+      b.mood === 'surprised' ||
+      b.mood === 'curious'
+        ? b.mood
+        : 'neutral';
+    forcedRig = b.rigEmotion;
+    forcedPreset = b.expression;
+    forcedSecondaryTint = b.secondaryTint;
+    forcedHandPose = b.posture;
+    forcedEmote = b.emoteCue;
+    gesture = b.gesture;
+    forcedLingering = b.lingeringCategory;
+    forcedHeartsAllowed = b.heartsAllowed;
+  };
+
+  const av = ctx.avatarPresence;
   const asksOwnName = /\b(what(?:'s| is)\s+my\s+name|do\s+you\s+(?:know|remember)\s+my\s+name|who\s+am\s+i)\b/.test(
     lower,
   );
   const isApology = /\b(sorry|apologize|my bad|forgive|didn't mean|didnt mean)\b/.test(lower);
   const isFeelingQuery =
-    /\b(how\s+are\s+you|how\s+do\s+you\s+feel|are\s+you\s+(?:okay|ok|alright|mad|angry|sad|happy|sulky|lonely|cold))\b/.test(
+    /\b(how\s+are\s+you|how\s+do\s+you\s+feel|are\s+you\s+(?:okay|ok|alright|mad|angry|sad|happy|sulky|lonely|cold|tired|sleepy|bored))\b/.test(
       lower,
     );
   const isObservationQuery =
@@ -1307,78 +1450,213 @@ export function synthesizeCarouselYumiReply(
       lower,
     );
   const isCountQuery = /\b(how\s+many|count\s+(?:them|everything|the|all))\b/.test(lower);
-
-  // ---- Route 1: Name intro / recall (preserves miBuiltInCortex.test.ts) ----
-  if (introducedName) {
-    strategy = 'remember_name';
-    emo = 'curious';
-    reply = pickCarouselLine(
-      [
-        `...${introducedName}. okay. i'll remember.`,
-        `${introducedName}. tucked it away.`,
-        `...hi, ${introducedName}.`,
-      ],
-      seedHint,
+  const isHugPrompt =
+    /\b(hug\s+me|can\s+i\s+hug\s+you|give\s+me\s+a\s+hug|want\s+a\s+hug|need\s+a\s+hug|come\s+hug|let\s+me\s+hug|^hug!?$)\b/i.test(
+      lower,
     );
-    thought = `remembered creator name "${introducedName}"`;
-  } else if (asksOwnName) {
-    strategy = 'remember_name';
-    emo = ctx.userName ? 'happy' : 'curious';
-    reply = ctx.userName
+  const isFollowMePrompt =
+    /\b(follow\s+me|come\s+walk\s+with\s+me|walk\s+with\s+me|walk\s+beside\s+me)\b/i.test(lower);
+  const isSitWithMePrompt = /\b(sit\s+with\s+me|sit\s+beside\s+me|come\s+sit\s+here)\b/i.test(lower);
+  const isStayHerePrompt = /\b(stay\s+here|wait\s+here|stop\s+following)\b/i.test(lower);
+  const isLookAtMePrompt = /\b(look\s+at\s+me|look\s+over\s+here|eyes\s+on\s+me)\b/i.test(lower);
+  const isRecallDoodlePrompt =
+    Boolean(ctx.lastAutoDoodle) &&
+    /\b(what\s+(?:did\s+you|are\s+you|have\s+you)\s+(?:draw|sketch|doodl)|your\s+(?:drawing|sketch|doodle)|show\s+me\s+(?:what\s+you\s+drew|your\s+drawing)|what\s+is\s+that\s+(?:drawing|sketch|doodle))\b/i.test(
+      lower,
+    );
+
+  // ---- Route 0: Avatar Co-Play, Hug & Auto-Doodle Working Memory ----
+  if (isHugPrompt) {
+    strategy = 'warm_reciprocate';
+    const hugMood: CarouselDialogueMood = sulky
+      ? 'annoyed'
+      : av?.isFirstPerson
+        ? 'surprised'
+        : ctx.timeOfDay === 'twilight' || (ctx.drives?.energy ?? 0.7) < 0.35
+          ? 'sleepy'
+          : (ctx.drives?.loneliness ?? 0.25) > 0.6
+            ? 'sad'
+            : (av?.recentHugCount ?? 0) >= 2
+              ? 'smug'
+              : 'happy';
+    const b = pickSynced('coplay_and_hug', hugMood, { grudgeScore: liveGrudge });
+    applyBundle(b);
+    if (!av?.active) {
+      reply = sulky
+        ? '...asking for a hug from behind the glass is cheating.'
+        : '...step onto the disc with me if you want a real hug, okay?';
+      forcedHandPose = 'hands_shy_fidget';
+      forcedEmote = 'none';
+    } else {
+      forcedHandPose = 'hands_hug_embrace';
+      forcedEmote = sulky ? 'none' : 'heart';
+    }
+    thought = av?.active ? 'stepping in for a warm disc hug' : 'flustered by a hug request';
+  } else if (isObservationQuery && av?.active && av.isMiLookingAtUser) {
+    strategy = 'share_observation';
+    const b = pickSynced('coplay_and_hug', sulky ? 'annoyed' : av.isFirstPerson ? 'surprised' : 'curious');
+    applyBundle(b);
+    reply = sulky
+      ? '...not looking at you. just checking the snow behind your boots.'
+      : av.isFirstPerson && av.distanceToMi <= 2.4
+        ? '...looking right at you, obviously. you are kind of close.'
+        : '...looking at you, obviously.';
+    thought = 'caught looking straight at your avatar';
+  } else if (isFollowMePrompt && av?.active) {
+    strategy = 'warm_reciprocate';
+    applyBundle(pickSynced('coplay_and_hug', sulky ? 'annoyed' : 'neutral'));
+    thought = 'walking alongside you across the disc';
+  } else if (isSitWithMePrompt && av?.active) {
+    strategy = 'warm_reciprocate';
+    applyBundle(pickSynced('gazebo_bench', sulky ? 'annoyed' : 'happy'));
+    carouselAction = { walkTo: 'bench', sitBench: true };
+    thought = 'heading to the gazebo bench to sit together';
+  } else if (isStayHerePrompt && av?.active) {
+    strategy = 'quiet_presence';
+    reply = sulky
+      ? '...fine. i was going to stay right here anyway.'
+      : '...okay. i will wait right here in the snow.';
+    emo = sulky ? 'annoyed' : 'neutral';
+    forcedPreset = sulky ? 'tsundere_avert' : 'soft_content';
+    forcedHandPose = 'hands_rest';
+    thought = 'waiting quietly on the disc while you explore';
+  } else if (isLookAtMePrompt && av?.active) {
+    strategy = 'curious_followup';
+    applyBundle(
+      pickSynced(
+        'coplay_and_hug',
+        sulky ? 'annoyed' : av.isFirstPerson || av.distanceToMi <= 1.5 ? 'surprised' : 'curious',
+      ),
+    );
+    thought = 'turning to meet your eyes';
+  } else if (isRecallDoodlePrompt && ctx.lastAutoDoodle) {
+    const { label, canvas } = ctx.lastAutoDoodle;
+    strategy = 'react_drawing';
+    const grumpy = liveGrudge >= 0.4;
+    reply = grumpy
       ? pickCarouselLine(
           [
-            `...${ctx.userName.toLowerCase()}. i didn't forget.`,
-            `it's ${ctx.userName.toLowerCase()}. obviously.`,
+            `...it's ${label} on the ${canvas}. don't stare too closely.`,
+            `...just ${label} on the ${canvas}. hmph.`,
           ],
           seedHint,
         )
-      : "...you didn't tell me yet.";
-    thought = 'recalled name from working memory';
+      : pickCarouselLine(
+          [
+            `...i sketched ${label} on the ${canvas}. want to look?`,
+            `...oh, i drew ${label} over on the ${canvas}${nameTag}.`,
+            `...it's ${label} on the ${canvas}. a little wobbly, maybe.`,
+          ],
+          seedHint,
+        );
+    emo = grumpy ? 'annoyed' : 'happy';
+    forcedPreset = grumpy ? 'pouty_cheeks' : 'proud_puff';
+    forcedHandPose = 'hands_hips_pout';
+    forcedEmote = grumpy ? 'none' : 'sparkle';
+    gesture = grumpy ? 'tilt' : 'hop';
+    thought = `recalled autonomous doodle: ${label} on ${canvas}`;
   }
-  // ---- Route 2: Apology when sulky / grumpy ----
-  else if (isApology && (sulky || ctx.recentTouch === 'poke')) {
-    strategy = 'apology_forgive';
+  // ---- Route 1: Name intro / recall ----
+  else if (introducedName) {
+    strategy = 'remember_name';
     emo = 'curious';
-    forcedPreset = 'soft_content';
-    miEmotionState.recordApology(Date.now());
+    forcedPreset = 'gentle_smile';
+    cortex.storeHopfieldMemory(`my name is ${introducedName}`, {
+      topic: `your name is ${introducedName}`,
+      emotionTag: 'tender',
+      landmark: safeFocus ?? 'disc',
+      snippet: `your name is ${introducedName}`,
+      rewardValence: 0.85,
+    });
     reply = pickCarouselLine(
       [
-        '...fine. forgiven. mostly.',
-        '...okay. no more poking.',
-        '...alright. i believe you.',
+        `...${introducedName}. okay. i'll remember.`,
+        `${introducedName}. tucked it somewhere warm.`,
+        `...hi, ${introducedName}. i won't forget it.`,
       ],
       seedHint,
     );
-    thought = 'softening grudge after apology';
+    thought = `remembered creator name "${introducedName}" in Hopfield memory`;
+  } else if (asksOwnName) {
+    strategy = 'remember_name';
+    emo = knownName ? 'happy' : 'curious';
+    forcedPreset = knownName ? 'gentle_smile' : 'curious_headtilt';
+    reply = knownName
+      ? pickCarouselLine(
+          [
+            `...${knownName.toLowerCase()}. i didn't forget.`,
+            `it's ${knownName.toLowerCase()}. obviously.`,
+            `...you're ${knownName.toLowerCase()}. kept it safe.`,
+          ],
+          seedHint,
+        )
+      : "...you didn't tell me yet. what should i call you?";
+    thought = 'recalled name from working memory';
+  }
+  // ---- Route 2: Apology when sulky / grumpy ----
+  else if (isApology) {
+    const rec = miEmotionState.recordApology(Date.now());
+    strategy = 'apology_forgive';
+    const wasGrumpy = sulky || rec.wasGrudging || ctx.recentTouch === 'poke';
+    emo = rec.fullyForgiven ? 'happy' : 'curious';
+    forcedPreset = wasGrumpy ? 'shy_avert' : 'soft_content';
+    forcedSecondaryTint = wasGrumpy ? 'pouty_cheeks' : 'gentle_smile';
+    forcedHandPose = 'hands_shy_fidget';
+    forcedLingering = rec.fullyForgiven ? 'warm' : 'shy';
+    reply = wasGrumpy
+      ? pickCarouselLine(
+          [
+            '...fine. forgiven. mostly.',
+            '...okay. truce. no more poking.',
+            '...alright. i believe you. watch my cheeks though.',
+            `...mm. okay${nameTag}. my pout is stepping down.`,
+          ],
+          seedHint,
+        )
+      : pickCarouselLine(
+          [
+            `...oh, it's okay${nameTag}. truly.`,
+            '...mm, no worries. we are all good.',
+            '...already forgiven. stay by the lantern.',
+          ],
+          seedHint,
+        );
+    thought = wasGrumpy
+      ? `apology softened grudge (${rec.previousGrudge.toFixed(2)} -> ${rec.remainingGrudge.toFixed(2)})`
+      : 'soft apology reassurance';
   }
   // ---- Route 3: Explicit observation query ("what are you looking at?") ----
   else if (isObservationQuery) {
     strategy = 'share_observation';
-    emo = 'curious';
     if (cs.era === 'white_void') {
+      applyBundle(pickSynced('snow_and_edge', 'sad'));
       reply = pickCarouselLine(
-        ["there's nothing here.", '...just white.', 'only the empty floor.'],
+        ["there's nothing here.", '...just white. everywhere.', 'only the empty floor.'],
         seedHint,
       );
-    } else if (ctx.focusedObject && !/clearing|meadow|none/i.test(ctx.focusedObject)) {
-      const cleanFocus = ctx.focusedObject.toLowerCase().replace(/^the\s+/, '');
+    } else if (butterfliesPresent && ctx.butterflyOnMi) {
+      applyBundle(pickSynced('butterflies', 'surprised'));
+    } else if (ctx.hasDrawing && ctx.drawingSummary) {
+      applyBundle(pickSynced('easel_sketch', 'curious'));
+      reply = `...still looking at ${ctx.drawingSummary.toLowerCase()}. it feels soft.`;
+    } else if (safeFocus) {
+      const cleanFocus = safeFocus.toLowerCase().replace(/^the\s+/, '');
+      emo = 'curious';
+      forcedPreset = 'curious_headtilt';
       reply = pickCarouselLine(
         [
           `...the ${cleanFocus}. just watching it.`,
           `looking at the ${cleanFocus}.`,
-          `...the ${cleanFocus}, mostly.`,
+          `...keeping an eye on the ${cleanFocus}${nameTag}.`,
         ],
         seedHint,
       );
     } else {
-      reply = pickCarouselLine(
-        [
-          '...the mirror. the lantern. the snow.',
-          '...the carousel and the crayon flowers.',
-          '...the ball. it has not moved.',
-        ],
-        seedHint,
+      const b = pickSynced(
+        cs.era === 'ep12_winter' ? 'snow_and_edge' : 'lantern',
+        sulky ? 'annoyed' : 'curious',
       );
+      applyBundle(b);
     }
     thought = `grounded observation on ${cs.era} disc`;
   }
@@ -1386,87 +1664,63 @@ export function synthesizeCarouselYumiReply(
   else if (isFeelingQuery) {
     strategy = 'answer_feeling';
     if (sulky || ctx.recentTouch === 'poke') {
-      emo = 'annoyed';
-      forcedRig = 'pouty';
-      forcedPreset = 'pouty_cheeks';
-      forcedHandPose = 'hands_hips_pout';
-      reply = pickCarouselLine(
-        [
-          '...still annoyed. you poked me.',
-          '...pouty. leave my hat alone.',
-          '...grumpy. ask again later.',
-        ],
-        seedHint,
-      );
-      thought = 'sulky grudge active during feeling query';
+      applyBundle(pickSynced('chat_mood', 'annoyed'));
+      thought = `grudge continuity remembers ${livePokeCount} pokes`;
     } else if (cs.era === 'white_void') {
-      emo = 'sad';
-      reply = pickCarouselLine(
-        ["...quiet. there's nothing here.", '...small. the void is too white.'],
-        seedHint,
-      );
-    } else if (dominantExpert === 'tender') {
-      emo = 'happy';
-      reply = pickCarouselLine(
-        ['...warm. the lantern helps.', '...okay. quieter with you here.', '...calm. watching the snow.'],
-        seedHint,
-      );
+      applyBundle(pickSynced('snow_and_edge', 'sad'));
+    } else if ((ctx.drives?.energy ?? 0.7) < 0.35 || cs.era === 'twilight') {
+      applyBundle(pickSynced('chat_mood', 'sleepy'));
+    } else if ((ctx.drives?.loneliness ?? 0.25) > 0.62) {
+      applyBundle(pickSynced('chat_mood', 'sad'));
+    } else if (dominantExpert === 'tender' || ctx.recentTouch === 'caress') {
+      applyBundle(pickSynced('chat_mood', 'happy'));
     } else if (dominantExpert === 'mischievous') {
-      emo = 'smug';
-      reply = pickCarouselLine(
-        ['...fine. thinking about the cups.', '...restless. might kick the ball.'],
-        seedHint,
-      );
+      applyBundle(pickSynced('chat_mood', 'smug'));
     } else {
-      emo = 'curious';
-      reply = pickCarouselLine(
-        ['...quiet. counting the snow.', '...still here. feeling alright.', '...a little cold. hat helps.'],
-        seedHint,
-      );
+      applyBundle(pickSynced('chat_mood', 'curious'));
     }
-    thought = `feeling query via ${dominantExpert} expert`;
+    thought = `feeling query via ${dominantExpert} expert (grudge=${liveGrudge.toFixed(2)})`;
   }
-  // ---- Route 5: Canonical Project Carousel Topics (Ep 1–12) ----
-  // 5a. White Void (Ep 7)
-  else if (cs.era === 'white_void' && !/\b(hi|hey|hello|bye|goodnight|name)\b/.test(lower)) {
-    strategy = 'quiet_presence';
-    emo = 'sad';
+  // ---- Route 4b: Explicit Choice Questions ("winter or summer?", "day or night?") ----
+  else if (!sulky && extractChoiceOptions(lower) && !/\b(cup|cups|shell|tic\s*tac\s*toe|mirror)\b/.test(lower)) {
+    const [optA, optB] = extractChoiceOptions(lower)!;
+    const pickFirst =
+      /\b(snow|winter|night|twilight|quiet|warm|tea|draw|music|carousel|lantern|cat|moon|stars)\b/.test(optA) ||
+      seedHint % 2 === 0;
+    const chosen = pickFirst ? optA : optB;
+    const other = pickFirst ? optB : optA;
+    strategy = 'curious_followup';
+    applyBundle(pickSynced('chat_mood', dominantExpert === 'mischievous' ? 'smug' : 'curious'));
     reply = pickCarouselLine(
       [
-        "there's nothing here.",
-        '...just white. everywhere.',
-        'where did the carousel go.',
-        '...is it only us in here.',
+        `...hmm. ${chosen}, definitely. ${other} is alright too, though.`,
+        `...probably ${chosen}. fits this quiet disc better.`,
+        `...i'd pick ${chosen}${nameTag}. what about you?`,
       ],
       seedHint,
     );
+    thought = `reasoned choice between "${optA}" and "${optB}"`;
+  }
+  // ---- Route 5: Canonical Project Carousel Topics (Ep 1–12) ----
+  // 5a. White Void (Ep 7)
+  else if (cs.era === 'white_void' && !/\b(hi|hey|hello|bye|goodnight|name|who|sad|lonely|tired|cute|love)\b/.test(lower)) {
+    strategy = 'quiet_presence';
+    applyBundle(pickSynced('snow_and_edge', 'sad'));
     carouselAction = { walkTo: 'center' };
     thought = 'ep 7 white void solitude state';
   }
   // 5b. Ep 11 Mirror Test
   else if (/\b(mirror|reflection|copying|look\s+at\s+yourself|that(?:'s| is)\s+you|staring\s+back)\b/.test(lower)) {
     strategy = 'share_observation';
-    emo = 'curious';
-    gesture = 'tilt';
+    const mirrorMood: CarouselDialogueMood = sulky
+      ? 'annoyed'
+      : cs.mirrorInspectSeq >= 3
+        ? dominantExpert === 'mischievous'
+          ? 'smug'
+          : 'happy'
+        : 'curious';
+    applyBundle(pickSynced('mirror', mirrorMood));
     carouselAction = { walkTo: 'mirror', lookAt: 'mirror', bumpMirror: true };
-    reply =
-      cs.mirrorInspectSeq >= 3
-        ? pickCarouselLine(
-            [
-              "...okay. maybe it's me. still weird.",
-              "it blinked when i blinked. i don't trust it.",
-              "...still copying. even the hat.",
-            ],
-            seedHint,
-          )
-        : pickCarouselLine(
-            [
-              "that's not me. it's copying.",
-              'who is in the mirror. it moves too fast.',
-              "...no. that's someone else in my hat.",
-            ],
-            seedHint,
-          );
     thought = `ep 11 mirror test (inspections=${cs.mirrorInspectSeq + 1})`;
   }
   // 5c. Ep 10 & Short "Cheater" 3-Cup Shell Game
@@ -1474,416 +1728,373 @@ export function synthesizeCarouselYumiReply(
     strategy = 'playful_tease';
     const accused = /\b(cheat|cheater|cheating|peek|floated|levitat|caught|liar)\b/.test(lower);
     if (accused) {
-      emo = 'surprised';
-      gesture = 'hop';
+      applyBundle(pickSynced('shell_cups', 'surprised'));
       carouselAction = { walkTo: 'shell_cups', lookAt: 'shell_cups', triggerDizzy: true };
-      reply = pickCarouselLine(
-        [
-          "i didn't move it.",
-          '...maybe the cup floated by itself.',
-          '...okay i peeked. once.',
-          'gravity was acting weird. not my fault.',
-        ],
-        seedHint,
-      );
       thought = 'caught cheating at the 3-cup shell game (dizzy stars!)';
     } else {
-      emo = 'smug';
-      gesture = 'hop';
+      applyBundle(pickSynced('shell_cups', sulky ? 'annoyed' : 'smug'));
       carouselAction = { walkTo: 'shell_cups', lookAt: 'shell_cups', shuffleCups: true };
-      reply = pickCarouselLine(
-        [
-          '...shuffling. watch closely.',
-          'three cups. pick one. i promise not to peek.',
-          '...left cup. or middle. guess.',
-        ],
-        seedHint,
-      );
       thought = 'starting ep 10 three-cup shell game';
     }
   }
   // 5d. Ep 1–3 The Ball
   else if (/\b(ball|kick|roll|bounce)\b/.test(lower)) {
     strategy = 'playful_tease';
-    emo = 'happy';
-    gesture = 'hop';
+    applyBundle(pickSynced('ball', sulky ? 'annoyed' : dominantExpert === 'mischievous' ? 'smug' : 'happy'));
     carouselAction = { walkTo: 'ball', lookAt: 'ball', kickBall: true };
-    reply = pickCarouselLine(
-      [
-        'it is the ball.',
-        '...nudged it. watch it roll.',
-        'round. grey. rolled away again.',
-        '...it stopped by itself.',
-      ],
-      seedHint,
-    );
     thought = 'interacting with canonical grey ball';
   }
   // 5e. Ep 2–3 Mean Wooden Blocks
   else if (/\b(blocks?|stack|tower|cubes?)\b/.test(lower)) {
     strategy = 'share_observation';
-    emo = 'annoyed';
-    gesture = 'tilt';
+    applyBundle(pickSynced('blocks', sulky || Math.random() < 0.45 ? 'annoyed' : 'curious'));
     carouselAction = { walkTo: 'blocks', lookAt: 'blocks' };
-    reply = pickCarouselLine(
-      [
-        'the blocks are mean.',
-        '...they fall over on purpose.',
-        'stacked them. they look crooked.',
-      ],
-      seedHint,
-    );
     thought = 'ep 2-3 wooden blocks skepticism';
   }
   // 5f. Ep 6 Mini Carousel Music Box
   else if (/\b(carousel|music|waltz|song|wind\s+it|spin)\b/.test(lower)) {
     strategy = 'warm_reciprocate';
-    emo = 'happy';
-    gesture = 'tilt';
+    applyBundle(pickSynced('carousel', sulky ? 'annoyed' : 'happy'));
     carouselAction = { walkTo: 'carousel', lookAt: 'carousel', windCarousel: true };
-    reply = pickCarouselLine(
-      [
-        'until it stops.',
-        '...winding the carousel again.',
-        'i like the tiny waltz.',
-        "...it's too quiet when it stops.",
-      ],
-      seedHint,
-    );
     thought = 'winding ep 6 mini carousel music box';
   }
   // 5g. Ep 6 Ground Tic-Tac-Toe
   else if (/\b(tic\s*tac\s*toe|tictactoe|grid|x\s+and\s+o|noughts)\b/.test(lower)) {
     strategy = 'playful_tease';
-    emo = 'curious';
-    gesture = 'tilt';
+    applyBundle(pickSynced('tictactoe', sulky ? 'annoyed' : dominantExpert === 'mischievous' ? 'smug' : 'curious'));
     carouselAction = { walkTo: 'tictactoe', lookAt: 'tictactoe' };
-    reply = pickCarouselLine(
-      [
-        "i'm o. tap a square.",
-        '...stay inside the ink lines this time.',
-        'ground grid is ready. your move.',
-      ],
-      seedHint,
-    );
     thought = 'ep 6 ground ink tic-tac-toe';
   }
   // 5h. Ep 12 Winter Snow & Footprints
-  else if (/\b(snow|snowing|winter|cold|footprints?|tracks?|flakes?)\b/.test(lower)) {
+  else if (/\b(snow|snowing|winter|cold|footprints?|tracks?|flakes?|weather)\b/.test(lower)) {
     strategy = 'comment_weather';
-    emo = 'curious';
-    gesture = 'tilt';
-    reply =
-      cs.era === 'ep12_winter'
-        ? pickCarouselLine(
-            [
-              "it's snowing again.",
-              "the footprints don't stay long.",
-              '...quiet snow. the hat catches it.',
-              'little white circles falling everywhere.',
-            ],
-            seedHint,
-          )
-        : pickCarouselLine(
-            ['...no snow right now. just white ground.', '...only snows in winter.'],
-            seedHint,
-          );
+    if (cs.era === 'ep12_winter') {
+      applyBundle(pickSynced('snow_and_edge', sulky ? 'annoyed' : dominantExpert === 'tender' ? 'happy' : 'curious'));
+    } else {
+      applyBundle(pickSynced('snow_and_edge', 'neutral'));
+      reply = pickCarouselLine(
+        ['...no snow right now. just crisp white paper.', '...only snows when winter rolls back in.'],
+        seedHint,
+      );
+    }
     thought = 'ep 12 winter snow & footprints observation';
   }
   // 5i. Ep 12 Halftone Pine Tree & Pinned Notes
   else if (/\b(pine|tree|notes?|tags?|pinned|branches?)\b/.test(lower)) {
     strategy = 'share_observation';
-    emo = 'happy';
-    gesture = 'tilt';
+    applyBundle(pickSynced('pine_tree', sulky ? 'annoyed' : 'happy'));
     carouselAction = { walkTo: 'pine_tree', lookAt: 'pine_tree' };
-    const noteCount = cs.treeNotes.length;
-    reply = pickCarouselLine(
-      [
-        "they're all here.",
-        `...${noteCount} little notes on the pine tree.`,
-        'the pine holds every note.',
-      ],
-      seedHint,
-    );
-    thought = `ep 12 winter pine tree (${noteCount} notes)`;
+    thought = `ep 12 winter pine tree (${cs.treeNotes.length} notes)`;
   }
   // 5j. Ep 10–12 Warm Amber Lantern
   else if (/\b(lantern|lamp|light|amber|glow|dark|twilight|night)\b/.test(lower)) {
     strategy = 'warm_reciprocate';
-    emo = 'happy';
-    gesture = 'tilt';
+    applyBundle(pickSynced('lantern', sulky ? 'annoyed' : cs.era === 'twilight' ? 'sleepy' : 'happy'));
     carouselAction = { walkTo: 'lantern', lookAt: 'lantern' };
-    reply = pickCarouselLine(
-      [
-        '...warm.',
-        'the lantern stays on for us.',
-        '...amber light on the snow.',
-      ],
-      seedHint,
-    );
     thought = 'ep 10-12 warm amber lantern';
   }
   // 5k. Ep 9 Anonymous Mixed-Media Crayon Flowers (ZERO flower names!)
-  else if (/\b(flowers?|garden|crayon|petals?|bloom|plant)\b/.test(lower)) {
+  else if (/\b(flowers?|garden|crayon|petals?|bloom|plant|water(?:ing)?)\b/.test(lower)) {
     strategy = 'share_observation';
-    emo = 'happy';
-    gesture = 'tilt';
+    applyBundle(pickSynced('garden', sulky ? 'annoyed' : 'happy'));
     carouselAction = { walkTo: 'garden', lookAt: 'garden' };
-    const flCount = cs.viewerFlowers.length;
-    reply = pickCarouselLine(
-      [
-        `...${flCount} crayon flowers. none of them wilt.`,
-        'paper petals swaying by the edge.',
-        '...bright crayon scribbles in the snow.',
-      ],
-      seedHint,
-    );
-    thought = `ep 9 anonymous crayon garden (${flCount} flowers)`;
+    thought = `ep 9 anonymous crayon garden (${cs.viewerFlowers.length} flowers)`;
   }
-  // 5l. Ep 5 Ink Easel
-  else if (/\b(easel|draw|drawing|sketch|paint|canvas|art|spirals?)\b/.test(lower)) {
+  // 5l. Ep 5 Ink Easel & Live Sketches
+  else if (/\b(easel|draw|drawing|sketch|paint|canvas|art|spirals?|doodle)\b/.test(lower)) {
     strategy = 'react_drawing';
-    emo = 'curious';
-    gesture = 'tilt';
+    applyBundle(pickSynced('easel_sketch', sulky ? 'annoyed' : ctx.hasDrawing ? 'happy' : 'curious'));
+    if (ctx.hasDrawing && ctx.drawingSummary && !sulky) {
+      reply = `...i like your ${ctx.drawingSummary.toLowerCase()}. want to add a little more?`;
+    }
     carouselAction = { walkTo: 'easel', lookAt: 'easel' };
-    reply = pickCarouselLine(
-      [
-        '...my ink spirals on the easel.',
-        'black ink on white paper.',
-        '...i tried drawing what i see.',
-      ],
-      seedHint,
-    );
     thought = 'ep 5 black-ink easel painting';
   }
   // 5m. Ep 4 `!mail` Postcards & Mailbox
   else if (/\b(mail|mailbox|letter|letters|postcard|postbox|received\s+viewer\s+mail)\b/.test(lower)) {
     strategy = 'warm_reciprocate';
-    emo = 'happy';
-    gesture = 'tilt';
-    carouselAction = { walkTo: 'mailbox', lookAt: 'mailbox', openLatestMail: !lower.includes('received viewer mail') };
-    if (lower.includes('received viewer mail')) {
-      reply = pickCarouselLine(
-        [
-          '...a new postcard. i read every word.',
-          '...tucked it safe. thank you for writing.',
-          '...someone remembered me.',
-        ],
-        seedHint,
-      );
-    } else {
-      const mailCount = cs.mailArchive.length;
-      reply = pickCarouselLine(
-        [
-          `...${mailCount} postcards in the mailbox.`,
-          'checked the mailbox. the paper is still crisp.',
-          '...i keep all the mail.',
-        ],
-        seedHint,
-      );
-    }
+    const isFreshDelivery = lower.includes('received viewer mail');
+    applyBundle(pickSynced('mailbox', isFreshDelivery ? 'happy' : sulky ? 'annoyed' : 'curious'));
+    carouselAction = { walkTo: 'mailbox', lookAt: 'mailbox', openLatestMail: !isFreshDelivery };
     thought = 'ep 4 viewer !mail postcard';
   }
   // 5n. Ep 10 Gazebo & Bench
   else if (/\b(gazebo|bench|sit|rest|seat)\b/.test(lower)) {
     strategy = 'quiet_presence';
-    emo = 'neutral';
-    gesture = 'sit';
+    applyBundle(pickSynced('gazebo_bench', sulky ? 'annoyed' : (ctx.drives?.energy ?? 0.7) < 0.4 ? 'sleepy' : 'neutral'));
     carouselAction = { walkTo: 'bench', sitBench: true };
-    reply = pickCarouselLine(
-      [
-        '...sitting under the gazebo.',
-        'quiet bench. good view of the snow.',
-        '...resting here a minute.',
-      ],
-      seedHint,
-    );
     thought = 'ep 10-12 halftone gazebo bench';
   }
   // 5o. Ep 7–12 Plum Sun Hat
-  else if (/\b(hat|sun\s*hat|ribbon|plum|brim)\b/.test(lower)) {
+  else if (/\b(hat|sun\s*hat|ribbon|plum|brim|bow|cloak|outfit)\b/.test(lower)) {
     strategy = 'warm_reciprocate';
-    emo = cs.yumiWearHat ? 'happy' : 'curious';
-    gesture = 'tilt';
-    reply = cs.yumiWearHat
-      ? pickCarouselLine(
-          [
-            '...plum hat. keeps the snow off.',
-            'the brim bounces when i hop.',
-            '...i like this hat.',
-          ],
-          seedHint,
-        )
-      : pickCarouselLine(['...no hat right now. feels lighter.', '...left the plum hat off.'], seedHint);
+    applyBundle(pickSynced('hat_and_style', sulky ? 'annoyed' : cs.yumiWearHat ? 'happy' : 'curious'));
     thought = 'ep 7-12 plum sun hat remark';
   }
-  // 5p. 3 Halftone Butterflies
-  else if (/\b(butterfl(?:y|ies)|wings?|moths?)\b/.test(lower)) {
+  // 5p. 3 Halftone Butterflies (STRICTLY gated by butterfliesPresent!)
+  else if (/\b(butterfl(?:y|ies)|wings?|moths?|net)\b/.test(lower)) {
     strategy = 'share_observation';
-    emo = 'curious';
-    gesture = 'tilt';
-    reply = pickCarouselLine(
-      [
-        '...three butterflies. halftone wings.',
-        'they drift above the disc.',
-        "...i tried counting them. always three.",
-      ],
-      seedHint,
-    );
+    if (butterfliesPresent) {
+      applyBundle(pickSynced('butterflies', sulky ? 'annoyed' : 'curious'));
+    } else {
+      applyBundle(pickSynced('snow_and_edge', 'neutral'));
+      reply = '...none fluttering around right now. just quiet air.';
+    }
     thought = 'halftone butterflies observation';
   }
   // 5q. Counting / Inventory of the Disc
   else if (isCountQuery) {
     strategy = 'share_observation';
     emo = 'curious';
+    forcedPreset = 'curious_headtilt';
     const fl = cs.viewerFlowers.length;
     const notes = cs.treeNotes.length;
+    const mailCount = cs.mailArchive.length;
     reply = pickCarouselLine(
       [
-        `...${fl} crayon flowers, ${notes} pine notes, three cups, one ball.`,
-        '...one mirror, one carousel, one lantern. counted them.',
+        `...${fl} crayon flowers, ${notes} pine notes, ${mailCount} letters, three cups, one ball.`,
+        '...one mirror, one carousel, one lantern, one easel. counted every single one.',
       ],
       seedHint,
     );
     thought = 'literal counting by observer expert';
   }
-  // ---- Route 6: Social & Emotional Conversation ----
+  // ---- Route 6: Grudge Continuity Override (when grumpy & not apologizing/comforting) ----
+  else if (
+    liveGrudge >= 0.38 &&
+    !/\b(sad|lonely|tired|rough\s+day|bad\s+day|anxious|hurt|exhausted|cry|alone)\b/.test(lower)
+  ) {
+    strategy = /^(?:hi|hey|hello|yo|hiya|morning)\b/.test(lower) ? 'greeting_soft' : 'playful_tease';
+    applyBundle(pickSynced('chat_mood', 'annoyed'));
+    thought = `grudge-synced reply (grudge=${liveGrudge.toFixed(2)}, pokes=${livePokeCount})`;
+  }
+  // ---- Route 7: Rich Social, Conversational & Multi-Turn Reasoning ----
   else if (/\b(who\s+are\s+you|what\s+are\s+you|are\s+you\s+real|are\s+you\s+ai|your\s+name)\b/.test(lower)) {
     strategy = 'curious_followup';
     emo = 'curious';
+    forcedPreset = 'curious_headtilt';
     reply = pickCarouselLine(
       [
-        "...i'm yumi. i live on this disc.",
-        "yumi. mostly quiet. don't poke me.",
-        "...i'm yumi. still figuring out the mirror.",
+        "...i'm yumi. i live on this floating disc.",
+        "yumi. mostly quiet. don't poke my cheeks.",
+        "...i'm yumi. still deciding if the mirror is trustworthy.",
+        "...just yumi. i draw, wind the carousel, and remember who talks to me.",
       ],
       seedHint,
     );
     thought = 'identity response';
-  } else if (/^(?:hi|hey|hello|yo|hiya|morning|good\s+morning|good\s+evening|im\s+back|i'm\s+back)\b/.test(lower)) {
+  } else if (/^(?:hi|hey|hello|yo|hiya|sup|morning|good\s+morning|good\s+afternoon|good\s+evening|im\s+back|i'm\s+back)\b/.test(lower)) {
     strategy = 'greeting_soft';
-    emo = sulky ? 'annoyed' : 'happy';
-    gesture = sulky ? 'tilt' : 'wave';
-    reply = sulky
-      ? pickCarouselLine(['...hi. still a little grumpy.', '...oh. you again.'], seedHint)
-      : pickCarouselLine(
-          [
-            `...oh, hi${nameTag}.`,
-            `hey${nameTag}. it's quiet today.`,
-            `...you're back${nameTag}. the snow didn't stop.`,
-          ],
-          seedHint,
-        );
-    thought = 'quiet carousel greeting';
-  } else if (/\b(bye|goodbye|goodnight|good\s+night|see\s+you|leaving|gotta\s+go|sleep)\b/.test(lower)) {
+    emo = 'happy';
+    gesture = 'wave';
+    forcedPreset = 'gentle_smile';
+    reply = pickCarouselLine(
+      [
+        `...oh, hi${nameTag}. i was just watching ${focusPhrase}.`,
+        `hey${nameTag}. it's quieter when you're not here.`,
+        `...you're back${nameTag}. saved you a spot by the gazebo.`,
+        `oh! hi${nameTag}. the disc feels warmer already.`,
+      ],
+      seedHint,
+    );
+    thought = `grounded carousel greeting near ${focusPhrase}`;
+  } else if (/\b(bye|goodbye|goodnight|good\s+night|see\s+you|leaving|gotta\s+go|sleep|gn)\b/.test(lower)) {
     strategy = 'farewell_soft';
     emo = 'sad';
     gesture = 'wave';
+    forcedPreset = 'lonely_wistful';
     reply = pickCarouselLine(
       [
-        `...okay. i'll stay by the lantern${nameTag}.`,
-        `bye${nameTag}. don't take too long.`,
-        "...goodnight. i'll watch the snow.",
+        `...okay. i'll keep the lantern warm for you${nameTag}.`,
+        `bye${nameTag}. don't take too long, okay?`,
+        "...goodnight. i'll watch the snow until you come back.",
+        `...rest well${nameTag}. i'll be right here on the disc.`,
       ],
       seedHint,
     );
     thought = 'gentle carousel farewell';
-  } else if (/\b(sad|lonely|tired|rough\s+day|bad\s+day|anxious|hurt|exhausted|cry|alone)\b/.test(lower)) {
+  } else if (/\b(sad|lonely|tired|rough\s+day|bad\s+day|anxious|hurt|exhausted|cry|alone|stressed|overwhelmed|depressed)\b/.test(lower)) {
     strategy = 'gentle_comfort';
-    emo = 'sad';
-    gesture = 'tilt';
-    reply = pickCarouselLine(
-      [
-        `...sit under the gazebo with me${nameTag}.`,
-        "...i'm here. the lantern is still warm.",
-        '...you can just be quiet here.',
-      ],
-      seedHint,
-    );
+    applyBundle(pickSynced('chat_mood', 'sad'));
     thought = 'quiet comfort by tender expert';
-  } else if (/\b(cute|pretty|adorable|love\s+you|smart|sweet|good\s+girl|best)\b/.test(lower)) {
+  } else if (/\b(thank\s+you|thanks|ty|tysm|appreciate\s+you)\b/.test(lower)) {
     strategy = 'warm_reciprocate';
-    emo = 'happy';
-    gesture = 'hop';
+    applyBundle(pickSynced('chat_mood', 'happy'));
+    reply = pickCarouselLine(
+      [
+        `...of course${nameTag}. anytime.`,
+        '...mm. glad i could help a little.',
+        '...no need to thank me. stay warm.',
+      ],
+      seedHint,
+    );
+    thought = 'warm gratitude reciprocation';
+  } else if (/\b(cute|pretty|adorable|love\s+you|smart|sweet|good\s+girl|best|awesome|clever|funny)\b/.test(lower)) {
+    strategy = 'warm_reciprocate';
+    const shyNow = dominantExpert === 'tender' || (cortexTurn.output.moeWeights.shy ?? 0.25) > 0.24;
+    applyBundle(pickSynced('chat_mood', shyNow ? 'surprised' : 'happy'));
+    forcedPreset = shyNow ? 'flustered_blush' : 'gentle_smile';
+    forcedHandPose = shyNow ? 'hands_shy_fidget' : 'hands_happy_clap';
     forcedEmote = 'heart';
-    reply = pickCarouselLine(
-      [
-        '...oh. thank you.',
-        '...stop. my hat is slipping.',
-        `...that's nice of you${nameTag}.`,
-      ],
-      seedHint,
-    );
-    thought = 'warm reciprocation';
-  } else if (/\b(poke|boop|bonk|tease|short|tiny|silly|weird)\b/.test(lower)) {
+    thought = 'warm/shy compliment reciprocation';
+  } else if (/\b(poke|boop|bonk|tease|short|tiny|silly|weird|smol)\b/.test(lower)) {
     strategy = 'playful_tease';
-    emo = 'annoyed';
-    gesture = 'tilt';
-    reply = pickCarouselLine(
-      [
-        '...hey. stop poking.',
-        "...i'm not tiny. the disc is big.",
-        '...careful. i remember everything.',
-      ],
-      seedHint,
-    );
-    thought = 'deadpan response to teasing';
-  } else if (topHopfield && topHopfield.cosineSimilarity >= 0.56 && topHopfield.meta.topic.length >= 3) {
-    strategy = 'recall_memory';
-    emo = 'curious';
-    reply = pickCarouselLine(
-      [
-        `...reminds me of ${topHopfield.meta.topic}.`,
-        `...we talked about ${topHopfield.meta.topic} before.`,
-      ],
-      seedHint,
-    );
-    thought = `hopfield recall (${Math.round(topHopfield.cosineSimilarity * 100)}%)`;
-  } else {
-    // Modulate open-ended built-in reply by the live winning MoE expert
-    strategy = dominantExpert === 'mischievous' ? 'playful_tease' : 'curious_followup';
-    if (dominantExpert === 'observer') {
-      emo = 'curious';
-      reply = pickCarouselLine(
-        [
-          '...hmm. i was just counting the snowflakes.',
-          '...i heard you. the disc is quiet today.',
-          '...watching the ball. it still has not moved.',
-        ],
-        seedHint,
-      );
-    } else if (dominantExpert === 'existential') {
-      emo = 'curious';
-      reply = pickCarouselLine(
-        [
-          '...sometimes i wonder what is past the black edge.',
-          '...do you think the mirror remembers me.',
-          "...quiet out here. glad you're talking.",
-        ],
-        seedHint,
-      );
-    } else if (dominantExpert === 'tender') {
-      emo = 'happy';
-      reply = pickCarouselLine(
-        [
-          '...mhm. stay a little longer.',
-          '...the lantern feels warmer when you talk.',
-          '...i like when the carousel plays slowly.',
-        ],
-        seedHint,
-      );
+    applyBundle(pickSynced('chat_mood', dominantExpert === 'mischievous' ? 'smug' : 'annoyed'));
+    thought = 'witty deadpan response to teasing';
+  } else if (/\b(play|game|bored|what\s+should\s+we\s+do|something\s+fun)\b/.test(lower)) {
+    strategy = 'play_invite';
+    const gameChoice = Math.abs(seedHint) % 3;
+    if (gameChoice === 0) {
+      applyBundle(pickSynced('shell_cups', 'smug'));
+      carouselAction = { walkTo: 'shell_cups', lookAt: 'shell_cups', shuffleCups: true };
+    } else if (gameChoice === 1) {
+      applyBundle(pickSynced('tictactoe', 'curious'));
+      carouselAction = { walkTo: 'tictactoe', lookAt: 'tictactoe' };
     } else {
-      emo = 'smug';
+      applyBundle(pickSynced('ball', 'happy'));
+      carouselAction = { walkTo: 'ball', lookAt: 'ball', kickBall: true };
+    }
+    thought = 'proactive game invite on the disc';
+  } else if (/\b(tell\s+me\s+a\s+(?:joke|story|secret|fact)|say\s+something\s+(?:funny|weird|deep|nice))\b/.test(lower)) {
+    strategy = 'playful_tease';
+    applyBundle(pickSynced('chat_mood', dominantExpert === 'existential' ? 'curious' : 'smug'));
+    reply = pickCarouselLine(
+      [
+        '...secret: sometimes i move the middle cup twice just to see if you notice.',
+        '...once i watched the mirror for ten minutes waiting for it to sneeze. it didn’t.',
+        '...fact: crayon flowers never wilt, even when snow sits on them all week.',
+        '...joke: the wooden blocks claim they are balanced. they are lying.',
+        '...story: a grey ball rolled across the whole disc, bumped a rock, and pretended it meant to.',
+      ],
+      seedHint,
+    );
+    thought = 'shared original Project Carousel story/joke/secret';
+  } else if (/\b(remember|recall|forgot|forget|earlier|before|last\s+time)\b/.test(lower)) {
+    strategy = 'recall_memory';
+    const externalMem = ctx.recalledMemories?.find(
+      (m) =>
+        m.score >= 0.42 &&
+        (butterfliesPresent || !/butterfl/i.test(m.text)) &&
+        !/\b(ko-?fi|planted\s+by|meadow|puddle|atelier|pinwheel)\b/i.test(m.text),
+    );
+    if (topHopfield) {
+      const topic = topHopfield.meta.topic.replace(/^user name:\s*/i, '');
+      emo = 'curious';
+      forcedPreset = 'soft_content';
       reply = pickCarouselLine(
         [
-          '...maybe. want to guess which cup has the ball.',
-          '...hmm. suspicious question.',
-          '...i could kick the ball about it.',
+          `...mm. i still remember ${topic}.`,
+          `...yeah, we talked about ${topic} earlier.`,
+          `...kept ${topic} tucked safely in my head.`,
         ],
         seedHint,
       );
+      thought = `Hopfield memory recall (${Math.round(topHopfield.cosineSimilarity * 100)}%)`;
+    } else if (externalMem) {
+      emo = 'happy';
+      forcedPreset = 'gentle_smile';
+      reply = `...mm. i remember ${externalMem.text.slice(0, 48).toLowerCase()}.`;
+      thought = `episodic recall (${Math.round(externalMem.score * 100)}%)`;
+    } else if (knownName) {
+      emo = 'happy';
+      forcedPreset = 'gentle_smile';
+      reply = `...i remember you, ${knownName.toLowerCase()}, and our quiet disc.`;
+      thought = 'recalled creator name & disc anchor';
+    } else {
+      applyBundle(pickSynced('chat_mood', 'curious'));
+      reply = '...little pieces drift back. remind me which moment you mean?';
+      thought = 'invited memory cue';
     }
-    thought = `open carousel reply via ${CAROUSEL_EXPERT_LABELS[dominantExpert]}`;
+  } else {
+    // Smart Contextual Choice / Topic / Hopfield / Expert Synthesis!
+    const choicePair = extractChoiceOptions(lower);
+    const topicNoun = extractConversationTopic(text);
+    const externalMem = ctx.recalledMemories?.find(
+      (m) =>
+        m.score >= 0.5 &&
+        (butterfliesPresent || !/butterfl/i.test(m.text)) &&
+        !/\b(ko-?fi|planted\s+by|meadow|puddle|atelier|pinwheel)\b/i.test(m.text),
+    );
+
+    if (choicePair) {
+      const [optA, optB] = choicePair;
+      const pickFirst =
+        /\b(snow|winter|night|twilight|quiet|warm|tea|draw|music|carousel|lantern|cat|moon|stars)\b/.test(optA) ||
+        seedHint % 2 === 0;
+      const chosen = pickFirst ? optA : optB;
+      const other = pickFirst ? optB : optA;
+      strategy = 'curious_followup';
+      applyBundle(pickSynced('chat_mood', dominantExpert === 'mischievous' ? 'smug' : 'curious'));
+      reply = pickCarouselLine(
+        [
+          `...hmm. ${chosen}, definitely. ${other} is alright too, though.`,
+          `...probably ${chosen}. fits this quiet disc better.`,
+          `...i'd pick ${chosen}${nameTag}. what about you?`,
+        ],
+        seedHint,
+      );
+      thought = `reasoned choice between "${optA}" and "${optB}"`;
+    } else if (topicNoun && /\?|^(?:do you|what do you|how|why|tell me|favorite|prefer)/i.test(lower)) {
+      strategy = 'curious_followup';
+      const moodForTopic: CarouselDialogueMood =
+        dominantExpert === 'mischievous'
+          ? 'smug'
+          : dominantExpert === 'tender'
+            ? 'happy'
+            : 'curious';
+      applyBundle(pickSynced('chat_mood', moodForTopic));
+      reply = pickCarouselLine(
+        [
+          `...hmm. ${topicNoun} sounds interesting. tell me what you like about it?`,
+          `...i think ${topicNoun} would fit right in beside the lantern.`,
+          `...honestly? ${topicNoun} makes me curious. could i draw it on the easel?`,
+          `...never seen ${topicNoun} up close on this disc, but i like hearing you talk about it.`,
+        ],
+        seedHint,
+      );
+      thought = `contextual topic reasoning about "${topicNoun}"`;
+    } else if (topHopfield && topHopfield.cosineSimilarity >= 0.56 && topHopfield.meta.topic.length >= 3) {
+      strategy = 'recall_memory';
+      applyBundle(pickSynced('chat_mood', 'curious'));
+      const cleanTopic = topHopfield.meta.topic.replace(/^user name:\s*/i, '');
+      reply = pickCarouselLine(
+        [
+          `...that reminds me of ${cleanTopic}.`,
+          `...mm, connects back to ${cleanTopic} from earlier.`,
+        ],
+        seedHint,
+      );
+      thought = `hopfield recall (${Math.round(topHopfield.cosineSimilarity * 100)}%)`;
+    } else if (externalMem && externalMem.score >= 0.58) {
+      strategy = 'recall_memory';
+      applyBundle(pickSynced('chat_mood', 'happy'));
+      reply = `...reminds me of when you mentioned ${externalMem.text.slice(0, 42).toLowerCase()}.`;
+      thought = `episodic memory resonance (${Math.round(externalMem.score * 100)}%)`;
+    } else {
+      // Modulate rich open-ended reply across 120+ mood-synced lines by live MoE expert & drives
+      const openMood: CarouselDialogueMood =
+        (ctx.drives?.energy ?? 0.7) < 0.35 || cs.era === 'twilight'
+          ? 'sleepy'
+          : dominantExpert === 'mischievous'
+            ? 'smug'
+            : dominantExpert === 'tender'
+              ? 'happy'
+              : dominantExpert === 'existential'
+                ? 'curious'
+                : text.includes('?')
+                  ? 'curious'
+                  : 'neutral';
+      strategy =
+        openMood === 'smug'
+          ? 'playful_tease'
+          : openMood === 'happy'
+            ? 'warm_reciprocate'
+            : openMood === 'curious'
+              ? 'curious_followup'
+              : 'quiet_presence';
+      applyBundle(pickSynced('chat_mood', openMood));
+      thought = `open carousel reply via ${CAROUSEL_EXPERT_LABELS[dominantExpert]} (${openMood})`;
+    }
   }
 
   // Strictly lowercase per Project Carousel aesthetic
@@ -1903,11 +2114,12 @@ export function synthesizeCarouselYumiReply(
   const finalPreset = forcedPreset ?? mapped.preset ?? exprCue.preset;
   const finalHandPose = forcedHandPose ?? exprCue.handPose;
   const finalEmote = forcedEmote !== 'none' ? forcedEmote : exprCue.emoteCue;
+  const finalLingering = forcedLingering ?? mapped.lingering;
 
   if (strategy !== 'apology_forgive') {
     miEmotionState.recordDialogueTurn({
       acutePreset: finalPreset,
-      category: mapped.lingering,
+      category: finalLingering,
       handPose: finalHandPose,
       emoteGlyph: finalEmote,
       acuteDurationMs: 3400,
@@ -1919,11 +2131,16 @@ export function synthesizeCarouselYumiReply(
     mood,
     rigEmotion,
     expressionPreset: finalPreset,
-    secondaryTint: null,
+    secondaryTint: forcedSecondaryTint,
     handPose: finalHandPose,
     emoteCue: finalEmote,
-    heartsAllowed: sulky && strategy !== 'apology_forgive' ? false : exprCue.heartsAllowed,
-    lingeringCategory: mapped.lingering,
+    heartsAllowed:
+      sulky && strategy !== 'apology_forgive'
+        ? false
+        : forcedHeartsAllowed !== null
+          ? forcedHeartsAllowed
+          : exprCue.heartsAllowed,
+    lingeringCategory: finalLingering,
     gesture,
     strategy,
     thought,

@@ -943,7 +943,21 @@ export class MiWorldModel {
         return [];
       }
 
+      const activeButterflies = getEffectiveButterflyCount(
+        miConfigRef.current.world.butterflyCount,
+        st.settings.ambientLife,
+      );
+
       for (const def of CAROUSEL_STATIC_WORLD_OBJECTS) {
+        if (
+          worldEditStore.isBuiltInId(def.id) &&
+          worldEditStore.getEffectiveLandmarkXZ(def.id).hidden
+        ) {
+          continue;
+        }
+        if (def.id === 'butterflies' && activeButterflies <= 0 && !st.caughtButterfly) {
+          continue;
+        }
         const resolvedPos: [number, number, number] = def.position;
         let liveState = 'resting quietly on the disc';
         if (def.id === 'carousel') {

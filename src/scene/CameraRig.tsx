@@ -786,12 +786,12 @@ export function CameraRig() {
         targetFov = baseFov;
       } else if (carouselLiveRef.enabled) {
         const [ex, ey, ez] = CAROUSEL_ANCHORS.easel;
-        const rotY = 0.72;
+        const rotY = 0.62;
         const sinR = Math.sin(rotY);
         const cosR = Math.cos(rotY);
-        _desiredTarget.set(ex + sinR * 0.14, ey + 1.38, ez + cosR * 0.14);
-        const dist = isPortrait ? 3.2 : 2.65;
-        _desiredPos.set(ex + sinR * (dist + 0.14), ey + 1.5, ez + cosR * (dist + 0.14));
+        _desiredTarget.set(ex + sinR * 0.14, ey + 1.32, ez + cosR * 0.14);
+        const dist = isPortrait ? 3.1 : 2.55;
+        _desiredPos.set(ex + sinR * (dist + 0.14), ey + 1.44, ez + cosR * (dist + 0.14));
         targetFov = 42;
       } else {
         const eTr = worldEditStore.getBuiltInTransform('easel');
@@ -819,21 +819,35 @@ export function CameraRig() {
       targetFov = baseFov;
     } else if (cameraFocus === 'easel') {
       shouldDriveCamera = !isUserInteracting.current && nowPerfSec >= userOverrideUntil.current;
-      const eTr = worldEditStore.getBuiltInTransform('easel');
-      const sinR = Math.sin(eTr.rotY);
-      const cosR = Math.cos(eTr.rotY);
-      const s = eTr.scale || 1;
-      _desiredTarget.set(
-        eTr.x + sinR * 0.14 * s,
-        eTr.y + (1.52 + CAMERA_UI_SAFE_Y_OFFSET * 0.6) * s,
-        eTr.z + cosR * 0.14 * s,
-      );
-      const dist = (isPortrait ? 3.65 : 3.05) * s;
-      _desiredPos.set(
-        eTr.x + sinR * (dist + 0.14 * s),
-        eTr.y + 1.7 * s,
-        eTr.z + cosR * (dist + 0.14 * s),
-      );
+      if (carouselLiveRef.enabled) {
+        const [ex, ey, ez] = CAROUSEL_ANCHORS.easel;
+        const rotY = 0.62;
+        const sinR = Math.sin(rotY);
+        const cosR = Math.cos(rotY);
+        _desiredTarget.set(
+          ex + sinR * 0.14,
+          ey + 1.32 + CAMERA_UI_SAFE_Y_OFFSET * 0.5,
+          ez + cosR * 0.14,
+        );
+        const dist = isPortrait ? 3.25 : 2.75;
+        _desiredPos.set(ex + sinR * (dist + 0.14), ey + 1.48, ez + cosR * (dist + 0.14));
+      } else {
+        const eTr = worldEditStore.getBuiltInTransform('easel');
+        const sinR = Math.sin(eTr.rotY);
+        const cosR = Math.cos(eTr.rotY);
+        const s = eTr.scale || 1;
+        _desiredTarget.set(
+          eTr.x + sinR * 0.14 * s,
+          eTr.y + (1.52 + CAMERA_UI_SAFE_Y_OFFSET * 0.6) * s,
+          eTr.z + cosR * 0.14 * s,
+        );
+        const dist = (isPortrait ? 3.65 : 3.05) * s;
+        _desiredPos.set(
+          eTr.x + sinR * (dist + 0.14 * s),
+          eTr.y + 1.7 * s,
+          eTr.z + cosR * (dist + 0.14 * s),
+        );
+      }
       targetFov = 40;
     } else if (!isUserInteracting.current && nowPerfSec >= userOverrideUntil.current) {
       shouldDriveCamera = true;

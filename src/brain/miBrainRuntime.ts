@@ -68,10 +68,13 @@ import {
   carouselStore,
 } from '../store/carouselStore';
 import {
-  CAROUSEL_AMBIENT_WHISPERS,
   carouselYumiNet,
   type CarouselActionId,
 } from './carouselYumiNet';
+import {
+  pickCarouselActivityBundle,
+  type CarouselDialogueActivity,
+} from './carouselDialogueBank';
 import { miMindStream } from './miMindStream';
 import { miFirstPersonVision } from './miFirstPersonVision';
 import { miWorkingMemory } from './miWorkingMemory';
@@ -1839,12 +1842,50 @@ class MiBrainRuntime {
     const canWhisper =
       bTune.unpromptedWhispersEnabled &&
       now - this.lastAutonomousWhisperAtMs >= Math.max(18_000, bTune.whisperCooldownSec * 1000);
+
+    const actionToDialogueKey: Record<CarouselActionId, CarouselDialogueActivity> = {
+      inspect_mirror: 'mirror',
+      roll_ball: 'ball',
+      wind_carousel: 'carousel',
+      sit_gazebo_bench: 'gazebo_bench',
+      warm_by_lantern: 'lantern',
+      admire_crayon_garden: 'garden',
+      check_mailbox: 'mailbox',
+      study_easel_sketch: 'easel_sketch',
+      play_tictactoe_ponder: 'tictactoe',
+      play_shell_cups: 'shell_cups',
+      read_pine_notes: 'pine_tree',
+      count_blocks: 'blocks',
+      watch_butterflies: 'butterflies',
+      gaze_disc_edge: 'snow_and_edge',
+    };
+
     const maybeWhisper = (mood: CompanionMood): CompanionResponse['steps'] => {
       if (!canWhisper) return [];
       this.lastAutonomousWhisperAtMs = now;
-      const pool = CAROUSEL_AMBIENT_WHISPERS[action];
-      const text = pool[Math.floor(Math.random() * pool.length)] ?? '...still here.';
-      return [{ type: 'speak', text, emotion: mood }];
+      const cs = carouselStore.getSnapshot();
+      const yumiSnap = carouselYumiNet.getSnapshot();
+      const grudge = miEmotionState.getGrudgeScore();
+      const bundle = pickCarouselActivityBundle(
+        actionToDialogueKey[action],
+        grudge >= 0.45 ? 'annoyed' : yumiSnap.topEmotion || mood,
+        {
+          grudgeScore: grudge,
+          era: cs.era,
+          butterfliesPresent:
+            cs.era !== 'white_void' &&
+            getEffectiveButterflyCount(
+              miConfigRef.current.world.butterflyCount,
+              worldStore.getState().settings.ambientLife,
+            ) > 0,
+          flowerCount: cs.viewerFlowers.length,
+          noteCount: cs.treeNotes.length,
+          mailCount: cs.mailArchive.length,
+          wearingHat: cs.yumiWearHat,
+        },
+      );
+      worldStore.triggerTimedReaction(bundle.expression, 3200, bundle.emoteCue, bundle.posture);
+      return [{ type: 'speak', text: bundle.text, emotion: bundle.mood }];
     };
 
     switch (action) {

@@ -319,12 +319,16 @@ export default function App() {
       {!zenMode ? (
         isCarouselHud ? (
           <>
-            <SpeechBubble />
-            <CarouselHud />
-            {!drawMode && <MiBrainObservatory />}
-            <DrawToolbar />
-            <NotebookModal />
+            {!editMode && <SpeechBubble />}
+            <WorldEditOverlay />
+            {!editMode && <CarouselHud />}
+            {!drawMode && !editMode && <MiBrainObservatory />}
+            {!editMode && <DrawToolbar />}
+            {!editMode && <GiftDrawer />}
+            {!editMode && <NotebookModal />}
             <SettingsModal />
+            <CameraJoystickOverlay />
+            <AvatarActionOverlay />
           </>
         ) : (
           <>
