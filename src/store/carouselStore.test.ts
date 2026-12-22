@@ -10,11 +10,14 @@ import {
   pickYumiTicTacToeMove,
 } from './carouselStore';
 
-test('carouselStore defaults to Ep 12 Winter with hat on, no Ko-fi stone, and anonymous crayon flowers', () => {
+test('carouselStore defaults to Ep 12 Winter with clean bob silhouette (hat toggleable), no Ko-fi stone, and anonymous crayon flowers', () => {
   const snap = carouselStore.getSnapshot();
   assert.equal(snap.enabled, true);
   assert.equal(snap.era, 'ep12_winter');
-  assert.equal(snap.yumiWearHat, true);
+  assert.equal(snap.yumiWearHat, false);
+  carouselStore.setYumiWearHat(true);
+  assert.equal(carouselStore.getSnapshot().yumiWearHat, true);
+  carouselStore.setYumiWearHat(false);
   assert.equal(CAROUSEL_DISC_RADIUS, 10.2);
   assert.ok(CAROUSEL_WALKABLE_RADIUS < CAROUSEL_DISC_RADIUS);
   assert.ok(snap.viewerFlowers.length >= 12);

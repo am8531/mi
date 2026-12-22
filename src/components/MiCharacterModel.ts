@@ -229,9 +229,9 @@ export interface MiPalette {
 
 export const MI_OUTFIT_PALETTES: Record<MiOutfitTheme, Partial<MiPalette>> = {
   plum: {
-    cloak: '#3d427e',
-    dress: '#7a4362',
-    bow: '#632f4a',
+    cloak: '#3b3d7a',
+    dress: '#754261',
+    bow: '#663653',
     hat: '#6e4665',
     hatRibbon: '#f5f1e9',
   },
@@ -273,16 +273,16 @@ export const MI_OUTFIT_PALETTES: Record<MiOutfitTheme, Partial<MiPalette>> = {
 };
 
 const BASE_PALETTE: MiPalette = {
-  skin: '#f4ebe1',
-  hair: '#302d5e',
-  cloak: '#3d427e',
-  dress: '#7a4362',
-  collar: '#f7f3ea',
-  hand: '#faf7f0',
-  bow: '#632f4a',
+  skin: '#f6f0e2',
+  hair: '#35356d',
+  cloak: '#3b3d7a',
+  dress: '#754261',
+  collar: '#f3efe5',
+  hand: '#f5f1e7',
+  bow: '#663653',
   hat: '#6e4665',
   hatRibbon: '#f5f1e9',
-  outline: '#1e1d20',
+  outline: '#1e1a2b',
 };
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -491,9 +491,11 @@ function createFacetedAndOutlinePair(
 function headProfileRadius(u: number): number {
   const t = (u - 0.5) * 2.0;
   const rSphere = Math.sqrt(maxZero(1.0 - t * t));
-  let r = Math.pow(rSphere, 0.85) * 0.295;
-  if (u < 0.22) {
-    r *= 0.86 + 0.14 * (u / 0.22);
+  let r = Math.pow(rSphere, 0.84) * 0.305;
+  // Subtle rounded-angular chibi jaw & chin taper matching front & side turnaround sheets
+  if (u < 0.28) {
+    const k = u / 0.28;
+    r *= 0.78 + 0.22 * Math.pow(k, 0.85);
   }
   return r;
 }
@@ -503,18 +505,20 @@ function evalHeadSurface(
   phi: number,
   radialOffset = 0
 ): THREE.Vector3 {
-  const localY = u * 0.59;
+  const localY = u * 0.60;
   const r = headProfileRadius(u) + radialOffset;
-  const rx = r * 1.04;
-  let rz = r * 0.94;
+  const rx = r * 1.05;
+  let rz = r * 0.96;
   const frontFactor = maxZero(Math.cos(phi));
-  rz *= 1.0 - 0.06 * Math.pow(frontFactor, 2.0) * Math.sin(u * Math.PI);
+  // Subtle crisp low-poly cheek/nose ridge in side profile (`u ≈ 0.34`) + gentle flat eye plane
+  const noseRidge = Math.exp(-Math.pow((u - 0.34) / 0.14, 2)) * Math.pow(frontFactor, 3.0) * 0.022;
+  rz = rz * (1.0 - 0.04 * Math.pow(frontFactor, 2.0) * Math.sin(u * Math.PI)) + noseRidge;
   return new THREE.Vector3(Math.sin(phi) * rx, localY, Math.cos(phi) * rz);
 }
 
-function buildInnerHeadGeometry(segU = 26, segPhi = 40): THREE.BufferGeometry {
+function buildInnerHeadGeometry(segU = 10, segPhi = 16): THREE.BufferGeometry {
   const uMin = 0.04;
-  const uMax = 0.82;
+  const uMax = 0.84;
   const phiMax = 0.82;
 
   const positions: number[] = [];
@@ -559,62 +563,73 @@ function buildInnerHeadGeometry(segU = 26, segPhi = 40): THREE.BufferGeometry {
 
 function bobHemLocalY(phi: number): number {
   const absP = Math.abs(phi);
-  const bangEdge = 0.77;
-  const trans = 0.14;
+  const bangEdge = 0.72;
+  const trans = 0.08;
 
-  // Exact @moopy33 straight blunt bangs ending right above Yumi's eyes with 2 crisp narrow V-notches
-  let bangY = 0.378;
-  for (const nc of [-0.26, 0.24]) {
+  // Exact turnaround straight blunt bangs with 2 DEEP razor-sharp inverted-V triangular notches
+  let bangY = 0.422;
+  for (const nc of [-0.30, 0.30]) {
     const d = Math.abs(phi - nc);
-    const hw = 0.072;
+    const hw = 0.12;
     if (d < hw) {
-      bangY += 0.068 * (1.0 - d / hw);
+      bangY += 0.138 * (1.0 - d / hw);
     }
   }
 
-  // Tuck back & side hair hem cleanly down to collar top (-0.012 -> world y=0.758, ZERO white neck gap!)
-  const backY = -0.012 + maxZero(-Math.cos(phi)) * 0.008;
+  // Side cheek framing tips drop cleanly just above the chunky white fur collar (`0.034..0.068`)
+  const backTilt = maxZero(-Math.cos(phi));
+  const sideHemY = 0.034 + backTilt * 0.034;
   if (absP <= bangEdge) return bangY;
-  if (absP >= bangEdge + trans) return backY;
+  if (absP >= bangEdge + trans) return sideHemY;
 
   const s = (absP - bangEdge) / trans;
   const smooth = s * s * (3 - 2 * s);
-  return lerp(bangY, backY, smooth);
+  return lerp(bangY, sideHemY, smooth);
 }
 
-function buildHuggingBobHairGeometry(segT = 18, segPhi = 56): THREE.BufferGeometry {
-  const crownY = 0.670;
-  const thickness = 0.020;
+// Non-uniform phi vertices: exact razor-sharp V-notch peaks in front + wide crisp low-poly quads around sides & back!
+const BOB_PHI_SAMPLES: readonly number[] = [
+  -Math.PI, -2.74, -2.32, -1.90, -1.48, -1.08, -0.80, -0.72,
+  -0.42, -0.30, -0.18, 0.0, 0.18, 0.30, 0.42,
+  0.72, 0.80, 1.08, 1.48, 1.90, 2.32, 2.74, Math.PI,
+];
+
+function buildHuggingBobHairGeometry(segT = 6): THREE.BufferGeometry {
+  const crownY = 0.688;
+  const thickness = 0.024;
+  const segPhi = BOB_PHI_SAMPLES.length - 1;
 
   function evalHairPoint(t: number, phi: number, isInner: boolean): THREE.Vector3 {
     const hemY = bobHemLocalY(phi);
     const localY = lerp(crownY, hemY, t);
     const h = clamp(localY / crownY, 0, 1);
 
+    // Exact bulbous low-poly acorn-bob silhouette matching Front, Side, & Back turnarounds:
+    // wide faceted crown puffing around h=0.48, tapering decisively inward toward the white collar!
     let rOuter: number;
     if (h >= 0.48) {
       const k = (h - 0.48) / 0.52;
-      rOuter = 0.362 * Math.pow(maxZero(1.0 - Math.pow(k, 2.15)), 1.0 / 2.15);
+      rOuter = 0.392 * Math.pow(maxZero(1.0 - Math.pow(k, 2.2)), 1.0 / 2.2);
     } else {
       const k = (0.48 - h) / 0.48;
-      rOuter = 0.362 * (1.0 - 0.28 * Math.pow(k, 1.60));
+      rOuter = 0.392 * (1.0 - 0.36 * Math.pow(k, 1.48));
     }
 
-    const rx = rOuter * 1.02;
-    const rzBase = rOuter * 0.96;
+    const rx = rOuter * 1.03;
+    const rzBase = rOuter * 0.98;
 
     const frontF = maxZero(Math.cos(phi));
-    const uHead = clamp(localY / 0.59, 0, 1);
+    const uHead = clamp(localY / 0.60, 0, 1);
     const headZ = evalHeadSurface(uHead, phi, 0).z;
-    const snugZ = frontF > 0.35 ? headZ / Math.max(0.25, Math.cos(phi)) + 0.020 : rzBase;
+    const snugZ = frontF > 0.35 ? headZ / Math.max(0.25, Math.cos(phi)) + 0.024 : rzBase;
     const bangMask =
-      Math.pow(frontF, 2.5) *
-      clamp((localY - 0.30) / 0.10, 0, 1) *
-      (1.0 - clamp((localY - 0.56) / 0.11, 0, 1));
+      Math.pow(frontF, 2.4) *
+      clamp((localY - 0.36) / 0.10, 0, 1) *
+      (1.0 - clamp((localY - 0.58) / 0.11, 0, 1));
     const rz = lerp(rzBase, Math.min(rzBase, snugZ), bangMask);
 
     const inset = isInner
-      ? thickness * Math.sin(clamp(t * 2.5, 0, 1) * (Math.PI * 0.5))
+      ? thickness * Math.sin(clamp(t * 2.4, 0, 1) * (Math.PI * 0.5))
       : 0;
 
     return new THREE.Vector3(
@@ -632,8 +647,8 @@ function buildHuggingBobHairGeometry(segT = 18, segPhi = 56): THREE.BufferGeomet
   for (let it = 0; it <= segT; it++) {
     const t = it / segT;
     for (let ip = 0; ip <= segPhi; ip++) {
-      const pf = ip / segPhi;
-      const phi = (pf - 0.5) * Math.PI * 2;
+      const phi = BOB_PHI_SAMPLES[ip];
+      const pf = (phi / (Math.PI * 2)) + 0.5;
       const p = evalHairPoint(t, phi, false);
       positions.push(p.x, p.y, p.z);
       uvs.push(pf, t);
@@ -643,8 +658,8 @@ function buildHuggingBobHairGeometry(segT = 18, segPhi = 56): THREE.BufferGeomet
   for (let it = 0; it <= segT; it++) {
     const t = it / segT;
     for (let ip = 0; ip <= segPhi; ip++) {
-      const pf = ip / segPhi;
-      const phi = (pf - 0.5) * Math.PI * 2;
+      const phi = BOB_PHI_SAMPLES[ip];
+      const pf = (phi / (Math.PI * 2)) + 0.5;
       const p = evalHairPoint(t, phi, true);
       positions.push(p.x, p.y, p.z);
       uvs.push(pf, t);
@@ -686,14 +701,79 @@ function buildHuggingBobHairGeometry(segT = 18, segPhi = 56): THREE.BufferGeomet
   return ensureDummyFaceUv(geo);
 }
 
+/**
+ * Crisp dark sculpted triangular hair-strand pleat creases along the back & lower sides
+ * of Yumi's faceted indigo bob (exact match to the Back & Side turnaround sheets!).
+ */
+function buildBobCreaseLinesGroup(): THREE.Group {
+  const g = new THREE.Group();
+  g.name = 'mi_bob_creases';
+  const creaseMat = new THREE.MeshBasicMaterial({
+    color: BASE_PALETTE.outline,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+
+  // 4 back tapered vertical pleats + 2 side strand notches matching Side & Back turnarounds
+  const angles: ReadonlyArray<{ phi: number; height: number; width: number }> = [
+    { phi: Math.PI - 0.38, height: 0.25, width: 0.018 },
+    { phi: Math.PI + 0.38, height: 0.25, width: 0.018 },
+    { phi: Math.PI - 0.96, height: 0.22, width: 0.016 },
+    { phi: Math.PI + 0.96, height: 0.22, width: 0.016 },
+    { phi: Math.PI * 0.56, height: 0.17, width: 0.022 },
+    { phi: -Math.PI * 0.56, height: 0.17, width: 0.022 },
+  ];
+
+  const crownY = 0.688;
+  for (let i = 0; i < angles.length; i++) {
+    const { phi, height, width } = angles[i];
+    const baseY = bobHemLocalY(phi);
+    const topY = baseY + height;
+    const evalR = (y: number) => {
+      const h = clamp(y / crownY, 0, 1);
+      const rOuter =
+        h >= 0.48
+          ? 0.392 * Math.pow(maxZero(1.0 - Math.pow((h - 0.48) / 0.52, 2.2)), 1.0 / 2.2)
+          : 0.392 * (1.0 - 0.36 * Math.pow((0.48 - h) / 0.48, 1.48));
+      return rOuter + 0.006;
+    };
+
+    const rBot = evalR(baseY);
+    const rMid = evalR((baseY + topY) * 0.5);
+    const rTop = evalR(topY);
+    const sinP = Math.sin(phi);
+    const cosP = Math.cos(phi);
+    const tx = cosP;
+    const tz = -sinP;
+
+    const verts = new Float32Array([
+      sinP * rBot * 1.03 - tx * width, baseY, cosP * rBot * 0.98 - tz * width,
+      sinP * rBot * 1.03 + tx * width, baseY, cosP * rBot * 0.98 + tz * width,
+      sinP * rMid * 1.03 + tx * (width * 0.52), (baseY + topY) * 0.5, cosP * rMid * 0.98 + tz * (width * 0.52),
+      sinP * rMid * 1.03 - tx * (width * 0.52), (baseY + topY) * 0.5, cosP * rMid * 0.98 - tz * (width * 0.52),
+      sinP * rTop * 1.03, topY, cosP * rTop * 0.98,
+    ]);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+    geo.setIndex([0, 1, 2, 0, 2, 3, 3, 2, 4]);
+    geo.computeVertexNormals();
+    g.add(new THREE.Mesh(geo, creaseMat));
+  }
+  return g;
+}
+
 function dressRadiusAtY(y: number): number {
   const u = clamp(y / 0.75, 0, 1);
-  return lerp(0.475, 0.205, Math.pow(u, 0.92));
+  // Subtle pinched upper torso flaring smoothly into wide crisp A-line skirt (Back & Front turnarounds!)
+  const flare = Math.pow(1.0 - u, 1.15);
+  return lerp(0.215, 0.505, flare);
 }
 
 function buildFacetedDressGeometry(): THREE.LatheGeometry {
   const pts: THREE.Vector2[] = [new THREE.Vector2(0.001, 0.01)];
-  const steps = 8;
+  const steps = 6;
   for (let i = 0; i <= steps; i++) {
     const y = lerp(0.01, 0.75, i / steps);
     pts.push(new THREE.Vector2(dressRadiusAtY(y), y));
@@ -702,16 +782,18 @@ function buildFacetedDressGeometry(): THREE.LatheGeometry {
   return new THREE.LatheGeometry(pts, 10);
 }
 
-function buildFacetedSplitCloakGeometry(segY = 8, segPhi = 10): THREE.BufferGeometry {
-  const yMin = 0.115;
+function buildFacetedSplitCloakGeometry(segY = 6, segPhi = 10): THREE.BufferGeometry {
+  // Ends cleanly at yMin = 0.135 so the bold burgundy under-dress band shows all around the bottom!
+  const yMin = 0.135;
   const yMax = 0.755;
-  const cloakThickness = 0.022;
+  const cloakThickness = 0.024;
 
   function evalCloak(iyFrac: number, ipFrac: number, isInner: boolean): THREE.Vector3 {
     const y = lerp(yMin, yMax, iyFrac);
-    const halfGap = lerp(0.45, 0.16, iyFrac);
+    // Clean wider triangular A-line front split exposing the burgundy dress center panel
+    const halfGap = lerp(0.56, 0.19, iyFrac);
     const phi = lerp(halfGap, Math.PI * 2 - halfGap, ipFrac);
-    const rBase = dressRadiusAtY(y) + 0.022;
+    const rBase = dressRadiusAtY(y) + 0.024;
     const r = isInner ? rBase - cloakThickness : rBase;
     return new THREE.Vector3(Math.sin(phi) * r, y, Math.cos(phi) * r);
   }
@@ -795,18 +877,19 @@ function buildFacetedSplitCloakGeometry(segY = 8, segPhi = 10): THREE.BufferGeom
   return geo;
 }
 
-function buildSmoothShawlCollarGeometry(segSa = 12, segPhi = 22): THREE.BufferGeometry {
-  const gap = 0.25;
+function buildSmoothShawlCollarGeometry(segSa = 6, segPhi = 11): THREE.BufferGeometry {
+  // Chunky low-poly faceted cream-white fur collar open in the front V (Front, Side, Back turnarounds!)
+  const gap = 0.35;
 
   function evalCollar(sa: number, phi: number): THREE.Vector3 {
-    const dr = Math.cos(sa) * 0.072;
-    const dy = Math.sin(sa) * 0.032 - dr * 0.28;
-    const rx = 0.246 + dr;
-    const rz = 0.228 + dr;
-    const frontDip = maxZero(Math.cos(phi)) * 0.015;
+    const dr = Math.cos(sa) * 0.092;
+    const dy = Math.sin(sa) * 0.056 - dr * 0.22;
+    const rx = 0.268 + dr;
+    const rz = 0.252 + dr;
+    const frontDip = maxZero(Math.cos(phi)) * 0.024;
     return new THREE.Vector3(
       Math.sin(phi) * rx,
-      0.755 + dy - frontDip,
+      0.768 + dy - frontDip,
       Math.cos(phi) * rz
     );
   }
@@ -1497,7 +1580,7 @@ class MiFaceCanvas {
     const isCheering = Boolean(params.isCheering);
 
     const key = [
-      'carousel_v2',
+      'carousel_v3_turnaround',
       emo,
       isDizzy ? 1 : 0,
       isPeeking ? 1 : 0,
@@ -1516,22 +1599,24 @@ class MiFaceCanvas {
     const H = 512;
     ctx.clearRect(0, 0, W, H);
 
-    const ink = '#1d1a2b';
-    const blushCol = 'rgba(240, 155, 163, 0.54)';
+    const ink = '#1e1b2d';
+    const blushCol = 'rgba(241, 166, 174, 0.48)';
+    const strongBlushCol = 'rgba(240, 150, 162, 0.62)';
     const gx = clamp(params.eyeDartX, -1, 1) * 14;
     const gy = clamp(params.eyeDartY, -1, 1) * 9;
 
-    // Exact @moopy33 proportions: compact vertical pills tucked neatly under blunt bangs
-    const eyeSpan = 88;
-    const eyeY = 304 + gy;
+    // Exact turnaround sheet proportions (Front & Side reference images):
+    // Bangs bottom sits at canvasY ≈ 66px; plump matte ovals with upturned outer lash flick sit cleanly at eyeY = 236
+    const eyeSpan = 104;
+    const eyeY = 236 + gy;
     const leftX = W * 0.5 - eyeSpan + gx;
     const rightX = W * 0.5 + eyeSpan + gx;
     const sides: ReadonlyArray<{ x: number; sign: 1 | -1 }> = [
-      { x: leftX, sign: 1 },  // +1 = inner toward center
+      { x: leftX, sign: 1 },  // +1 = inner toward nose, -1 = outer toward cheek
       { x: rightX, sign: -1 },
     ];
-    const pillRx = 22;
-    const pillRy = 35;
+    const pillRx = 30;
+    const pillRy = 42;
 
     const isSleep = emo === 'sleepy' || emo === 'sleepy_drowsy' || emo === 'sleepy_heavy';
     const isCheekyGrin =
@@ -1595,36 +1680,42 @@ class MiFaceCanvas {
       emo === 'fascinated_sparkle' ||
       emo === 'eureka_aha';
 
-    const drawPinkOvalBlush = () => {
+    // Signature soft rosy-peach oval cheek blushes (present in Neutral AND Side profile just like turnaround sheets!)
+    const drawPinkOvalBlush = (strong = false) => {
       ctx.save();
-      ctx.fillStyle = blushCol;
+      ctx.fillStyle = strong ? strongBlushCol : blushCol;
       ctx.beginPath();
-      ctx.ellipse(leftX - 24, eyeY + 38, 22, 11, 0, 0, Math.PI * 2);
-      ctx.ellipse(rightX + 24, eyeY + 38, 22, 11, 0, 0, Math.PI * 2);
+      ctx.ellipse(leftX - 30, eyeY + 54, 30, 14, 0, 0, Math.PI * 2);
+      ctx.ellipse(rightX + 30, eyeY + 54, 30, 14, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     };
-
-    // Rosy oval cheek blush ONLY on expressions that show it in @moopy33's videos
-    if (isDizzy || isPeeking || isCheekyGrin || isHappy || isFlustered || isMad || isDeadpan) {
-      drawPinkOvalBlush();
-    }
+    drawPinkOvalBlush(isFlustered || isHappy || isCheekyGrin || isMad || isDizzy);
 
     ctx.strokeStyle = ink;
     ctx.fillStyle = ink;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    const drawPill = (cx: number, cy: number, rx: number, ry: number) => {
-      const r = rx;
-      const straight = Math.max(0, ry - rx);
+    const drawOvalEye = (cx: number, cy: number, rx: number, ry: number) => {
       ctx.beginPath();
-      ctx.moveTo(cx - r, cy - straight);
-      ctx.arc(cx, cy - straight, r, Math.PI, 0, false);
-      ctx.lineTo(cx + r, cy + straight);
-      ctx.arc(cx, cy + straight, r, 0, Math.PI, false);
-      ctx.closePath();
+      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
       ctx.fill();
+    };
+
+    // Exact turnaround thick dark top eyelash arch with crisp upturned outer wing flick!
+    const drawTurnaroundLash = (cx: number, cy: number, sign: 1 | -1, liftY = 0) => {
+      ctx.save();
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 10.5;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx + sign * 32, cy - 30 + liftY);
+      ctx.quadraticCurveTo(cx + sign * 2, cy - 50 + liftY, cx - sign * 32, cy - 42 + liftY);
+      ctx.quadraticCurveTo(cx - sign * 42, cy - 41 + liftY, cx - sign * 50, cy - 50 + liftY);
+      ctx.stroke();
+      ctx.restore();
     };
 
     const drawSlicedPill = (
@@ -1640,27 +1731,27 @@ class MiFaceCanvas {
       ctx.rotate(tiltRad * sign);
       ctx.save();
       ctx.beginPath();
-      ctx.rect(-pillRx - 18, 0, (pillRx + 18) * 2, pillRy * 2.4);
+      ctx.rect(-pillRx - 22, 0, (pillRx + 22) * 2, pillRy * 2.4);
       ctx.clip();
       ctx.fillStyle = ink;
-      drawPill(0, cy - lidY, pillRx, pillRy);
+      drawOvalEye(0, cy - lidY, pillRx, pillRy);
       ctx.restore();
-      // Tight clean top edge stroke flush with the eye width (NO wide floating brows!)
       ctx.strokeStyle = ink;
-      ctx.lineWidth = 6.5;
+      ctx.lineWidth = 9.0;
       ctx.beginPath();
-      ctx.moveTo(-pillRx - 4, 0);
-      ctx.lineTo(pillRx + 4, 0);
+      ctx.moveTo(sign * (pillRx + 6), 0);
+      ctx.lineTo(-sign * (pillRx + 10), 0);
+      ctx.lineTo(-sign * (pillRx + 17), -6);
       ctx.stroke();
       ctx.restore();
     };
 
     const mouthX = W * 0.5 + gx * 0.28;
-    const mouthY = eyeY + 52;
+    const mouthY = eyeY + 64;
 
     if (isDizzy) {
       // 1. Ep 6 / Ep 10 Dizzy: hand-drawn dark ink spirals (@ @) + tiny circular 'o' dot mouth
-      ctx.lineWidth = 5.5;
+      ctx.lineWidth = 6.5;
       for (const s of sides) {
         ctx.beginPath();
         const turns = 2.45;
@@ -1668,7 +1759,7 @@ class MiFaceCanvas {
         for (let k = 0; k <= steps; k++) {
           const u = k / steps;
           const a = u * turns * Math.PI * 2;
-          const r = 3 + u * 23;
+          const r = 4 + u * 29;
           const px = s.x + Math.cos(a) * r;
           const py = eyeY + Math.sin(a) * r;
           if (k === 0) ctx.moveTo(px, py);
@@ -1676,150 +1767,147 @@ class MiFaceCanvas {
         }
         ctx.stroke();
       }
-      // Tiny dark circular 'o' mouth (`step_695_shot_2`)
       ctx.fillStyle = ink;
       ctx.beginPath();
-      ctx.arc(mouthX, mouthY - 4, 7.5, 0, Math.PI * 2);
+      ctx.arc(mouthX, mouthY - 4, 8.5, 0, Math.PI * 2);
       ctx.fill();
     } else if (isPeeking || blinkAmt > 0.5 || isSleep) {
-      // 2. Blink / Closed / Peeking ("No peeking."): flat horizontal dark ink dashes (— —)
-      ctx.lineWidth = 8.5;
+      // 2. Blink / Closed / Peeking: crisp horizontal lashes with delicate outer flick
+      ctx.lineWidth = 9.5;
       for (const s of sides) {
         ctx.beginPath();
-        ctx.moveTo(s.x - 22, eyeY + 4);
-        ctx.lineTo(s.x + 22, eyeY + 4);
+        ctx.moveTo(s.x + s.sign * 28, eyeY + 6);
+        ctx.quadraticCurveTo(s.x, eyeY + 10, s.x - s.sign * 30, eyeY + 5);
+        ctx.lineTo(s.x - s.sign * 38, eyeY - 1);
         ctx.stroke();
       }
     } else if (isCheekyGrin) {
-      // 3. Short "Don't look at me" ("only with you."): closed dashes (— —) + solid filled dark D grin!
-      ctx.lineWidth = 8.0;
+      // 3. Short "Don't look at me": closed lashes + solid filled dark D grin
+      ctx.lineWidth = 9.0;
       for (const s of sides) {
         ctx.beginPath();
-        ctx.moveTo(s.x - 21, eyeY + 2);
-        ctx.quadraticCurveTo(s.x, eyeY - 4, s.x + 21, eyeY + 2);
+        ctx.moveTo(s.x + s.sign * 27, eyeY + 4);
+        ctx.quadraticCurveTo(s.x, eyeY - 6, s.x - s.sign * 29, eyeY + 3);
+        ctx.lineTo(s.x - s.sign * 36, eyeY - 3);
         ctx.stroke();
       }
       ctx.fillStyle = ink;
       ctx.beginPath();
-      ctx.moveTo(mouthX - 24, mouthY - 12);
-      ctx.lineTo(mouthX + 24, mouthY - 12);
-      ctx.quadraticCurveTo(mouthX + 22, mouthY + 22, mouthX, mouthY + 22);
-      ctx.quadraticCurveTo(mouthX - 22, mouthY + 22, mouthX - 24, mouthY - 12);
+      ctx.moveTo(mouthX - 26, mouthY - 12);
+      ctx.lineTo(mouthX + 26, mouthY - 12);
+      ctx.quadraticCurveTo(mouthX + 24, mouthY + 24, mouthX, mouthY + 24);
+      ctx.quadraticCurveTo(mouthX - 24, mouthY + 24, mouthX - 26, mouthY - 12);
       ctx.closePath();
       ctx.fill();
     } else if (isHappy) {
-      // 4. Short "Cheater" / Ep 10 Happy: neat compact smooth arches (◠ ◠) + delicate tiny 'u' smile!
-      ctx.lineWidth = 8.0;
+      // 4. Short "Cheater" / Ep 10 Happy: smooth curved arches (◠ ◠) + tiny centered 'u' smile
+      ctx.lineWidth = 9.5;
       for (const s of sides) {
         ctx.beginPath();
-        ctx.moveTo(s.x - 21, eyeY + 8);
-        ctx.quadraticCurveTo(s.x, eyeY - 17, s.x + 21, eyeY + 8);
+        ctx.moveTo(s.x + s.sign * 27, eyeY + 10);
+        ctx.quadraticCurveTo(s.x, eyeY - 22, s.x - s.sign * 29, eyeY + 8);
+        ctx.lineTo(s.x - s.sign * 38, eyeY + 2);
         ctx.stroke();
       }
-      // Tiny centered dark 'u' smile (`step_560.png`)
-      ctx.lineWidth = 5.5;
+      ctx.lineWidth = 6.2;
       ctx.beginPath();
-      ctx.moveTo(mouthX - 10, mouthY - 6);
-      ctx.quadraticCurveTo(mouthX, mouthY + 7, mouthX + 10, mouthY - 6);
+      ctx.moveTo(mouthX - 11, mouthY - 6);
+      ctx.quadraticCurveTo(mouthX, mouthY + 9, mouthX + 11, mouthY - 6);
       ctx.stroke();
     } else if (isFlustered) {
-      // 5. Ep 9 Flustered (> <): crisp chevron eyes + pink oval cheek blush, mouthless
-      ctx.lineWidth = 8.0;
-      // Left '>'
+      // 5. Ep 9 Flustered (> <): crisp chevron eyes + rosy blush
+      ctx.lineWidth = 9.5;
       ctx.beginPath();
-      ctx.moveTo(leftX - 18, eyeY - 14);
-      ctx.lineTo(leftX + 14, eyeY + 2);
-      ctx.lineTo(leftX - 18, eyeY + 18);
+      ctx.moveTo(leftX - 22, eyeY - 16);
+      ctx.lineTo(leftX + 18, eyeY + 2);
+      ctx.lineTo(leftX - 22, eyeY + 20);
       ctx.stroke();
-      // Right '<'
       ctx.beginPath();
-      ctx.moveTo(rightX + 18, eyeY - 14);
-      ctx.lineTo(rightX - 14, eyeY + 2);
-      ctx.lineTo(rightX + 18, eyeY + 18);
+      ctx.moveTo(rightX + 22, eyeY - 16);
+      ctx.lineTo(rightX - 18, eyeY + 2);
+      ctx.lineTo(rightX + 22, eyeY + 20);
       ctx.stroke();
     } else if (isSmugSideGlance) {
       // 6. Short "Cheater" / Ep 9 Smug Side-Glance:
-      //    THE ONLY EXPRESSION WITH WHITE SCLERA + flat dark top lid + shifted dark iris!
+      //    White semi-oval sclera + clipped shifted dark pupil + flat dark winged upper lid!
       const lookDir = params.eyeDartX < -0.15 ? -1 : 1;
       for (const s of sides) {
-        const lidY = eyeY - 10;
-        const wRx = 26;
-        const wRy = 26;
+        const lidY = eyeY - 12;
+        const wRx = 33;
+        const wRy = 33;
 
-        // Clean pure white semi-oval sclera below flat upper lid
         ctx.save();
         ctx.beginPath();
         ctx.rect(s.x - wRx - 6, lidY, (wRx + 6) * 2, wRy * 2.2);
         ctx.clip();
 
         ctx.beginPath();
-        ctx.ellipse(s.x, lidY + 6, wRx, wRy, 0, 0, Math.PI * 2);
+        ctx.ellipse(s.x, lidY + 8, wRx, wRy, 0, 0, Math.PI * 2);
         ctx.fillStyle = '#ffffff';
         ctx.fill();
 
-        // Clip dark iris cleanly inside the white sclera curve so it hugs the side edge sharply
         ctx.save();
         ctx.clip();
         ctx.fillStyle = ink;
         ctx.beginPath();
-        ctx.ellipse(s.x + lookDir * 11, lidY + 11, 14, 17, 0, 0, Math.PI * 2);
+        ctx.ellipse(s.x + lookDir * 13, lidY + 13, 18, 22, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
 
         ctx.beginPath();
-        ctx.ellipse(s.x, lidY + 6, wRx, wRy, 0, 0, Math.PI * 2);
+        ctx.ellipse(s.x, lidY + 8, wRx, wRy, 0, 0, Math.PI * 2);
         ctx.strokeStyle = ink;
-        ctx.lineWidth = 4.5;
+        ctx.lineWidth = 5.0;
         ctx.stroke();
         ctx.restore();
 
-        // Crisp flat dark horizontal upper eyelid line
         ctx.strokeStyle = ink;
-        ctx.lineWidth = 7.5;
+        ctx.lineWidth = 9.5;
         ctx.beginPath();
-        ctx.moveTo(s.x - wRx - 4, lidY);
-        ctx.lineTo(s.x + wRx + 4, lidY);
+        ctx.moveTo(s.x + s.sign * (wRx + 5), lidY);
+        ctx.lineTo(s.x - s.sign * (wRx + 6), lidY);
+        ctx.lineTo(s.x - s.sign * (wRx + 14), lidY - 7);
         ctx.stroke();
       }
-      // Mouthless — exact match to `step_764_shot_2` & `step_560_shot_4`!
     } else if (isMad) {
-      // 7. Short "Blocks are mean." / Ep 6 Angry (\ /): inward diagonal cut on compact pills
+      // 7. Angry / Grumpy (\ /): inward diagonal top cut + upturned outer lash edge
       for (const s of sides) {
         drawSlicedPill(s.x, eyeY, s.sign, 0.36, 0.34);
       }
       if (isVeryMad) {
-        // Tiny centered downward frown `︵` (`Shes mad.`)
-        ctx.lineWidth = 5.5;
+        ctx.lineWidth = 6.2;
         ctx.beginPath();
-        ctx.moveTo(mouthX - 9, mouthY + 2);
-        ctx.quadraticCurveTo(mouthX, mouthY - 7, mouthX + 9, mouthY + 2);
+        ctx.moveTo(mouthX - 11, mouthY + 2);
+        ctx.quadraticCurveTo(mouthX, mouthY - 9, mouthX + 11, mouthY + 2);
         ctx.stroke();
       }
     } else if (isSad) {
-      // 8. Short "Question" ("...yes.") Sad (/ \): outward-drooping cuts + tiny downward frown `︵`
+      // 8. Sad (/ \): outward drooping cut + tiny downward frown ︵
       for (const s of sides) {
         drawSlicedPill(s.x, eyeY, s.sign, 0.35, -0.32);
       }
-      ctx.lineWidth = 5.5;
+      ctx.lineWidth = 6.2;
       ctx.beginPath();
-      ctx.moveTo(mouthX - 9, mouthY + 3);
-      ctx.quadraticCurveTo(mouthX, mouthY - 6, mouthX + 9, mouthY + 3);
+      ctx.moveTo(mouthX - 11, mouthY + 3);
+      ctx.quadraticCurveTo(mouthX, mouthY - 8, mouthX + 11, mouthY + 3);
       ctx.stroke();
     } else if (isDeadpan) {
-      // 9. Short "you and me(2/2)" ("no.") Half-Lidded Deadpan: flat upper lid cutting lower semicircles
+      // 9. Half-Lidded Deadpan: flat upper lid with outer wing flick
       for (const s of sides) {
-        drawSlicedPill(s.x, eyeY, s.sign, 0.45, 0.04);
+        drawSlicedPill(s.x, eyeY, s.sign, 0.44, 0.04);
       }
     } else if (isSurprised) {
-      // 10. Ep 11 Surprised ("did it fall down?"): slightly taller solid matte dark pills (NO hollow white rings!)
+      // 10. Surprised: taller plump solid dark ovals + lifted upturned wing lash
       for (const s of sides) {
-        drawPill(s.x, eyeY - 2, 24, 42);
+        drawOvalEye(s.x, eyeY - 2, 32, 48);
+        drawTurnaroundLash(s.x, eyeY - 2, s.sign, -8);
       }
     } else {
-      // 11. CANONICAL RESTING PROJECT CAROUSEL EYES (Ep 1–12):
-      //     Compact solid matte #1d1a2b vertical rounded pills — ZERO mouth, ZERO brows, ZERO catchlights!
+      // 11. CANONICAL TURNAROUND NEUTRAL EYES (Front & Side reference sheets):
+      //     Plump solid matte #1e1b2d vertical ovals + bold upturned-wing upper lash arch + soft pink blushes, mouthless!
       for (const s of sides) {
-        drawPill(s.x, eyeY, pillRx, pillRy);
+        drawOvalEye(s.x, eyeY, pillRx, pillRy);
+        drawTurnaroundLash(s.x, eyeY, s.sign, 0);
       }
     }
 
@@ -2733,7 +2821,8 @@ function buildDetachedPuffHandGroup(
   fineOutlineMat: THREE.Material
 ): THREE.Group {
   const g = new THREE.Group();
-  const puffGeo = new THREE.IcosahedronGeometry(0.078, 1);
+  // Chunky low-poly faceted octagonal/icosahedral ivory-white puff hands (Front & Side turnarounds!)
+  const puffGeo = new THREE.IcosahedronGeometry(0.102, 1);
   g.add(createFacetedAndOutlinePair(puffGeo, handMat, outlineMat));
 
   if (side === 1) {
@@ -2892,23 +2981,24 @@ function buildFrontRibbonBowGroup(
   const g = new THREE.Group();
   g.name = 'mi_collar_bow';
 
-  const knotGeo = new THREE.OctahedronGeometry(0.032, 0);
+  // Bold wide square central knot + large trapezoidal butterfly wings + long tails (Front & Side turnarounds!)
+  const knotGeo = new THREE.BoxGeometry(0.074, 0.064, 0.052);
   g.add(createFacetedAndOutlinePair(knotGeo, bowMat, outlineMat));
 
-  const wingGeo = new THREE.ConeGeometry(0.042, 0.095, 4);
+  const wingGeo = new THREE.ConeGeometry(0.068, 0.145, 4);
   for (const side of [-1, 1]) {
     const wing = createFacetedAndOutlinePair(wingGeo, bowMat, outlineMat);
-    wing.rotation.z = side * Math.PI * 0.44;
-    wing.scale.set(1.0, 1.0, 0.45);
-    wing.position.set(side * 0.048, -0.004, 0);
+    wing.rotation.z = side * Math.PI * 0.46;
+    wing.scale.set(1.08, 1.0, 0.36);
+    wing.position.set(side * 0.088, 0.002, 0.004);
     g.add(wing);
   }
 
-  const tailGeo = ensureDummyFaceUv(new THREE.BoxGeometry(0.030, 0.095, 0.012));
+  const tailGeo = ensureDummyFaceUv(new THREE.BoxGeometry(0.044, 0.21, 0.018));
   for (const side of [-1, 1]) {
     const tail = new THREE.Mesh(tailGeo, bowMat);
-    tail.position.set(side * 0.030, -0.055, 0.005);
-    tail.rotation.z = side * 0.28;
+    tail.position.set(side * 0.036, -0.105, 0.002);
+    tail.rotation.z = side * 0.20;
     const tailOut = new THREE.Mesh(tailGeo, outlineMat);
     tailOut.position.copy(tail.position);
     tailOut.rotation.copy(tail.rotation);
@@ -3040,16 +3130,21 @@ export class MiCharacterRig {
       createFacetedAndOutlinePair(buildFacetedSplitCloakGeometry(), this.cloakMat, this.outlineMat)
     );
 
-    // 2b. Clean smooth plush cream shawl collar
+    // 2b. Chunky low-poly faceted cream-white shawl collar (Front, Side, Back turnarounds!)
     const collarGeo = buildSmoothShawlCollarGeometry();
     this.bodyGroup.add(
-      new THREE.Mesh(collarGeo, this.collarMat),
-      new THREE.Mesh(collarGeo, this.fineOutlineMat)
+      createFacetedAndOutlinePair(collarGeo, this.collarMat, this.outlineMat)
     );
 
-    // 2c. Dark burgundy front ribbon bow + angled tails
+    // 2b2. Neat dark indigo inner neckline peeking cleanly inside the open front collar V
+    const neckGeo = ensureDummyFaceUv(new THREE.CylinderGeometry(0.11, 0.13, 0.13, 8));
+    const neckMesh = new THREE.Mesh(neckGeo, this.cloakMat);
+    neckMesh.position.set(0, 0.74, 0.01);
+    this.bodyGroup.add(neckMesh);
+
+    // 2c. Bold wide plum-burgundy front ribbon bow + longer hanging tails
     const bowGroup = buildFrontRibbonBowGroup(this.bowMat, this.fineOutlineMat);
-    bowGroup.position.set(0, 0.68, 0.255);
+    bowGroup.position.set(0, 0.655, 0.275);
     this.bodyGroup.add(bowGroup);
 
     // 2d. Cute dangling legs & dark shoes when sitting on the park bench!
@@ -3082,17 +3177,17 @@ export class MiCharacterRig {
     this.headPivot.position.set(0, 0.77, 0);
     this.bodyGroup.add(this.headPivot);
 
-    // 3a. Plump inner head with INTEGRATED 512x512 face shader (never vanishes!)
+    // 3a. Low-poly faceted inner head with INTEGRATED 512x512 face shader (never vanishes!)
     const headGeo = buildInnerHeadGeometry();
-    const headMesh = new THREE.Mesh(headGeo, this.skinMat);
-    headMesh.name = 'mi_head_with_face';
-    this.headPivot.add(headMesh, new THREE.Mesh(headGeo, this.outlineMat));
+    const headPair = createFacetedAndOutlinePair(headGeo, this.skinMat, this.outlineMat);
+    headPair.name = 'mi_head_with_face';
+    this.headPivot.add(headPair);
 
-    // 3b. Rounded inward-hugging bob hair with 2 crisp V-notches
+    // 3b. Low-poly faceted bulbous indigo bob hair with 2 deep V-notches + sculpted back/side creases!
     const hairGeo = buildHuggingBobHairGeometry();
     this.headPivot.add(
-      new THREE.Mesh(hairGeo, this.hairMat),
-      new THREE.Mesh(hairGeo, this.outlineMat)
+      createFacetedAndOutlinePair(hairGeo, this.hairMat, this.outlineMat),
+      buildBobCreaseLinesGroup()
     );
 
     // 3c. Hat container (Ep 8 Sun Hat + optional Beret)
@@ -3682,9 +3777,13 @@ export class MiCharacterRig {
       ry = 0.40 + bobR * 0.5;
       rz = 0.28;
     } else {
-      const baseX = clamp(0.33 + spread * 0.42 + this.smoothWalkBlend * 0.04, 0.25, 0.46);
-      const baseY = 0.47 + hHeight - slump * 0.04;
-      const baseZ = 0.23 + this.smoothSitBlend * 0.08 + (isSpeaking ? 0.04 : 0);
+      // Turnaround resting hands: chunky faceted white puff orbs framing the front cloak split
+      const restX = isCarouselMode ? 0.27 : 0.33;
+      const restY = isCarouselMode ? 0.44 : 0.47;
+      const restZ = isCarouselMode ? 0.31 : 0.23;
+      const baseX = clamp(restX + spread * 0.42 + this.smoothWalkBlend * 0.04, 0.22, 0.46);
+      const baseY = restY + hHeight - slump * 0.04;
+      const baseZ = restZ + this.smoothSitBlend * 0.08 + (isSpeaking ? 0.04 : 0);
       const swingZ = this.smoothWalkBlend * Math.sin(this.walkCyclePhase) * 0.09;
 
       lx = -baseX + asym * 0.025;
@@ -3776,7 +3875,8 @@ export class MiCharacterRig {
     this.currentPalette.hatRibbon = theme.hatRibbon || BASE_PALETTE.hatRibbon;
 
     const night = clamp(input.nightFactor ?? 0, 0, 1);
-    const halftoneMul = input.halftoneEnabled === false ? 0.0 : input.carouselMode ? 1.52 : 1.0;
+    // Tasteful comic halftone dots strictly in shadows while keeping crisp low-poly flat facets dominant!
+    const halftoneMul = input.halftoneEnabled === false ? 0.0 : input.carouselMode ? 0.58 : 1.0;
 
     const setCel = (mat: THREE.ShaderMaterial, hex: string, nightStrength: number, htBase: number) => {
       mat.uniforms.uBaseColor.value.set(hex);
@@ -3784,19 +3884,19 @@ export class MiCharacterRig {
       mat.uniforms.uHalftoneStrength.value = clamp(htBase * halftoneMul, 0, 0.85);
     };
 
-    setCel(this.skinMat, this.currentPalette.skin, 0.20, 0.06);
-    setCel(this.hairMat, this.currentPalette.hair, 0.14, 0.42);
-    setCel(this.cloakMat, this.currentPalette.cloak, 0.14, 0.50);
-    setCel(this.dressMat, this.currentPalette.dress, 0.14, 0.42);
-    setCel(this.collarMat, this.currentPalette.collar, 0.20, 0.24);
-    setCel(this.handMat, this.currentPalette.hand, 0.20, 0.36);
-    setCel(this.bowMat, this.currentPalette.bow, 0.14, 0.30);
-    setCel(this.hatMat, this.currentPalette.hat, 0.14, 0.54);
-    setCel(this.hatRibbonMat, this.currentPalette.hatRibbon, 0.20, 0.38);
+    setCel(this.skinMat, this.currentPalette.skin, 0.20, 0.0);
+    setCel(this.hairMat, this.currentPalette.hair, 0.14, 0.28);
+    setCel(this.cloakMat, this.currentPalette.cloak, 0.14, 0.32);
+    setCel(this.dressMat, this.currentPalette.dress, 0.14, 0.28);
+    setCel(this.collarMat, this.currentPalette.collar, 0.20, 0.12);
+    setCel(this.handMat, this.currentPalette.hand, 0.20, 0.14);
+    setCel(this.bowMat, this.currentPalette.bow, 0.14, 0.42);
+    setCel(this.hatMat, this.currentPalette.hat, 0.14, 0.40);
+    setCel(this.hatRibbonMat, this.currentPalette.hatRibbon, 0.20, 0.22);
 
     const outMul = clamp(input.outlineThickness ?? 1.0, 0.6, 1.6);
-    this.outlineMat.uniforms.uThickness.value = 0.0145 * outMul;
-    this.fineOutlineMat.uniforms.uThickness.value = 0.010 * outMul;
+    this.outlineMat.uniforms.uThickness.value = (input.carouselMode ? 0.017 : 0.0145) * outMul;
+    this.fineOutlineMat.uniforms.uThickness.value = (input.carouselMode ? 0.012 : 0.010) * outMul;
 
     const wearHat = Boolean(input.wearHat);
     const hatStyle: MiHatStyle = input.hatStyle ?? 'sunhat';

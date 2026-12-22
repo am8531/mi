@@ -2052,7 +2052,7 @@ export function ChibiCharacter() {
       showEmoteGlyphs: storeState.settings.showEmoteGlyphs,
       outfitTheme: carouselLiveRef.enabled ? 'plum' : storeState.settings.outfitTheme,
       hairColorHex: carouselLiveRef.enabled
-        ? '#302d5e'
+        ? '#35356d'
         : mapHairColorToHex(storeState.settings.hairColor),
       outlineThickness: tune.world.inkOutlineThickness,
       carouselMode: carouselLiveRef.enabled,

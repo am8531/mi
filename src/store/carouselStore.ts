@@ -117,7 +117,7 @@ export const CAROUSEL_STATIC_COLLIDERS: ReadonlyArray<{
   { id: 'shell_cups', x: CAROUSEL_ANCHORS.shellCups[0], z: CAROUSEL_ANCHORS.shellCups[2], radius: 0.52 },
 ];
 
-const STORAGE_KEY = 'project_carousel_state_v1';
+const STORAGE_KEY = 'project_carousel_state_v2';
 
 export const DEFAULT_MAIL_ARCHIVE: readonly CarouselMailCard[] = [
   {
@@ -240,7 +240,7 @@ export function pickYumiTicTacToeMove(board: ReadonlyArray<'' | 'X' | 'O'>): num
 export const carouselLiveRef = {
   enabled: true,
   era: 'ep12_winter' as CarouselEra,
-  yumiWearHat: true,
+  yumiWearHat: false,
   hasActiveMail: false,
   /** Timestamp (performance.now()) until which orbiting yellow dizzy stars + @ @ eyes show. */
   yumiDizzyUntil: 0,
@@ -297,7 +297,7 @@ class CarouselStore {
       era: saved.era ?? 'ep12_winter',
       showEp1StatusCard: saved.showEp1StatusCard ?? false,
       showLegacyHud: saved.showLegacyHud ?? false,
-      yumiWearHat: saved.yumiWearHat ?? true,
+      yumiWearHat: saved.yumiWearHat ?? false,
       creatorDrawerOpen: false,
       activeMailCard: null,
       mailArchive: [...DEFAULT_MAIL_ARCHIVE],
