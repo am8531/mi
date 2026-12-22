@@ -7,9 +7,15 @@ import {
   createCarouselHalftoneMaterial,
   getCarouselOutlineMaterial,
   getCrayonFlowerTexture,
+  getCupMotionArcTexture,
+  getMailboxEnvelopeIconTexture,
   getYumiAbstractPaintingTexture,
 } from './carouselMaterials';
-import { getSoftContactShadowTexture } from './StudioMaterials';
+import {
+  getCharmHeartBoilFrames,
+  getMusicNoteTexture,
+  getSoftContactShadowTexture,
+} from './StudioMaterials';
 import {
   CAROUSEL_ANCHORS,
   CAROUSEL_STATIC_COLLIDERS,
@@ -60,11 +66,16 @@ function CarouselGazeboBenchAndMusicBox() {
   const rotorRef = useRef<THREE.Group>(null);
   const crankRef = useRef<THREE.Group>(null);
   const horseRefs = useRef<(THREE.Group | null)[]>([]);
+  const carouselNotesGroupRef = useRef<THREE.Group>(null);
+  const carouselHeartMatRefs = useRef<(THREE.SpriteMaterial | null)[]>([]);
+  const lastCarouselBoilRef = useRef(-1);
   const spinAngleRef = useRef(0);
   const spinVelRef = useRef(0);
 
   const outlineMat = useMemo(() => getCarouselOutlineMaterial(), []);
   const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
+  const heartBoilFrames = useMemo(() => getCharmHeartBoilFrames(), []);
+  const musicNoteTex = useMemo(() => getMusicNoteTexture(), []);
 
   const mats = useMemo(() => {
     const whiteHalf = createCarouselHalftoneMaterial({
@@ -159,6 +170,39 @@ function CarouselGazeboBenchAndMusicBox() {
       const hg = horseRefs.current[i];
       if (!hg) continue;
       hg.position.y = 0.36 + Math.sin(t * 4.2 + i * Math.PI * 0.5) * (0.044 * activeBob);
+    }
+
+    // Ep 6 floating 6-FPS boiling pink crayon hearts & crisp ink music notes rising while spinning
+    if (carouselNotesGroupRef.current) {
+      const showFloaters = carouselSpinning || spinVelRef.current > 0.22;
+      carouselNotesGroupRef.current.visible = showFloaters;
+      if (showFloaters) {
+        const boilIdx = Math.floor(t * 6) % heartBoilFrames.length;
+        if (boilIdx !== lastCarouselBoilRef.current) {
+          lastCarouselBoilRef.current = boilIdx;
+          const tex = heartBoilFrames[boilIdx];
+          for (let i = 0; i < carouselHeartMatRefs.current.length; i++) {
+            const m = carouselHeartMatRefs.current[i];
+            if (m) {
+              m.map = tex;
+              m.needsUpdate = true;
+            }
+          }
+        }
+        const children = carouselNotesGroupRef.current.children;
+        for (let i = 0; i < children.length; i++) {
+          const phase = (t * 0.42 + i * 0.25) % 1;
+          const ang = t * 1.15 + i * Math.PI * 0.5;
+          const rad = 0.22 + phase * 0.28;
+          children[i].position.set(
+            Math.cos(ang) * rad,
+            1.02 + phase * 0.88,
+            Math.sin(ang) * rad,
+          );
+          const sc = Math.sin(phase * Math.PI) * (i % 2 === 0 ? 0.24 : 0.21);
+          children[i].scale.setScalar(Math.max(0.001, sc));
+        }
+      }
     }
   });
 
@@ -393,6 +437,32 @@ function CarouselGazeboBenchAndMusicBox() {
             </mesh>
           </group>
         </group>
+
+        {/* Ep 6 Floating 6-FPS Boiling Crayon Hearts & Black Ink Music Notes while Carousel Plays */}
+        <group ref={carouselNotesGroupRef} visible={false} raycast={NOOP_RAYCAST}>
+          {[0, 1, 2, 3].map((idx) => (
+            <sprite key={`cfloat_${idx}`} position={[0, 1.1, 0]} raycast={NOOP_RAYCAST}>
+              {idx % 2 === 0 ? (
+                <spriteMaterial
+                  ref={(m) => {
+                    carouselHeartMatRefs.current[idx >> 1] = m;
+                  }}
+                  map={heartBoilFrames[0]}
+                  transparent
+                  depthWrite={false}
+                  toneMapped={false}
+                />
+              ) : (
+                <spriteMaterial
+                  map={musicNoteTex}
+                  transparent
+                  depthWrite={false}
+                  toneMapped={false}
+                />
+              )}
+            </sprite>
+          ))}
+        </group>
       </group>
     </group>
   );
@@ -400,7 +470,7 @@ function CarouselGazeboBenchAndMusicBox() {
 
 // ============================================================================
 // 2. Ep 9 Mixed-Media 2D Crayon-Scribble Flower Cluster (ZERO Name Labels!)
-//    + Halftone Watering Can (`ep09_clean_06_t4_39.png`)
+//    + Interactive Halftone Watering Can (`ep09_clean_06_t4_39.png`)
 // ============================================================================
 
 function CrayonFlowerBillboard({ flower, index }: { flower: CarouselViewerFlower; index: number }) {
@@ -408,52 +478,131 @@ function CrayonFlowerBillboard({ flower, index }: { flower: CarouselViewerFlower
     () => getCrayonFlowerTexture(flower.style, flower.colorHex),
     [flower.style, flower.colorHex],
   );
-  const meshRef = useRef<THREE.Mesh>(null);
+  const groupRef = useRef<THREE.Group>(null);
   const phase = useMemo(() => index * 1.37, [index]);
+  // Newly planted flowers (beyond initial 12) pop-grow with an elastic spring overshoot!
+  const growAgeRef = useRef(index >= 12 ? 0 : 10);
 
-  useFrame(({ clock }) => {
-    if (!meshRef.current) return;
-    meshRef.current.rotation.z = Math.sin(clock.getElapsedTime() * 1.35 + phase) * 0.045;
+  useFrame(({ clock }, rawDelta) => {
+    if (!groupRef.current) return;
+    const t = clock.getElapsedTime();
+    const dt = Math.min(rawDelta, 0.08);
+    if (growAgeRef.current < 0.7) {
+      growAgeRef.current += dt;
+      const u = Math.min(1, growAgeRef.current / 0.55);
+      // Elastic spring overshoot: 0 -> 1.16 -> 1.0
+      const sc =
+        u >= 1
+          ? 1
+          : 1 - Math.pow(1 - u, 3) * Math.cos(u * Math.PI * 2.2) + Math.sin(u * Math.PI) * 0.16;
+      groupRef.current.scale.setScalar(Math.max(0.01, sc));
+    } else if (groupRef.current.scale.x !== 1) {
+      groupRef.current.scale.setScalar(1);
+    }
+    // Gentle breeze + subtle 5-FPS hand-drawn stepped boil wobble
+    const boilStep = Math.floor(t * 5);
+    const boilWobble = Math.sin(boilStep * 1.73 + phase) * 0.016;
+    groupRef.current.rotation.z = Math.sin(t * 1.35 + phase) * 0.042 + boilWobble;
   });
 
   const planeW = 0.62 * flower.scale;
   const planeH = flower.height;
 
   return (
-    <mesh
-      ref={meshRef}
-      position={[flower.offsetX, planeH * 0.48, flower.offsetZ]}
+    <group
+      ref={groupRef}
+      position={[flower.offsetX, 0, flower.offsetZ]}
       rotation={[0, flower.rotY, 0]}
     >
-      <planeGeometry args={[planeW, planeH]} />
-      <meshBasicMaterial
-        map={tex}
-        transparent
-        alphaTest={0.14}
-        side={THREE.DoubleSide}
-        toneMapped={false}
-      />
-    </mesh>
+      <mesh position={[0, planeH * 0.48, 0]}>
+        <planeGeometry args={[planeW, planeH]} />
+        <meshBasicMaterial
+          map={tex}
+          transparent
+          alphaTest={0.14}
+          side={THREE.DoubleSide}
+          toneMapped={false}
+        />
+      </mesh>
+    </group>
   );
 }
+
+const WATER_DROP_COUNT = 10;
 
 function CarouselCrayonGarden() {
   const viewerFlowers = useCarouselStore().viewerFlowers;
   const outlineMat = useMemo(() => getCarouselOutlineMaterial(), []);
   const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
+  const wateringCanRef = useRef<THREE.Group>(null);
+  const waterDropsRef = useRef<THREE.Group>(null);
+  const waterTimerRef = useRef(0);
+  const waterPlantedRef = useRef(false);
 
-  const canMat = useMemo(
-    () =>
-      createCarouselHalftoneMaterial({
+  const { canMat, dropMat } = useMemo(
+    () => ({
+      canMat: createCarouselHalftoneMaterial({
         color: '#e2e4e1',
         shadeFactor: 0.78,
         halftoneStrength: 0.68,
         dotScale: 4.0,
       }),
+      dropMat: new THREE.MeshBasicMaterial({
+        color: '#5b8cc4',
+        toneMapped: false,
+      }),
+    }),
     [],
   );
 
-  useEffect(() => () => canMat.dispose(), [canMat]);
+  useEffect(() => {
+    return () => {
+      canMat.dispose();
+      dropMat.dispose();
+    };
+  }, [canMat, dropMat]);
+
+  useFrame(({ clock }, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.06);
+    const t = clock.getElapsedTime();
+    if (waterTimerRef.current > 0) {
+      waterTimerRef.current = Math.max(0, waterTimerRef.current - dt);
+      const progress = 1 - waterTimerRef.current / 2.35;
+      // Bloom a new anonymous crayon flower partway through pouring
+      if (!waterPlantedRef.current && progress > 0.48) {
+        waterPlantedRef.current = true;
+        soundEngine.playPaperPop();
+        carouselStore.plantViewerFlower();
+      }
+      const pourCurve = Math.sin(Math.min(1, progress) * Math.PI);
+      if (wateringCanRef.current) {
+        wateringCanRef.current.position.y = pourCurve * 0.28;
+        wateringCanRef.current.rotation.z = -pourCurve * 0.74;
+      }
+      if (waterDropsRef.current) {
+        waterDropsRef.current.visible = pourCurve > 0.25;
+        const children = waterDropsRef.current.children;
+        for (let i = 0; i < children.length; i++) {
+          const u = (t * 2.4 + i / WATER_DROP_COUNT) % 1;
+          // Parabolic stream arching out of the watering can spout onto the flowers
+          const sx = 0.28 + u * 0.42 + Math.sin(i * 2.1) * 0.04;
+          const sy = 0.24 + u * 0.06 - u * u * 0.56;
+          const sz = Math.cos(i * 1.9) * 0.06 * u;
+          children[i].position.set(sx, sy, sz);
+          const sc = Math.sin(u * Math.PI) * 1.15;
+          children[i].scale.setScalar(Math.max(0.01, sc));
+        }
+      }
+    } else {
+      if (wateringCanRef.current) {
+        wateringCanRef.current.position.y += (0 - wateringCanRef.current.position.y) * Math.min(1, dt * 8);
+        wateringCanRef.current.rotation.z += (0 - wateringCanRef.current.rotation.z) * Math.min(1, dt * 8);
+      }
+      if (waterDropsRef.current && waterDropsRef.current.visible) {
+        waterDropsRef.current.visible = false;
+      }
+    }
+  });
 
   return (
     <group
@@ -489,38 +638,109 @@ function CarouselCrayonGarden() {
         <CrayonFlowerBillboard key={fl.id} flower={fl} index={idx} />
       ))}
 
-      {/* Cute Halftone Watering Can sitting beside the flower patch (`ep09_clean_06_t4_39.png`) */}
-      <group position={[0.92, 0, 0.42]} rotation={[0, -0.65, 0]}>
+      {/* Interactive Halftone Watering Can sitting beside the flower patch (`ep09_clean_06_t4_39.png`) */}
+      <group
+        position={[0.92, 0, 0.42]}
+        rotation={[0, -2.55, 0]}
+        onPointerOver={(e) => {
+          e.stopPropagation();
+          setHover(true, 'watering can · tap to water flowers');
+        }}
+        onPointerOut={() => setHover(false)}
+        onClick={(e) => {
+          if (worldStore.getState().drawMode || e.delta > 6) return;
+          e.stopPropagation();
+          soundEngine.unlock();
+          soundEngine.playPaperPop();
+          waterTimerRef.current = 2.35;
+          waterPlantedRef.current = false;
+          worldStore.commandWalkTo(
+            CAROUSEL_ANCHORS.garden[0] + 1.38,
+            CAROUSEL_ANCHORS.garden[2] + 0.55,
+            false,
+          );
+          worldStore.anim.lookTarget = [
+            CAROUSEL_ANCHORS.garden[0],
+            0.45,
+            CAROUSEL_ANCHORS.garden[2],
+          ];
+          worldStore.speakReaction({
+            text: '...a little water for them.',
+            mood: 'happy',
+            gesture: 'tilt',
+            hearts: true,
+            durationMs: 3600,
+          });
+        }}
+      >
         <mesh position={[0, 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
           <circleGeometry args={[0.26, 16]} />
           <meshBasicMaterial map={shadowTex} transparent opacity={0.36} depthWrite={false} />
         </mesh>
-        {/* Can body */}
-        <mesh position={[0, 0.15, 0]} material={canMat} castShadow>
-          <cylinderGeometry args={[0.125, 0.145, 0.28, 12]} />
-        </mesh>
-        <mesh position={[0, 0.15, 0]} scale={[1.1, 1.06, 1.1]} material={outlineMat}>
-          <cylinderGeometry args={[0.125, 0.145, 0.28, 12]} />
-        </mesh>
-        {/* Spout */}
-        <mesh position={[0.19, 0.19, 0]} rotation={[0, 0, -0.78]} material={canMat} castShadow>
-          <cylinderGeometry args={[0.022, 0.036, 0.26, 8]} />
-        </mesh>
-        <mesh position={[0.19, 0.19, 0]} rotation={[0, 0, -0.78]} scale={[1.35, 1.04, 1.35]} material={outlineMat}>
-          <cylinderGeometry args={[0.022, 0.036, 0.26, 8]} />
-        </mesh>
-        {/* Handle loop */}
-        <mesh position={[-0.14, 0.17, 0]} rotation={[0, Math.PI / 2, 0]} material={canMat}>
-          <torusGeometry args={[0.095, 0.018, 6, 14, Math.PI * 1.4]} />
-        </mesh>
+        <group ref={wateringCanRef}>
+          {/* Can body */}
+          <mesh position={[0, 0.15, 0]} material={canMat} castShadow>
+            <cylinderGeometry args={[0.125, 0.145, 0.28, 12]} />
+          </mesh>
+          <mesh position={[0, 0.15, 0]} scale={[1.1, 1.06, 1.1]} material={outlineMat}>
+            <cylinderGeometry args={[0.125, 0.145, 0.28, 12]} />
+          </mesh>
+          {/* Spout */}
+          <mesh position={[0.19, 0.19, 0]} rotation={[0, 0, -0.78]} material={canMat} castShadow>
+            <cylinderGeometry args={[0.022, 0.036, 0.26, 8]} />
+          </mesh>
+          <mesh position={[0.19, 0.19, 0]} rotation={[0, 0, -0.78]} scale={[1.35, 1.04, 1.35]} material={outlineMat}>
+            <cylinderGeometry args={[0.022, 0.036, 0.26, 8]} />
+          </mesh>
+          {/* Handle loop */}
+          <mesh position={[-0.14, 0.17, 0]} rotation={[0, Math.PI / 2, 0]} material={canMat}>
+            <torusGeometry args={[0.095, 0.018, 6, 14, Math.PI * 1.4]} />
+          </mesh>
+          {/* Animated ink raindrops pouring out of the spout while tilting */}
+          <group ref={waterDropsRef} visible={false} raycast={NOOP_RAYCAST}>
+            {Array.from({ length: WATER_DROP_COUNT }, (_, i) => (
+              <mesh key={`wdrop_${i}`} material={dropMat} raycast={NOOP_RAYCAST}>
+                <sphereGeometry args={[0.019, 6, 6]} />
+              </mesh>
+            ))}
+          </group>
+        </group>
       </group>
     </group>
   );
 }
 
 // ============================================================================
-// 3. Ep 6 Interactive Ground Ink 3x3 Tic-Tac-Toe + Ep 5 Persistent White-Paper Easel
+// 3. Ep 6 Animated Hand-Drawn Boiling Ink 3x3 Tic-Tac-Toe
+//    (6 FPS line boil, progressive ink draw-in, outside-grid O & scribble-out!)
+//    + Ep 5 Persistent White-Paper Easel
 // ============================================================================
+
+const TTT_WIN_LINES: ReadonlyArray<[number, number, number]> = [
+  [0, 1, 2],
+  [3, 4, 5],
+  [6, 7, 8],
+  [0, 3, 6],
+  [1, 4, 7],
+  [2, 5, 8],
+  [0, 4, 8],
+  [2, 4, 6],
+];
+
+function findWinningLineIndices(board: ReadonlyArray<'' | 'X' | 'O'>): [number, number] | null {
+  for (let i = 0; i < TTT_WIN_LINES.length; i++) {
+    const [a, b, c] = TTT_WIN_LINES[i];
+    if (board[a] && board[a] === board[b] && board[a] === board[c]) {
+      return [a, c];
+    }
+  }
+  return null;
+}
+
+function boilJitter(seed: number, boilFrame: number, amp: number): number {
+  const s = Math.sin(seed * 12.9898 + boilFrame * 78.233) * 43758.5453;
+  return ((s - Math.floor(s)) - 0.5) * 2 * amp;
+}
 
 function CarouselEaselAndTicTacToe() {
   const ticTacToe = useCarouselStore().ticTacToe;
@@ -555,81 +775,253 @@ function CarouselEaselAndTicTacToe() {
 
   useEffect(() => () => woodMat.dispose(), [woodMat]);
 
-  const tttTex = useMemo(() => {
-    const size = 512;
+  // Persistent reusable 640x512 canvas & texture (left 512px = 3x3 grid, right 128px = Ep 6 outside O!)
+  const { tttCtx, tttTex } = useMemo(() => {
     const c = document.createElement('canvas');
-    c.width = size;
-    c.height = size;
+    c.width = 640;
+    c.height = 512;
     const ctx = c.getContext('2d');
-    if (ctx) {
-      ctx.clearRect(0, 0, size, size);
-      ctx.strokeStyle = CAROUSEL_INK;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.lineWidth = 9;
-
-      const drawLine = (x1: number, y1: number, x2: number, y2: number) => {
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.quadraticCurveTo((x1 + x2) * 0.5 + 4, (y1 + y2) * 0.5 - 3, x2, y2);
-        ctx.stroke();
-      };
-
-      drawLine(176, 38, 170, 474);
-      drawLine(338, 42, 344, 470);
-      drawLine(40, 174, 474, 170);
-      drawLine(44, 338, 470, 344);
-
-      for (let i = 0; i < 9; i++) {
-        const mark = ticTacToe.board[i];
-        if (!mark) continue;
-        const col = i % 3;
-        const row = Math.floor(i / 3);
-        const cx = 92 + col * 164;
-        const cy = 92 + row * 164;
-        ctx.lineWidth = 10;
-        if (mark === 'X') {
-          drawLine(cx - 40, cy - 42, cx + 40, cy + 40);
-          drawLine(cx + 38, cy - 40, cx - 42, cy + 38);
-        } else {
-          ctx.beginPath();
-          ctx.ellipse(cx, cy, 42, 38, 0.14, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-      }
-    }
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
-    tex.needsUpdate = true;
-    return tex;
-  }, [ticTacToe.board]);
+    return { tttCtx: ctx, tttTex: tex };
+  }, []);
 
   useEffect(() => () => tttTex.dispose(), [tttTex]);
+
+  const tttStateRef = useRef(ticTacToe);
+  tttStateRef.current = ticTacToe;
+  const tttAnimRef = useRef({ lastSeq: -1, moveAge: 99, lastBoil: -1 });
+
+  useFrame(({ clock }, rawDelta) => {
+    if (!tttCtx) return;
+    const dt = Math.min(rawDelta, 0.08);
+    const t = clock.getElapsedTime();
+    const st = tttStateRef.current;
+    const anim = tttAnimRef.current;
+
+    let seqChanged = false;
+    if (st.lastMoveSeq !== anim.lastSeq) {
+      anim.lastSeq = st.lastMoveSeq;
+      anim.moveAge = st.lastMoveSeq === 0 ? 99 : 0;
+      seqChanged = true;
+    } else if (anim.moveAge < 5) {
+      anim.moveAge += dt;
+    }
+
+    // Authentic 6 FPS hand-drawn boiling animation across grid & marks (`step_642_shot_1..4`)
+    const boilFrame = Math.floor(t * 6) % 4;
+    const isDrawingStroke = anim.moveAge < 1.35;
+    if (!seqChanged && !isDrawingStroke && boilFrame === anim.lastBoil) return;
+    anim.lastBoil = boilFrame;
+
+    const ctx = tttCtx;
+    ctx.clearRect(0, 0, 640, 512);
+    ctx.strokeStyle = CAROUSEL_INK;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const drawBoilingLine = (
+      x1: number,
+      y1: number,
+      x2: number,
+      y2: number,
+      seed: number,
+      prog = 1,
+      amp = 2.8,
+    ) => {
+      if (prog <= 0.005) return;
+      const p = Math.min(1, prog);
+      const jx1 = x1 + boilJitter(seed + 1, boilFrame, amp);
+      const jy1 = y1 + boilJitter(seed + 2, boilFrame, amp);
+      const jx2 = x2 + boilJitter(seed + 3, boilFrame, amp);
+      const jy2 = y2 + boilJitter(seed + 4, boilFrame, amp);
+      const cx = (jx1 + jx2) * 0.5 + 3.5 + boilJitter(seed + 5, boilFrame, amp * 1.15);
+      const cy = (jy1 + jy2) * 0.5 - 2.8 + boilJitter(seed + 6, boilFrame, amp * 1.15);
+
+      ctx.beginPath();
+      ctx.moveTo(jx1, jy1);
+      if (p >= 0.995) {
+        ctx.quadraticCurveTo(cx, cy, jx2, jy2);
+      } else {
+        // Progressive ink stroke draw-in along quadratic Bezier
+        const subX = (1 - p) * jx1 + p * cx;
+        const subY = (1 - p) * jy1 + p * cy;
+        const endX = (1 - p) * (1 - p) * jx1 + 2 * (1 - p) * p * cx + p * p * jx2;
+        const endY = (1 - p) * (1 - p) * jy1 + 2 * (1 - p) * p * cy + p * p * jy2;
+        ctx.quadraticCurveTo(subX, subY, endX, endY);
+      }
+      ctx.stroke();
+    };
+
+    const drawBoilingOval = (
+      cx: number,
+      cy: number,
+      rx: number,
+      ry: number,
+      seed: number,
+      prog = 1,
+    ) => {
+      if (prog <= 0.005) return;
+      const p = Math.min(1, prog);
+      const segs = 22;
+      const maxSeg = Math.max(2, Math.floor(segs * p));
+      ctx.beginPath();
+      for (let s = 0; s <= maxSeg; s++) {
+        const u = (s / segs) * Math.PI * 2.08 - 0.55;
+        const wob = boilJitter(seed + s * 3, boilFrame, 2.9);
+        const px = cx + Math.cos(u) * (rx + wob);
+        const py = cy + Math.sin(u) * (ry + wob * 0.9);
+        if (s === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    };
+
+    // 1. Hand-drawn boiling `#` 3x3 grid bars (left 512x512 area)
+    ctx.lineWidth = 9.5;
+    drawBoilingLine(174, 34, 168, 476, 11, 1, 2.6);
+    drawBoilingLine(338, 38, 344, 472, 23, 1, 2.6);
+    drawBoilingLine(38, 174, 474, 170, 37, 1, 2.6);
+    drawBoilingLine(42, 338, 470, 344, 51, 1, 2.6);
+
+    // 2. X and O marks with progressive draw-in on the latest move
+    ctx.lineWidth = 10.5;
+    for (let i = 0; i < 9; i++) {
+      const mark = st.board[i];
+      if (!mark) continue;
+      const col = i % 3;
+      const row = Math.floor(i / 3);
+      const cx = 92 + col * 164;
+      const cy = 92 + row * 164;
+
+      if (mark === 'X') {
+        const isLatestPlayer = i === st.lastPlayerCell && anim.moveAge < 0.36;
+        const p1 = isLatestPlayer ? Math.min(1, anim.moveAge / 0.16) : 1;
+        const p2 = isLatestPlayer ? Math.max(0, Math.min(1, (anim.moveAge - 0.16) / 0.16)) : 1;
+        drawBoilingLine(cx - 40, cy - 42, cx + 40, cy + 40, 100 + i * 17, p1, 2.7);
+        drawBoilingLine(cx + 38, cy - 40, cx - 42, cy + 38, 108 + i * 17, p2, 2.7);
+      } else {
+        const isLatestYumi = i === st.lastYumiCell && anim.moveAge < 0.85;
+        const pO = isLatestYumi ? Math.max(0, Math.min(1, (anim.moveAge - 0.36) / 0.42)) : 1;
+        drawBoilingOval(cx, cy, 42, 38, 300 + i * 19, pO);
+      }
+    }
+
+    // 3. Iconic Ep 6 cheeky extra O drawn OUTSIDE the right edge of the 3x3 grid! (`step_576_shot_2`)
+    if (st.extraOutsideO) {
+      const pExtra =
+        st.lastCheatKind === 'outside_o' && anim.moveAge < 1.15
+          ? Math.max(0, Math.min(1, (anim.moveAge - 0.56) / 0.48))
+          : 1;
+      ctx.lineWidth = 10.5;
+      drawBoilingOval(576, 256, 39, 36, 777, pExtra);
+    }
+
+    // 4. Iconic Ep 6 sore-loser spiral ink scribble-out over one X cell!
+    if (st.scribbledCell !== null && st.scribbledCell >= 0 && st.scribbledCell < 9) {
+      const col = st.scribbledCell % 3;
+      const row = Math.floor(st.scribbledCell / 3);
+      const cx = 92 + col * 164;
+      const cy = 92 + row * 164;
+      const pScr =
+        st.lastCheatKind === 'scribble_x' && anim.moveAge < 1.05
+          ? Math.max(0, Math.min(1, (anim.moveAge - 0.4) / 0.54))
+          : 1;
+      if (pScr > 0.02) {
+        ctx.lineWidth = 8.5;
+        const steps = 46;
+        const maxS = Math.floor(steps * pScr);
+        ctx.beginPath();
+        for (let s = 0; s <= maxS; s++) {
+          const a = s * 0.62;
+          const r = 6 + s * 1.12;
+          const px = cx + Math.cos(a) * r + boilJitter(900 + s, boilFrame, 3.2);
+          const py = cy + Math.sin(a) * r * 0.88 + boilJitter(950 + s, boilFrame, 3.2);
+          if (s === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      }
+    }
+
+    // 5. Animated hand-drawn winning strike-through line across 3-in-a-row
+    const winLine = findWinningLineIndices(st.board);
+    if (winLine) {
+      const [a, c] = winLine;
+      const ax = 92 + (a % 3) * 164;
+      const ay = 92 + Math.floor(a / 3) * 164;
+      const cx = 92 + (c % 3) * 164;
+      const cy = 92 + Math.floor(c / 3) * 164;
+      const dx = cx - ax;
+      const dy = cy - ay;
+      const len = Math.hypot(dx, dy) || 1;
+      const ext = 36;
+      const pWin = anim.moveAge < 1.25 ? Math.max(0, Math.min(1, (anim.moveAge - 0.78) / 0.36)) : 1;
+      ctx.lineWidth = 11;
+      drawBoilingLine(
+        ax - (dx / len) * ext,
+        ay - (dy / len) * ext,
+        cx + (dx / len) * ext,
+        cy + (dy / len) * ext,
+        612,
+        pWin,
+        3.0,
+      );
+    }
+
+    tttTex.needsUpdate = true;
+  });
 
   const handleBoardClick = (e: ThreeEvent<MouseEvent>) => {
     if (worldStore.getState().drawMode || e.delta > 6 || !e.uv) return;
     e.stopPropagation();
     soundEngine.unlock();
-    const col = Math.min(2, Math.max(0, Math.floor(e.uv.x * 3)));
+    // Left 80% (512/640) of the plane is the 3x3 grid; right 20% is reserved for Yumi's Ep 6 outside O
+    const normX = Math.min(0.999, Math.max(0, e.uv.x / 0.8));
+    const col = Math.min(2, Math.max(0, Math.floor(normX * 3)));
     const row = Math.min(2, Math.max(0, Math.floor((1 - e.uv.y) * 3)));
     const idx = row * 3 + col;
     const res = carouselStore.playTicTacToeCell(idx);
     if (!res.accepted) return;
     soundEngine.playPaperPop();
+
+    // Yumi physically walks up to the edge of the tic-tac-toe board and leans in to play!
+    worldStore.commandWalkTo(
+      CAROUSEL_ANCHORS.ticTacToe[0] + 1.02,
+      CAROUSEL_ANCHORS.ticTacToe[2] - 0.48,
+      false,
+    );
     worldStore.anim.lookTarget = [
       CAROUSEL_ANCHORS.ticTacToe[0],
-      0.1,
+      0.08,
       CAROUSEL_ANCHORS.ticTacToe[2],
     ];
-    if (res.winner === 'draw') {
+
+    if (res.cheatKind === 'outside_o') {
+      worldStore.speakReaction({
+        text: '...do i get it?',
+        mood: 'smug',
+        gesture: 'tilt',
+        durationMs: 4200,
+      });
+    } else if (res.cheatKind === 'scribble_x') {
+      worldStore.speakReaction({
+        text: "that one doesn't count.",
+        mood: 'annoyed',
+        gesture: 'shrug',
+        durationMs: 4200,
+      });
+    } else if (res.winner === 'draw') {
+      carouselStore.triggerYumiCheering(2400);
       worldStore.speakReaction({
         text: 'then we both won.',
         mood: 'happy',
-        gesture: 'tilt',
+        gesture: 'hop',
         hearts: true,
         durationMs: 4200,
       });
     } else if (res.winner === 'O') {
+      carouselStore.triggerYumiCheering(2600);
       worldStore.speakReaction({
         text: 'oh. three in a row.',
         mood: 'happy',
@@ -656,9 +1048,9 @@ function CarouselEaselAndTicTacToe() {
 
   return (
     <group name="carousel_easel_and_ttt">
-      {/* Ground 3x3 Ink Tic-Tac-Toe Grid (Ep 6) */}
+      {/* Ground 3x3 Animated Boiling Ink Tic-Tac-Toe Grid (Ep 6 + extra right space for outside O) */}
       <mesh
-        position={[CAROUSEL_ANCHORS.ticTacToe[0], 0.015, CAROUSEL_ANCHORS.ticTacToe[2]]}
+        position={[CAROUSEL_ANCHORS.ticTacToe[0] + 0.18, 0.015, CAROUSEL_ANCHORS.ticTacToe[2]]}
         rotation={[-Math.PI / 2, 0, 0.14]}
         onPointerOver={(e) => {
           e.stopPropagation();
@@ -667,7 +1059,7 @@ function CarouselEaselAndTicTacToe() {
         onPointerOut={() => setHover(false)}
         onClick={handleBoardClick}
       >
-        <planeGeometry args={[1.65, 1.65]} />
+        <planeGeometry args={[2.06, 1.65]} />
         <meshBasicMaterial map={tttTex} transparent depthWrite={false} toneMapped={false} />
       </mesh>
 
@@ -929,8 +1321,15 @@ const MIRROR_TEST_LINES = [
 
 function CarouselStandingMirror() {
   const { gl, scene, camera } = useThree();
+  const mirrorFallen = useCarouselStore().mirrorFallen;
   const mirrorPlaneRef = useRef<THREE.Mesh>(null);
   const mirrorRootRef = useRef<THREE.Group>(null);
+  const mirrorPivotRef = useRef<THREE.Group>(null);
+  const mirrorFallenRef = useRef(mirrorFallen);
+  mirrorFallenRef.current = mirrorFallen;
+  const fallAngleRef = useRef(mirrorFallen ? -Math.PI * 0.475 : 0);
+  const fallVelRef = useRef(0);
+  const lastTapAtRef = useRef(0);
   const outlineMat = useMemo(() => getCarouselOutlineMaterial(), []);
   const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
 
@@ -1003,8 +1402,32 @@ function CarouselStandingMirror() {
     };
   }, [frameMat, mirrorMat, renderTarget]);
 
-  // Zero-GC real-time planar mirror pass each frame
-  useFrame(() => {
+  // Zero-GC real-time planar mirror pass + Ep 11 knocked-flat topple spring physics each frame
+  useFrame((_, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.05);
+    if (mirrorPivotRef.current) {
+      const targetAngle = mirrorFallenRef.current ? -Math.PI * 0.475 : 0;
+      const diff = targetAngle - fallAngleRef.current;
+      if (mirrorFallenRef.current) {
+        // Gravity-accelerated topple with crisp snow ground bounce (`step_710_shot_4`)
+        fallVelRef.current += (diff * 28 - fallVelRef.current * 4.5) * dt;
+        fallAngleRef.current += fallVelRef.current * dt;
+        if (fallAngleRef.current < -Math.PI * 0.475) {
+          fallAngleRef.current = -Math.PI * 0.475;
+          if (Math.abs(fallVelRef.current) > 0.45) {
+            fallVelRef.current = -fallVelRef.current * 0.32;
+            soundEngine.playPaperPop();
+          } else {
+            fallVelRef.current = 0;
+          }
+        }
+      } else {
+        fallVelRef.current = 0;
+        fallAngleRef.current += diff * Math.min(1, dt * 8.5);
+      }
+      mirrorPivotRef.current.rotation.x = fallAngleRef.current;
+    }
+
     const mirrorMesh = mirrorPlaneRef.current;
     if (!mirrorMesh || !(camera instanceof THREE.PerspectiveCamera)) return;
 
@@ -1094,7 +1517,12 @@ function CarouselStandingMirror() {
       rotation={[0, -0.92, 0]}
       onPointerOver={(e) => {
         e.stopPropagation();
-        setHover(true, 'mirror · tap for yumi to look');
+        setHover(
+          true,
+          mirrorFallen
+            ? 'fallen mirror · tap to stand back up'
+            : 'mirror · tap to look · double-tap to tip over',
+        );
       }}
       onPointerOut={() => setHover(false)}
       onClick={(e) => {
@@ -1102,6 +1530,38 @@ function CarouselStandingMirror() {
         e.stopPropagation();
         soundEngine.unlock();
         soundEngine.playPaperPop();
+
+        const now = performance.now();
+        if (mirrorFallen) {
+          carouselStore.toggleMirrorFallen(false);
+          worldStore.speakReaction({
+            text: "...okay. it's standing again.",
+            mood: 'curious',
+            gesture: 'tilt',
+            durationMs: 3200,
+          });
+          lastTapAtRef.current = 0;
+          return;
+        }
+
+        if (now - lastTapAtRef.current < 480) {
+          lastTapAtRef.current = 0;
+          carouselStore.toggleMirrorFallen(true);
+          worldStore.anim.lookTarget = [
+            CAROUSEL_ANCHORS.mirror[0],
+            0.25,
+            CAROUSEL_ANCHORS.mirror[2],
+          ];
+          worldStore.speakReaction({
+            text: 'did it fall down?',
+            mood: 'surprised',
+            gesture: 'hop',
+            durationMs: 3800,
+          });
+          return;
+        }
+        lastTapAtRef.current = now;
+
         const seq = carouselStore.bumpMirrorInspect();
         const line = MIRROR_TEST_LINES[(seq - 1) % MIRROR_TEST_LINES.length];
         worldStore.commandWalkTo(
@@ -1128,30 +1588,33 @@ function CarouselStandingMirror() {
         <meshBasicMaterial map={shadowTex} transparent opacity={0.32} depthWrite={false} />
       </mesh>
 
-      {/* Live Planar Mirror Glass Surface */}
-      <mesh ref={mirrorPlaneRef} position={[0, 1.14, 0.045]} material={mirrorMat}>
-        <planeGeometry args={[1.04, 1.98]} />
-      </mesh>
+      {/* Hinged Ground Pivot (upright or tipped flat face-up onto snow matching `step_710_shot_4`!) */}
+      <group ref={mirrorPivotRef} position={[0, 0.04, 0]}>
+        {/* Live Planar Mirror Glass Surface */}
+        <mesh ref={mirrorPlaneRef} position={[0, 1.1, 0.045]} material={mirrorMat}>
+          <planeGeometry args={[1.04, 1.98]} />
+        </mesh>
 
-      {/* Thin Sleek White Halftone Frame matching ep11_mirror.png */}
-      <mesh position={[0, 1.14, 0]} material={frameMat} castShadow receiveShadow>
-        <boxGeometry args={[1.14, 2.08, 0.068]} />
-      </mesh>
-      <mesh position={[0, 1.14, 0]} scale={[1.04, 1.022, 1.14]} material={outlineMat}>
-        <boxGeometry args={[1.14, 2.08, 0.068]} />
-      </mesh>
+        {/* Thin Sleek White Halftone Frame matching ep11_mirror.png */}
+        <mesh position={[0, 1.1, 0]} material={frameMat} castShadow receiveShadow>
+          <boxGeometry args={[1.14, 2.08, 0.068]} />
+        </mesh>
+        <mesh position={[0, 1.1, 0]} scale={[1.04, 1.022, 1.14]} material={outlineMat}>
+          <boxGeometry args={[1.14, 2.08, 0.068]} />
+        </mesh>
 
-      {/* Twin Bottom Stand Feet (exact match to ep11_mirror.png!) */}
-      {[-0.44, 0.44].map((fx, i) => (
-        <group key={`mf_${i}`} position={[fx, 0.04, 0.04]}>
-          <mesh material={frameMat} castShadow>
-            <boxGeometry args={[0.1, 0.08, 0.36]} />
-          </mesh>
-          <mesh material={outlineMat} scale={[1.22, 1.25, 1.08]}>
-            <boxGeometry args={[0.1, 0.08, 0.36]} />
-          </mesh>
-        </group>
-      ))}
+        {/* Twin Bottom Stand Feet (exact match to ep11_mirror.png!) */}
+        {[-0.44, 0.44].map((fx, i) => (
+          <group key={`mf_${i}`} position={[fx, 0, 0.04]}>
+            <mesh material={frameMat} castShadow>
+              <boxGeometry args={[0.1, 0.08, 0.36]} />
+            </mesh>
+            <mesh material={outlineMat} scale={[1.22, 1.25, 1.08]}>
+              <boxGeometry args={[0.1, 0.08, 0.36]} />
+            </mesh>
+          </group>
+        ))}
+      </group>
     </group>
   );
 }
@@ -1291,8 +1754,11 @@ function CarouselAmberLantern() {
 function CarouselMailbox() {
   const activeMail = useCarouselStore().activeMailCard;
   const flagRef = useRef<THREE.Group>(null);
+  const doorRef = useRef<THREE.Group>(null);
+  const envSpriteRef = useRef<THREE.Sprite>(null);
   const outlineMat = useMemo(() => getCarouselOutlineMaterial(), []);
   const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
+  const envelopeIconTex = useMemo(() => getMailboxEnvelopeIconTexture(), []);
 
   const bodyMat = useMemo(
     () =>
@@ -1322,10 +1788,29 @@ function CarouselMailbox() {
     };
   }, [bodyMat, flagMat]);
 
-  useFrame((_, rawDelta) => {
-    if (!flagRef.current) return;
-    const targetRot = activeMail ? 0 : -1.1;
-    flagRef.current.rotation.x += (targetRot - flagRef.current.rotation.x) * Math.min(1, rawDelta * 8);
+  useFrame(({ clock }, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.08);
+    const t = clock.getElapsedTime();
+    if (flagRef.current) {
+      const targetRot = activeMail ? 0 : -1.1;
+      flagRef.current.rotation.x += (targetRot - flagRef.current.rotation.x) * Math.min(1, dt * 8);
+    }
+    // Hinged rectangular front door swings open when reading mail (`step_662_shot_2`)
+    if (doorRef.current) {
+      const targetDoor = activeMail ? 1.42 : 0;
+      doorRef.current.rotation.x += (targetDoor - doorRef.current.rotation.x) * Math.min(1, dt * 9);
+    }
+    // Floating bobbing pinkish-red hand-drawn envelope outline icon above mailbox (`step_753_shot_1`)
+    if (envSpriteRef.current) {
+      const wantIcon = !activeMail;
+      const targetScale = wantIcon ? 0.36 : 0.001;
+      const curS = envSpriteRef.current.scale.x;
+      const nextS = curS + (targetScale - curS) * Math.min(1, dt * 7);
+      envSpriteRef.current.visible = nextS > 0.01;
+      envSpriteRef.current.scale.set(nextS, nextS, 1);
+      envSpriteRef.current.position.y = 1.66 + Math.sin(t * 2.4) * 0.055;
+      envSpriteRef.current.material.rotation = Math.sin(t * 1.6) * 0.07;
+    }
   });
 
   return (
@@ -1373,14 +1858,33 @@ function CarouselMailbox() {
         <boxGeometry args={[0.1, 1.12, 0.1]} />
       </mesh>
       <mesh position={[0, 1.14, 0]} material={bodyMat} castShadow>
-        <boxGeometry args={[0.34, 0.24, 0.56]} />
+        <boxGeometry args={[0.34, 0.24, 0.54]} />
       </mesh>
       <mesh position={[0, 1.14, 0]} scale={[1.09, 1.12, 1.06]} material={outlineMat}>
-        <boxGeometry args={[0.34, 0.24, 0.56]} />
+        <boxGeometry args={[0.34, 0.24, 0.54]} />
       </mesh>
       <mesh position={[0, 1.26, 0]} rotation={[Math.PI / 2, 0, 0]} material={bodyMat} castShadow>
-        <cylinderGeometry args={[0.17, 0.17, 0.56, 12, 1, false, 0, Math.PI]} />
+        <cylinderGeometry args={[0.17, 0.17, 0.54, 12, 1, false, 0, Math.PI]} />
       </mesh>
+      {/* Dark interior recess revealed when front door flips open */}
+      <mesh position={[0, 1.15, 0.273]}>
+        <planeGeometry args={[0.28, 0.22]} />
+        <meshBasicMaterial color={CAROUSEL_INK} toneMapped={false} />
+      </mesh>
+      {/* Hinged front rectangular door flipping open when reading mail (`step_662_shot_2`) */}
+      <group ref={doorRef} position={[0, 1.03, 0.282]}>
+        <mesh position={[0, 0.125, 0.01]} material={bodyMat} castShadow>
+          <boxGeometry args={[0.33, 0.25, 0.026]} />
+        </mesh>
+        <mesh position={[0, 0.125, 0.01]} scale={[1.07, 1.09, 1.45]} material={outlineMat}>
+          <boxGeometry args={[0.33, 0.25, 0.026]} />
+        </mesh>
+        {/* Small dark latch handle */}
+        <mesh position={[0, 0.21, 0.028]}>
+          <boxGeometry args={[0.075, 0.024, 0.018]} />
+          <meshBasicMaterial color={CAROUSEL_INK} toneMapped={false} />
+        </mesh>
+      </group>
       <group ref={flagRef} position={[0.19, 1.16, 0.1]}>
         <mesh position={[0, 0.1, 0]} material={flagMat}>
           <boxGeometry args={[0.025, 0.22, 0.04]} />
@@ -1389,13 +1893,23 @@ function CarouselMailbox() {
           <boxGeometry args={[0.025, 0.07, 0.11]} />
         </mesh>
       </group>
+      {/* Floating Pinkish-Red Hand-Drawn Envelope Outline Icon (`step_753_shot_1`) */}
+      <sprite ref={envSpriteRef} position={[0, 1.66, 0.04]} scale={[0.36, 0.36, 1]} raycast={NOOP_RAYCAST}>
+        <spriteMaterial
+          map={envelopeIconTex}
+          transparent
+          depthWrite={false}
+          toneMapped={false}
+        />
+      </sprite>
     </group>
   );
 }
 
 // ============================================================================
-// 8. REAL 3D PROP PHYSICS: 3-Cup Shell Game (with Curved Swaps & Levitation Cheat!)
-//    + Rigid-Body Rolling/Bouncing Halftone Ball + Stacked Halftone Cubes
+// 8. REAL 3D PROP PHYSICS: 3-Cup Shell Game (Hollow Tilt-Open + Motion Arc + Levitation Cheat!)
+//    + Rigid-Body Rolling/Bouncing Halftone Ball
+//    + Live Topple/Tumble/Restack Halftone Cubes ("Blocks are mean.")
 // ============================================================================
 
 const CUP_OFFSETS: ReadonlyArray<number> = [-0.66, 0, 0.66];
@@ -1407,10 +1921,35 @@ const CUP_SWAPS: ReadonlyArray<[number, number]> = [
   [1, 0],
 ];
 
+const BLOCK_REST_POS: ReadonlyArray<[number, number, number]> = [
+  [0, 0.18, 0],
+  [0.4, 0.18, 0.1],
+  [0.02, 0.54, -0.02],
+];
+const BLOCK_REST_YAW: ReadonlyArray<number> = [0.14, -0.22, -0.08];
+
+interface CarouselBlockBody {
+  px: number;
+  py: number;
+  pz: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  avx: number;
+  avy: number;
+  avz: number;
+}
+
 function CarouselShellCupsBallAndBlocks() {
   const shellGame = useCarouselStore().shellGame;
   const cupRefs = useRef<(THREE.Group | null)[]>([null, null, null]);
   const cupShadowRefs = useRef<(THREE.Mesh | null)[]>([null, null, null]);
+  const cupArcRefs = useRef<(THREE.Sprite | null)[]>([null, null, null]);
+  const cupArcAgeRef = useRef<[number, number, number]>([9, 9, 9]);
+  const prevLiftedCupRef = useRef<number | null>(null);
   const hiddenBallRef = useRef<THREE.Mesh>(null);
   const cupOrderRef = useRef<[number, number, number]>([0, 1, 2]);
   const shuffleTimerRef = useRef(0);
@@ -1424,15 +1963,47 @@ function CarouselShellCupsBallAndBlocks() {
   const ballVelRef = useRef(new THREE.Vector3(0, 0, 0));
   const lastKickSeqRef = useRef(worldStore.anim.ballKickSeq);
 
+  // Real 3D rigid-body tumble/topple/restack physics for the 3 halftone wooden blocks (`step_567_shot_3`)!
+  const blockRefs = useRef<(THREE.Group | null)[]>([null, null, null]);
+  const blockBodiesRef = useRef<CarouselBlockBody[]>(
+    BLOCK_REST_POS.map((p, i) => ({
+      px: p[0],
+      py: p[1],
+      pz: p[2],
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      rx: 0,
+      ry: BLOCK_REST_YAW[i],
+      rz: 0,
+      avx: 0,
+      avy: 0,
+      avz: 0,
+    })),
+  );
+  const blocksScatteredRef = useRef(false);
+  const blocksRestackingRef = useRef(false);
+  const lastBlockCountRef = useRef(worldStore.physicsBlocks.length);
+
   const outlineMat = useMemo(() => getCarouselOutlineMaterial(), []);
   const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
+  const cupArcTex = useMemo(() => getCupMotionArcTexture(), []);
 
-  const { cupMat, ballMat, blockMat, blockGeo, blockEdgesGeo, edgeMat } = useMemo(() => {
+  const { cupMat, cupInnerMat, cupRimMat, ballMat, blockMat, blockGeo, blockEdgesGeo, edgeMat } = useMemo(() => {
     const cMat = createCarouselHalftoneMaterial({
       color: '#e8eae7',
       shadeFactor: 0.78,
       halftoneStrength: 0.72,
       dotScale: 4.0,
+    });
+    const ciMat = new THREE.MeshBasicMaterial({
+      color: '#faf9f5',
+      side: THREE.BackSide,
+      toneMapped: false,
+    });
+    const crMat = new THREE.MeshBasicMaterial({
+      color: CAROUSEL_INK,
+      toneMapped: false,
     });
     const bMat = createCarouselHalftoneMaterial({
       color: '#eef0ed',
@@ -1451,6 +2022,8 @@ function CarouselShellCupsBallAndBlocks() {
     const eMat = new THREE.LineBasicMaterial({ color: CAROUSEL_INK, toneMapped: false });
     return {
       cupMat: cMat,
+      cupInnerMat: ciMat,
+      cupRimMat: crMat,
       ballMat: bMat,
       blockMat: kMat,
       blockGeo: kGeo,
@@ -1462,23 +2035,55 @@ function CarouselShellCupsBallAndBlocks() {
   useEffect(() => {
     return () => {
       cupMat.dispose();
+      cupInnerMat.dispose();
+      cupRimMat.dispose();
       ballMat.dispose();
       blockMat.dispose();
       blockGeo.dispose();
       blockEdgesGeo.dispose();
       edgeMat.dispose();
     };
-  }, [cupMat, ballMat, blockMat, blockGeo, blockEdgesGeo, edgeMat]);
+  }, [cupMat, cupInnerMat, cupRimMat, ballMat, blockMat, blockGeo, blockEdgesGeo, edgeMat]);
+
+  const triggerToppleBlocks = () => {
+    const bodies = blockBodiesRef.current;
+    blocksScatteredRef.current = true;
+    blocksRestackingRef.current = false;
+    const kicks: ReadonlyArray<[number, number, number]> = [
+      [-1.35, 2.6, 0.85],
+      [1.45, 2.2, 0.95],
+      [0.25, 3.6, -1.25],
+    ];
+    for (let i = 0; i < 3; i++) {
+      const b = bodies[i];
+      b.vx = kicks[i][0] + (Math.random() - 0.5) * 0.55;
+      b.vy = kicks[i][1] + Math.random() * 0.55;
+      b.vz = kicks[i][2] + (Math.random() - 0.5) * 0.55;
+      b.avx = (Math.random() - 0.5) * 9.5;
+      b.avy = (Math.random() - 0.5) * 7.5;
+      b.avz = (Math.random() - 0.5) * 9.5;
+    }
+  };
 
   useFrame(({ clock }, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
     const t = clock.getElapsedTime();
 
-    // --- A. 3-Cup Shell Game Curved-Arc Swap Physics & Cheat Levitation ---
+    // --- A. 3-Cup Shell Game Curved-Arc Swap Physics, Hollow Tilt-Open & Cheat Levitation ---
     if (shellGame.shuffleSeq !== lastShuffleSeqRef.current) {
       lastShuffleSeqRef.current = shellGame.shuffleSeq;
       shuffleTimerRef.current = 0;
       cupOrderRef.current = [0, 1, 2];
+    }
+
+    // Detect fresh cup reveal to fire curved white ink motion-arc slash (`step_764_shot_3`)
+    if (shellGame.phase === 'revealed' && shellGame.liftedCupIndex !== prevLiftedCupRef.current) {
+      prevLiftedCupRef.current = shellGame.liftedCupIndex;
+      if (shellGame.liftedCupIndex !== null) {
+        cupArcAgeRef.current[shellGame.liftedCupIndex] = 0;
+      }
+    } else if (shellGame.phase !== 'revealed') {
+      prevLiftedCupRef.current = null;
     }
 
     const totalShuffleDur = 2.0; // 5 crisp 0.40s curved arc swaps
@@ -1489,7 +2094,6 @@ function CarouselShellCupsBallAndBlocks() {
       const localU = Math.min(1, (shuffleTimerRef.current - swapIdx * swapDur) / swapDur);
       const easeU = localU * localU * (3 - 2 * localU);
 
-      // Compute starting order before swapIdx
       const baseOrder: [number, number, number] = [0, 1, 2];
       for (let s = 0; s < swapIdx; s++) {
         const [a, b] = CUP_SWAPS[s];
@@ -1517,7 +2121,7 @@ function CarouselShellCupsBallAndBlocks() {
           z = -Math.sin(easeU * Math.PI) * 0.34;
         }
         g.position.set(x, 0, z);
-        g.rotation.z = 0;
+        g.rotation.set(0, 0, 0);
         const sh = cupShadowRefs.current[i];
         if (sh) {
           sh.position.set(x, 0.011, z);
@@ -1526,7 +2130,6 @@ function CarouselShellCupsBallAndBlocks() {
       }
 
       if (shuffleTimerRef.current >= totalShuffleDur) {
-        // Commit final order
         const finalOrder: [number, number, number] = [0, 1, 2];
         for (let s = 0; s < CUP_SWAPS.length; s++) {
           const [a, b] = CUP_SWAPS[s];
@@ -1548,21 +2151,27 @@ function CarouselShellCupsBallAndBlocks() {
           shellGame.phase === 'revealed' &&
           shellGame.lastResult === 'yumi_cheated' &&
           shellGame.liftedCupIndex === i;
-        // Exact Short "Cheater" cup levitation (`0.88m` float with gentle eerie bob!)
+        // Exact Short "Cheater" cup levitation (`0.88m` float) OR hollow flip-open tilt toward camera (`step_764_shot_2..3`)!
         const targetY = isCheatingLevitate
           ? 0.88 + Math.sin(t * 4.8) * 0.07
           : isLifted
-            ? 0.44
+            ? 0.42
+            : 0;
+        const targetRotX = isCheatingLevitate
+          ? -0.25 + Math.cos(t * 3.4) * 0.14
+          : isLifted
+            ? -1.28
             : 0;
         const targetRotZ = isCheatingLevitate
-          ? Math.sin(t * 3.8) * 0.16
+          ? Math.sin(t * 3.8) * 0.18
           : isLifted
             ? 0.14
             : 0;
-        const ease = 1 - Math.exp(-9.5 * dt);
+        const ease = 1 - Math.exp(-10.5 * dt);
         g.position.x += (targetX - g.position.x) * ease;
         g.position.y += (targetY - g.position.y) * ease;
         g.position.z += (0 - g.position.z) * ease;
+        g.rotation.x += (targetRotX - g.rotation.x) * ease;
         g.rotation.z += (targetRotZ - g.rotation.z) * ease;
 
         const sh = cupShadowRefs.current[i];
@@ -1571,6 +2180,26 @@ function CarouselShellCupsBallAndBlocks() {
           const sScale = Math.max(0.55, 1 - g.position.y * 0.38);
           sh.scale.setScalar(sScale);
         }
+      }
+    }
+
+    // Animate curved white ink motion-arc slash trails when cups flip open (`step_764_shot_3`)
+    for (let i = 0; i < 3; i++) {
+      const arc = cupArcRefs.current[i];
+      if (!arc) continue;
+      if (cupArcAgeRef.current[i] < 0.52) {
+        cupArcAgeRef.current[i] += dt;
+        const u = Math.min(1, cupArcAgeRef.current[i] / 0.48);
+        const g = cupRefs.current[i];
+        arc.visible = u < 1;
+        if (g) {
+          arc.position.set(g.position.x, 0.38 + u * 0.24, g.position.z + 0.08);
+        }
+        const sc = 0.55 + u * 0.48;
+        arc.scale.set(sc, sc, 1);
+        (arc.material as THREE.SpriteMaterial).opacity = Math.max(0, (1 - u) * 0.95);
+      } else if (arc.visible) {
+        arc.visible = false;
       }
     }
 
@@ -1699,6 +2328,93 @@ function CarouselShellCupsBallAndBlocks() {
       anim.ballWorldPos[1] = bp.y;
       anim.ballWorldPos[2] = bp.z;
     }
+
+    // --- C. Live 3D Rigid-Body Topple/Tumble & Spring Re-Stack for the 3 Halftone Blocks ---
+    if (worldStore.physicsBlocks.length !== lastBlockCountRef.current) {
+      lastBlockCountRef.current = worldStore.physicsBlocks.length;
+      if (!blocksScatteredRef.current) {
+        triggerToppleBlocks();
+      } else {
+        blocksRestackingRef.current = true;
+      }
+    }
+
+    const bodies = blockBodiesRef.current;
+    let allRestacked = true;
+    for (let i = 0; i < 3; i++) {
+      const b = bodies[i];
+      const grp = blockRefs.current[i];
+      if (!grp) continue;
+
+      if (blocksRestackingRef.current) {
+        const rest = BLOCK_REST_POS[i];
+        const restYaw = BLOCK_REST_YAW[i];
+        const ease = 1 - Math.exp(-8.2 * dt);
+        b.px += (rest[0] - b.px) * ease;
+        b.py += (rest[1] - b.py) * ease;
+        b.pz += (rest[2] - b.pz) * ease;
+        b.rx += (0 - b.rx) * ease;
+        b.ry += (restYaw - b.ry) * ease;
+        b.rz += (0 - b.rz) * ease;
+        b.vx = 0;
+        b.vy = 0;
+        b.vz = 0;
+        b.avx = 0;
+        b.avy = 0;
+        b.avz = 0;
+        if (Math.hypot(b.px - rest[0], b.py - rest[1], b.pz - rest[2]) > 0.015) {
+          allRestacked = false;
+        }
+      } else if (blocksScatteredRef.current) {
+        b.vy -= 14.8 * dt;
+        b.px += b.vx * dt;
+        b.py += b.vy * dt;
+        b.pz += b.vz * dt;
+        b.rx += b.avx * dt;
+        b.ry += b.avy * dt;
+        b.rz += b.avz * dt;
+
+        // Floor impact & tumble damping
+        if (b.py <= 0.18) {
+          b.py = 0.18;
+          if (Math.abs(b.vy) > 0.65) {
+            b.vy = -b.vy * 0.44;
+            soundEngine.playPaperPop();
+          } else {
+            b.vy = 0;
+          }
+          const damp = Math.exp(-4.6 * dt);
+          b.vx *= damp;
+          b.vz *= damp;
+          b.avx *= damp;
+          b.avy *= damp;
+          b.avz *= damp;
+          // Settle flat onto nearest 90° cube face once nearly stopped
+          if (Math.hypot(b.vx, b.vz) < 0.08 && Math.abs(b.vy) < 0.05) {
+            const snapX = Math.round(b.rx / (Math.PI * 0.5)) * (Math.PI * 0.5);
+            const snapZ = Math.round(b.rz / (Math.PI * 0.5)) * (Math.PI * 0.5);
+            b.rx += (snapX - b.rx) * Math.min(1, dt * 10);
+            b.rz += (snapZ - b.rz) * Math.min(1, dt * 10);
+          }
+        }
+        // Keep blocks safely within local scatter zone so they never fall off the disc
+        const localR = Math.hypot(b.px, b.pz);
+        if (localR > 1.85) {
+          const s = 1.85 / localR;
+          b.px *= s;
+          b.pz *= s;
+          b.vx *= -0.5;
+          b.vz *= -0.5;
+        }
+      }
+
+      grp.position.set(b.px, b.py, b.pz);
+      grp.rotation.set(b.rx, b.ry, b.rz);
+    }
+    if (blocksRestackingRef.current && allRestacked) {
+      blocksRestackingRef.current = false;
+      blocksScatteredRef.current = false;
+    }
   });
 
   const handleCupTap = (cupIndex: number, e: ThreeEvent<MouseEvent>) => {
@@ -1709,6 +2425,8 @@ function CarouselShellCupsBallAndBlocks() {
 
     if (shellGame.phase === 'idle' || shellGame.phase === 'revealed') {
       carouselStore.startShellGame();
+      // Exact Short "Cheater" peeking blush (`— —`) while cups shuffle!
+      carouselStore.triggerYumiPeeking(2100);
       worldStore.commandWalkTo(
         CAROUSEL_ANCHORS.shellCups[0] - 0.72,
         CAROUSEL_ANCHORS.shellCups[2] - 0.62,
@@ -1724,11 +2442,10 @@ function CarouselShellCupsBallAndBlocks() {
     }
 
     if (shellGame.phase === 'picking') {
-      // 30% chance Yumi playfully cheats by levitating the cup (Short "Cheater"!)
+      // 30% chance Yumi playfully cheats by levitating the cup with her iconic Smug Side-Glance!
       const cheat = Math.random() < 0.3;
       const result = carouselStore.pickShellCup(cupIndex, cheat);
       if (result === 'yumi_cheated') {
-        carouselStore.triggerYumiDizzy(3800);
         worldStore.speakReaction({
           text: "...what? i didn't move it.",
           mood: 'smug',
@@ -1736,6 +2453,8 @@ function CarouselShellCupsBallAndBlocks() {
           durationMs: 4200,
         });
       } else if (result === 'won') {
+        // Exact Short "Cheater" celebration: BOTH hands raised high beside her plum hat (`^ ^` + `u`)!
+        carouselStore.triggerYumiCheering(2600);
         worldStore.speakReaction({
           text: 'oh. you found it.',
           mood: 'happy',
@@ -1756,7 +2475,7 @@ function CarouselShellCupsBallAndBlocks() {
 
   return (
     <group name="carousel_cups_ball_blocks">
-      {/* Ep 10 / Short "Cheater" 3 Inverted Halftone Cups */}
+      {/* Ep 10 / Short "Cheater" 3 Hollow Inverted Halftone Cups */}
       <group position={CAROUSEL_ANCHORS.shellCups} rotation={[0, -0.35, 0]}>
         {[0, 1, 2].map((idx) => (
           <group key={`cupwrap_${idx}`}>
@@ -1771,6 +2490,23 @@ function CarouselShellCupsBallAndBlocks() {
               <circleGeometry args={[0.31, 18]} />
               <meshBasicMaterial map={shadowTex} transparent opacity={0.34} depthWrite={false} />
             </mesh>
+            {/* White Curved Ink Motion-Arc Slash Trail (`step_764_shot_3`) */}
+            <sprite
+              ref={(el) => {
+                cupArcRefs.current[idx] = el;
+              }}
+              position={[CUP_OFFSETS[idx], 0.4, 0.08]}
+              visible={false}
+              raycast={NOOP_RAYCAST}
+            >
+              <spriteMaterial
+                map={cupArcTex}
+                transparent
+                opacity={0.9}
+                depthWrite={false}
+                toneMapped={false}
+              />
+            </sprite>
             <group
               ref={(el) => {
                 cupRefs.current[idx] = el;
@@ -1788,11 +2524,29 @@ function CarouselShellCupsBallAndBlocks() {
               onPointerOut={() => setHover(false)}
               onClick={(e) => handleCupTap(idx, e)}
             >
+              {/* Open-ended halftone cup walls */}
               <mesh position={[0, 0.22, 0]} material={cupMat} castShadow receiveShadow>
-                <cylinderGeometry args={[0.165, 0.245, 0.44, 16]} />
+                <cylinderGeometry args={[0.165, 0.245, 0.44, 18, 1, true]} />
               </mesh>
+              {/* Crisp hollow white inner cavity visible when flipped upright (`step_764_shot_2`) */}
+              <mesh position={[0, 0.22, 0]} material={cupInnerMat}>
+                <cylinderGeometry args={[0.158, 0.236, 0.435, 18, 1, true]} />
+              </mesh>
+              {/* Closed top base of inverted cup */}
+              <mesh position={[0, 0.44, 0]} rotation={[-Math.PI / 2, 0, 0]} material={cupMat} castShadow>
+                <circleGeometry args={[0.165, 18]} />
+              </mesh>
+              {/* Dark inner base shadow inside hollow cup */}
+              <mesh position={[0, 0.434, 0]} rotation={[Math.PI / 2, 0, 0]} material={cupInnerMat}>
+                <circleGeometry args={[0.158, 18]} />
+              </mesh>
+              {/* Bold dark ink circular rim ring around open mouth (`step_764_shot_2`) */}
+              <mesh position={[0, 0.008, 0]} rotation={[Math.PI / 2, 0, 0]} material={cupRimMat}>
+                <torusGeometry args={[0.242, 0.014, 6, 20]} />
+              </mesh>
+              {/* Inverted-hull outer outline */}
               <mesh position={[0, 0.22, 0]} scale={[1.075, 1.045, 1.075]} material={outlineMat}>
-                <cylinderGeometry args={[0.165, 0.245, 0.44, 16]} />
+                <cylinderGeometry args={[0.165, 0.245, 0.44, 18]} />
               </mesh>
             </group>
           </group>
@@ -1851,27 +2605,62 @@ function CarouselShellCupsBallAndBlocks() {
         </group>
       </group>
 
-      {/* Ep 3 / Ep 8 Stacked Monochrome Halftone Cubes (`ep08_05.png`) */}
+      {/* Ep 3 / Ep 8 / Short "Blocks are mean." Interactive Toppling & Re-Stacking Halftone Cubes */}
       <group
         position={CAROUSEL_ANCHORS.blocks}
         onPointerOver={(e) => {
           e.stopPropagation();
-          setHover(true, 'halftone blocks · tap to drop one');
+          setHover(
+            true,
+            blocksScatteredRef.current
+              ? 'halftone blocks · tap to stack back up'
+              : 'halftone blocks · tap to knock over',
+          );
         }}
         onPointerOut={() => setHover(false)}
         onClick={(e) => {
           if (worldStore.getState().drawMode || e.delta > 6) return;
           e.stopPropagation();
           soundEngine.unlock();
-          worldStore.dropPhysicsBlock(true);
+          soundEngine.playPaperPop();
+          worldStore.anim.lookTarget = [
+            CAROUSEL_ANCHORS.blocks[0],
+            0.35,
+            CAROUSEL_ANCHORS.blocks[2],
+          ];
+          if (!blocksScatteredRef.current) {
+            triggerToppleBlocks();
+            worldStore.commandWalkTo(
+              CAROUSEL_ANCHORS.blocks[0] - 0.85,
+              CAROUSEL_ANCHORS.blocks[2] + 0.45,
+              false,
+            );
+            worldStore.speakReaction({
+              text: 'the blocks are mean.',
+              mood: 'annoyed',
+              gesture: 'shrug',
+              durationMs: 4000,
+            });
+          } else {
+            blocksRestackingRef.current = true;
+            worldStore.speakReaction({
+              text: '...okay. stacked again.',
+              mood: 'happy',
+              gesture: 'tilt',
+              durationMs: 3200,
+            });
+          }
         }}
       >
-        {[
-          { pos: [0, 0.18, 0] as [number, number, number], rot: 0.14 },
-          { pos: [0.4, 0.18, 0.1] as [number, number, number], rot: -0.22 },
-          { pos: [0.02, 0.54, -0.02] as [number, number, number], rot: -0.08 },
-        ].map((b, idx) => (
-          <group key={`cblk_${idx}`} position={b.pos} rotation={[0, b.rot, 0]}>
+        {BLOCK_REST_POS.map((pos, idx) => (
+          <group
+            key={`cblk_${idx}`}
+            ref={(el) => {
+              blockRefs.current[idx] = el;
+            }}
+            position={pos}
+            rotation={[0, BLOCK_REST_YAW[idx], 0]}
+          >
             <mesh geometry={blockGeo} material={blockMat} castShadow receiveShadow />
             <mesh geometry={blockGeo} material={outlineMat} scale={[1.07, 1.07, 1.07]} />
             <lineSegments geometry={blockEdgesGeo} material={edgeMat} />

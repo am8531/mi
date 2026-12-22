@@ -346,49 +346,176 @@ export function getFootprintDecalTexture(): THREE.CanvasTexture {
 }
 
 let cachedCarouselSunTex: THREE.CanvasTexture | null = null;
-/**
- * Minimalist Ep 4–10 hand-drawn black-ink sun (open circle + short sketchy radiating rays).
- */
-export function getCarouselSketchSunTexture(): THREE.CanvasTexture {
-  if (cachedCarouselSunTex) return cachedCarouselSunTex;
+let cachedCarouselSunBoilFrames: THREE.CanvasTexture[] | null = null;
+
+function buildSketchSunFrame(frameIdx: number): THREE.CanvasTexture {
   const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d');
   if (ctx) {
+    const rng = createRng(9103 + frameIdx * 7919);
     ctx.clearRect(0, 0, size, size);
     ctx.strokeStyle = CAROUSEL_INK;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    const cx = size * 0.5;
-    const cy = size * 0.5;
+    const cx = size * 0.5 + (rng() - 0.5) * 2.2;
+    const cy = size * 0.5 + (rng() - 0.5) * 2.2;
     const r = 42;
 
-    // Slight hand-drawn double-circle sun body
-    ctx.lineWidth = 4.2;
+    // Hand-drawn wobbly open ink circle (authentic 5 FPS boil matching Ep 4–10)
+    ctx.lineWidth = 4.3;
     ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    const segs = 28;
+    for (let i = 0; i <= segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      const wob = Math.sin(a * 3 + frameIdx * 2.1) * 1.6 + (rng() - 0.5) * 1.4;
+      const px = cx + Math.cos(a) * (r + wob);
+      const py = cy + Math.sin(a) * (r + wob);
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
     ctx.stroke();
 
-    // 10 crisp uneven short ink dash rays
+    // 10 crisp uneven short ink dash rays with frame-to-frame micro-boil
     const rayAngles = [0.08, 0.72, 1.32, 1.94, 2.55, 3.22, 3.85, 4.46, 5.06, 5.66];
     for (let i = 0; i < rayAngles.length; i++) {
-      const a = rayAngles[i];
-      const r0 = r + 14 + (i % 2) * 4;
-      const r1 = r0 + 22 + ((i * 7) % 10);
-      ctx.lineWidth = i % 2 === 0 ? 3.8 : 3.2;
+      const a = rayAngles[i] + (rng() - 0.5) * 0.05;
+      const r0 = r + 14 + (i % 2) * 4 + (rng() - 0.5) * 2.4;
+      const r1 = r0 + 22 + ((i * 7) % 10) + (rng() - 0.5) * 3.2;
+      const mx = cx + Math.cos(a) * ((r0 + r1) * 0.5) + (rng() - 0.5) * 2.6;
+      const my = cy + Math.sin(a) * ((r0 + r1) * 0.5) + (rng() - 0.5) * 2.6;
+      ctx.lineWidth = i % 2 === 0 ? 3.9 : 3.3;
       ctx.beginPath();
       ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
-      ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+      ctx.quadraticCurveTo(mx, my, cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
       ctx.stroke();
     }
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
-  cachedCarouselSunTex = tex;
+  return tex;
+}
+
+/**
+ * Minimalist Ep 4–10 hand-drawn black-ink sun (open circle + short sketchy radiating rays).
+ */
+export function getCarouselSketchSunTexture(): THREE.CanvasTexture {
+  if (cachedCarouselSunTex) return cachedCarouselSunTex;
+  cachedCarouselSunTex = getCarouselSketchSunBoilFrames()[0];
+  return cachedCarouselSunTex;
+}
+
+/**
+ * 3-frame hand-drawn line-boil sequence for the Ep 4–10 sketchy ink sun (5 FPS).
+ */
+export function getCarouselSketchSunBoilFrames(): THREE.CanvasTexture[] {
+  if (cachedCarouselSunBoilFrames) return cachedCarouselSunBoilFrames;
+  cachedCarouselSunBoilFrames = [
+    buildSketchSunFrame(0),
+    buildSketchSunFrame(1),
+    buildSketchSunFrame(2),
+  ];
+  return cachedCarouselSunBoilFrames;
+}
+
+let cachedMailboxEnvelopeTex: THREE.CanvasTexture | null = null;
+/**
+ * Hand-drawn pinkish-red floating envelope outline icon hovering above the mailbox
+ * (exact match to `@moopy33` Short mailbox notification icon).
+ */
+export function getMailboxEnvelopeIconTexture(): THREE.CanvasTexture {
+  if (cachedMailboxEnvelopeTex) return cachedMailboxEnvelopeTex;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // Soft translucent paper fill inside envelope
+    ctx.fillStyle = 'rgba(255, 251, 252, 0.92)';
+    ctx.beginPath();
+    ctx.roundRect(18, 34, 92, 62, 7);
+    ctx.fill();
+
+    // Iconic pinkish-red hand-drawn outline + V flap
+    ctx.strokeStyle = '#df6f87';
+    ctx.lineWidth = 6.2;
+    ctx.beginPath();
+    ctx.roundRect(18, 34, 92, 62, 7);
+    ctx.stroke();
+
+    ctx.lineWidth = 5.4;
+    ctx.beginPath();
+    ctx.moveTo(22, 39);
+    ctx.quadraticCurveTo(64, 72, 106, 39);
+    ctx.stroke();
+
+    // Subtle bottom inner fold lines
+    ctx.lineWidth = 3.6;
+    ctx.strokeStyle = 'rgba(223, 111, 135, 0.52)';
+    ctx.beginPath();
+    ctx.moveTo(23, 91);
+    ctx.lineTo(48, 68);
+    ctx.moveTo(105, 91);
+    ctx.lineTo(80, 68);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedMailboxEnvelopeTex = tex;
+  return tex;
+}
+
+let cachedCupMotionArcTex: THREE.CanvasTexture | null = null;
+/**
+ * Crisp white hand-drawn curved motion-arc slash trail displayed when a shell cup flips upright
+ * (exact match to `@moopy33` Short "Cheater").
+ */
+export function getCupMotionArcTexture(): THREE.CanvasTexture {
+  if (cachedCupMotionArcTex) return cachedCupMotionArcTex;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    ctx.lineCap = 'round';
+
+    // Bold tapering white crescent sweep with crisp thin dark edge so it pops against both snow & daylight
+    ctx.strokeStyle = 'rgba(30, 29, 32, 0.58)';
+    ctx.lineWidth = 13;
+    ctx.beginPath();
+    ctx.arc(64, 76, 44, Math.PI * 1.12, Math.PI * 1.84);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 8.5;
+    ctx.beginPath();
+    ctx.arc(64, 76, 44, Math.PI * 1.1, Math.PI * 1.86);
+    ctx.stroke();
+
+    // Secondary thin inner motion streak
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(64, 76, 31, Math.PI * 1.24, Math.PI * 1.72);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedCupMotionArcTex = tex;
   return tex;
 }
 

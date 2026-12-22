@@ -82,7 +82,7 @@ test('shell game lifecycle transitions idle -> shuffling -> picking -> revealed 
   assert.equal(carouselStore.getSnapshot().shellGame.phase, 'idle');
 });
 
-test('plantViewerFlower appends an anonymous mixed-media flower and triggerYumiDizzy sets timer', () => {
+test('plantViewerFlower appends an anonymous mixed-media flower and triggerYumiDizzy/Peeking/Cheering set timers', () => {
   const before = carouselStore.getSnapshot().viewerFlowers.length;
   const flower = carouselStore.plantViewerFlower();
   assert.ok(flower.height > 0.5);
@@ -90,4 +90,27 @@ test('plantViewerFlower appends an anonymous mixed-media flower and triggerYumiD
 
   carouselStore.triggerYumiDizzy(3000);
   assert.ok(carouselLiveRef.yumiDizzyUntil > 0);
+  carouselStore.triggerYumiPeeking(2000);
+  assert.ok(carouselLiveRef.yumiPeekingUntil > 0);
+  carouselStore.triggerYumiCheering(2400);
+  assert.ok(carouselLiveRef.yumiCheeringUntil > 0);
+});
+
+test('toggleMirrorFallen toggles Ep 11 knocked-over mirror state cleanly and ticTacToe tracks move sequence', () => {
+  assert.equal(carouselStore.getSnapshot().mirrorFallen, false);
+  const fallen = carouselStore.toggleMirrorFallen(true);
+  assert.equal(fallen, true);
+  assert.equal(carouselStore.getSnapshot().mirrorFallen, true);
+  const stoodUp = carouselStore.toggleMirrorFallen(false);
+  assert.equal(stoodUp, false);
+  assert.equal(carouselStore.getSnapshot().mirrorFallen, false);
+
+  carouselStore.resetTicTacToe();
+  const seqBefore = carouselStore.getSnapshot().ticTacToe.lastMoveSeq;
+  const res = carouselStore.playTicTacToeCell(4);
+  assert.equal(res.accepted, true);
+  const after = carouselStore.getSnapshot().ticTacToe;
+  assert.equal(after.lastMoveSeq, seqBefore + 1);
+  assert.equal(after.lastPlayerCell, 4);
+  assert.ok(['none', 'outside_o', 'scribble_x'].includes(res.cheatKind));
 });

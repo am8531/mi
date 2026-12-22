@@ -8,7 +8,7 @@ import {
   CAROUSEL_WINTER_SKY,
   createCarouselHalftoneMaterial,
   getCarouselOutlineMaterial,
-  getCarouselSketchSunTexture,
+  getCarouselSketchSunBoilFrames,
   getDaylightDiscTexture,
   getFootprintDecalTexture,
   getHollowSnowflakeTexture,
@@ -625,14 +625,21 @@ export function CarouselSnowAndFootprints() {
  */
 export function CarouselSketchySun() {
   const era = useCarouselStore().era;
-  const sunTex = useMemo(() => getCarouselSketchSunTexture(), []);
+  const sunFrames = useMemo(() => getCarouselSketchSunBoilFrames(), []);
   const spriteRef = useRef<THREE.Sprite>(null);
+  const lastBoilRef = useRef(0);
 
   useFrame(({ clock }) => {
     if (!spriteRef.current) return;
     const t = clock.getElapsedTime();
     spriteRef.current.position.y = 4.55 + Math.sin(t * 0.45) * 0.08;
     spriteRef.current.material.rotation = Math.sin(t * 0.32) * 0.05;
+    const boilIdx = Math.floor(t * 5) % sunFrames.length;
+    if (boilIdx !== lastBoilRef.current) {
+      lastBoilRef.current = boilIdx;
+      spriteRef.current.material.map = sunFrames[boilIdx];
+      spriteRef.current.material.needsUpdate = true;
+    }
   });
 
   if (era !== 'daylight_void') return null;
@@ -645,7 +652,7 @@ export function CarouselSketchySun() {
       raycast={NOOP_RAYCAST}
     >
       <spriteMaterial
-        map={sunTex}
+        map={sunFrames[0]}
         transparent
         opacity={0.88}
         depthWrite={false}

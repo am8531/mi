@@ -33,6 +33,15 @@ export interface CarouselTicTacToeState {
   board: Array<'' | 'X' | 'O'>;
   turn: 'X' | 'O';
   winner: '' | 'X' | 'O' | 'draw';
+  /** Ep 6 iconic Yumi rule-break: extra O drawn outside the 3x3 ink grid! */
+  extraOutsideO: boolean;
+  /** Ep 6 iconic Yumi rule-break: cell scribbled out with spiral ink loops! */
+  scribbledCell: number | null;
+  /** Incremented every move so the ground canvas plays progressive ink stroke draw-in. */
+  lastMoveSeq: number;
+  lastPlayerCell: number | null;
+  lastYumiCell: number | null;
+  lastCheatKind: 'none' | 'outside_o' | 'scribble_x';
 }
 
 export interface CarouselWorldState {
@@ -62,6 +71,8 @@ export interface CarouselWorldState {
   treeNotes: readonly string[];
   /** Sequence counter bumped whenever Yumi looks in the Ep 11 standing mirror. */
   mirrorInspectSeq: number;
+  /** Ep 11 knocked-flat standing mirror toggle ("did it fall down?"). */
+  mirrorFallen: boolean;
   /** Optional custom easel sketch drawn inside Carousel mode (null = Yumi's canonical Ep 5 ink painting). */
   customEaselDataUrl: string | null;
 }
@@ -231,8 +242,12 @@ export const carouselLiveRef = {
   era: 'ep12_winter' as CarouselEra,
   yumiWearHat: true,
   hasActiveMail: false,
-  /** Timestamp (performance.now()) until which orbiting yellow dizzy stars spin around Yumi's hat. */
+  /** Timestamp (performance.now()) until which orbiting yellow dizzy stars + @ @ eyes show. */
   yumiDizzyUntil: 0,
+  /** Timestamp until which Yumi shows closed-eye peeking blush (`— —`, Short "Cheater"). */
+  yumiPeekingUntil: 0,
+  /** Timestamp until which Yumi raises BOTH white sphere hands high beside her hat (`^ ^` + `u`). */
+  yumiCheeringUntil: 0,
   /** World-space position & live intensity of Yumi's warm amber lantern (Ep 10–12). */
   lanternPos: [1.55, 0.25, -1.15] as [number, number, number],
   lanternIntensity: 1.0,
@@ -299,9 +314,16 @@ class CarouselStore {
         board: ['X', '', 'O', '', 'X', '', '', '', ''],
         turn: 'X',
         winner: '',
+        extraOutsideO: false,
+        scribbledCell: null,
+        lastMoveSeq: 0,
+        lastPlayerCell: null,
+        lastYumiCell: null,
+        lastCheatKind: 'none',
       },
       treeNotes: DEFAULT_TREE_NOTES,
       mirrorInspectSeq: 0,
+      mirrorFallen: false,
       customEaselDataUrl: null,
     };
     carouselLiveRef.enabled = this.state.enabled;
@@ -422,6 +444,22 @@ class CarouselStore {
     carouselLiveRef.yumiDizzyUntil = Math.max(carouselLiveRef.yumiDizzyUntil, now + durationMs);
   }
 
+  public triggerYumiPeeking(durationMs = 1900): void {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    carouselLiveRef.yumiPeekingUntil = Math.max(carouselLiveRef.yumiPeekingUntil, now + durationMs);
+  }
+
+  public triggerYumiCheering(durationMs = 2600): void {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    carouselLiveRef.yumiCheeringUntil = Math.max(carouselLiveRef.yumiCheeringUntil, now + durationMs);
+  }
+
+  public toggleMirrorFallen(fallen?: boolean): boolean {
+    const next = fallen !== undefined ? fallen : !this.state.mirrorFallen;
+    this.commit({ mirrorFallen: next });
+    return next;
+  }
+
   public setCustomEaselDataUrl(url: string | null): void {
     this.commit({ customEaselDataUrl: url });
   }
@@ -483,35 +521,59 @@ class CarouselStore {
     accepted: boolean;
     winner: '' | 'X' | 'O' | 'draw';
     yumiMove: number;
+    cheatKind: 'none' | 'outside_o' | 'scribble_x';
   } {
     const ttt = this.state.ticTacToe;
     if (cellIndex < 0 || cellIndex > 8) {
-      return { accepted: false, winner: ttt.winner, yumiMove: -1 };
+      return { accepted: false, winner: ttt.winner, yumiMove: -1, cheatKind: 'none' };
     }
     // If previous game finished, tapping any cell starts a fresh round cleanly
-    const baseBoard: Array<'' | 'X' | 'O'> =
-      ttt.winner !== '' ? ['', '', '', '', '', '', '', '', ''] : [...ttt.board];
+    const freshRound = ttt.winner !== '';
+    const baseBoard: Array<'' | 'X' | 'O'> = freshRound
+      ? ['', '', '', '', '', '', '', '', '']
+      : [...ttt.board];
     if (baseBoard[cellIndex] !== '') {
-      return { accepted: false, winner: ttt.winner, yumiMove: -1 };
+      return { accepted: false, winner: ttt.winner, yumiMove: -1, cheatKind: 'none' };
     }
     baseBoard[cellIndex] = 'X';
     let winner = checkTicTacToeWinner(baseBoard);
     let yumiMove = -1;
+    let extraOutsideO = freshRound ? false : ttt.extraOutsideO;
+    let scribbledCell = freshRound ? null : ttt.scribbledCell;
+    let cheatKind: 'none' | 'outside_o' | 'scribble_x' = 'none';
+
     if (winner === '') {
       yumiMove = pickYumiTicTacToeMove(baseBoard);
       if (yumiMove >= 0) {
         baseBoard[yumiMove] = 'O';
         winner = checkTicTacToeWinner(baseBoard);
       }
+      // Iconic Ep 6 cheeky rule-break (~22% chance after move 3): Yumi adds an extra O outside the 3x3 grid!
+      const filledCount = baseBoard.filter(Boolean).length;
+      if (!extraOutsideO && filledCount >= 4 && winner === '' && Math.random() < 0.24) {
+        extraOutsideO = true;
+        cheatKind = 'outside_o';
+      }
+    } else if (winner === 'X' && scribbledCell === null && Math.random() < 0.35) {
+      // Iconic Ep 6 sore-loser scribble-out on one X cell!
+      scribbledCell = cellIndex;
+      cheatKind = 'scribble_x';
     }
+
     this.commit({
       ticTacToe: {
         board: baseBoard,
         turn: 'X',
         winner,
+        extraOutsideO,
+        scribbledCell,
+        lastMoveSeq: ttt.lastMoveSeq + 1,
+        lastPlayerCell: cellIndex,
+        lastYumiCell: yumiMove >= 0 ? yumiMove : null,
+        lastCheatKind: cheatKind,
       },
     });
-    return { accepted: true, winner, yumiMove };
+    return { accepted: true, winner, yumiMove, cheatKind };
   }
 
   public resetTicTacToe(): void {
@@ -520,6 +582,12 @@ class CarouselStore {
         board: ['', '', '', '', '', '', '', '', ''],
         turn: 'X',
         winner: '',
+        extraOutsideO: false,
+        scribbledCell: null,
+        lastMoveSeq: this.state.ticTacToe.lastMoveSeq + 1,
+        lastPlayerCell: null,
+        lastYumiCell: null,
+        lastCheatKind: 'none',
       },
     });
   }

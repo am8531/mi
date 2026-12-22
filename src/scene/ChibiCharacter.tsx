@@ -2034,7 +2034,10 @@ export function ChibiCharacter() {
       isCarrying: anim.isCarrying,
       isWindingCarousel: anim.isWindingCarousel,
       isSwingingNet: anim.isSwingingNet,
-      heldProp: activeHeldProp,
+      heldProp:
+        carouselLiveRef.enabled && carouselLiveRef.hasActiveMail && activeHeldProp === 'none'
+          ? 'letter'
+          : activeHeldProp,
       emoteGlyphOverride:
         carouselLiveRef.enabled && storeState.isThinking ? 'none' : emoteOverride,
       emoteTriggerSeq,
@@ -2049,13 +2052,17 @@ export function ChibiCharacter() {
       showEmoteGlyphs: storeState.settings.showEmoteGlyphs,
       outfitTheme: carouselLiveRef.enabled ? 'plum' : storeState.settings.outfitTheme,
       hairColorHex: carouselLiveRef.enabled
-        ? '#37356e'
+        ? '#302d5e'
         : mapHairColorToHex(storeState.settings.hairColor),
       outlineThickness: tune.world.inkOutlineThickness,
       carouselMode: carouselLiveRef.enabled,
       isDizzy:
         carouselLiveRef.enabled &&
         (nowPerfMs < carouselLiveRef.yumiDizzyUntil || isBonkedNow),
+      isPeeking:
+        carouselLiveRef.enabled && nowPerfMs < carouselLiveRef.yumiPeekingUntil,
+      isCheering:
+        carouselLiveRef.enabled && nowPerfMs < carouselLiveRef.yumiCheeringUntil,
       nightFactor: carouselLiveRef.enabled
         ? carouselLiveRef.era === 'twilight'
           ? 0.48

@@ -206,8 +206,12 @@ export interface MiRigInput {
   hasActiveTimedReaction?: boolean;
   /** Authentic @moopy33 Project Carousel face, hop-waddle physics, and dizzy-star rig. */
   carouselMode?: boolean;
-  /** Shows orbiting yellow 5-point cartoon stars around Yumi's hat brim (Short "Cheater" / block bonk). */
+  /** Shows 3 orbiting yellow 5-point cartoon stars + @ @ spiral eyes (Ep 6 / Ep 10 / Short "Cheater"). */
   isDizzy?: boolean;
+  /** Shows closed-eye peeking blush (`— —`, Short "Cheater" "No peeking."). */
+  isPeeking?: boolean;
+  /** Raises both white sphere hands high beside Yumi's hat (`^ ^` + `u` victory cheer). */
+  isCheering?: boolean;
 }
 
 export interface MiPalette {
@@ -269,8 +273,8 @@ export const MI_OUTFIT_PALETTES: Record<MiOutfitTheme, Partial<MiPalette>> = {
 };
 
 const BASE_PALETTE: MiPalette = {
-  skin: '#f7eee1',
-  hair: '#37356e',
+  skin: '#f4ebe1',
+  hair: '#302d5e',
   cloak: '#3d427e',
   dress: '#7a4362',
   collar: '#f7f3ea',
@@ -558,13 +562,13 @@ function bobHemLocalY(phi: number): number {
   const bangEdge = 0.77;
   const trans = 0.14;
 
-  // Crisp straight bangs with 2 clean V-notches right above the eyes (matches reference!)
-  let bangY = 0.395;
-  for (const nc of [-0.30, 0.30]) {
+  // Exact @moopy33 straight blunt bangs ending right above Yumi's eyes with 2 crisp narrow V-notches
+  let bangY = 0.378;
+  for (const nc of [-0.26, 0.24]) {
     const d = Math.abs(phi - nc);
-    const hw = 0.115;
+    const hw = 0.072;
     if (d < hw) {
-      bangY += 0.082 * (1.0 - d / hw);
+      bangY += 0.068 * (1.0 - d / hw);
     }
   }
 
@@ -1022,6 +1026,9 @@ class MiFaceCanvas {
     blinkClosed: number;
     rigView?: ExpressionRigRenderView;
     carouselMode?: boolean;
+    isDizzy?: boolean;
+    isPeeking?: boolean;
+    isCheering?: boolean;
   }): void {
     if (params.carouselMode) {
       this.renderCarouselFace(params);
@@ -1449,11 +1456,24 @@ class MiFaceCanvas {
   }
 
   /**
-   * 1:1 Authentic @moopy33 Project Carousel Face Renderer (Ep 1–12):
-   * Pure matte #1E1D20 vertical oval bean eyes (ZERO anime eyelashes, ZERO iris highlights,
-   * ZERO floating separate eyebrows, ZERO permanent blush), crisp direct lid cuts (\ / mad, / \ sad),
-   * clean happy arches (^ ^) with rosy pink horizontal ovals, hollow O O shock rings,
-   * and minimalist silent resting face with clean small 'o' speaking lip-sync.
+   * 1:1 Pixel-Faithful `@moopy33` Project Carousel Face Renderer (rebuilt directly from forensic
+   * close-ups across Ep 1–12 & Shorts: `Cheater`, `Shes mad.`, `Don't look at me`, `Blocks are mean.`,
+   * `you and me(2/2)`, `Question`, `Garden`, `at some point.`, `parallels`, `Tomorrow`):
+   * - Clean matte warm ivory face (ZERO muddy chin shadow, ZERO anime lashes, ZERO catchlights,
+   *   ZERO separate eyebrows, ZERO flapping talking mouth!)
+   * - Compact solid matte `#1d1a2b` vertical rounded pill eyes (`rx=22, ry=35`) spaced wide below bangs
+   * - Full 11 canonical swapped expressions:
+   *   1. Dizzy (`@ @` ink spirals + tiny `o` dot mouth + pink oval cheek blush)
+   *   2. Blink / Peeking / Sleepy (`— —` crisp flat dashes + optional rosy blush)
+   *   3. Cheeky Closed-Eye Grin (`— —` + wide solid filled dark `D` grin + pink blush)
+   *   4. Happy / Cheering (`◠ ◠` compact gentle arches + tiny centered `u` smile + pink blush)
+   *   5. Flustered (`> <` crisp chevrons + pink blush)
+   *   6. Smug / Side-Glance (**ONLY expression with WHITE SCLERA**: flat top lid + white sclera + shifted dark pupil)
+   *   7. Half-Lidded Deadpan (`⌒ ⌒` flat horizontal cut across top of compact pills + optional blush)
+   *   8. Angry / Grumpy (`\ /` inward diagonal top cut + pink blush; mouthless or tiny `︵` frown when huffy)
+   *   9. Sad / Somber (`/ \` outward drooping diagonal top cut + tiny centered downward `︵` frown)
+   *  10. Surprised / Startled (slightly taller solid dark `#1d1a2b` pills, ZERO hollow rings, ZERO mouth)
+   *  11. Neutral / Idle / Curious (compact solid matte `#1d1a2b` vertical rounded pills, ZERO mouth, ZERO blush)
    */
   private renderCarouselFace(params: {
     emotion: string;
@@ -1465,23 +1485,26 @@ class MiFaceCanvas {
     blushIntensity: number;
     blinkClosed: number;
     rigView?: ExpressionRigRenderView;
+    isDizzy?: boolean;
+    isPeeking?: boolean;
+    isCheering?: boolean;
   }): void {
     const emo = (params.emotion || 'neutral').toLowerCase();
     const rigBlink = params.rigView ? params.rigView.blinkClosed : 0;
     const blinkAmt = Math.max(params.blinkClosed, rigBlink);
-    const speakAmt = Math.max(
-      clamp(params.speakOpen, 0, 1),
-      params.rigView ? clamp(params.rigView.channels[CH_MOUTH_OPEN], 0, 1) * 0.7 : 0,
-    );
+    const isDizzy = Boolean(params.isDizzy || emo === 'dizzy_overwhelmed');
+    const isPeeking = Boolean(params.isPeeking);
+    const isCheering = Boolean(params.isCheering);
 
     const key = [
-      'carousel',
+      'carousel_v2',
       emo,
-      Math.round(params.eyeDartX * 24),
-      Math.round(params.eyeDartY * 24),
+      isDizzy ? 1 : 0,
+      isPeeking ? 1 : 0,
+      isCheering ? 1 : 0,
+      Math.round(params.eyeDartX * 16),
+      Math.round(params.eyeDartY * 16),
       Math.round(params.eyeSquintHappy * 10),
-      Math.round(speakAmt * 14),
-      Math.round(params.blushIntensity * 10),
       blinkAmt > 0.5 ? 1 : 0,
     ].join('|');
 
@@ -1493,60 +1516,98 @@ class MiFaceCanvas {
     const H = 512;
     ctx.clearRect(0, 0, W, H);
 
-    // Subtle soft lower-chin shadow matching original Project Carousel head modeling
-    const chinGrad = ctx.createLinearGradient(0, 385, 0, 512);
-    chinGrad.addColorStop(0, 'rgba(166, 146, 128, 0.0)');
-    chinGrad.addColorStop(1, 'rgba(166, 146, 128, 0.14)');
-    ctx.fillStyle = chinGrad;
-    ctx.fillRect(0, 385, W, 127);
+    const ink = '#1d1a2b';
+    const blushCol = 'rgba(240, 155, 163, 0.54)';
+    const gx = clamp(params.eyeDartX, -1, 1) * 14;
+    const gy = clamp(params.eyeDartY, -1, 1) * 9;
 
-    const ink = '#1e1d20';
-    const gx = clamp(params.eyeDartX, -1, 1) * 18;
-    const gy = clamp(params.eyeDartY, -1, 1) * 11;
-    const eyeSpan = 96;
-    const eyeY = 278 + gy;
+    // Exact @moopy33 proportions: compact vertical pills tucked neatly under blunt bangs
+    const eyeSpan = 88;
+    const eyeY = 304 + gy;
     const leftX = W * 0.5 - eyeSpan + gx;
     const rightX = W * 0.5 + eyeSpan + gx;
     const sides: ReadonlyArray<{ x: number; sign: 1 | -1 }> = [
-      { x: leftX, sign: 1 },
+      { x: leftX, sign: 1 },  // +1 = inner toward center
       { x: rightX, sign: -1 },
     ];
+    const pillRx = 22;
+    const pillRy = 35;
 
     const isSleep = emo === 'sleepy' || emo === 'sleepy_drowsy' || emo === 'sleepy_heavy';
+    const isCheekyGrin =
+      !isCheering &&
+      (emo === 'joyful_giddy' ||
+        emo === 'cheeky_blep' ||
+        emo === 'teasing_wink' ||
+        emo === 'playful_spark');
     const isHappy =
+      isCheering ||
       emo === 'happy' ||
-      emo === 'joyful_giddy' ||
+      emo === 'beaming_joy' ||
+      emo === 'gentle_smile' ||
+      emo === 'giggling_squint' ||
       emo === 'tender' ||
       emo === 'cozy' ||
-      params.eyeSquintHappy > 0.72;
+      emo === 'adore_brief' ||
+      params.eyeSquintHappy > 0.78;
+    const isFlustered =
+      emo === 'bashful_flustered' ||
+      emo === 'flustered_blush' ||
+      emo === 'embarrassed_hide' ||
+      emo === 'shy' ||
+      emo === 'shy_avert';
+    const isSmugSideGlance =
+      emo === 'smug' ||
+      emo === 'smug_cat' ||
+      emo === 'scheming_grin' ||
+      emo === 'mischievous' ||
+      emo === 'skeptical_squint' ||
+      emo === 'detective_peer' ||
+      emo === 'awkward_sweat';
+    const isDeadpan =
+      emo === 'focused' ||
+      emo === 'pondering_hmm' ||
+      emo === 'confused' ||
+      emo === 'confused_tilt' ||
+      emo === 'quizzical_onebrow' ||
+      emo === 'spacing_out';
     const isMad =
-      emo === 'annoyed' || emo === 'pouty' || emo === 'sulky' || emo === 'huffy_glare';
+      emo === 'annoyed' ||
+      emo === 'pouty' ||
+      emo === 'pouty_cheeks' ||
+      emo === 'sulky' ||
+      emo === 'huffy_glare' ||
+      emo === 'tsundere_avert';
+    const isVeryMad = emo === 'sulky' || emo === 'huffy_glare';
     const isSad =
       emo === 'sad' ||
       emo === 'lonely' ||
       emo === 'wistful' ||
       emo === 'lonely_wistful' ||
-      emo === 'gloomy_shadow';
-    const isShock =
+      emo === 'gloomy_shadow' ||
+      emo === 'touched_teary';
+    const isSurprised =
       emo === 'surprised' ||
       emo === 'startled' ||
       emo === 'startled_pinprick' ||
       emo === 'awe_struck' ||
-      emo === 'dramatic_gasp';
-    const isSmug = emo === 'smug' || emo === 'mischievous';
-    const isShy = emo === 'shy' || emo === 'bashful_flustered';
-    const isConfused = emo === 'confused' || emo === 'confused_tilt' || emo === 'quizzical_onebrow';
+      emo === 'dramatic_gasp' ||
+      emo === 'fascinated_sparkle' ||
+      emo === 'eureka_aha';
 
-    // Cheek blush ONLY when genuinely happy or shy/bashful (NEVER permanently painted on resting face!)
-    if (isHappy || isShy) {
-      const bAlpha = isShy ? 0.58 : 0.48;
+    const drawPinkOvalBlush = () => {
       ctx.save();
-      ctx.fillStyle = `rgba(235, 138, 156, ${bAlpha})`;
+      ctx.fillStyle = blushCol;
       ctx.beginPath();
-      ctx.ellipse(leftX - 28, eyeY + 56, 26, 13, 0, 0, Math.PI * 2);
-      ctx.ellipse(rightX + 28, eyeY + 56, 26, 13, 0, 0, Math.PI * 2);
+      ctx.ellipse(leftX - 24, eyeY + 38, 22, 11, 0, 0, Math.PI * 2);
+      ctx.ellipse(rightX + 24, eyeY + 38, 22, 11, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
+    };
+
+    // Rosy oval cheek blush ONLY on expressions that show it in @moopy33's videos
+    if (isDizzy || isPeeking || isCheekyGrin || isHappy || isFlustered || isMad || isDeadpan) {
+      drawPinkOvalBlush();
     }
 
     ctx.strokeStyle = ink;
@@ -1554,134 +1615,212 @@ class MiFaceCanvas {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    const drawClippedBeanEye = (
+    const drawPill = (cx: number, cy: number, rx: number, ry: number) => {
+      const r = rx;
+      const straight = Math.max(0, ry - rx);
+      ctx.beginPath();
+      ctx.moveTo(cx - r, cy - straight);
+      ctx.arc(cx, cy - straight, r, Math.PI, 0, false);
+      ctx.lineTo(cx + r, cy + straight);
+      ctx.arc(cx, cy + straight, r, 0, Math.PI, false);
+      ctx.closePath();
+      ctx.fill();
+    };
+
+    const drawSlicedPill = (
       cx: number,
       cy: number,
       sign: 1 | -1,
       dropFrac: number,
       tiltRad: number,
     ) => {
-      const rx = 34;
-      const ry = 48;
-      const lidY = cy - ry + dropFrac * (ry * 2.0);
+      const lidY = cy - pillRy + dropFrac * (pillRy * 2.0);
       ctx.save();
       ctx.translate(cx, lidY);
       ctx.rotate(tiltRad * sign);
       ctx.save();
       ctx.beginPath();
-      ctx.rect(-rx - 22, 0, (rx + 22) * 2, ry * 2.4);
+      ctx.rect(-pillRx - 18, 0, (pillRx + 18) * 2, pillRy * 2.4);
       ctx.clip();
       ctx.fillStyle = ink;
-      ctx.beginPath();
-      ctx.ellipse(0, cy - lidY, rx, ry, 0, 0, Math.PI * 2);
-      ctx.fill();
+      drawPill(0, cy - lidY, pillRx, pillRy);
       ctx.restore();
+      // Tight clean top edge stroke flush with the eye width (NO wide floating brows!)
       ctx.strokeStyle = ink;
-      ctx.lineWidth = 9.5;
+      ctx.lineWidth = 6.5;
       ctx.beginPath();
-      ctx.moveTo(-rx - 10, 0);
-      ctx.lineTo(rx + 10, 0);
+      ctx.moveTo(-pillRx - 4, 0);
+      ctx.lineTo(pillRx + 4, 0);
       ctx.stroke();
       ctx.restore();
     };
 
-    if (blinkAmt > 0.5 || isSleep) {
-      // Clean flat horizontal blink / sleep dashes (Ep 12 goodnight)
-      ctx.lineWidth = 10.5;
+    const mouthX = W * 0.5 + gx * 0.28;
+    const mouthY = eyeY + 52;
+
+    if (isDizzy) {
+      // 1. Ep 6 / Ep 10 Dizzy: hand-drawn dark ink spirals (@ @) + tiny circular 'o' dot mouth
+      ctx.lineWidth = 5.5;
       for (const s of sides) {
         ctx.beginPath();
-        ctx.moveTo(s.x - 32, eyeY + 6);
-        ctx.lineTo(s.x + 32, eyeY + 6);
+        const turns = 2.45;
+        const steps = 42;
+        for (let k = 0; k <= steps; k++) {
+          const u = k / steps;
+          const a = u * turns * Math.PI * 2;
+          const r = 3 + u * 23;
+          const px = s.x + Math.cos(a) * r;
+          const py = eyeY + Math.sin(a) * r;
+          if (k === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
         ctx.stroke();
       }
+      // Tiny dark circular 'o' mouth (`step_695_shot_2`)
+      ctx.fillStyle = ink;
+      ctx.beginPath();
+      ctx.arc(mouthX, mouthY - 4, 7.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (isPeeking || blinkAmt > 0.5 || isSleep) {
+      // 2. Blink / Closed / Peeking ("No peeking."): flat horizontal dark ink dashes (— —)
+      ctx.lineWidth = 8.5;
+      for (const s of sides) {
+        ctx.beginPath();
+        ctx.moveTo(s.x - 22, eyeY + 4);
+        ctx.lineTo(s.x + 22, eyeY + 4);
+        ctx.stroke();
+      }
+    } else if (isCheekyGrin) {
+      // 3. Short "Don't look at me" ("only with you."): closed dashes (— —) + solid filled dark D grin!
+      ctx.lineWidth = 8.0;
+      for (const s of sides) {
+        ctx.beginPath();
+        ctx.moveTo(s.x - 21, eyeY + 2);
+        ctx.quadraticCurveTo(s.x, eyeY - 4, s.x + 21, eyeY + 2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = ink;
+      ctx.beginPath();
+      ctx.moveTo(mouthX - 24, mouthY - 12);
+      ctx.lineTo(mouthX + 24, mouthY - 12);
+      ctx.quadraticCurveTo(mouthX + 22, mouthY + 22, mouthX, mouthY + 22);
+      ctx.quadraticCurveTo(mouthX - 22, mouthY + 22, mouthX - 24, mouthY - 12);
+      ctx.closePath();
+      ctx.fill();
     } else if (isHappy) {
-      // Signature Ep 8 happy curved arches (^ ^) with soft pink cheek ovals
-      ctx.lineWidth = 12.0;
+      // 4. Short "Cheater" / Ep 10 Happy: neat compact smooth arches (◠ ◠) + delicate tiny 'u' smile!
+      ctx.lineWidth = 8.0;
       for (const s of sides) {
         ctx.beginPath();
-        ctx.moveTo(s.x - 34, eyeY + 14);
-        ctx.quadraticCurveTo(s.x, eyeY - 26, s.x + 34, eyeY + 14);
+        ctx.moveTo(s.x - 21, eyeY + 8);
+        ctx.quadraticCurveTo(s.x, eyeY - 17, s.x + 21, eyeY + 8);
         ctx.stroke();
       }
-    } else if (isShock) {
-      // Crisp hollow white circles with bold #1E1D20 ink rings (O O)
-      ctx.fillStyle = '#faf6ee';
-      ctx.lineWidth = 10.5;
+      // Tiny centered dark 'u' smile (`step_560.png`)
+      ctx.lineWidth = 5.5;
+      ctx.beginPath();
+      ctx.moveTo(mouthX - 10, mouthY - 6);
+      ctx.quadraticCurveTo(mouthX, mouthY + 7, mouthX + 10, mouthY - 6);
+      ctx.stroke();
+    } else if (isFlustered) {
+      // 5. Ep 9 Flustered (> <): crisp chevron eyes + pink oval cheek blush, mouthless
+      ctx.lineWidth = 8.0;
+      // Left '>'
+      ctx.beginPath();
+      ctx.moveTo(leftX - 18, eyeY - 14);
+      ctx.lineTo(leftX + 14, eyeY + 2);
+      ctx.lineTo(leftX - 18, eyeY + 18);
+      ctx.stroke();
+      // Right '<'
+      ctx.beginPath();
+      ctx.moveTo(rightX + 18, eyeY - 14);
+      ctx.lineTo(rightX - 14, eyeY + 2);
+      ctx.lineTo(rightX + 18, eyeY + 18);
+      ctx.stroke();
+    } else if (isSmugSideGlance) {
+      // 6. Short "Cheater" / Ep 9 Smug Side-Glance:
+      //    THE ONLY EXPRESSION WITH WHITE SCLERA + flat dark top lid + shifted dark iris!
+      const lookDir = params.eyeDartX < -0.15 ? -1 : 1;
       for (const s of sides) {
+        const lidY = eyeY - 10;
+        const wRx = 26;
+        const wRy = 26;
+
+        // Clean pure white semi-oval sclera below flat upper lid
+        ctx.save();
         ctx.beginPath();
-        ctx.ellipse(s.x, eyeY, 34, 44, 0, 0, Math.PI * 2);
+        ctx.rect(s.x - wRx - 6, lidY, (wRx + 6) * 2, wRy * 2.2);
+        ctx.clip();
+
+        ctx.beginPath();
+        ctx.ellipse(s.x, lidY + 6, wRx, wRy, 0, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
         ctx.fill();
+
+        // Clip dark iris cleanly inside the white sclera curve so it hugs the side edge sharply
+        ctx.save();
+        ctx.clip();
+        ctx.fillStyle = ink;
+        ctx.beginPath();
+        ctx.ellipse(s.x + lookDir * 11, lidY + 11, 14, 17, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        ctx.beginPath();
+        ctx.ellipse(s.x, lidY + 6, wRx, wRy, 0, 0, Math.PI * 2);
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = 4.5;
+        ctx.stroke();
+        ctx.restore();
+
+        // Crisp flat dark horizontal upper eyelid line
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = 7.5;
+        ctx.beginPath();
+        ctx.moveTo(s.x - wRx - 4, lidY);
+        ctx.lineTo(s.x + wRx + 4, lidY);
         ctx.stroke();
       }
+      // Mouthless — exact match to `step_764_shot_2` & `step_560_shot_4`!
     } else if (isMad) {
-      // Exact Ep 6 / Ep 5 / Short "Shes mad" straight inward-slanted cuts (\ /)
+      // 7. Short "Blocks are mean." / Ep 6 Angry (\ /): inward diagonal cut on compact pills
       for (const s of sides) {
-        drawClippedBeanEye(s.x, eyeY, s.sign, 0.36, 0.32);
+        drawSlicedPill(s.x, eyeY, s.sign, 0.36, 0.34);
+      }
+      if (isVeryMad) {
+        // Tiny centered downward frown `︵` (`Shes mad.`)
+        ctx.lineWidth = 5.5;
+        ctx.beginPath();
+        ctx.moveTo(mouthX - 9, mouthY + 2);
+        ctx.quadraticCurveTo(mouthX, mouthY - 7, mouthX + 9, mouthY + 2);
+        ctx.stroke();
       }
     } else if (isSad) {
-      // Gentle outward-sloping worried/lonely cuts (/ \)
+      // 8. Short "Question" ("...yes.") Sad (/ \): outward-drooping cuts + tiny downward frown `︵`
       for (const s of sides) {
-        drawClippedBeanEye(s.x, eyeY, s.sign, 0.34, -0.26);
+        drawSlicedPill(s.x, eyeY, s.sign, 0.35, -0.32);
       }
-    } else if (isSmug) {
-      // Flat calm half-lids across upper half
-      for (const s of sides) {
-        drawClippedBeanEye(s.x, eyeY, s.sign, 0.42, 0.0);
-      }
-    } else if (isConfused) {
-      // Subtle asymmetric puzzled look: one open oval, one gentle flat half-lid
+      ctx.lineWidth = 5.5;
       ctx.beginPath();
-      ctx.ellipse(leftX, eyeY, 34, 48, 0, 0, Math.PI * 2);
-      ctx.fill();
-      drawClippedBeanEye(rightX, eyeY, -1, 0.34, 0.12);
+      ctx.moveTo(mouthX - 9, mouthY + 3);
+      ctx.quadraticCurveTo(mouthX, mouthY - 6, mouthX + 9, mouthY + 3);
+      ctx.stroke();
+    } else if (isDeadpan) {
+      // 9. Short "you and me(2/2)" ("no.") Half-Lidded Deadpan: flat upper lid cutting lower semicircles
+      for (const s of sides) {
+        drawSlicedPill(s.x, eyeY, s.sign, 0.45, 0.04);
+      }
+    } else if (isSurprised) {
+      // 10. Ep 11 Surprised ("did it fall down?"): slightly taller solid matte dark pills (NO hollow white rings!)
+      for (const s of sides) {
+        drawPill(s.x, eyeY - 2, 24, 42);
+      }
     } else {
-      // CANONICAL RESTING PROJECT CAROUSEL EYES (Ep 1–12):
-      // Pure solid matte #1E1D20 vertical oval beans — clean, soulful, iconic, ZERO anime clutter!
-      const shiftX = isShy ? 10 : 0;
+      // 11. CANONICAL RESTING PROJECT CAROUSEL EYES (Ep 1–12):
+      //     Compact solid matte #1d1a2b vertical rounded pills — ZERO mouth, ZERO brows, ZERO catchlights!
       for (const s of sides) {
-        ctx.beginPath();
-        ctx.ellipse(s.x + shiftX, eyeY, 34, 48, 0, 0, Math.PI * 2);
-        ctx.fill();
+        drawPill(s.x, eyeY, pillRx, pillRy);
       }
-    }
-
-    // Minimalist Mouth: completely clean when idle/neutral; quiet small 'o' when speaking or shocked!
-    const mouthX = W * 0.5 + gx * 0.3;
-    const mouthY = 366 + gy * 0.3;
-    if (speakAmt > 0.16) {
-      const mRx = lerp(8.0, 13.5, speakAmt);
-      const mRy = lerp(8.5, 14.5, speakAmt);
-      ctx.fillStyle = '#e7dcd0';
-      ctx.lineWidth = 7.5;
-      ctx.beginPath();
-      ctx.ellipse(mouthX, mouthY, mRx, mRy, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    } else if (isShock) {
-      ctx.fillStyle = '#e7dcd0';
-      ctx.lineWidth = 7.0;
-      ctx.beginPath();
-      ctx.ellipse(mouthX, mouthY, 8.5, 10.0, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    } else if (isMad) {
-      ctx.lineWidth = 6.5;
-      ctx.beginPath();
-      ctx.moveTo(mouthX - 10, mouthY + 3);
-      ctx.lineTo(mouthX + 10, mouthY + 3);
-      ctx.stroke();
-    } else if (isSmug) {
-      ctx.lineWidth = 6.2;
-      ctx.beginPath();
-      ctx.moveTo(mouthX - 8, mouthY + 2);
-      ctx.quadraticCurveTo(mouthX + 2, mouthY + 5, mouthX + 11, mouthY - 3);
-      ctx.stroke();
-    } else if (emo === 'joyful_giddy') {
-      ctx.lineWidth = 6.5;
-      ctx.beginPath();
-      ctx.moveTo(mouthX - 11, mouthY - 1);
-      ctx.quadraticCurveTo(mouthX, mouthY + 8, mouthX + 11, mouthY - 1);
-      ctx.stroke();
     }
 
     this.texture.needsUpdate = true;
@@ -2460,16 +2599,29 @@ class MiEmoteGlyphSprite {
     } else if (kind === 'exclaim_question' || kind === 'bonked') {
       drawOutlineText('!?', 0, 0, '800 112px "DM Sans", system-ui, sans-serif');
     } else if (kind === 'sweat') {
-      ctx.beginPath();
-      ctx.moveTo(0, -34);
-      ctx.bezierCurveTo(22, -4, 24, 26, 0, 30);
-      ctx.bezierCurveTo(-24, 26, -22, -4, 0, -34);
-      ctx.closePath();
-      ctx.lineWidth = 8;
-      ctx.strokeStyle = inkHex;
-      ctx.stroke();
-      ctx.fillStyle = '#7bb8f0';
-      ctx.fill();
+      // Exact Ep 2 / Ep 9 / Short "Don't look at me" 3 radial sky-blue sweatdrops!
+      const drops: ReadonlyArray<{ x: number; y: number; rot: number; sc: number }> = [
+        { x: -34, y: 12, rot: -0.45, sc: 0.72 },
+        { x: 0, y: -14, rot: -0.1, sc: 0.92 },
+        { x: 34, y: -2, rot: 0.35, sc: 0.74 },
+      ];
+      for (const d of drops) {
+        ctx.save();
+        ctx.translate(d.x, d.y);
+        ctx.rotate(d.rot);
+        ctx.scale(d.sc, d.sc);
+        ctx.beginPath();
+        ctx.moveTo(0, -28);
+        ctx.bezierCurveTo(16, -2, 18, 22, 0, 26);
+        ctx.bezierCurveTo(-18, 22, -16, -2, 0, -28);
+        ctx.closePath();
+        ctx.fillStyle = '#7bb8f0';
+        ctx.fill();
+        ctx.lineWidth = 7;
+        ctx.strokeStyle = inkHex;
+        ctx.stroke();
+        ctx.restore();
+      }
     } else if (kind === 'music') {
       drawOutlineText('♪', -22, 10, '900 92px ui-rounded, system-ui, sans-serif');
       drawOutlineText('♫', 36, -24, '900 66px ui-rounded, system-ui, sans-serif');
@@ -2635,6 +2787,22 @@ function buildDetachedPuffHandGroup(
     const bag = new THREE.Mesh(bagGeo, bagMat);
     bag.position.set(0.0, 0.095, 0.72);
     bag.rotation.x = Math.PI * 0.90;
+    // Ep 8 White Crescent Motion-Arc VFX around Butterfly Net when swinging (`step_722_shot_3`)
+    const slashGeo = new THREE.RingGeometry(0.24, 0.36, 18, 1, -0.8, 2.2);
+    const slashMat = new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const netSlash = new THREE.Mesh(slashGeo, slashMat);
+    netSlash.name = 'mi_prop_net_slash';
+    netSlash.position.set(0.0, 0.18, 0.62);
+    netSlash.rotation.set(0.25, 0.2, 0);
+    netSlash.visible = false;
+    netGroup.add(netSlash);
+
     netGroup.add(pole, poleOut, hoop, bag);
     netGroup.visible = false;
     propsRoot.add(netGroup);
@@ -2680,6 +2848,38 @@ function buildDetachedPuffHandGroup(
     canGroup.add(canBody, canBodyOut, spout, spoutOut);
     canGroup.visible = false;
     propsRoot.add(canGroup);
+
+    // 5. Ep 4 Folded Paper Envelope (`!mail` held flat between both white hands, `step_753_shot_2`)
+    const letterGroup = new THREE.Group();
+    letterGroup.name = 'mi_prop_letter';
+    const envGeo = new THREE.BoxGeometry(0.24, 0.025, 0.16);
+    const envMat = new THREE.MeshBasicMaterial({ color: '#faf6ec' });
+    const envMesh = new THREE.Mesh(envGeo, envMat);
+    envMesh.position.set(-0.11, 0.01, 0.02);
+    envMesh.rotation.x = 0.25;
+    const envOut = new THREE.Mesh(envGeo, fineOutlineMat);
+    envOut.position.copy(envMesh.position);
+    envOut.rotation.copy(envMesh.rotation);
+    const sealGeo = new THREE.CircleGeometry(0.024, 8);
+    const sealMesh = new THREE.Mesh(sealGeo, new THREE.MeshBasicMaterial({ color: '#d85c6c' }));
+    sealMesh.rotation.x = -Math.PI / 2 + 0.25;
+    sealMesh.position.set(-0.11, 0.026, 0.025);
+    letterGroup.add(envMesh, envOut, sealMesh);
+    letterGroup.visible = false;
+    propsRoot.add(letterGroup);
+
+    // 6. Ep 2 Halftone Block carried between both floating hands (`step_738_shot_4`)
+    const blockHoldGroup = new THREE.Group();
+    blockHoldGroup.name = 'mi_prop_block';
+    const blkGeo = new THREE.BoxGeometry(0.22, 0.22, 0.22);
+    const blkMat = new THREE.MeshBasicMaterial({ color: '#e2e4e1' });
+    const blkMesh = new THREE.Mesh(blkGeo, blkMat);
+    blkMesh.position.set(-0.12, 0.01, 0.03);
+    const blkOut = new THREE.Mesh(blkGeo, fineOutlineMat);
+    blkOut.position.copy(blkMesh.position);
+    blockHoldGroup.add(blkMesh, blkOut);
+    blockHoldGroup.visible = false;
+    propsRoot.add(blockHoldGroup);
   }
 
   return g;
@@ -2735,6 +2935,9 @@ export class MiCharacterRig {
 
   private readonly leftSitLeg: THREE.Group;
   private readonly rightSitLeg: THREE.Group;
+  private readonly walkFeetGroup: THREE.Group;
+  private readonly leftWalkFoot: THREE.Mesh;
+  private readonly rightWalkFoot: THREE.Mesh;
   private readonly dizzyStarsGroup: THREE.Group;
   private readonly dizzyStarTex: THREE.CanvasTexture;
   private readonly dizzyStarMat: THREE.SpriteMaterial;
@@ -2786,11 +2989,11 @@ export class MiCharacterRig {
     this.faceCanvas = new MiFaceCanvas();
     this.emoteGlyph = new MiEmoteGlyphSprite();
 
-    // Version-proof True-sRGB halftone cel materials (face integrated in skinMat!)
+    // Version-proof True-sRGB halftone cel materials (face integrated in skinMat — pure matte ivory in Carousel!)
     this.skinMat = createHalftoneCelMaterial({
       hex: BASE_PALETTE.skin,
-      shadeFactor: 0.93,
-      halftoneStrength: 0.06,
+      shadeFactor: 0.95,
+      halftoneStrength: 0.0,
       dotScale: 6.0,
       faceMap: this.faceCanvas.texture,
     });
@@ -2855,6 +3058,23 @@ export class MiCharacterRig {
     this.leftSitLeg = legs.leftLeg;
     this.rightSitLeg = legs.rightLeg;
     this.bodyGroup.add(this.sittingLegsGroup);
+
+    // 2e. Ep 1–12 Tiny White Oval Walking Feet peeking out from beneath the burgundy hem (`step_744_shot_3`)!
+    this.walkFeetGroup = new THREE.Group();
+    this.walkFeetGroup.name = 'mi_walk_feet';
+    this.walkFeetGroup.visible = false;
+    const footGeo = ensureDummyFaceUv(new THREE.SphereGeometry(0.064, 10, 8));
+    footGeo.scale(0.88, 0.56, 1.32);
+    this.leftWalkFoot = new THREE.Mesh(footGeo, this.handMat);
+    this.leftWalkFoot.position.set(-0.12, 0.042, 0.22);
+    const lFootOut = new THREE.Mesh(footGeo, this.fineOutlineMat);
+    this.leftWalkFoot.add(lFootOut);
+    this.rightWalkFoot = new THREE.Mesh(footGeo, this.handMat);
+    this.rightWalkFoot.position.set(0.12, 0.042, 0.22);
+    const rFootOut = new THREE.Mesh(footGeo, this.fineOutlineMat);
+    this.rightWalkFoot.add(rFootOut);
+    this.walkFeetGroup.add(this.leftWalkFoot, this.rightWalkFoot);
+    this.bodyGroup.add(this.walkFeetGroup);
 
     // 3. Head pivot
     this.headPivot = new THREE.Group();
@@ -2941,10 +3161,11 @@ export class MiCharacterRig {
     this.dizzyStarsGroup.name = 'mi_dizzy_stars';
     this.dizzyStarsGroup.position.set(0, 0.66, 0);
     this.dizzyStarsGroup.visible = false;
-    for (let i = 0; i < 2; i++) {
+    // 3 orbiting yellow 5-point stars evenly spaced 120° (`step_695_shot_2`)
+    for (let i = 0; i < 3; i++) {
       const sp = new THREE.Sprite(this.dizzyStarMat);
-      sp.scale.set(0.26, 0.26, 1);
-      const ang = i * Math.PI;
+      sp.scale.set(0.24, 0.24, 1);
+      const ang = (i / 3) * Math.PI * 2;
       sp.position.set(Math.cos(ang) * 0.44, 0, Math.sin(ang) * 0.44);
       this.dizzyStarsGroup.add(sp);
     }
@@ -3156,6 +3377,26 @@ export class MiCharacterRig {
       this.rightSitLeg.rotation.x = -0.15 + Math.sin(this.elapsed * 2.3 + Math.PI) * 0.14;
     }
 
+    // Ep 1–12 Tiny White Oval Feet peeking beneath dress hem while walking (`step_744_shot_3`)
+    const showWalkFeet = isCarouselMode && this.smoothWalkBlend > 0.12 && this.smoothSitBlend < 0.35;
+    this.walkFeetGroup.visible = showWalkFeet;
+    if (showWalkFeet) {
+      const strideSin = Math.sin(this.walkCyclePhase);
+      const strideCos = Math.cos(this.walkCyclePhase);
+      this.leftWalkFoot.position.set(
+        -0.12,
+        0.04 + Math.max(0, strideSin) * 0.055,
+        0.16 + strideSin * 0.18,
+      );
+      this.rightWalkFoot.position.set(
+        0.12,
+        0.04 + Math.max(0, -strideSin) * 0.055,
+        0.16 - strideSin * 0.18,
+      );
+      this.leftWalkFoot.rotation.x = -strideCos * 0.24;
+      this.rightWalkFoot.rotation.x = strideCos * 0.24;
+    }
+
     // Smooth head-first turns (exact bodyGroup yaw compensation so local +Z aligns dead-center)
     const rigCh = input.expressionRig?.channels;
     const exprTiltRoll = rigCh ? clamp(rigCh[CH_HEAD_TILT_BIAS], -1, 1) * 0.14 : 0;
@@ -3214,6 +3455,15 @@ export class MiCharacterRig {
       setVis('mi_prop_net', activeProp === 'net');
       setVis('mi_prop_tea', activeProp === 'tea');
       setVis('mi_prop_watering_can', activeProp === 'watering_can');
+      setVis('mi_prop_letter', activeProp === 'letter');
+      setVis('mi_prop_block', activeProp === 'block');
+      const netSlash = propsRoot.getObjectByName('mi_prop_net_slash');
+      if (netSlash) {
+        netSlash.visible = activeProp === 'net' && Boolean(input.isSwingingNet);
+        if (netSlash.visible) {
+          netSlash.rotation.z = Math.sin(this.elapsed * 16.0) * 0.9;
+        }
+      }
     }
 
     // Silky-smooth floating puff-hand poses + prop animations
@@ -3226,7 +3476,8 @@ export class MiCharacterRig {
     const isCarrying = Boolean(input.isCarrying);
     const isWinding = Boolean(input.isWindingCarousel);
     const isSwingingNet = Boolean(input.isSwingingNet);
-    const isCheering = emoLower === 'joyful_giddy' && activeProp === 'none';
+    const isCheering =
+      Boolean(input.isCheering) || (emoLower === 'joyful_giddy' && activeProp === 'none');
     const isStartled = emoLower === 'startled' || emoLower === 'surprised';
     const isShyOrSad =
       emoLower === 'shy' || emoLower === 'bashful_flustered' || isSadHead;
@@ -3287,6 +3538,23 @@ export class MiCharacterRig {
       rx = 0.16;
       ry = 0.50 + bobR * 0.4;
       rz = 0.39;
+    } else if (activeProp === 'letter' || activeProp === 'block') {
+      // Ep 2 & Ep 4 Two-handed front hold for folded envelope (`!mail`) or halftone block (`step_738_shot_4`)
+      lx = -0.12;
+      ly = 0.50 + bobL * 0.4;
+      lz = 0.36;
+      rx = 0.12;
+      ry = 0.50 + bobR * 0.4;
+      rz = 0.36;
+    } else if (isCarouselMode && isCheering && activeProp === 'none') {
+      // Exact Short "Cheater" / Ep 10 victory cheer: BOTH white sphere hands raised high beside her plum hat (`step_560.png`)!
+      const cheerBob = Math.sin(this.elapsed * 10.5) * 0.045;
+      lx = -0.34;
+      ly = 1.18 + cheerBob;
+      lz = 0.16;
+      rx = 0.34;
+      ry = 1.18 - cheerBob;
+      rz = 0.16;
     } else if (activeHandPose === 'hands_happy_clap' || (isCheering && !input.expressionRig)) {
       // Rhythmic delighted orb-clapping near chest (engine enforces <= 2.2s auto-return!)
       const clap = Math.abs(Math.sin(this.elapsed * 11.5));
@@ -3484,11 +3752,14 @@ export class MiCharacterRig {
       browTilt: input.browTilt ?? 0,
       mouthCurve: input.mouthCurve ?? 0,
       mouthOpen: input.mouthOpen ?? 0,
-      speakOpen: isCarouselMode ? speakOpen : input.expressionRig ? 0 : speakOpen,
+      speakOpen: isCarouselMode ? 0 : input.expressionRig ? 0 : speakOpen,
       blushIntensity: input.blushIntensity ?? 0.30,
       blinkClosed: input.expressionRig ? input.expressionRig.blinkClosed : this.blinkClosed,
       rigView: input.expressionRig,
       carouselMode: isCarouselMode,
+      isDizzy: showDizzyStars,
+      isPeeking: Boolean(input.isPeeking),
+      isCheering: Boolean(input.isCheering),
     });
   }
 
