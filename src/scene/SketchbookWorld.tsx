@@ -2952,7 +2952,6 @@ export function SketchbookWorld() {
             {carousel.era !== 'white_void' && <PerchingOrigamiButterflies />}
             <StackablePhysicsBlocks />
             {drawMode && <FloorCanvas />}
-            <InteractiveProps />
             <ChibiCharacter />
             <CameraRig />
           </>

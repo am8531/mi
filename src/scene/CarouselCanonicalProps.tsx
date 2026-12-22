@@ -945,15 +945,16 @@ function CarouselStandingMirror() {
     [],
   );
 
-  // UnsignedByteType render target + virtual reflection camera (ZERO HalfFloatType blackout!)
+  // HD UnsignedByteType render target + virtual reflection camera (razor-sharp on Desktop & S25 Ultra!)
   const { renderTarget, reflCam, textureMatrix, mirrorMat } = useMemo(() => {
-    const rt = new THREE.WebGLRenderTarget(512, 1024, {
+    const rt = new THREE.WebGLRenderTarget(1024, 2048, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       format: THREE.RGBAFormat,
       type: THREE.UnsignedByteType,
       depthBuffer: true,
       stencilBuffer: false,
+      generateMipmaps: false,
       samples: 0,
     });
     const rCam = new THREE.PerspectiveCamera();
