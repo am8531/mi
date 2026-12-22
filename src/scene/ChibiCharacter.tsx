@@ -5,6 +5,7 @@ import type { WalkSpeedOption } from '../types';
 import type { MiEmotionId } from '../brain/miEmotions';
 import { MiCharacterRig } from '../components/MiCharacterModel';
 import { worldStore, useWorldStore } from '../store/worldStore';
+import { carouselLiveRef } from '../store/carouselStore';
 import { userAvatarState } from '../character/userAvatarState';
 import { avatarHugState } from '../character/avatarHugController';
 import { miAgencyEngine } from '../brain/miAgencyEngine';
@@ -1770,7 +1771,8 @@ export function ChibiCharacter() {
     // 5. Strict 2-Tier Expression Priority Stack (zero allocations, zero setState)
     const activeHeldProp = anim.isDrawing
       ? 'brush'
-      : storeState.mailboxOpen && anim.heldProp === 'none'
+      : (storeState.mailboxOpen || (carouselLiveRef.enabled && carouselLiveRef.hasActiveMail)) &&
+          anim.heldProp === 'none'
         ? 'letter'
         : anim.heldProp;
     const isBonkedNow = nowPerfMs < anim.bonkedUntil;
@@ -2015,6 +2017,10 @@ export function ChibiCharacter() {
       postDrawOut.shoulderTuck,
     );
 
+    const effectiveWearHat = carouselLiveRef.enabled
+      ? carouselLiveRef.yumiWearHat
+      : storeState.settings.wearHat;
+
     miRig.update(dt, {
       emotion: liveEmotion,
       isWalking: walkingNow,
@@ -2035,15 +2041,23 @@ export function ChibiCharacter() {
       isSpeaking: anim.isTypingSpeech,
       speakOpen,
 
-      cloakStyle: storeState.settings.cloakStyle,
-      wearHat: storeState.settings.wearHat,
-      hatStyle: storeState.settings.hatStyle,
-      halftoneEnabled: storeState.settings.halftoneEnabled,
+      cloakStyle: carouselLiveRef.enabled ? 'split' : storeState.settings.cloakStyle,
+      wearHat: effectiveWearHat,
+      hatStyle: carouselLiveRef.enabled ? 'sunhat' : storeState.settings.hatStyle,
+      halftoneEnabled: carouselLiveRef.enabled ? true : storeState.settings.halftoneEnabled,
       showEmoteGlyphs: storeState.settings.showEmoteGlyphs,
-      outfitTheme: storeState.settings.outfitTheme,
-      hairColorHex: mapHairColorToHex(storeState.settings.hairColor),
+      outfitTheme: carouselLiveRef.enabled ? 'plum' : storeState.settings.outfitTheme,
+      hairColorHex: carouselLiveRef.enabled
+        ? '#2c2b5e'
+        : mapHairColorToHex(storeState.settings.hairColor),
       outlineThickness: tune.world.inkOutlineThickness,
-      nightFactor: computeNightFactor(anim.ambientLightLevel),
+      nightFactor: carouselLiveRef.enabled
+        ? carouselLiveRef.era === 'twilight'
+          ? 0.48
+          : carouselLiveRef.era === 'ep12_winter'
+            ? 0.08
+            : 0.0
+        : computeNightFactor(anim.ambientLightLevel),
 
       headYawOffset: eyesFirstOut.headYaw,
       headPitchOffset: eyesFirstOut.headPitch,
@@ -2403,7 +2417,7 @@ export function ChibiCharacter() {
       const cs = moodCloudScaleRef.current;
       moodCloudRef.current.visible = !singleEmoteSlotBusy && cs > 0.025;
       if (cs > 0.025) {
-        const cloudBaseY = storeState.settings.wearHat ? 2.02 : 1.84;
+        const cloudBaseY = effectiveWearHat ? 2.02 : 1.84;
         moodCloudRef.current.position.set(
           Math.sin(t * 1.1) * 0.03,
           cloudBaseY + Math.sin(t * 1.8) * 0.025,
@@ -2444,7 +2458,7 @@ export function ChibiCharacter() {
     const cloudLift = moodCloudScaleRef.current > 0.15 ? 0.44 * moodCloudScaleRef.current : 0;
     _proj.set(
       anim.position[0],
-      sitLift + (storeState.settings.wearHat ? 2.52 : 2.32) + cloudLift,
+      sitLift + (effectiveWearHat ? 2.52 : 2.32) + cloudLift,
       anim.position[2],
     );
     _proj.project(camera);

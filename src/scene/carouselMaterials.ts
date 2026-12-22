@@ -31,7 +31,7 @@ export const sharedCarouselUniforms = {
   uAmbientMix: { value: 0.0 },
   uLanternPos: { value: new THREE.Vector3(2.15, 0.25, -1.95) },
   uLanternColor: { value: new THREE.Color('#ff9d36') },
-  uLanternIntensity: { value: 0.95 },
+  uLanternIntensity: { value: 0.0 },
 };
 
 export interface CarouselHalftoneOptions {

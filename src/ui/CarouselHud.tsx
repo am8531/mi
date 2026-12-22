@@ -56,7 +56,6 @@ export function CarouselHud() {
   const activeDrawer = useWorldStore((s) => s.activeDrawer);
   const isThinking = useWorldStore((s) => s.isThinking);
   const isChatBusy = useWorldStore((s) => s.isChatBusy);
-  const wearHat = useWorldStore((s) => s.settings.wearHat);
   const muted = useWorldStore((s) => s.settings.muted);
   const heldProp = useWorldStore((s) => s.heldProp);
   const mood = useWorldStore((s) => s.mood);
@@ -544,18 +543,30 @@ export function CarouselHud() {
                   </button>
                   <button
                     type="button"
+                    data-testid="carousel-toggle-hat-btn"
                     onClick={() => {
                       soundEngine.unlock();
-                      worldStore.toggleHat();
+                      const nextHat = !carousel.yumiWearHat;
+                      carouselStore.setYumiWearHat(nextHat);
+                      soundEngine.playPaperPop();
+                      worldStore.speakReaction(
+                        {
+                          text: nextHat ? '...i like my hat.' : '...a little chilly without it.',
+                          mood: nextHat ? 'happy' : 'curious',
+                          gesture: 'tilt',
+                          durationMs: 3200,
+                        },
+                        'user',
+                      );
                     }}
                     className={`min-h-[42px] px-2.5 py-1.5 rounded-xl border text-[12px] font-medium flex items-center gap-2 cursor-pointer ${
-                      wearHat
+                      carousel.yumiWearHat
                         ? 'bg-[#4D3248] text-white border-[#1E1D20]'
                         : 'bg-white text-[#1E1D20] border-[#1E1D20]/30'
                     }`}
                   >
                     <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{wearHat ? 'Hat: On' : 'Hat: Off'}</span>
+                    <span className="truncate">{carousel.yumiWearHat ? 'Hat: On' : 'Hat: Off'}</span>
                   </button>
                   <button
                     type="button"

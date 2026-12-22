@@ -43,6 +43,8 @@ export interface CarouselWorldState {
   showEp1StatusCard: boolean;
   /** Toggle to reveal the legacy Meadow HUD at any time. */
   showLegacyHud: boolean;
+  /** Ep 7–12 default plum wide-brimmed sun hat toggle (independent of old legacy localStorage). */
+  yumiWearHat: boolean;
   /** Creator Tools slide-over drawer open state. */
   creatorDrawerOpen: boolean;
   /** Currently displayed tilted handwritten !mail postcard on the right. */
@@ -233,6 +235,8 @@ export function pickYumiTicTacToeMove(board: ReadonlyArray<'' | 'X' | 'O'>): num
 export const carouselLiveRef = {
   enabled: true,
   era: 'ep12_winter' as CarouselEra,
+  yumiWearHat: true,
+  hasActiveMail: false,
   /** World-space position & live intensity of Yumi's warm amber lantern (Ep 10–12). */
   lanternPos: [2.15, 0.25, -1.95] as [number, number, number],
   lanternIntensity: 1.0,
@@ -241,7 +245,9 @@ export const carouselLiveRef = {
   cupOrder: [0, 1, 2] as [number, number, number],
 };
 
-function loadPersisted(): Partial<Pick<CarouselWorldState, 'enabled' | 'era' | 'showEp1StatusCard' | 'showLegacyHud'>> {
+function loadPersisted(): Partial<
+  Pick<CarouselWorldState, 'enabled' | 'era' | 'showEp1StatusCard' | 'showLegacyHud' | 'yumiWearHat'>
+> {
   if (typeof window === 'undefined' || !window.localStorage) return {};
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -261,6 +267,8 @@ function loadPersisted(): Partial<Pick<CarouselWorldState, 'enabled' | 'era' | '
         typeof parsed.showEp1StatusCard === 'boolean' ? parsed.showEp1StatusCard : undefined,
       showLegacyHud:
         typeof parsed.showLegacyHud === 'boolean' ? parsed.showLegacyHud : undefined,
+      yumiWearHat:
+        typeof parsed.yumiWearHat === 'boolean' ? parsed.yumiWearHat : undefined,
     };
   } catch {
     return {};
@@ -278,6 +286,7 @@ class CarouselStore {
       era: saved.era ?? 'ep12_winter',
       showEp1StatusCard: saved.showEp1StatusCard ?? false,
       showLegacyHud: saved.showLegacyHud ?? false,
+      yumiWearHat: saved.yumiWearHat ?? true,
       creatorDrawerOpen: false,
       activeMailCard: null,
       mailArchive: [...DEFAULT_MAIL_ARCHIVE],
@@ -301,6 +310,8 @@ class CarouselStore {
     };
     carouselLiveRef.enabled = this.state.enabled;
     carouselLiveRef.era = this.state.era;
+    carouselLiveRef.yumiWearHat = this.state.yumiWearHat;
+    carouselLiveRef.hasActiveMail = Boolean(this.state.activeMailCard);
   }
 
   public getSnapshot = (): CarouselWorldState => this.state;
@@ -316,6 +327,8 @@ class CarouselStore {
     this.state = { ...this.state, ...patch };
     carouselLiveRef.enabled = this.state.enabled;
     carouselLiveRef.era = this.state.era;
+    carouselLiveRef.yumiWearHat = this.state.yumiWearHat;
+    carouselLiveRef.hasActiveMail = Boolean(this.state.activeMailCard);
     if (persist && typeof window !== 'undefined' && window.localStorage) {
       try {
         window.localStorage.setItem(
@@ -325,6 +338,7 @@ class CarouselStore {
             era: this.state.era,
             showEp1StatusCard: this.state.showEp1StatusCard,
             showLegacyHud: this.state.showLegacyHud,
+            yumiWearHat: this.state.yumiWearHat,
           }),
         );
       } catch {
@@ -348,6 +362,10 @@ class CarouselStore {
 
   public setShowLegacyHud(showLegacyHud: boolean): void {
     this.commit({ showLegacyHud }, true);
+  }
+
+  public setYumiWearHat(yumiWearHat: boolean): void {
+    this.commit({ yumiWearHat }, true);
   }
 
   public setCreatorDrawerOpen(creatorDrawerOpen: boolean): void {

@@ -1,0 +1,88 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  CAROUSEL_DISC_RADIUS,
+  CAROUSEL_WALKABLE_RADIUS,
+  carouselLiveRef,
+  carouselStore,
+  checkTicTacToeWinner,
+  pickYumiTicTacToeMove,
+} from './carouselStore';
+
+test('carouselStore defaults to Ep 12 Winter with hat on and compact disc radius', () => {
+  const snap = carouselStore.getSnapshot();
+  assert.equal(snap.enabled, true);
+  assert.equal(snap.era, 'ep12_winter');
+  assert.equal(snap.yumiWearHat, true);
+  assert.equal(CAROUSEL_DISC_RADIUS, 10.2);
+  assert.ok(CAROUSEL_WALKABLE_RADIUS < CAROUSEL_DISC_RADIUS);
+  assert.ok(snap.viewerFlowers.length >= 8);
+  assert.ok(snap.mailArchive.length >= 5);
+});
+
+test('deliverNewMail strips trailing !mail, normalizes author handle, and sets live flag', () => {
+  const card = carouselStore.deliverNewMail('stay cozy in the snow! !mail', 'moopy33');
+  assert.equal(card.text, 'stay cozy in the snow!');
+  assert.equal(card.author, '@moopy33');
+  assert.equal(carouselStore.getSnapshot().activeMailCard?.id, card.id);
+  assert.equal(carouselLiveRef.hasActiveMail, true);
+
+  carouselStore.openMailCard(null);
+  assert.equal(carouselStore.getSnapshot().activeMailCard, null);
+  assert.equal(carouselLiveRef.hasActiveMail, false);
+});
+
+test('checkTicTacToeWinner detects rows, columns, diagonals, and draw', () => {
+  assert.equal(checkTicTacToeWinner(['X', 'X', 'X', '', '', '', '', '', '']), 'X');
+  assert.equal(checkTicTacToeWinner(['O', '', '', 'O', '', '', 'O', '', '']), 'O');
+  assert.equal(checkTicTacToeWinner(['X', '', '', '', 'X', '', '', '', 'X']), 'X');
+  assert.equal(
+    checkTicTacToeWinner(['X', 'O', 'X', 'X', 'O', 'O', 'O', 'X', 'X']),
+    'draw',
+  );
+  assert.equal(checkTicTacToeWinner(['X', '', '', '', 'O', '', '', '', '']), '');
+});
+
+test('pickYumiTicTacToeMove wins when possible and blocks immediate player threats', () => {
+  // Winning move for O at index 2
+  assert.equal(pickYumiTicTacToeMove(['O', 'O', '', 'X', 'X', '', '', '', '']), 2);
+  // Blocking move for X at index 6
+  assert.equal(pickYumiTicTacToeMove(['X', 'O', '', 'X', '', '', '', '', '']), 6);
+});
+
+test('playTicTacToeCell places X, lets Yumi reply O, and resets cleanly', () => {
+  carouselStore.resetTicTacToe();
+  const res = carouselStore.playTicTacToeCell(0);
+  assert.equal(res.accepted, true);
+  assert.ok(res.yumiMove >= 0 && res.yumiMove <= 8 && res.yumiMove !== 0);
+  const board = carouselStore.getSnapshot().ticTacToe.board;
+  assert.equal(board[0], 'X');
+  assert.equal(board[res.yumiMove], 'O');
+
+  // Playing an already occupied cell is rejected
+  const dup = carouselStore.playTicTacToeCell(0);
+  assert.equal(dup.accepted, false);
+});
+
+test('shell game lifecycle transitions idle -> shuffling -> picking -> revealed and supports Yumi cheat', () => {
+  carouselStore.startShellGame();
+  assert.equal(carouselStore.getSnapshot().shellGame.phase, 'shuffling');
+  carouselStore.finishShellShuffle();
+  assert.equal(carouselStore.getSnapshot().shellGame.phase, 'picking');
+
+  const cheatRes = carouselStore.pickShellCup(1, true);
+  assert.equal(cheatRes, 'yumi_cheated');
+  assert.equal(carouselStore.getSnapshot().shellGame.phase, 'revealed');
+  assert.equal(carouselStore.getSnapshot().shellGame.lastResult, 'yumi_cheated');
+
+  carouselStore.resetShellGame();
+  assert.equal(carouselStore.getSnapshot().shellGame.phase, 'idle');
+});
+
+test('plantViewerFlower appends a named crayon flower to the 4 garden plots', () => {
+  const before = carouselStore.getSnapshot().viewerFlowers.length;
+  const flower = carouselStore.plantViewerFlower('Luna');
+  assert.equal(flower.plantedBy, 'Luna');
+  assert.ok(flower.plotIndex >= 0 && flower.plotIndex <= 3);
+  assert.ok(carouselStore.getSnapshot().viewerFlowers.length >= before);
+});

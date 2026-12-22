@@ -49,6 +49,9 @@ export function CarouselAtmosphere({ shadowsEnabled }: { shadowsEnabled: boolean
   useEffect(() => {
     scene.background = bgCol;
     scene.fog = null;
+    return () => {
+      sharedCarouselUniforms.uLanternIntensity.value = 0;
+    };
   }, [scene, bgCol]);
 
   useFrame((_, rawDelta) => {

@@ -35,6 +35,7 @@
  */
 
 import * as THREE from 'three';
+import { sharedCarouselUniforms } from '../scene/carouselMaterials';
 import {
   CH_BLUSH,
   CH_BROW_CURVE,
@@ -220,11 +221,11 @@ export interface MiPalette {
 
 export const MI_OUTFIT_PALETTES: Record<MiOutfitTheme, Partial<MiPalette>> = {
   plum: {
-    cloak: '#363876',
-    dress: '#753f64',
-    bow: '#5c2f4f',
-    hat: '#473a70',
-    hatRibbon: '#f8f4ec',
+    cloak: '#2e3468',
+    dress: '#6a3858',
+    bow: '#5a2840',
+    hat: '#4d3248',
+    hatRibbon: '#f4efe6',
   },
   sage: {
     cloak: '#557867',
@@ -265,15 +266,15 @@ export const MI_OUTFIT_PALETTES: Record<MiOutfitTheme, Partial<MiPalette>> = {
 
 const BASE_PALETTE: MiPalette = {
   skin: '#fbf4ea',
-  hair: '#323069',
-  cloak: '#363876',
-  dress: '#753f64',
+  hair: '#2c2b5e',
+  cloak: '#2e3468',
+  dress: '#6a3858',
   collar: '#faf5ec',
   hand: '#fcf8f2',
-  bow: '#5c2f4f',
-  hat: '#473a70',
-  hatRibbon: '#f8f4ec',
-  outline: '#2b2633',
+  bow: '#5a2840',
+  hat: '#4d3248',
+  hatRibbon: '#f4efe6',
+  outline: '#1e1d20',
 };
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -332,17 +333,23 @@ function createHalftoneCelMaterial(options: {
       uNightMix: { value: 0.0 },
       uHasFaceMap: { value: hasFaceMap ? 1.0 : 0.0 },
       uFaceMap: { value: options.faceMap ?? getEmptyFaceTexture() },
+      uLanternPos: sharedCarouselUniforms.uLanternPos,
+      uLanternColor: sharedCarouselUniforms.uLanternColor,
+      uLanternIntensity: sharedCarouselUniforms.uLanternIntensity,
     },
     vertexShader: /* glsl */ `
       attribute vec2 aFaceUv;
       varying vec3 vWorldNormal;
+      varying vec3 vWorldPos;
       varying vec2 vFaceUv;
       varying float vFrontMask;
       void main() {
         vFaceUv = aFaceUv;
         vFrontMask = normal.z;
         vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: /* glsl */ `
@@ -355,8 +362,12 @@ function createHalftoneCelMaterial(options: {
       uniform float uNightMix;
       uniform float uHasFaceMap;
       uniform sampler2D uFaceMap;
+      uniform vec3 uLanternPos;
+      uniform vec3 uLanternColor;
+      uniform float uLanternIntensity;
 
       varying vec3 vWorldNormal;
+      varying vec3 vWorldPos;
       varying vec2 vFaceUv;
       varying float vFrontMask;
 
@@ -397,6 +408,16 @@ function createHalftoneCelMaterial(options: {
           vec4 faceSample = texture2D(uFaceMap, vFaceUv);
           vec3 faceRgb = mix(faceSample.rgb, faceSample.rgb * uNightTint, uNightMix * 0.50);
           finalCol = mix(finalCol, faceRgb, faceSample.a);
+        }
+
+        // Real-time Ep 10-12 warm amber lantern glow across Yumi's cloak, dress, hat, and face
+        if (uLanternIntensity > 0.01) {
+          vec3 toLantern = uLanternPos - vWorldPos;
+          float lDist = length(toLantern);
+          float att = 1.0 / (1.0 + 0.24 * lDist * lDist);
+          float lNdl = max(0.22, dot(normalize(vWorldNormal), normalize(toLantern)) * 0.55 + 0.45);
+          float glow = clamp(att * lNdl * uLanternIntensity * 0.58, 0.0, 0.62);
+          finalCol = finalCol + uLanternColor * glow * 0.46;
         }
 
         gl_FragColor = vec4(finalCol, 1.0);
