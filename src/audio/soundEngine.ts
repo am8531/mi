@@ -4,8 +4,10 @@ import { miConfigRef } from '../config/miTuneConfig';
 
 /** Global HMR cleanup hook so hot-reloading NEVER leaves an old music interval colliding with the new one! */
 const GLOBAL_SOUND_CLEANUP_KEY = '__MI_SOUND_ENGINE_CLEANUP__';
+const GLOBAL_CLEAN_BOOT_KEY = '__MI_SOUND_ENGINE_CLEAN_BOOT__';
 type GlobalWithSoundCleanup = typeof globalThis & {
   [GLOBAL_SOUND_CLEANUP_KEY]?: () => void;
+  [GLOBAL_CLEAN_BOOT_KEY]?: boolean;
 };
 
 /**
@@ -14,6 +16,9 @@ type GlobalWithSoundCleanup = typeof globalThis & {
  */
 class SoundEngine {
   private ctx: AudioContext | null = null;
+  private pianoBus: GainNode | null = null;
+  private pianoBarBus: GainNode | null = null;
+  private waltzBus: GainNode | null = null;
   private muted = false;
   private masterVolume = 0.85;
   private voicePitch: VoicePitchOption = 'warm';
@@ -30,7 +35,7 @@ class SoundEngine {
   private lastScratchAt = 0;
   private noiseBuffer: AudioBuffer | null = null;
 
-  /** Immediately stop every music timer and close AudioContext (prevents HMR double-music collisions). */
+  /** Immediately stop every music timer, silence active gain buses, and close AudioContext. */
   public disposeAllMusic(): void {
     this.stopMusicBox();
     this.stopCarouselWaltz(false);
@@ -39,6 +44,9 @@ class SoundEngine {
       clearTimeout(this.pianoResumeTimer);
       this.pianoResumeTimer = null;
     }
+    this.pianoBus = null;
+    this.pianoBarBus = null;
+    this.waltzBus = null;
     if (this.ctx) {
       try {
         void this.ctx.close();
@@ -115,14 +123,20 @@ class SoundEngine {
       this.ctx
         .resume()
         .then(() => {
-          if (this.ambientMusicEnabled && !this.muted) {
+          if (this.ambientMusicEnabled && !this.muted && !this.carouselWaltzActive && this.musicBoxTimer === null) {
             this.startAmbientPiano();
           }
         })
         .catch(() => {
           /* ignore autoplay rejection until next gesture */
         });
-    } else if (this.ctx.state === 'running' && this.ambientMusicEnabled && !this.muted) {
+    } else if (
+      this.ctx.state === 'running' &&
+      this.ambientMusicEnabled &&
+      !this.muted &&
+      !this.carouselWaltzActive &&
+      this.musicBoxTimer === null
+    ) {
       this.startAmbientPiano();
     }
   }
@@ -835,9 +849,14 @@ class SoundEngine {
       dur: number,
       isMelody: boolean,
     ) => {
+      if (!this.waltzBus || this.waltzBus.context !== ctx) {
+        this.waltzBus = ctx.createGain();
+        this.waltzBus.gain.setValueAtTime(1.0, ctx.currentTime);
+        this.waltzBus.connect(ctx.destination);
+      }
       const now = ctx.currentTime;
 
-      // Pure plucked steel-comb music-box tine + subtle glassy bell harmonic + hollow wooden box warmth
+      // Pure plucked steel-comb music-box tine + subtle glassy bell harmonic
       const fundamental = ctx.createOscillator();
       fundamental.type = 'sine';
       fundamental.frequency.setValueAtTime(freq, now);
@@ -870,9 +889,9 @@ class SoundEngine {
       octave.connect(octGain);
       chime.connect(chimeGain);
 
-      env.connect(ctx.destination);
-      octGain.connect(ctx.destination);
-      chimeGain.connect(ctx.destination);
+      env.connect(this.waltzBus);
+      octGain.connect(this.waltzBus);
+      chimeGain.connect(this.waltzBus);
 
       fundamental.start(now);
       octave.start(now);
@@ -947,8 +966,21 @@ class SoundEngine {
       clearTimeout(this.carouselWaltzTimer);
       this.carouselWaltzTimer = null;
     }
+    // Smoothly mute any still-ringing carousel tines so there is zero overlap on transition
+    if (this.waltzBus && this.ctx) {
+      const bus = this.waltzBus;
+      this.waltzBus = null;
+      try {
+        const now = this.ctx.currentTime;
+        bus.gain.cancelScheduledValues(now);
+        bus.gain.setValueAtTime(Math.max(0.0001, bus.gain.value), now);
+        bus.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+      } catch {
+        /* ignore */
+      }
+    }
     if (resumeAmbient && wasActive) {
-      this.scheduleAmbientPianoResume(1100);
+      this.scheduleAmbientPianoResume(1200);
     }
   }
 
@@ -1014,96 +1046,130 @@ class SoundEngine {
       this.pianoResumeTimer = null;
     }
 
-    // 16-bar (64 eighth-note steps @ 355ms/eighth ≈ 85 BPM lyrical felt piano) in G Major / E Minor
-    const steps: ReadonlyArray<{ lh?: number; rh?: number; amp: number }> = [
-      // Bar 1: G major — opening motif (B4 -> D5 -> G5 -> F#5)
-      { lh: 98.0, rh: 493.88, amp: 0.024 },   // G2 + B4
-      { lh: 146.83, amp: 0.015 },             // D3
-      { lh: 196.0, rh: 587.33, amp: 0.022 },  // G3 + D5
-      { lh: 246.94, amp: 0.014 },             // B3
+    // 16-bar (64 quarter-note beats @ 545ms/beat ≈ 110 BPM) sparse, clean solo felt piano
+    // Every 4 beats (`stepIdx % 4 === 0`) lifts the sustain pedal cleanly (damping the prior chord in 220ms)
+    // so chords NEVER bleed muddily into each other!
+    const steps: ReadonlyArray<{ lh?: number; rh?: number; amp: number; newChord?: boolean }> = [
+      // Bar 1: G major — opening motif (B4 -> D5)
+      { lh: 98.0, rh: 493.88, amp: 0.026, newChord: true }, // G2 + B4
+      { lh: 146.83, amp: 0.015 },                           // D3
+      { lh: 196.0, rh: 587.33, amp: 0.024 },                // G3 + D5
+      { lh: 246.94, amp: 0.014 },                           // B3
       // Bar 2: Cmaj7 — (G5 -> F#5 -> E5 -> D5)
-      { lh: 130.81, rh: 783.99, amp: 0.025 }, // C3 + G5
-      { lh: 196.0, rh: 739.99, amp: 0.021 },  // G3 + F#5
-      { lh: 246.94, rh: 659.25, amp: 0.022 }, // B3 + E5
-      { lh: 329.63, rh: 587.33, amp: 0.020 }, // E4 + D5
+      { lh: 130.81, rh: 783.99, amp: 0.026, newChord: true }, // C3 + G5
+      { lh: 196.0, rh: 739.99, amp: 0.021 },                  // G3 + F#5
+      { lh: 246.94, rh: 659.25, amp: 0.022 },                 // B3 + E5
+      { lh: 329.63, rh: 587.33, amp: 0.020 },                 // E4 + D5
       // Bar 3: D6 -> Em7 — (E5 -> G5 -> B5 -> A5)
-      { lh: 146.83, rh: 659.25, amp: 0.024 }, // D3 + E5
-      { lh: 220.0, rh: 783.99, amp: 0.021 },  // A3 + G5
-      { lh: 293.66, rh: 987.77, amp: 0.023 }, // D4 + B5
-      { lh: 369.99, rh: 880.0, amp: 0.020 },  // F#4 + A5
-      // Bar 4: Em7 — gentle settling on G5
-      { lh: 82.41, rh: 783.99, amp: 0.024 },  // E2 + G5
-      { lh: 164.81, amp: 0.014 },             // E3
-      { lh: 196.0, amp: 0.013 },              // G3
-      { lh: 246.94, amp: 0.012 },             // B3
+      { lh: 146.83, rh: 659.25, amp: 0.025, newChord: true }, // D3 + E5
+      { lh: 220.0, rh: 783.99, amp: 0.021 },                  // A3 + G5
+      { lh: 293.66, rh: 987.77, amp: 0.024 },                 // D4 + B5
+      { lh: 369.99, rh: 880.0, amp: 0.020 },                  // F#4 + A5
+      // Bar 4: Em7 — open gentle settling on G5
+      { lh: 82.41, rh: 783.99, amp: 0.025, newChord: true },  // E2 + G5
+      { lh: 164.81, amp: 0.014 },                             // E3
+      { lh: 196.0, amp: 0.013 },                              // G3
+      { amp: 0 },                                             // quiet breath
       // Bar 5: Cmaj7 — second lyrical phrase (E5 -> G5 -> B5)
-      { lh: 130.81, rh: 659.25, amp: 0.024 }, // C3 + E5
-      { lh: 196.0, amp: 0.014 },              // G3
-      { lh: 246.94, rh: 783.99, amp: 0.022 }, // B3 + G5
-      { lh: 329.63, rh: 987.77, amp: 0.023 }, // E4 + B5
+      { lh: 130.81, rh: 659.25, amp: 0.025, newChord: true }, // C3 + E5
+      { lh: 196.0, amp: 0.014 },                              // G3
+      { lh: 246.94, rh: 783.99, amp: 0.023 },                 // B3 + G5
+      { lh: 329.63, rh: 987.77, amp: 0.024 },                 // E4 + B5
       // Bar 6: Bm7 — wistful reach (D5 -> C5 -> B4)
-      { lh: 123.47, rh: 587.33, amp: 0.023 }, // B2 + D5
-      { lh: 185.0, amp: 0.014 },              // F#3
-      { lh: 246.94, rh: 523.25, amp: 0.021 }, // B3 + C5
-      { lh: 293.66, rh: 493.88, amp: 0.020 }, // D4 + B4
-      // Bar 7: Em7 -> D — tender descent (A4 -> G4 -> E4)
-      { lh: 82.41, rh: 440.0, amp: 0.023 },   // E2 + A4
-      { lh: 164.81, rh: 392.0, amp: 0.020 },  // E3 + G4
-      { lh: 196.0, rh: 329.63, amp: 0.021 },  // G3 + E4
-      { lh: 246.94, amp: 0.013 },             // B3
+      { lh: 123.47, rh: 587.33, amp: 0.024, newChord: true }, // B2 + D5
+      { lh: 185.0, amp: 0.014 },                              // F#3
+      { lh: 246.94, rh: 523.25, amp: 0.022 },                 // B3 + C5
+      { lh: 293.66, rh: 493.88, amp: 0.021 },                 // D4 + B4
+      // Bar 7: Em7 — tender descent (A4 -> G4 -> E4)
+      { lh: 82.41, rh: 440.0, amp: 0.024, newChord: true },   // E2 + A4
+      { lh: 164.81, rh: 392.0, amp: 0.021 },                  // E3 + G4
+      { lh: 196.0, rh: 329.63, amp: 0.022 },                  // G3 + E4
+      { lh: 246.94, amp: 0.013 },                             // B3
       // Bar 8: quiet empty-room sustain breath
-      { lh: 146.83, amp: 0.017 },             // D3
-      { lh: 220.0, amp: 0.012 },              // A3
-      { amp: 0 },                             // silence
-      { amp: 0 },                             // silence
-      // Bar 9: G/B — soft intimate return (D5 -> G5 -> A5 -> B5)
-      { lh: 123.47, rh: 587.33, amp: 0.023 }, // B2 + D5
-      { lh: 196.0, amp: 0.014 },              // G3
-      { lh: 246.94, rh: 783.99, amp: 0.022 }, // B3 + G5
-      { lh: 293.66, rh: 880.0, amp: 0.021 },  // D4 + A5
+      { lh: 146.83, amp: 0.018, newChord: true },             // D3
+      { lh: 220.0, amp: 0.012 },                              // A3
+      { amp: 0 },                                             // silence
+      { amp: 0 },                                             // silence
+      // Bar 9: G/B — soft intimate return (D5 -> G5 -> A5)
+      { lh: 123.47, rh: 587.33, amp: 0.024, newChord: true }, // B2 + D5
+      { lh: 196.0, amp: 0.014 },                              // G3
+      { lh: 246.94, rh: 783.99, amp: 0.023 },                 // B3 + G5
+      { lh: 293.66, rh: 880.0, amp: 0.022 },                  // D4 + A5
       // Bar 10: Cmaj7 — floating stillness (B5 -> A5 -> G5)
-      { lh: 130.81, rh: 987.77, amp: 0.024 }, // C3 + B5
-      { lh: 196.0, amp: 0.014 },              // G3
-      { lh: 246.94, rh: 880.0, amp: 0.021 },  // B3 + A5
-      { lh: 329.63, rh: 783.99, amp: 0.021 }, // E4 + G5
+      { lh: 130.81, rh: 987.77, amp: 0.025, newChord: true }, // C3 + B5
+      { lh: 196.0, amp: 0.014 },                              // G3
+      { lh: 246.94, rh: 880.0, amp: 0.022 },                  // B3 + A5
+      { lh: 329.63, rh: 783.99, amp: 0.022 },                 // E4 + G5
       // Bar 11: Em7 — warm echo (F#5 -> E5 -> D5 -> B4)
-      { lh: 82.41, rh: 739.99, amp: 0.023 },  // E2 + F#5
-      { lh: 164.81, rh: 659.25, amp: 0.021 }, // E3 + E5
-      { lh: 246.94, rh: 587.33, amp: 0.021 }, // B3 + D5
-      { lh: 293.66, rh: 493.88, amp: 0.019 }, // D4 + B4
-      // Bar 12: Am7 -> D — gentle sigh (C5 -> B4 -> A4)
-      { lh: 110.0, rh: 523.25, amp: 0.023 },  // A2 + C5
-      { lh: 164.81, amp: 0.014 },             // E3
-      { lh: 220.0, rh: 493.88, amp: 0.020 },  // A3 + B4
-      { lh: 261.63, rh: 440.0, amp: 0.019 },  // C4 + A4
+      { lh: 82.41, rh: 739.99, amp: 0.024, newChord: true },  // E2 + F#5
+      { lh: 164.81, rh: 659.25, amp: 0.022 },                 // E3 + E5
+      { lh: 246.94, rh: 587.33, amp: 0.022 },                 // B3 + D5
+      { lh: 293.66, rh: 493.88, amp: 0.020 },                 // D4 + B4
+      // Bar 12: Am7 — gentle sigh (C5 -> B4 -> A4)
+      { lh: 110.0, rh: 523.25, amp: 0.024, newChord: true },  // A2 + C5
+      { lh: 164.81, amp: 0.014 },                             // E3
+      { lh: 220.0, rh: 493.88, amp: 0.021 },                  // A3 + B4
+      { lh: 261.63, rh: 440.0, amp: 0.020 },                  // C4 + A4
       // Bar 13: Cmaj7 — heartfelt resolution (G4 -> B4 -> D5 -> E5)
-      { lh: 130.81, rh: 392.0, amp: 0.023 },  // C3 + G4
-      { lh: 196.0, rh: 493.88, amp: 0.019 },  // G3 + B4
-      { lh: 246.94, rh: 587.33, amp: 0.021 }, // B3 + D5
-      { lh: 329.63, rh: 659.25, amp: 0.022 }, // E4 + E5
+      { lh: 130.81, rh: 392.0, amp: 0.024, newChord: true },  // C3 + G4
+      { lh: 196.0, rh: 493.88, amp: 0.020 },                  // G3 + B4
+      { lh: 246.94, rh: 587.33, amp: 0.022 },                 // B3 + D5
+      { lh: 329.63, rh: 659.25, amp: 0.023 },                 // E4 + E5
       // Bar 14: Dsus4 -> D — tender pause (D5 -> A4)
-      { lh: 146.83, rh: 587.33, amp: 0.023 }, // D3 + D5
-      { lh: 220.0, amp: 0.014 },              // A3
-      { lh: 293.66, rh: 440.0, amp: 0.019 },  // D4 + A4
-      { lh: 369.99, amp: 0.012 },             // F#4
+      { lh: 146.83, rh: 587.33, amp: 0.024, newChord: true }, // D3 + D5
+      { lh: 220.0, amp: 0.014 },                              // A3
+      { lh: 293.66, rh: 440.0, amp: 0.020 },                  // D4 + A4
+      { lh: 369.99, amp: 0.013 },                             // F#4
       // Bar 15: Gmaj7 — home warmth (B4 -> G4)
-      { lh: 98.0, rh: 493.88, amp: 0.023 },   // G2 + B4
-      { lh: 146.83, amp: 0.014 },             // D3
-      { lh: 196.0, rh: 392.0, amp: 0.020 },   // G3 + G4
-      { lh: 246.94, amp: 0.012 },             // B3
+      { lh: 98.0, rh: 493.88, amp: 0.024, newChord: true },   // G2 + B4
+      { lh: 146.83, amp: 0.014 },                             // D3
+      { lh: 196.0, rh: 392.0, amp: 0.021 },                   // G3 + G4
+      { lh: 246.94, amp: 0.013 },                             // B3
       // Bar 16: quiet empty-room breath before cycling
-      { lh: 98.0, amp: 0.016 },               // G2
-      { amp: 0 },                             // silence
-      { amp: 0 },                             // silence
-      { amp: 0 },                             // silence
+      { lh: 98.0, amp: 0.017, newChord: true },               // G2
+      { amp: 0 },                                             // silence
+      { amp: 0 },                                             // silence
+      { amp: 0 },                                             // silence
     ];
 
     const mySession = ++this.pianoSessionId;
 
-    const playFeltPianoVoice = (freq: number, amp: number, isMelody: boolean, delaySec = 0) => {
-      const ctx = this.getContext();
+    const ensurePianoBarBus = (ctx: AudioContext, liftPedal: boolean): GainNode => {
+      if (!this.pianoBus || this.pianoBus.context !== ctx) {
+        this.pianoBus = ctx.createGain();
+        this.pianoBus.gain.setValueAtTime(1.0, ctx.currentTime);
+        this.pianoBus.connect(ctx.destination);
+        this.pianoBarBus = null;
+      }
+      if (liftPedal || !this.pianoBarBus || this.pianoBarBus.context !== ctx) {
+        if (this.pianoBarBus && this.pianoBarBus.context === ctx) {
+          const oldBar = this.pianoBarBus;
+          const now = ctx.currentTime;
+          try {
+            oldBar.gain.cancelScheduledValues(now);
+            oldBar.gain.setValueAtTime(Math.max(0.0001, oldBar.gain.value), now);
+            oldBar.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+          } catch {
+            /* ignore */
+          }
+        }
+        const nextBar = ctx.createGain();
+        nextBar.gain.setValueAtTime(1.0, ctx.currentTime);
+        nextBar.connect(this.pianoBus);
+        this.pianoBarBus = nextBar;
+      }
+      return this.pianoBarBus;
+    };
+
+    const playFeltPianoVoice = (
+      ctx: AudioContext,
+      targetBus: GainNode,
+      freq: number,
+      amp: number,
+      isMelody: boolean,
+      delaySec = 0,
+    ) => {
       if (
-        !ctx ||
         this.pianoSessionId !== mySession ||
         this.musicBoxTimer !== null ||
         this.carouselWaltzActive
@@ -1114,7 +1180,7 @@ class SoundEngine {
       if (peak <= 0.0001) return;
 
       const now = ctx.currentTime + delaySec;
-      const dur = isMelody ? 2.85 : 3.2;
+      const dur = isMelody ? 1.55 : 1.95;
 
       const oscMain = ctx.createOscillator();
       const oscDetune = ctx.createOscillator();
@@ -1127,22 +1193,22 @@ class SoundEngine {
       oscMain.type = 'sine';
       oscMain.frequency.setValueAtTime(freq, now);
       oscDetune.type = 'sine';
-      oscDetune.frequency.setValueAtTime(freq * 1.0012, now); // warm acoustic upright felt shimmer
+      oscDetune.frequency.setValueAtTime(freq * 1.0011, now);
       oscHarm.type = 'triangle';
       oscHarm.frequency.setValueAtTime(freq * 2.0, now);
 
       // Soft warm felt-piano lowpass bloom
       filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(isMelody ? 1420 : 760, now);
-      filter.frequency.exponentialRampToValueAtTime(isMelody ? 360 : 220, now + dur * 0.85);
+      filter.frequency.setValueAtTime(isMelody ? 1360 : 720, now);
+      filter.frequency.exponentialRampToValueAtTime(isMelody ? 360 : 210, now + dur * 0.85);
 
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(peak, now + (isMelody ? 0.020 : 0.032));
-      gain.gain.exponentialRampToValueAtTime(peak * 0.38, now + dur * 0.42);
+      gain.gain.linearRampToValueAtTime(peak, now + (isMelody ? 0.018 : 0.028));
+      gain.gain.exponentialRampToValueAtTime(peak * 0.36, now + dur * 0.44);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
 
-      detuneGain.gain.value = 0.44;
-      harmGain.gain.value = isMelody ? 0.16 : 0.10;
+      detuneGain.gain.value = 0.42;
+      harmGain.gain.value = isMelody ? 0.15 : 0.09;
 
       oscMain.connect(filter);
       oscDetune.connect(detuneGain);
@@ -1150,7 +1216,7 @@ class SoundEngine {
       oscHarm.connect(harmGain);
       harmGain.connect(filter);
       filter.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(targetBus);
 
       oscMain.start(now);
       oscDetune.start(now);
@@ -1175,16 +1241,20 @@ class SoundEngine {
       this.pianoStep++;
       if (step.amp <= 0) return;
 
+      const ctx = this.getContext();
+      if (!ctx) return;
+      const barBus = ensurePianoBarBus(ctx, Boolean(step.newChord));
+
       if (step.lh) {
-        playFeltPianoVoice(step.lh, step.amp * 0.82, false, 0);
+        playFeltPianoVoice(ctx, barBus, step.lh, step.amp * 0.82, false, 0);
       }
       if (step.rh) {
-        playFeltPianoVoice(step.rh, step.amp * 1.18, true, 0.012);
+        playFeltPianoVoice(ctx, barBus, step.rh, step.amp * 1.18, true, 0.010);
       }
     };
 
     tick();
-    this.pianoTimer = window.setInterval(tick, 355);
+    this.pianoTimer = window.setInterval(tick, 545);
   }
 
   public stopAmbientPiano(): void {
@@ -1196,6 +1266,20 @@ class SoundEngine {
     if (this.pianoResumeTimer !== null) {
       clearTimeout(this.pianoResumeTimer);
       this.pianoResumeTimer = null;
+    }
+    // Immediately damp any ringing piano notes so ambient & carousel NEVER collide!
+    if (this.pianoBus && this.ctx) {
+      const bus = this.pianoBus;
+      this.pianoBus = null;
+      this.pianoBarBus = null;
+      try {
+        const now = this.ctx.currentTime;
+        bus.gain.cancelScheduledValues(now);
+        bus.gain.setValueAtTime(Math.max(0.0001, bus.gain.value), now);
+        bus.gain.exponentialRampToValueAtTime(0.0001, now + 0.08);
+      } catch {
+        /* ignore */
+      }
     }
   }
 
@@ -1303,6 +1387,18 @@ if (typeof _gSound[GLOBAL_SOUND_CLEANUP_KEY] === 'function') {
     _gSound[GLOBAL_SOUND_CLEANUP_KEY]!();
   } catch {
     /* ignore cleanup errors */
+  }
+}
+
+// If this browser tab was opened BEFORE the HMR cleanup guard existed (so old un-tracked timers
+// from earlier Vite hot reloads are still playing underneath), flush the tab cleanly ONCE!
+if (typeof window !== 'undefined' && typeof performance !== 'undefined') {
+  if (!_gSound[GLOBAL_CLEAN_BOOT_KEY]) {
+    if (performance.now() > 8000) {
+      window.location.reload();
+    } else {
+      _gSound[GLOBAL_CLEAN_BOOT_KEY] = true;
+    }
   }
 }
 
