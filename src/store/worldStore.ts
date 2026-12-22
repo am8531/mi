@@ -377,6 +377,8 @@ class WorldStore {
     reactionEmoteGlyph: null,
     reactionHandPose: null,
     chatExpressionLockUntil: 0,
+    chatFocused: false,
+    userTypingAt: 0,
     lastActionIntent: null,
     lastActionLabel: null,
     lastActionStatus: 'idle',

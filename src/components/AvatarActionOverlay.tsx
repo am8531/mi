@@ -319,7 +319,7 @@ export function AvatarActionOverlay() {
 
   const showBar =
     (avatarCfg.avatarEnabled ||
-      (!isCarouselHud && avatarCfg.showInteractionBarWhenAvatarOff) ||
+      avatarCfg.showInteractionBarWhenAvatarOff ||
       panelOpen) &&
     !editMode &&
     !drawMode &&

@@ -84,6 +84,7 @@ import {
 import {
   MiExpressionRigEngine,
   type ExpressionRigUpdateInput,
+  type MiExpressionPresetId,
   type MiHandPoseId,
 } from '../character/miExpressionRig';
 import {
@@ -1227,6 +1228,17 @@ export function ChibiCharacter() {
     let rawWaypointTilt = 0;
     let immediateGaze = false;
 
+    const isUserEngagedInChat =
+      Boolean(anim.chatFocused) ||
+      (anim.userTypingAt ? Date.now() - anim.userTypingAt < 14_000 : false) ||
+      anim.isTypingSpeech ||
+      storeState.isThinking ||
+      storeState.speechVisible;
+
+    if (isUserEngagedInChat && idleGazeQueueRef.current.length > 0) {
+      idleGazeQueueRef.current = [];
+    }
+
     let miGazeIsOnAvatar = false;
     if (
       tune.avatar.avatarEnabled &&
@@ -1247,7 +1259,7 @@ export function ChibiCharacter() {
       _walkLookTuple[2] = anim.targetPosition[2];
       rawLookPoint = _walkLookTuple;
       immediateGaze = true;
-    } else if (anim.gazeQueue.length > 0) {
+    } else if (anim.gazeQueue.length > 0 && !isUserEngagedInChat) {
       const res = advanceGazeQueue(anim.gazeQueue, animGazeElapsedRef.current, dt);
       animGazeElapsedRef.current = res.nextElapsed;
       if (res.active) {
@@ -1255,7 +1267,7 @@ export function ChibiCharacter() {
         rawWaypointTilt = res.active.tilt ?? 0;
         immediateGaze = true;
       }
-    } else if (anim.lookTarget) {
+    } else if (anim.lookTarget && !anim.chatFocused) {
       rawLookPoint = anim.lookTarget;
       immediateGaze = true;
       if (
@@ -1268,15 +1280,15 @@ export function ChibiCharacter() {
       ) {
         miGazeIsOnAvatar = true;
       }
-    } else if (!walkingNow && anim.butterflyFocusPos && anim.butterflyPerchOnMi) {
+    } else if (!walkingNow && anim.butterflyFocusPos && anim.butterflyPerchOnMi && !isUserEngagedInChat) {
       rawLookPoint = anim.butterflyFocusPos;
     } else if (
       tune.senses.lookAtUserWhileChatting &&
-      (anim.isTypingSpeech || storeState.isThinking) &&
-      !anim.isDrawing
+      isUserEngagedInChat &&
+      !anim.isDrawing &&
+      !anim.isNapping
     ) {
-      // Pinpoint 3D world eye contact: look directly at the playable User Avatar's head when active,
-      // otherwise look directly into the user's camera.
+      // Pinpoint 3D world eye contact while user is typing or conversing: calmly face you with zero fidgeting
       if (tune.avatar.avatarEnabled && userAvatarState.active) {
         _gazeWorldTuple[0] = userAvatarState.headPos[0];
         _gazeWorldTuple[1] = userAvatarState.headPos[1];
@@ -1335,7 +1347,9 @@ export function ChibiCharacter() {
       } else {
         idleGlanceTimerRef.current -= dt;
         if (idleGlanceTimerRef.current <= 0) {
-          idleGlanceTimerRef.current = 2.6 + Math.random() * 3.8;
+          idleGlanceTimerRef.current = carouselLiveRef.enabled
+            ? 9.5 + Math.random() * 7.0
+            : 2.6 + Math.random() * 3.8;
           const floorBridge = worldStore.canvases.floor;
           const floorHasInk = floorBridge ? floorBridge.hasInk() : false;
           const floorCentroid = floorHasInk ? floorBridge?.getInkCentroidWorld() ?? null : null;
@@ -1418,7 +1432,7 @@ export function ChibiCharacter() {
         !walkingNow &&
         !benchSeatedNow &&
         (Math.abs(_localLookOut.rawYaw) > bodyFollowRad ||
-          anim.isTypingSpeech ||
+          isUserEngagedInChat ||
           anim.isDrawing ||
           anim.isWindingCarousel)
       ) {
@@ -1486,19 +1500,20 @@ export function ChibiCharacter() {
     const gazeAvoid = safeNum(rig.gazeAvoidance, 0, 0, 1);
 
     // Only apply ambient MoE head/eye wander when NOT locked onto an exact 3D focus point
-    if (!anim.isDrawing && !activeLookPoint) {
+    const wanderScale = isUserEngagedInChat ? 0.0 : carouselLiveRef.enabled ? 0.28 : 0.85;
+    if (!anim.isDrawing && !activeLookPoint && wanderScale > 0.01) {
       targetHeadYaw = THREE.MathUtils.clamp(
-        targetHeadYaw + rigHeadYaw * 0.85,
+        targetHeadYaw + rigHeadYaw * wanderScale,
         -HEAD_YAW_CLAMP_RAD,
         HEAD_YAW_CLAMP_RAD,
       );
       targetHeadPitch = THREE.MathUtils.clamp(
-        targetHeadPitch + rigHeadPitch * 0.85,
+        targetHeadPitch + rigHeadPitch * wanderScale,
         HEAD_PITCH_MIN_RAD,
         HEAD_PITCH_MAX_RAD,
       );
-      computedGazeX = THREE.MathUtils.clamp(computedGazeX + rigEyeDartX * 0.74, -0.96, 0.96);
-      computedGazeY = THREE.MathUtils.clamp(computedGazeY + rigEyeDartY * 0.68, -0.8, 0.88);
+      computedGazeX = THREE.MathUtils.clamp(computedGazeX + rigEyeDartX * wanderScale * 0.86, -0.96, 0.96);
+      computedGazeY = THREE.MathUtils.clamp(computedGazeY + rigEyeDartY * wanderScale * 0.8, -0.8, 0.88);
     }
 
     if (gazeAvoid > 0.32 && !anim.isDrawing && !activeLookPoint) {
@@ -1577,9 +1592,7 @@ export function ChibiCharacter() {
       avatarHugState.phase === 'none';
 
     const hasActiveChatOrReactionNow =
-      storeState.isThinking ||
-      anim.isTypingSpeech ||
-      storeState.speechVisible ||
+      isUserEngagedInChat ||
       nowPerfMs < anim.bonkedUntil ||
       nowPerfMs < anim.pokeReactionUntil ||
       nowPerfMs < anim.caressEmotionUntil ||
@@ -1675,7 +1688,8 @@ export function ChibiCharacter() {
       caressLeanRemMs > 0
         ? anim.caressLeanDir * 0.16 * Math.min(1, caressLeanRemMs / 280)
         : 0;
-    const microLean = sampleMicroShift(t, 1.4);
+    const fidgetCalmScale = isUserEngagedInChat ? 0.0 : carouselLiveRef.enabled ? 0.25 : 1.0;
+    const microLean = sampleMicroShift(t, 1.4) * fidgetCalmScale;
     const targetHeadRoll = THREE.MathUtils.clamp(
       moodTilt +
         thinkingOut.headRollRad +
@@ -1683,7 +1697,7 @@ export function ChibiCharacter() {
         waypointTilt +
         caressLeanRoll +
         microLean * 0.035 +
-        rigHeadRoll,
+        rigHeadRoll * fidgetCalmScale,
       -0.45,
       0.45,
     );
@@ -1732,8 +1746,7 @@ export function ChibiCharacter() {
       const idleRollOverlay =
         (walkingNow ? bankRollSpringRef.current.value : bankRollSpringRef.current.value * 0.25) +
         thinkingOut.torsoShiftRollRad +
-        idleFidget.weightShiftRollRad +
-        idleFidget.toeSwayPhase * 0.022;
+        (idleFidget.weightShiftRollRad + idleFidget.toeSwayPhase * 0.022) * fidgetCalmScale;
       rootRef.current.rotation.z = idleRollOverlay;
     }
 
@@ -1796,7 +1809,26 @@ export function ChibiCharacter() {
       (anim.circadianHour >= 22.0 || anim.circadianHour < 5.5) && anim.ambientLightLevel < 0.35;
     const isHurryingNow = walkingNow && walkSpeed > 2.35;
 
-    const restingBase = anim.isNapping
+    // 1:1 Single-Source-of-Truth Emotion Sync between Brain Observatory (`domEmotion`) and 3D Face!
+    // Prevents Brain Observatory showing "lonely" / "pouty" / "sleepy" while her 3D face smiles.
+    const brainMoodSyncPreset: MiExpressionPresetId | null =
+      carouselLiveRef.enabled && carouselLiveRef.era === 'white_void'
+        ? 'lonely_wistful'
+        : domEmotion === 'lonely' || domEmotion === 'wistful' || domEmotion === 'sad'
+          ? 'lonely_wistful'
+          : domEmotion === 'sulky'
+            ? 'huffy_glare'
+            : domEmotion === 'pouty'
+              ? 'pouty_cheeks'
+              : domEmotion === 'sleepy_drowsy'
+                ? 'sleepy_heavy'
+                : domEmotion === 'shy' || domEmotion === 'bashful_flustered'
+                  ? 'shy_avert'
+                  : domEmotion === 'smug' || domEmotion === 'mischievous'
+                    ? 'smug_cat'
+                    : null;
+
+    const restingBase: MiExpressionPresetId = anim.isNapping
       ? 'sleepy_heavy'
       : anim.isDrawing || storeState.isThinking
         ? 'listening_intently'
@@ -1804,7 +1836,7 @@ export function ChibiCharacter() {
           ? 'curious_headtilt'
           : isLateNightLowEnergy
             ? 'sleepy_heavy'
-            : 'neutral';
+            : brainMoodSyncPreset ?? 'neutral';
 
     // Tick two-tier emotional continuity engine (Layer A acute + Layer B lingering grudge/afterglow + anti-jitter dwell)
     const emoRes = miEmotionState.tick(
@@ -1814,6 +1846,24 @@ export function ChibiCharacter() {
       isLateNightLowEnergy,
       emotionResRef.current,
     );
+
+    const rawLingering =
+      emoRes.layer === 'lingering' || emoRes.layer === 'acute' ? emoRes.preset : null;
+    const isBrainLowOrNegative =
+      brainMoodSyncPreset === 'lonely_wistful' ||
+      brainMoodSyncPreset === 'pouty_cheeks' ||
+      brainMoodSyncPreset === 'huffy_glare' ||
+      brainMoodSyncPreset === 'sleepy_heavy';
+    const isStaleWarmLingering =
+      rawLingering === 'gentle_smile' ||
+      rawLingering === 'soft_content' ||
+      rawLingering === 'beaming_joy' ||
+      rawLingering === 'adore_brief' ||
+      rawLingering === 'cozy_warm';
+    const syncedLingering =
+      isBrainLowOrNegative && (!rawLingering || isStaleWarmLingering)
+        ? brainMoodSyncPreset
+        : rawLingering ?? brainMoodSyncPreset;
 
     const epIn = exprPriorityInRef.current;
     epIn.nowMs = nowPerfMs;
@@ -1832,8 +1882,7 @@ export function ChibiCharacter() {
     epIn.reactionEmoteGlyph = anim.reactionEmoteGlyph;
     epIn.isQuestionEmoteNow = isQuestionEmoteNow;
     epIn.showEmoteGlyphs = storeState.settings.showEmoteGlyphs;
-    epIn.lingeringEmotion =
-      emoRes.layer === 'lingering' || emoRes.layer === 'acute' ? emoRes.preset : null;
+    epIn.lingeringEmotion = syncedLingering;
     epIn.microExpression =
       shyOut.requestShyMicroExpression || postDrawOut.requestShyMicroExpression ? 'shy' : null;
     epIn.isNapping = anim.isNapping;

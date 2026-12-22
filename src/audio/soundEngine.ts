@@ -686,8 +686,10 @@ class SoundEngine {
   }
 
   /**
-   * Project Carousel Ep 6 — Nostalgic 3/4 wind-up carousel music-box waltz lullaby.
-   * Gentle bell-like sine + triangle arpeggio whose tempo & pitch gradually slow as the spring winds down!
+   * Project Carousel Ep 6 ("until it stops") & Ep 7 ("somewhere") — Authentic `Music Carousel 01`
+   * nostalgic miniature European fairground 3/4 waltz (F Major / D Minor) with warm detuned wooden
+   * calliope organ pipes + delicate steel-comb music-box tines, true 3/4 oom-pah-pah bass/chords,
+   * and realistic mechanical spring slowdown & wistful pitch flattening in the final 30%!
    */
   public startCarouselWaltz(
     durationMs = 35000,
@@ -697,25 +699,152 @@ class SoundEngine {
     this.stopCarouselWaltz();
     this.stopMusicBox();
 
-    // Nostalgic 3/4 music-box waltz arpeggio (C major / Am / Fmaj7 / G7)
-    const waltzMelody = [
-      // Bar 1 (C)
-      523.25, 659.25, 783.99, 1046.5, 783.99, 659.25,
-      // Bar 2 (Am)
-      440.0, 523.25, 659.25, 880.0, 659.25, 523.25,
-      // Bar 3 (Fmaj7)
-      349.23, 523.25, 659.25, 880.0, 659.25, 523.25,
-      // Bar 4 (G7 -> E)
-      392.0, 493.88, 587.33, 783.99, 659.25, 587.33,
-      // Bar 5 (C high)
-      523.25, 783.99, 1046.5, 987.77, 880.0, 783.99,
-      // Bar 6 (Dm7 -> G -> C)
-      587.33, 698.46, 880.0, 783.99, 659.25, 523.25,
+    // 16-bar (48-beat) nostalgic 3/4 merry-go-round carousel waltz in F Major / D Minor
+    // Each beat holds: { mel: melody Hz (0 = hold), bass?: beat-1 pipe bass Hz, chord?: beat-2/3 oom-pah-pah }
+    const waltzBars: ReadonlyArray<{ mel: number; bass?: number; chord?: readonly number[] }> = [
+      // Bar 1: F major
+      { mel: 523.25, bass: 174.61 },                  // C5 / F3
+      { mel: 440.0, chord: [220.0, 261.63] },         // A4 / A3+C4
+      { mel: 349.23, chord: [220.0, 261.63] },        // F4 / A3+C4
+      // Bar 2: C7
+      { mel: 392.0, bass: 130.81 },                   // G4 / C3
+      { mel: 440.0, chord: [196.0, 233.08] },         // A4 / G3+Bb3
+      { mel: 466.16, chord: [196.0, 233.08] },        // Bb4 / G3+Bb3
+      // Bar 3: Dm
+      { mel: 440.0, bass: 146.83 },                   // A4 / D3
+      { mel: 349.23, chord: [174.61, 220.0] },        // F4 / F3+A3
+      { mel: 293.66, chord: [174.61, 220.0] },        // D4 / F3+A3
+      // Bar 4: Am -> C
+      { mel: 329.63, bass: 164.81 },                  // E4 / E3
+      { mel: 392.0, chord: [196.0, 261.63] },         // G4 / G3+C4
+      { mel: 523.25, chord: [196.0, 261.63] },        // C5 / G3+C4
+      // Bar 5: Bb major
+      { mel: 587.33, bass: 116.54 },                  // D5 / Bb2
+      { mel: 523.25, chord: [174.61, 233.08] },       // C5 / F3+Bb3
+      { mel: 466.16, chord: [174.61, 233.08] },       // Bb4 / F3+Bb3
+      // Bar 6: F major
+      { mel: 440.0, bass: 174.61 },                   // A4 / F3
+      { mel: 392.0, chord: [220.0, 261.63] },         // G4 / A3+C4
+      { mel: 349.23, chord: [220.0, 261.63] },        // F4 / A3+C4
+      // Bar 7: Gm7
+      { mel: 392.0, bass: 196.0 },                    // G4 / G3
+      { mel: 466.16, chord: [233.08, 293.66] },       // Bb4 / Bb3+D4
+      { mel: 587.33, chord: [233.08, 293.66] },       // D5 / Bb3+D4
+      // Bar 8: C7
+      { mel: 523.25, bass: 130.81 },                  // C5 / C3
+      { mel: 0, chord: [196.0, 233.08] },             // (hold)
+      { mel: 440.0, chord: [196.0, 233.08] },         // A4
+      // Bar 9: F major (soaring high nostalgic carousel phrase)
+      { mel: 523.25, bass: 174.61 },                  // C5 / F3
+      { mel: 698.46, chord: [220.0, 261.63] },        // F5
+      { mel: 659.25, chord: [220.0, 261.63] },        // E5
+      // Bar 10: F7 / A
+      { mel: 587.33, bass: 220.0 },                   // D5 / A3
+      { mel: 523.25, chord: [233.08, 261.63] },       // C5
+      { mel: 440.0, chord: [233.08, 261.63] },        // A4
+      // Bar 11: Bb major
+      { mel: 587.33, bass: 116.54 },                  // D5 / Bb2
+      { mel: 698.46, chord: [174.61, 233.08] },       // F5
+      { mel: 587.33, chord: [174.61, 233.08] },       // D5
+      // Bar 12: Bb minor (signature bittersweet fairground turn)
+      { mel: 554.37, bass: 116.54 },                  // Db5 / Bb2
+      { mel: 523.25, chord: [174.61, 207.65] },       // C5 / F3+Ab3
+      { mel: 466.16, chord: [174.61, 207.65] },       // Bb4
+      // Bar 13: F/C
+      { mel: 440.0, bass: 130.81 },                   // A4 / C3
+      { mel: 523.25, chord: [220.0, 261.63] },        // C5
+      { mel: 698.46, chord: [220.0, 261.63] },        // F5
+      // Bar 14: Dm7
+      { mel: 659.25, bass: 146.83 },                  // E5 / D3
+      { mel: 587.33, chord: [174.61, 220.0] },        // D5
+      { mel: 523.25, chord: [174.61, 220.0] },        // C5
+      // Bar 15: Gm7 -> C7
+      { mel: 466.16, bass: 196.0 },                   // Bb4 / G3
+      { mel: 440.0, chord: [233.08, 261.63] },        // A4
+      { mel: 392.0, chord: [196.0, 233.08] },         // G4
+      // Bar 16: F resolve
+      { mel: 349.23, bass: 174.61 },                  // F4 / F3
+      { mel: 0, chord: [220.0, 261.63] },             // (ring)
+      { mel: 523.25, chord: [220.0, 261.63] },        // C5 (pickup)
     ];
 
     this.carouselWaltzActive = true;
     const startAt = Date.now();
     let stepIdx = 0;
+
+    const playCalliopePipe = (
+      ctx: AudioContext,
+      freq: number,
+      amp: number,
+      dur: number,
+      isMelody: boolean,
+    ) => {
+      const now = ctx.currentTime;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(isMelody ? 2100 : 880, now);
+      lp.frequency.exponentialRampToValueAtTime(isMelody ? 920 : 420, now + dur);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(Math.max(0.0001, amp), now + (isMelody ? 0.012 : 0.018));
+      env.gain.exponentialRampToValueAtTime(Math.max(0.0001, amp * 0.42), now + dur * 0.55);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      // Warm detuned antique wooden carousel pipe pair
+      const pipeA = ctx.createOscillator();
+      pipeA.type = 'triangle';
+      pipeA.frequency.setValueAtTime(freq, now);
+
+      const pipeB = ctx.createOscillator();
+      pipeB.type = 'sine';
+      pipeB.frequency.setValueAtTime(freq * 1.0022, now); // +3.8 cents vintage carousel warmth
+
+      const mixB = ctx.createGain();
+      mixB.gain.value = 0.55;
+
+      pipeA.connect(lp);
+      pipeB.connect(mixB);
+      mixB.connect(lp);
+      lp.connect(env);
+      env.connect(ctx.destination);
+
+      pipeA.start(now);
+      pipeB.start(now);
+      pipeA.stop(now + dur + 0.04);
+      pipeB.stop(now + dur + 0.04);
+
+      if (isMelody) {
+        // Delicate steel-comb celesta music-box bell shimmer on top of melody
+        const tine = ctx.createOscillator();
+        const bell = ctx.createOscillator();
+        const tineGain = ctx.createGain();
+        const bellGain = ctx.createGain();
+
+        tine.type = 'sine';
+        tine.frequency.setValueAtTime(freq * 2.0, now);
+        bell.type = 'sine';
+        bell.frequency.setValueAtTime(freq * 3.004, now);
+
+        tineGain.gain.setValueAtTime(0.0001, now);
+        tineGain.gain.linearRampToValueAtTime(Math.max(0.0001, amp * 0.34), now + 0.005);
+        tineGain.gain.exponentialRampToValueAtTime(0.0001, now + Math.min(0.65, dur));
+
+        bellGain.gain.setValueAtTime(0.0001, now);
+        bellGain.gain.linearRampToValueAtTime(Math.max(0.0001, amp * 0.14), now + 0.004);
+        bellGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+
+        tine.connect(tineGain);
+        bell.connect(bellGain);
+        tineGain.connect(ctx.destination);
+        bellGain.connect(ctx.destination);
+
+        tine.start(now);
+        bell.start(now);
+        tine.stop(now + Math.min(0.7, dur + 0.04));
+        bell.stop(now + 0.21);
+      }
+    };
 
     const scheduleNext = () => {
       if (!this.carouselWaltzActive) return;
@@ -732,69 +861,41 @@ class SoundEngine {
       const energy = Math.max(0, 1 - progress);
       onProgress?.(energy);
 
-      // Gentle mechanical spring slowdown in the final 30% of the waltz
+      // Authentic Ep 6 ("until it stops") mechanical spring slowdown in the final 30%
       const windDown = progress > 0.7 ? (progress - 0.7) / 0.3 : 0; // 0 -> 1
-      const pitchBend = 1.0 - windDown * windDown * 0.11; // subtle wistful flattening
-      const noteIntervalMs = Math.round(330 + windDown * windDown * 340);
+      const pitchBend = 1.0 - windDown * windDown * 0.125; // wistful spring flattening
+      const beatMs = Math.round(365 + windDown * windDown * 485);
 
       const ctx = this.getContext();
       if (ctx) {
-        const baseFreq = waltzMelody[stepIdx % waltzMelody.length] * pitchBend;
-        const isDownbeat = stepIdx % 6 === 0;
-        const now = ctx.currentTime;
+        const beat = waltzBars[stepIdx % waltzBars.length];
+        const fadeTail = 1.0 - windDown * 0.32;
+        const waltzGain = this.gainScale() * miConfigRef.current.bodyAudio.carouselMusicVolume * fadeTail;
 
-        const sineOsc = ctx.createOscillator();
-        const triOsc = ctx.createOscillator();
-        const chimeOsc = ctx.createOscillator();
-        const masterGain = ctx.createGain();
-        const triGain = ctx.createGain();
-        const chimeGain = ctx.createGain();
-
-        sineOsc.type = 'sine';
-        sineOsc.frequency.setValueAtTime(baseFreq, now);
-
-        triOsc.type = 'triangle';
-        triOsc.frequency.setValueAtTime(baseFreq * 2.0, now);
-
-        chimeOsc.type = 'sine';
-        chimeOsc.frequency.setValueAtTime(baseFreq * 3.004, now);
-
-        const volBoost = isDownbeat ? 1.18 : 0.88;
-        const fadeTail = 1.0 - windDown * 0.25;
-        const waltzGain = this.gainScale() * miConfigRef.current.bodyAudio.carouselMusicVolume;
-        masterGain.gain.setValueAtTime(0.0001, now);
-        masterGain.gain.linearRampToValueAtTime(
-          Math.max(0.0001, 0.048 * volBoost * fadeTail * waltzGain),
-          now + 0.008,
-        );
-        masterGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.05);
-
-        triGain.gain.setValueAtTime(0.22, now);
-        chimeGain.gain.setValueAtTime(0.0001, now);
-        chimeGain.gain.linearRampToValueAtTime(
-          Math.max(0.0001, 0.012 * fadeTail * waltzGain),
-          now + 0.005,
-        );
-        chimeGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
-
-        sineOsc.connect(masterGain);
-        triOsc.connect(triGain);
-        triGain.connect(masterGain);
-        chimeOsc.connect(chimeGain);
-
-        masterGain.connect(ctx.destination);
-        chimeGain.connect(ctx.destination);
-
-        sineOsc.start(now);
-        triOsc.start(now);
-        chimeOsc.start(now);
-        sineOsc.stop(now + 1.1);
-        triOsc.stop(now + 0.65);
-        chimeOsc.stop(now + 0.24);
+        if (waltzGain > 0.001) {
+          const isDownbeat = stepIdx % 3 === 0;
+          if (beat.bass) {
+            playCalliopePipe(ctx, beat.bass * pitchBend, 0.040 * waltzGain, 0.72, false);
+          }
+          if (beat.chord) {
+            for (const cf of beat.chord) {
+              playCalliopePipe(ctx, cf * pitchBend, 0.022 * waltzGain, 0.34, false);
+            }
+          }
+          if (beat.mel > 0) {
+            playCalliopePipe(
+              ctx,
+              beat.mel * pitchBend,
+              (isDownbeat ? 0.046 : 0.036) * waltzGain,
+              isDownbeat ? 0.92 : 0.62,
+              true,
+            );
+          }
+        }
       }
 
       stepIdx++;
-      this.carouselWaltzTimer = window.setTimeout(scheduleNext, noteIntervalMs);
+      this.carouselWaltzTimer = window.setTimeout(scheduleNext, beatMs);
     };
 
     scheduleNext();
@@ -835,70 +936,151 @@ class SoundEngine {
   }
 
   /**
-   * Sparse, melancholic yet gently bittersweet solo felt-piano soundtrack (A minor / Fmaj7 / Dm9 / Cmaj7).
+   * Original Project Carousel Default Ambient BGM — Liminal 3/4 Solo Felt-Piano Waltz in D♭ Major / B♭ Minor
+   * Inspired by `@moopy33`'s signature Omori ("White Space" / "A Home For Flowers — Empty") solo felt piano:
+   * hushed 3/4 waltz pulse (`D♭3 -> F3/A♭3`, `B♭2 -> F3/A♭3`, `G♭2 -> D♭3/F3`, `A♭2 -> E♭3/A♭3`),
+   * fragile singing high-register melody (`F5–E♭5–D♭5`, `A♭5–F5–E♭5`), soft felt hammer transient,
+   * and quiet breathing rests between phrases.
    */
   public startAmbientPiano(): void {
     if (this.pianoTimer !== null || this.muted || !this.ambientMusicEnabled) return;
 
-    const sequence: Array<{ notes: number[]; amp: number }> = [
-      { notes: [110.0, 261.63, 329.63], amp: 0.024 }, // Am
-      { notes: [493.88], amp: 0.016 },                // B4 (wistful add9)
-      { notes: [523.25], amp: 0.018 },                // C5
-      { notes: [329.63], amp: 0.015 },                // E4
-      { notes: [174.61, 261.63, 329.63], amp: 0.023 }, // Fmaj7 (bittersweet warmth)
-      { notes: [440.0], amp: 0.017 },                 // A4
-      { notes: [392.0], amp: 0.016 },                 // G4
-      { notes: [329.63], amp: 0.014 },                // E4
-      { notes: [146.83, 261.63, 349.23], amp: 0.022 }, // Dm7
-      { notes: [440.0], amp: 0.016 },                 // A4
-      { notes: [329.63, 493.88], amp: 0.018 },        // E4+B4
-      { notes: [523.25], amp: 0.015 },                // C5
-      { notes: [164.81, 246.94, 329.63], amp: 0.021 }, // Em / E7sus
-      { notes: [440.0], amp: 0.016 },                 // A4
-      { notes: [261.63, 392.0], amp: 0.019 },         // Cmaj warm glimpse
-      { notes: [329.63], amp: 0.014 },                // E4
+    // 16-bar (48-beat) minimalist 3/4 felt-piano waltz in D♭ Major / B♭ Minor (~87 BPM, 690ms/beat)
+    const waltzBeats: ReadonlyArray<{ lh: readonly number[]; rh?: number; amp: number }> = [
+      // Bar 1: D♭maj7
+      { lh: [138.59], rh: 698.46, amp: 0.024 },           // D♭3 + F5
+      { lh: [174.61, 207.65], rh: 622.25, amp: 0.017 },   // F3+A♭3 + E♭5
+      { lh: [174.61, 207.65], rh: 554.37, amp: 0.017 },   // F3+A♭3 + D♭5
+      // Bar 2: D♭maj7 (floating high note)
+      { lh: [138.59], rh: 830.61, amp: 0.023 },           // D♭3 + A♭5
+      { lh: [174.61, 207.65], amp: 0.013 },               // F3+A♭3
+      { lh: [174.61, 207.65], amp: 0.012 },               // F3+A♭3
+      // Bar 3: B♭m7
+      { lh: [116.54], rh: 698.46, amp: 0.024 },           // B♭2 + F5
+      { lh: [174.61, 207.65], rh: 622.25, amp: 0.017 },   // F3+A♭3 + E♭5
+      { lh: [174.61, 207.65], rh: 554.37, amp: 0.016 },   // F3+A♭3 + D♭5
+      // Bar 4: B♭m7 (gentle descent)
+      { lh: [116.54], rh: 622.25, amp: 0.021 },           // B♭2 + E♭5
+      { lh: [174.61, 207.65], rh: 554.37, amp: 0.016 },   // F3+A♭3 + D♭5
+      { lh: [174.61, 207.65], rh: 466.16, amp: 0.015 },   // F3+A♭3 + B♭4
+      // Bar 5: G♭maj7
+      { lh: [92.5], rh: 554.37, amp: 0.023 },             // G♭2 + D♭5
+      { lh: [138.59, 174.61], amp: 0.013 },               // D♭3+F3
+      { lh: [138.59, 174.61], rh: 523.25, amp: 0.016 },   // D♭3+F3 + C5
+      // Bar 6: G♭maj7
+      { lh: [92.5], rh: 466.16, amp: 0.021 },             // G♭2 + B♭4
+      { lh: [138.59, 174.61], rh: 415.3, amp: 0.015 },    // D♭3+F3 + A♭4
+      { lh: [138.59, 174.61], amp: 0.012 },               // D♭3+F3
+      // Bar 7: A♭6
+      { lh: [103.83], rh: 622.25, amp: 0.022 },           // A♭2 + E♭5
+      { lh: [155.56, 207.65], rh: 554.37, amp: 0.016 },   // E♭3+A♭3 + D♭5
+      { lh: [155.56, 207.65], rh: 523.25, amp: 0.016 },   // E♭3+A♭3 + C5
+      // Bar 8: quiet liminal breathing space
+      { lh: [103.83], amp: 0.016 },                       // A♭2
+      { lh: [155.56, 207.65], amp: 0.011 },               // E♭3+A♭3
+      { lh: [], amp: 0 },                                 // breath of silence
+      // Bar 9: D♭maj7 (wistful return, singing higher)
+      { lh: [138.59], rh: 830.61, amp: 0.024 },           // D♭3 + A♭5
+      { lh: [174.61, 207.65], rh: 698.46, amp: 0.018 },   // F3+A♭3 + F5
+      { lh: [207.65, 277.18], rh: 622.25, amp: 0.017 },   // A♭3+D♭4 + E♭5
+      // Bar 10: D♭maj7
+      { lh: [138.59], rh: 554.37, amp: 0.022 },           // D♭3 + D♭5
+      { lh: [174.61, 207.65], rh: 622.25, amp: 0.016 },   // F3+A♭3 + E♭5
+      { lh: [174.61, 207.65], rh: 698.46, amp: 0.017 },   // F3+A♭3 + F5
+      // Bar 11: B♭m7 (tender peak)
+      { lh: [116.54], rh: 830.61, amp: 0.023 },           // B♭2 + A♭5
+      { lh: [174.61, 233.08], rh: 739.99, amp: 0.017 },   // F3+B♭3 + G♭5
+      { lh: [174.61, 207.65], rh: 698.46, amp: 0.017 },   // F3+A♭3 + F5
+      // Bar 12: B♭m7 (lingering sigh)
+      { lh: [116.54], rh: 622.25, amp: 0.021 },           // B♭2 + E♭5
+      { lh: [174.61, 207.65], amp: 0.013 },               // F3+A♭3
+      { lh: [174.61, 207.65], amp: 0.011 },               // F3+A♭3
+      // Bar 13: G♭maj7
+      { lh: [92.5], rh: 698.46, amp: 0.023 },             // G♭2 + F5
+      { lh: [138.59, 233.08], rh: 622.25, amp: 0.017 },   // D♭3+B♭3 + E♭5
+      { lh: [138.59, 207.65], rh: 554.37, amp: 0.016 },   // D♭3+A♭3 + D♭5
+      // Bar 14: G♭maj7
+      { lh: [92.5], rh: 466.16, amp: 0.020 },             // G♭2 + B♭4
+      { lh: [138.59, 174.61], rh: 523.25, amp: 0.015 },   // D♭3+F3 + C5
+      { lh: [138.59, 174.61], rh: 554.37, amp: 0.016 },   // D♭3+F3 + D♭5
+      // Bar 15: A♭7sus4 -> A♭
+      { lh: [103.83], rh: 622.25, amp: 0.022 },           // A♭2 + E♭5
+      { lh: [155.56, 207.65], rh: 554.37, amp: 0.016 },   // E♭3+A♭3 + D♭5
+      { lh: [155.56, 185.0], rh: 523.25, amp: 0.015 },    // E♭3+G♭3 + C5
+      // Bar 16: D♭ resolve -> quiet stillness
+      { lh: [138.59], rh: 554.37, amp: 0.023 },           // D♭3 + D♭5
+      { lh: [174.61, 207.65], amp: 0.012 },               // F3+A♭3
+      { lh: [], amp: 0 },                                 // hush before loop
     ];
 
-    const playFeltNote = (freq: number, amp: number, delaySec: number) => {
+    const playFeltPianoVoice = (freq: number, amp: number, isMelody: boolean, delaySec = 0) => {
       const ctx = this.getContext();
       if (!ctx || this.musicBoxTimer !== null || this.carouselWaltzActive) return;
-      const now = ctx.currentTime + delaySec;
-
-      const osc = ctx.createOscillator();
-      const body = ctx.createOscillator();
-      const filter = ctx.createBiquadFilter();
-      const gain = ctx.createGain();
-      const bodyGain = ctx.createGain();
-
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now);
-      body.type = 'triangle';
-      body.frequency.setValueAtTime(freq * 2.0, now);
-
-      // Soft muted felt-piano lowpass decay
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(760, now);
-      filter.frequency.exponentialRampToValueAtTime(260, now + 2.6);
-
       const peak = amp * this.gainScale() * miConfigRef.current.bodyAudio.ambientDroneVolume;
       if (peak <= 0.0001) return;
+
+      const now = ctx.currentTime + delaySec;
+      const dur = isMelody ? 2.45 : 2.85;
+
+      const oscMain = ctx.createOscillator();
+      const oscDetune = ctx.createOscillator();
+      const oscHarm = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+      const detuneGain = ctx.createGain();
+      const harmGain = ctx.createGain();
+
+      oscMain.type = 'sine';
+      oscMain.frequency.setValueAtTime(freq, now);
+      oscDetune.type = 'sine';
+      oscDetune.frequency.setValueAtTime(freq * 1.0011, now); // +1.9 cents upright felt warmth
+      oscHarm.type = 'triangle';
+      oscHarm.frequency.setValueAtTime(freq * 2.0, now);
+
+      // Velvet felt-damper lowpass sweep
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(isMelody ? 1280 : 680, now);
+      filter.frequency.exponentialRampToValueAtTime(isMelody ? 340 : 210, now + dur * 0.85);
+
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(peak, now + 0.055);
-      gain.gain.exponentialRampToValueAtTime(peak * 0.34, now + 1.1);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 3.2);
+      gain.gain.linearRampToValueAtTime(peak, now + (isMelody ? 0.024 : 0.038));
+      gain.gain.exponentialRampToValueAtTime(peak * 0.36, now + dur * 0.42);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
 
-      bodyGain.gain.value = 0.11;
+      detuneGain.gain.value = 0.42;
+      harmGain.gain.value = isMelody ? 0.14 : 0.09;
 
-      osc.connect(filter);
-      body.connect(bodyGain);
-      bodyGain.connect(filter);
+      oscMain.connect(filter);
+      oscDetune.connect(detuneGain);
+      detuneGain.connect(filter);
+      oscHarm.connect(harmGain);
+      harmGain.connect(filter);
       filter.connect(gain);
       gain.connect(ctx.destination);
 
-      osc.start(now);
-      body.start(now);
-      osc.stop(now + 3.3);
-      body.stop(now + 3.3);
+      oscMain.start(now);
+      oscDetune.start(now);
+      oscHarm.start(now);
+      oscMain.stop(now + dur + 0.06);
+      oscDetune.stop(now + dur + 0.06);
+      oscHarm.stop(now + dur + 0.06);
+
+      // Whisper-soft felt hammer key contact on melody notes
+      if (isMelody) {
+        const tapSrc = ctx.createBufferSource();
+        tapSrc.buffer = this.getNoiseBuffer(ctx);
+        const tapLp = ctx.createBiquadFilter();
+        tapLp.type = 'lowpass';
+        tapLp.frequency.setValueAtTime(520, now);
+        const tapGain = ctx.createGain();
+        tapGain.gain.setValueAtTime(0.0001, now);
+        tapGain.gain.linearRampToValueAtTime(peak * 0.16, now + 0.004);
+        tapGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.022);
+        tapSrc.connect(tapLp);
+        tapLp.connect(tapGain);
+        tapGain.connect(ctx.destination);
+        tapSrc.start(now, Math.random() * 0.15, 0.028);
+      }
     };
 
     const tick = () => {
@@ -906,15 +1088,20 @@ class SoundEngine {
         this.stopAmbientPiano();
         return;
       }
-      const step = sequence[this.pianoStep % sequence.length];
+      const beat = waltzBeats[this.pianoStep % waltzBeats.length];
       this.pianoStep++;
-      step.notes.forEach((f, idx) => {
-        playFeltNote(f, step.amp, idx * 0.065);
+      if (beat.amp <= 0) return;
+
+      beat.lh.forEach((f, idx) => {
+        playFeltPianoVoice(f, beat.amp * (beat.lh.length > 1 ? 0.72 : 0.92), false, idx * 0.018);
       });
+      if (beat.rh) {
+        playFeltPianoVoice(beat.rh, beat.amp * 1.15, true, 0.006);
+      }
     };
 
     tick();
-    this.pianoTimer = window.setInterval(tick, 1820);
+    this.pianoTimer = window.setInterval(tick, 690);
   }
 
   public stopAmbientPiano(): void {

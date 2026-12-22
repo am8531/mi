@@ -33,6 +33,7 @@ import {
   type EarsIntentId,
 } from '../brain/miEarsBrain';
 import { miAgencyEngine, useAgencySnapshot } from '../brain/miAgencyEngine';
+import { miAutonomousLife } from '../brain/miAutonomousLife';
 
 const CAMERA_LABELS = {
   auto: 'Auto',
@@ -470,11 +471,21 @@ export function InputDock() {
           <input
             type="text"
             value={text}
+            onFocus={() => {
+              worldStore.anim.chatFocused = true;
+              worldStore.anim.userTypingAt = performance.now();
+              miAutonomousLife.yieldToUser('chat_typing');
+            }}
+            onBlur={() => {
+              worldStore.anim.chatFocused = false;
+            }}
             onChange={(e) => {
               const nextVal = e.target.value;
+              worldStore.anim.userTypingAt = performance.now();
               if (nextVal.length > text.length) {
                 soundEngine.unlock();
                 soundEngine.playKeyClick();
+                miAutonomousLife.yieldToUser('chat_typing');
               }
               setText(nextVal);
             }}

@@ -67,7 +67,7 @@ import {
   formatLandmarkTacticalStatus,
   mapValenceArousalToPlot,
 } from '../brain/observatoryMath';
-import { useWorldStore } from '../store/worldStore';
+import { useWorldStore, worldStore } from '../store/worldStore';
 import { HolographicCortexCanvas } from './observatory/HolographicCortexCanvas';
 import { RetinalScannerView, type VisionRenderMode } from './observatory/RetinalScannerView';
 
@@ -658,7 +658,12 @@ export function MiBrainObservatory() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <MoePersonalityReactor
                 expertWeights={brain.expertWeights}
-                dominantEmotion={brain.dominantEmotion}
+                dominantEmotion={
+                  worldStore.anim.reactionEmotion &&
+                  performance.now() < worldStore.anim.reactionExpiresAt
+                    ? worldStore.anim.liveRigEmotion || brain.dominantEmotion
+                    : brain.dominantEmotion
+                }
               />
               <EmotionalPhaseSpaceRadar
                 valence={brain.affective4D.valence}

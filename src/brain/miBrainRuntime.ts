@@ -1635,7 +1635,32 @@ class MiBrainRuntime {
       ctx,
       out.emotionLogits,
     );
-    this.dominantEmotion = resolved.dominant;
+    // Single-source-of-truth emotion sync: align Brain Observatory's dominantEmotion with
+    // active Project Carousel reactions, high grudge, or Ep 7 white_void solitude!
+    let syncedDominant: MiEmotionId = resolved.dominant;
+    const nowPerfSync = typeof performance !== 'undefined' ? performance.now() : now;
+    if (carouselLiveRef.enabled) {
+      const liveGrudgeNow = miEmotionState.getGrudgeScore();
+      if (
+        worldStore.anim.reactionEmotion &&
+        nowPerfSync < worldStore.anim.reactionExpiresAt
+      ) {
+        const rx = worldStore.anim.reactionEmotion.toLowerCase();
+        if (rx.includes('lonely') || rx.includes('wistful') || rx === 'sad') syncedDominant = 'lonely';
+        else if (rx.includes('pout') || rx.includes('huffy') || rx.includes('sulky') || rx === 'annoyed') syncedDominant = 'pouty';
+        else if (rx.includes('smug') || rx.includes('schem') || rx === 'mischievous') syncedDominant = 'smug';
+        else if (rx.includes('sleepy')) syncedDominant = 'sleepy_drowsy';
+        else if (rx.includes('shy') || rx.includes('fluster')) syncedDominant = 'shy';
+        else if (rx.includes('startl') || rx.includes('gasp') || rx === 'surprised') syncedDominant = 'startled';
+        else if (rx.includes('happy') || rx.includes('beam') || rx.includes('gentle_smile') || rx.includes('joy')) syncedDominant = 'happy';
+        else if (rx.includes('curious') || rx.includes('ponder')) syncedDominant = 'curious';
+      } else if (liveGrudgeNow >= 0.45) {
+        syncedDominant = liveGrudgeNow >= 0.7 ? 'sulky' : 'pouty';
+      } else if (carouselLiveRef.era === 'white_void') {
+        syncedDominant = 'lonely';
+      }
+    }
+    this.dominantEmotion = syncedDominant;
     this.secondaryEmotion = resolved.secondary;
     this.attitudeStance = resolved.attitude;
 
@@ -1684,15 +1709,26 @@ class MiBrainRuntime {
     }
 
     // 7. Free-Will Autonomous Activity Scheduler + Legacy Neural Policy Fallback
+    // Never fire TWO competing autonomous walk schedulers at once (fixes constant pacing/fidgeting!),
+    // and never trigger random walks while the user is typing or chatting with Yumi.
     const runnerBusy = Boolean(this.isRunnerBusy?.());
     const handledByFreeWill = brainTune.freeWillActivitiesEnabled
       ? miAutonomousLife.tick(now, runnerBusy)
       : false;
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : now;
+    const userTalkingOrTyping =
+      Boolean(anim.chatFocused) ||
+      (anim.userTypingAt ? nowPerf - anim.userTypingAt < 20_000 : false) ||
+      st.speechVisible ||
+      anim.isTypingSpeech ||
+      now - this.lastUserInteractionMs < 16_000;
 
     if (
+      !brainTune.freeWillActivitiesEnabled &&
       !handledByFreeWill &&
       !miAutonomousLife.isRunning() &&
       st.settings.neuralAutonomyEnabled &&
+      !userTalkingOrTyping &&
       now >= this.nextActionAtMs &&
       !st.isThinking &&
       !runnerBusy

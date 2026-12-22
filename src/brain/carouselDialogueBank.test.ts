@@ -15,6 +15,7 @@ import {
 } from './carouselYumiNet';
 import { MiBuiltInCortex } from './miBuiltInCortex';
 import { carouselStore } from '../store/carouselStore';
+import { worldStore } from '../store/worldStore';
 import { resetDialogueHistory } from './miDialogueBank';
 import { INITIAL_USER_AVATAR_PRESENCE } from '../character/userAvatarPresence';
 
@@ -198,5 +199,75 @@ describe('CarouselDialogueBank — 1,000+ Mood- & Expression-Synced Project Caro
       yumiNet,
     );
     assert.equal(hugRes.handPose, 'hands_hug_embrace');
+  });
+
+  it('tracks live 3D spatial state, recent physical events, mirror/carousel state, multi-turn follow-ups, and Brain Observatory emotion sync', () => {
+    carouselStore.setEnabled(true);
+    carouselStore.setEra('ep12_winter');
+    resetCarouselDialogueHistory();
+
+    const cortex = new MiBuiltInCortex({ enablePersistence: false });
+    const yumiNet = new CarouselYumiNet({ enablePersistence: false });
+
+    // 1. Live mirrorFallen awareness
+    carouselStore.toggleMirrorFallen(true);
+    const mirrorRes = synthesizeCarouselYumiReply(
+      { userText: 'look in the mirror', timeOfDay: 'morning', weather: 'breeze', grudgeScore: 0 },
+      cortex,
+      yumiNet,
+    );
+    assert.match(mirrorRes.reply, /fell|tipped|flat|snow/);
+    carouselStore.toggleMirrorFallen(false);
+
+    // 2. Live recent physical event awareness
+    worldStore.recordPhysicalEvent('[user knocked over the stack of halftone blocks]');
+    const evtRes = synthesizeCarouselYumiReply(
+      { userText: 'what did i just do?', timeOfDay: 'morning', weather: 'breeze', grudgeScore: 0 },
+      cortex,
+      yumiNet,
+    );
+    assert.match(evtRes.reply, /blocks|knocked/);
+
+    // 3. Live spatial awareness ("where are you?")
+    worldStore.anim.position[0] = -1.2;
+    worldStore.anim.position[2] = -0.9;
+    const whereRes = synthesizeCarouselYumiReply(
+      { userText: 'where are you?', timeOfDay: 'morning', weather: 'breeze', grudgeScore: 0 },
+      cortex,
+      yumiNet,
+    );
+    assert.match(whereRes.reply, /carousel|gazebo|bench|lantern|near|standing/);
+
+    // 4. Live !mail card reading
+    carouselStore.deliverNewMail('Hope the snow stays gentle today!', '@stardust');
+    const mailRes = synthesizeCarouselYumiReply(
+      { userText: 'what does the letter say?', timeOfDay: 'morning', weather: 'breeze', grudgeScore: 0 },
+      cortex,
+      yumiNet,
+    );
+    assert.match(mailRes.reply, /@stardust/);
+    assert.match(mailRes.reply, /snow stays gentle/);
+    carouselStore.openMailCard(null);
+
+    // 5. True multi-turn conversational continuity ("why?" after mirror talk)
+    worldStore.addTranscript('companion', "...that's not me. the mirror keeps copying my hat.");
+    const followUpRes = synthesizeCarouselYumiReply(
+      { userText: 'why?', timeOfDay: 'morning', weather: 'breeze', grudgeScore: 0 },
+      cortex,
+      yumiNet,
+    );
+    assert.match(followUpRes.reply, /cop|hat|blink|staring|mirror/);
+
+    // 6. Brain Observatory <-> Speech/Mood 1:1 sync when feeling lonely
+    worldStore.anim.dominantEmotion = 'lonely';
+    const lonelyFeelRes = synthesizeCarouselYumiReply(
+      { userText: 'how do you feel?', timeOfDay: 'morning', weather: 'breeze', grudgeScore: 0 },
+      cortex,
+      yumiNet,
+    );
+    assert.equal(lonelyFeelRes.mood, 'sad');
+    assert.notEqual(lonelyFeelRes.expressionPreset, 'happy');
+    assert.notEqual(lonelyFeelRes.expressionPreset, 'beaming_joy');
+    worldStore.anim.dominantEmotion = 'curious';
   });
 });

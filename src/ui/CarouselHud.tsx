@@ -52,6 +52,7 @@ import { soundEngine } from '../audio/soundEngine';
 import { miFirstPersonVision } from '../brain/miFirstPersonVision';
 import { miCortexRuntime } from '../brain/miCortexRuntime';
 import { miEmotionState } from '../brain/miEmotionState';
+import { miAutonomousLife } from '../brain/miAutonomousLife';
 import { miAgencyEngine, useAgencySnapshot } from '../brain/miAgencyEngine';
 import {
   EARS_INTENTS,
@@ -734,11 +735,21 @@ export function CarouselHud() {
               data-testid="chat-input"
               aria-label="Talk to Yumi"
               value={inputText}
+              onFocus={() => {
+                worldStore.anim.chatFocused = true;
+                worldStore.anim.userTypingAt = performance.now();
+                miAutonomousLife.yieldToUser('chat_typing');
+              }}
+              onBlur={() => {
+                worldStore.anim.chatFocused = false;
+              }}
               onChange={(e) => {
                 const nextVal = e.target.value;
+                worldStore.anim.userTypingAt = performance.now();
                 if (nextVal.length > inputText.length) {
                   soundEngine.unlock();
                   soundEngine.playKeyClick();
+                  miAutonomousLife.yieldToUser('chat_typing');
                 }
                 setInputText(nextVal);
               }}
@@ -758,6 +769,112 @@ export function CarouselHud() {
               <ArrowUp className="w-4 h-4" />
             </button>
           </form>
+
+          {/* Compact Mobile-First Phone Quick-Touch Dock (crisp Project Carousel paper style) */}
+          <nav
+            aria-label="Quick world controls"
+            data-testid="carousel-phone-dock"
+            className="w-full pointer-events-auto flex items-center justify-between gap-1 sm:gap-1.5"
+          >
+            <button
+              type="button"
+              aria-label="Toggle Draw Mode"
+              onClick={() => {
+                soundEngine.unlock();
+                worldStore.setDrawMode(true);
+              }}
+              className="flex-1 min-w-0 min-h-[38px] px-2 rounded-full bg-white/92 hover:bg-white border-[1.25px] border-[#1E1D20]/35 hover:border-[#1E1D20] text-[#1E1D20] flex items-center justify-center gap-1 text-[11px] font-medium whitespace-nowrap shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer"
+            >
+              <PenTool className="w-3.5 h-3.5 shrink-0" />
+              <span>Draw</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Open Pocket and Toys"
+              onClick={() => {
+                soundEngine.unlock();
+                worldStore.setActiveDrawer('gift');
+              }}
+              className="flex-1 min-w-0 min-h-[38px] px-2 rounded-full bg-white/92 hover:bg-white border-[1.25px] border-[#1E1D20]/35 hover:border-[#1E1D20] text-[#1E1D20] flex items-center justify-center gap-1 text-[11px] font-medium whitespace-nowrap shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer"
+            >
+              <Gift className="w-3.5 h-3.5 shrink-0" />
+              <span>Pocket</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label="Open Notebook"
+              onClick={() => {
+                soundEngine.unlock();
+                worldStore.setActiveDrawer('notebook');
+              }}
+              className="flex-1 min-w-0 min-h-[38px] px-2 rounded-full bg-white/92 hover:bg-white border-[1.25px] border-[#1E1D20]/35 hover:border-[#1E1D20] text-[#1E1D20] flex items-center justify-center gap-1 text-[11px] font-medium whitespace-nowrap shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer"
+            >
+              <BookOpen className="w-3.5 h-3.5 shrink-0" />
+              <span>Notes</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="carousel-dock-cam-btn"
+              aria-label={`Cycle Camera Focus (current: ${CAMERA_LABELS[cameraFocus]})`}
+              onClick={() => {
+                soundEngine.unlock();
+                worldStore.cycleCameraFocus();
+              }}
+              className={`min-h-[38px] px-2.5 rounded-full border-[1.25px] flex items-center justify-center gap-1 text-[11px] font-sketch-mono whitespace-nowrap shrink-0 shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer ${
+                cameraFocus === 'free' ||
+                cameraFocus === 'avatar' ||
+                cameraFocus === 'together' ||
+                cameraFocus === 'first_person'
+                  ? 'bg-[#1E1D20] text-[#FAF8F2] border-[#1E1D20]'
+                  : 'bg-white/92 hover:bg-white text-[#1E1D20] border-[#1E1D20]/35 hover:border-[#1E1D20]'
+              }`}
+            >
+              <Camera className="w-3.5 h-3.5 shrink-0" />
+              <span>{CAMERA_LABELS[cameraFocus]}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="carousel-dock-joystick-btn"
+              aria-label={showJoystick ? 'Hide Joystick' : 'Show Joystick'}
+              aria-pressed={showJoystick}
+              title="Toggle thumb joystick"
+              onClick={() => {
+                soundEngine.unlock();
+                soundEngine.playPaperPop();
+                miTuneStore.updateCategory('camera', { showCameraJoystick: !showJoystick });
+              }}
+              className={`min-h-[38px] min-w-[38px] rounded-full border-[1.25px] flex items-center justify-center shrink-0 shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer ${
+                showJoystick
+                  ? 'bg-[#1E1D20] text-[#FAF8F2] border-[#1E1D20]'
+                  : 'bg-white/92 hover:bg-white text-[#1E1D20] border-[#1E1D20]/35 hover:border-[#1E1D20]'
+              }`}
+            >
+              <Gamepad2 className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              aria-label={muted ? 'Unmute sound' : 'Mute sound'}
+              aria-pressed={muted}
+              onClick={() => {
+                soundEngine.unlock();
+                const next = !muted;
+                worldStore.updateSettings({ muted: next });
+                soundEngine.setMuted(next);
+              }}
+              className="min-h-[38px] min-w-[38px] rounded-full bg-white/92 hover:bg-white border-[1.25px] border-[#1E1D20]/35 hover:border-[#1E1D20] text-[#1E1D20] flex items-center justify-center shrink-0 shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer"
+            >
+              {muted ? (
+                <VolumeX className="w-3.5 h-3.5 text-[#7D426C]" />
+              ) : (
+                <Volume2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </nav>
         </div>
       )}
 

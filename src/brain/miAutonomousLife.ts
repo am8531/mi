@@ -597,6 +597,13 @@ class MiAutonomousLife {
     if (!brainCfg.freeWillActivitiesEnabled) return false;
     if (this.isRunning()) return true;
 
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : nowMs;
+    const isUserChattingOrTyping =
+      Boolean(worldStore.anim.chatFocused) ||
+      (worldStore.anim.userTypingAt ? nowPerf - worldStore.anim.userTypingAt < 18_000 : false) ||
+      st.speechVisible ||
+      worldStore.anim.isTypingSpeech;
+
     if (
       !st.settings.neuralAutonomyEnabled ||
       isRunnerBusy ||
@@ -605,6 +612,7 @@ class MiAutonomousLife {
       st.isDraggingProp ||
       worldEditStore.isEditMode() ||
       worldStore.anim.caressOrbitLocked ||
+      isUserChattingOrTyping ||
       nowMs < this.pausedUntilMs ||
       this.isChatActionProtected(nowMs)
     ) {
@@ -725,7 +733,10 @@ class MiAutonomousLife {
 
   private scheduleNextCooldown(nowMs: number): void {
     const pace = Math.max(0.4, Math.min(2.0, miConfigRef.current.brain.soloActivityPace || 1.0));
-    const baseMs = 6_500 + Math.random() * 6_000;
+    // Project Carousel Yumi stands calmly & observantly between activities instead of pacing frantically
+    const baseMs = carouselLiveRef.enabled
+      ? 14_500 + Math.random() * 11_000
+      : 7_500 + Math.random() * 6_500;
     this.nextScheduledAtMs = nowMs + Math.round(baseMs / pace);
   }
 

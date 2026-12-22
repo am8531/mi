@@ -546,4 +546,7 @@ export interface CompanionAnimationState {
   ballWorldPos: [number, number, number] | null;
   ballKickSeq: number;
   ballKickVel: [number, number, number];
+  // Live user chat-box focus & typing timestamps so Yumi pauses calmly and looks at you while talking
+  chatFocused?: boolean;
+  userTypingAt?: number;
 }
