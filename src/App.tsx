@@ -339,14 +339,17 @@ export default function App() {
             <CameraJoystickOverlay />
             <AvatarActionOverlay />
             {!editMode && <InputDock />}
-            {!carousel.enabled && !editMode && !drawMode && (
+            {(!carousel.enabled || carousel.showLegacyHud) && !editMode && !drawMode && (
               <button
                 type="button"
                 data-testid="return-to-carousel-btn"
-                onClick={() => carouselStore.setEnabled(true)}
-                className="fixed bottom-3 right-3 z-20 px-3 py-1.5 rounded-xl bg-[#1E1D20] text-[#FAF8F2] text-[11px] font-sketch-mono border border-[#1E1D20] shadow-md cursor-pointer"
+                onClick={() => {
+                  carouselStore.setEnabled(true);
+                  carouselStore.setShowLegacyHud(false);
+                }}
+                className="fixed top-3 right-3 z-50 min-h-[40px] px-3.5 py-2 rounded-xl bg-[#FAF8F2] text-[#1E1D20] hover:bg-white text-[12px] font-sketch-mono font-semibold border-[1.5px] border-[#1E1D20] shadow-[0_4px_14px_rgba(0,0,0,0.22)] cursor-pointer transition-all"
               >
-                Project Carousel
+                ← Project Carousel
               </button>
             )}
           </>

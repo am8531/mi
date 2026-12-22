@@ -729,6 +729,9 @@ export function CarouselHud() {
                     <Eye className="w-3.5 h-3.5" />
                     <span>Switch to Legacy Meadow</span>
                   </button>
+                  <p className="text-[10px] font-sketch-mono text-[#7c7984] text-center">
+                    Use the top-right ← Project Carousel button to return anytime.
+                  </p>
                 </div>
               </section>
             </div>
