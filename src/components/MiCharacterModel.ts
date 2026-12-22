@@ -1620,7 +1620,7 @@ class MiFaceCanvas {
     const isCheering = Boolean(params.isCheering);
 
     const key = [
-      'carousel_v5_exact_sidebyside',
+      'carousel_v6_tuned_eyes_blush',
       emo,
       isDizzy ? 1 : 0,
       isPeeking ? 1 : 0,
@@ -1640,25 +1640,23 @@ class MiFaceCanvas {
     ctx.clearRect(0, 0, W, H);
 
     const ink = '#1d1a2b';
-    const softBlushCol = 'rgba(238, 152, 160, 0.56)';
-    const strongBlushCol = 'rgba(238, 138, 152, 0.72)';
+    const softBlushCol = 'rgba(238, 148, 158, 0.62)';
+    const strongBlushCol = 'rgba(238, 134, 148, 0.76)';
     const gx = clamp(params.eyeDartX, -1, 1) * 14;
     const gy = clamp(params.eyeDartY, -1, 1) * 9;
 
-    // Exact side-by-side target (Left turnaround):
-    // Eyes sit HIGHER up in the upper-center of her face (`eyeY = 232`) with plump solid matte
-    // #1d1a2b ovals (`rx=28, ry=39`), a BOLD THICK upturned-wing upper lash DIRECTLY KISSING
-    // the top curve of each eye, warm rosy-pink cheek blushes, ZERO white dots, ZERO grey eyebrows, ZERO neutral mouth!
-    const eyeSpan = 96;
-    const eyeY = 232 + gy;
+    // Tastefully larger matte #1d1a2b vertical ovals (`rx=33, ry=46`) with hugged upturned lash
+    // and warm rosy-pink oval cheek blushes (`rx=37, ry=17.5`) — balanced, never overdone!
+    const eyeSpan = 98;
+    const eyeY = 236 + gy;
     const leftX = W * 0.5 - eyeSpan + gx;
     const rightX = W * 0.5 + eyeSpan + gx;
     const sides: ReadonlyArray<{ x: number; sign: 1 | -1 }> = [
       { x: leftX, sign: 1 },
       { x: rightX, sign: -1 },
     ];
-    const pillRx = 28;
-    const pillRy = 39;
+    const pillRx = 33;
+    const pillRy = 46;
 
     const isSleep = emo === 'sleepy' || emo === 'sleepy_drowsy' || emo === 'sleepy_heavy';
     const isCheekyGrin =
@@ -1726,8 +1724,8 @@ class MiFaceCanvas {
       ctx.save();
       ctx.fillStyle = strong ? strongBlushCol : softBlushCol;
       ctx.beginPath();
-      ctx.ellipse(leftX - 24, eyeY + 52, 30, 14, 0, 0, Math.PI * 2);
-      ctx.ellipse(rightX + 24, eyeY + 52, 30, 14, 0, 0, Math.PI * 2);
+      ctx.ellipse(leftX - 26, eyeY + 58, 37, 17.5, 0, 0, Math.PI * 2);
+      ctx.ellipse(rightX + 26, eyeY + 58, 37, 17.5, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     };
@@ -1745,18 +1743,17 @@ class MiFaceCanvas {
       ctx.fill();
     };
 
-    // Exact Left-reference BOLD upper lash hugging RIGHT ON TOP of the oval with short crisp upturned outer flick!
+    // Bold upper lash hugging right on top of the 33x46 oval with a crisp upturned outer wing flick
     const drawHuggedLash = (cx: number, cy: number, sign: 1 | -1, liftY = 0) => {
       ctx.save();
       ctx.strokeStyle = ink;
-      ctx.lineWidth = 11.5;
+      ctx.lineWidth = 12.5;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.beginPath();
-      // Directly kisses the upper contour of the oval (-38) with zero floating gap!
-      ctx.moveTo(cx + sign * 28, cy - 26 + liftY);
-      ctx.quadraticCurveTo(cx, cy - 44 + liftY, cx - sign * 30, cy - 36 + liftY);
-      ctx.quadraticCurveTo(cx - sign * 38, cy - 35 + liftY, cx - sign * 44, cy - 42 + liftY);
+      ctx.moveTo(cx + sign * 33, cy - 31 + liftY);
+      ctx.quadraticCurveTo(cx, cy - 52 + liftY, cx - sign * 35, cy - 42 + liftY);
+      ctx.quadraticCurveTo(cx - sign * 44, cy - 41 + liftY, cx - sign * 50, cy - 49 + liftY);
       ctx.stroke();
       ctx.restore();
     };
@@ -1780,21 +1777,21 @@ class MiFaceCanvas {
       drawSolidOvalEye(0, cy - lidY, pillRx, pillRy);
       ctx.restore();
       ctx.strokeStyle = ink;
-      ctx.lineWidth = 9.0;
+      ctx.lineWidth = 10.0;
       ctx.beginPath();
       ctx.moveTo(sign * (pillRx + 4), 0);
-      ctx.lineTo(-sign * (pillRx + 8), 0);
-      ctx.lineTo(-sign * (pillRx + 14), -5);
+      ctx.lineTo(-sign * (pillRx + 9), 0);
+      ctx.lineTo(-sign * (pillRx + 16), -6);
       ctx.stroke();
       ctx.restore();
     };
 
     const mouthX = W * 0.5 + gx * 0.28;
-    const mouthY = eyeY + 60;
+    const mouthY = eyeY + 66;
 
     if (isDizzy) {
       // 1. Dizzy (@ @): hand-drawn dark ink spirals + tiny 'o' dot mouth
-      ctx.lineWidth = 6.5;
+      ctx.lineWidth = 7.0;
       for (const s of sides) {
         ctx.beginPath();
         const turns = 2.45;
@@ -1802,7 +1799,7 @@ class MiFaceCanvas {
         for (let k = 0; k <= steps; k++) {
           const u = k / steps;
           const a = u * turns * Math.PI * 2;
-          const r = 4 + u * 27;
+          const r = 4 + u * 31;
           const px = s.x + Math.cos(a) * r;
           const py = eyeY + Math.sin(a) * r;
           if (k === 0) ctx.moveTo(px, py);
@@ -1812,71 +1809,71 @@ class MiFaceCanvas {
       }
       ctx.fillStyle = ink;
       ctx.beginPath();
-      ctx.arc(mouthX, mouthY - 4, 8.0, 0, Math.PI * 2);
+      ctx.arc(mouthX, mouthY - 4, 8.5, 0, Math.PI * 2);
       ctx.fill();
     } else if (isPeeking || blinkAmt > 0.5 || isSleep) {
       // 2. Blink / Peeking / Sleepy: crisp horizontal dark lashes with delicate outer upturn
-      ctx.lineWidth = 9.5;
+      ctx.lineWidth = 10.5;
       for (const s of sides) {
         ctx.beginPath();
-        ctx.moveTo(s.x + s.sign * 25, eyeY + 5);
-        ctx.quadraticCurveTo(s.x, eyeY + 9, s.x - s.sign * 27, eyeY + 4);
-        ctx.lineTo(s.x - s.sign * 34, eyeY - 2);
+        ctx.moveTo(s.x + s.sign * 29, eyeY + 6);
+        ctx.quadraticCurveTo(s.x, eyeY + 10, s.x - s.sign * 31, eyeY + 5);
+        ctx.lineTo(s.x - s.sign * 39, eyeY - 2);
         ctx.stroke();
       }
     } else if (isCheekyGrin) {
       // 3. Cheeky Closed-Eye Grin ("Don't look at me"): closed lashes + solid dark D grin
-      ctx.lineWidth = 9.0;
+      ctx.lineWidth = 10.0;
       for (const s of sides) {
         ctx.beginPath();
-        ctx.moveTo(s.x + s.sign * 24, eyeY + 3);
-        ctx.quadraticCurveTo(s.x, eyeY - 5, s.x - s.sign * 26, eyeY + 2);
-        ctx.lineTo(s.x - s.sign * 33, eyeY - 3);
+        ctx.moveTo(s.x + s.sign * 28, eyeY + 4);
+        ctx.quadraticCurveTo(s.x, eyeY - 6, s.x - s.sign * 30, eyeY + 3);
+        ctx.lineTo(s.x - s.sign * 38, eyeY - 3);
         ctx.stroke();
       }
       ctx.fillStyle = ink;
       ctx.beginPath();
-      ctx.moveTo(mouthX - 24, mouthY - 12);
-      ctx.lineTo(mouthX + 24, mouthY - 12);
-      ctx.quadraticCurveTo(mouthX + 22, mouthY + 22, mouthX, mouthY + 22);
-      ctx.quadraticCurveTo(mouthX - 22, mouthY + 22, mouthX - 24, mouthY - 12);
+      ctx.moveTo(mouthX - 26, mouthY - 12);
+      ctx.lineTo(mouthX + 26, mouthY - 12);
+      ctx.quadraticCurveTo(mouthX + 24, mouthY + 24, mouthX, mouthY + 24);
+      ctx.quadraticCurveTo(mouthX - 24, mouthY + 24, mouthX - 26, mouthY - 12);
       ctx.closePath();
       ctx.fill();
     } else if (isHappy) {
       // 4. Happy / Cheering (`Cheater`): smooth curved arches (◠ ◠) + tiny centered 'u' smile
-      ctx.lineWidth = 9.5;
+      ctx.lineWidth = 10.5;
       for (const s of sides) {
         ctx.beginPath();
-        ctx.moveTo(s.x + s.sign * 25, eyeY + 9);
-        ctx.quadraticCurveTo(s.x, eyeY - 20, s.x - s.sign * 27, eyeY + 7);
-        ctx.lineTo(s.x - s.sign * 35, eyeY + 1);
+        ctx.moveTo(s.x + s.sign * 29, eyeY + 10);
+        ctx.quadraticCurveTo(s.x, eyeY - 23, s.x - s.sign * 31, eyeY + 8);
+        ctx.lineTo(s.x - s.sign * 40, eyeY + 1);
         ctx.stroke();
       }
-      ctx.lineWidth = 6.0;
+      ctx.lineWidth = 6.2;
       ctx.beginPath();
-      ctx.moveTo(mouthX - 10, mouthY - 6);
-      ctx.quadraticCurveTo(mouthX, mouthY + 8, mouthX + 10, mouthY - 6);
+      ctx.moveTo(mouthX - 11, mouthY - 6);
+      ctx.quadraticCurveTo(mouthX, mouthY + 8, mouthX + 11, mouthY - 6);
       ctx.stroke();
     } else if (isFlustered) {
       // 5. Flustered (> <): crisp chevron eyes, mouthless
-      ctx.lineWidth = 9.0;
+      ctx.lineWidth = 10.0;
       ctx.beginPath();
-      ctx.moveTo(leftX - 20, eyeY - 15);
-      ctx.lineTo(leftX + 16, eyeY + 2);
-      ctx.lineTo(leftX - 20, eyeY + 19);
+      ctx.moveTo(leftX - 23, eyeY - 17);
+      ctx.lineTo(leftX + 19, eyeY + 2);
+      ctx.lineTo(leftX - 23, eyeY + 21);
       ctx.stroke();
       ctx.beginPath();
-      ctx.moveTo(rightX + 20, eyeY - 15);
-      ctx.lineTo(rightX - 16, eyeY + 2);
-      ctx.lineTo(rightX + 20, eyeY + 19);
+      ctx.moveTo(rightX + 23, eyeY - 17);
+      ctx.lineTo(rightX - 19, eyeY + 2);
+      ctx.lineTo(rightX + 23, eyeY + 21);
       ctx.stroke();
     } else if (isSmugSideGlance) {
       // 6. Smug Side-Glance (`Cheater`): white sclera + clipped shifted dark pupil + flat winged upper lid!
       const lookDir = params.eyeDartX < -0.15 ? -1 : 1;
       for (const s of sides) {
-        const lidY = eyeY - 11;
-        const wRx = 31;
-        const wRy = 31;
+        const lidY = eyeY - 13;
+        const wRx = 36;
+        const wRy = 35;
 
         ctx.save();
         ctx.beginPath();
@@ -1884,7 +1881,7 @@ class MiFaceCanvas {
         ctx.clip();
 
         ctx.beginPath();
-        ctx.ellipse(s.x, lidY + 7, wRx, wRy, 0, 0, Math.PI * 2);
+        ctx.ellipse(s.x, lidY + 8, wRx, wRy, 0, 0, Math.PI * 2);
         ctx.fillStyle = '#ffffff';
         ctx.fill();
 
@@ -1892,23 +1889,23 @@ class MiFaceCanvas {
         ctx.clip();
         ctx.fillStyle = ink;
         ctx.beginPath();
-        ctx.ellipse(s.x + lookDir * 12, lidY + 12, 16, 20, 0, 0, Math.PI * 2);
+        ctx.ellipse(s.x + lookDir * 14, lidY + 14, 19, 23, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
 
         ctx.beginPath();
-        ctx.ellipse(s.x, lidY + 7, wRx, wRy, 0, 0, Math.PI * 2);
+        ctx.ellipse(s.x, lidY + 8, wRx, wRy, 0, 0, Math.PI * 2);
         ctx.strokeStyle = ink;
-        ctx.lineWidth = 4.8;
+        ctx.lineWidth = 5.2;
         ctx.stroke();
         ctx.restore();
 
         ctx.strokeStyle = ink;
-        ctx.lineWidth = 9.5;
+        ctx.lineWidth = 10.5;
         ctx.beginPath();
         ctx.moveTo(s.x + s.sign * (wRx + 4), lidY);
         ctx.lineTo(s.x - s.sign * (wRx + 5), lidY);
-        ctx.lineTo(s.x - s.sign * (wRx + 13), lidY - 6);
+        ctx.lineTo(s.x - s.sign * (wRx + 14), lidY - 7);
         ctx.stroke();
       }
     } else if (isMad) {
@@ -1917,10 +1914,10 @@ class MiFaceCanvas {
         drawSlicedPill(s.x, eyeY, s.sign, 0.36, 0.34);
       }
       if (isVeryMad) {
-        ctx.lineWidth = 6.0;
+        ctx.lineWidth = 6.2;
         ctx.beginPath();
-        ctx.moveTo(mouthX - 10, mouthY + 2);
-        ctx.quadraticCurveTo(mouthX, mouthY - 8, mouthX + 10, mouthY + 2);
+        ctx.moveTo(mouthX - 11, mouthY + 2);
+        ctx.quadraticCurveTo(mouthX, mouthY - 8, mouthX + 11, mouthY + 2);
         ctx.stroke();
       }
     } else if (isSad) {
@@ -1928,10 +1925,10 @@ class MiFaceCanvas {
       for (const s of sides) {
         drawSlicedPill(s.x, eyeY, s.sign, 0.35, -0.32);
       }
-      ctx.lineWidth = 6.0;
+      ctx.lineWidth = 6.2;
       ctx.beginPath();
-      ctx.moveTo(mouthX - 10, mouthY + 3);
-      ctx.quadraticCurveTo(mouthX, mouthY - 7, mouthX + 10, mouthY + 3);
+      ctx.moveTo(mouthX - 11, mouthY + 3);
+      ctx.quadraticCurveTo(mouthX, mouthY - 7, mouthX + 11, mouthY + 3);
       ctx.stroke();
     } else if (isDeadpan) {
       // 9. Half-Lidded Deadpan: flat horizontal top-sliced dark ovals
@@ -1941,8 +1938,8 @@ class MiFaceCanvas {
     } else if (isSurprised) {
       // 10. Surprised: taller solid matte dark ovals + lifted hugged lash
       for (const s of sides) {
-        drawSolidOvalEye(s.x, eyeY - 2, 30, 45);
-        drawHuggedLash(s.x, eyeY - 2, s.sign, -6);
+        drawSolidOvalEye(s.x, eyeY - 2, 35, 52);
+        drawHuggedLash(s.x, eyeY - 2, s.sign, -7);
       }
     } else {
       // 11. CANONICAL TARGET NEUTRAL FACE (Left reference sheet):
