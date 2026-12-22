@@ -117,3 +117,15 @@ test('toggleMirrorFallen toggles Ep 11 knocked-over mirror state cleanly and tic
   assert.equal(after.lastPlayerCell, 4);
   assert.ok(['none', 'outside_o', 'scribble_x'].includes(res.cheatKind));
 });
+
+test('pickUpWorldObject dismisses active mail so letters never remain stuck in Yumi hands', () => {
+  carouselStore.deliverNewMail('hi yumi! !mail', '@viewer');
+  assert.equal(carouselLiveRef.hasActiveMail, true);
+  carouselStore.pickUpWorldObject('ball');
+  assert.equal(carouselStore.getSnapshot().activeMailCard, null);
+  assert.equal(carouselLiveRef.hasActiveMail, false);
+  assert.equal(carouselLiveRef.carriedObject, 'ball');
+  carouselStore.dropOrThrowCarriedObject('drop');
+  assert.equal(carouselLiveRef.carriedObject, 'none');
+  assert.equal(carouselLiveRef.hasActiveMail, false);
+});

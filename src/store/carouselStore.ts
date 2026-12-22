@@ -517,6 +517,10 @@ class CarouselStore {
    */
   public pickUpWorldObject(kind: Exclude<CarouselCarriedObject, 'none'>, blockIndex = 2): void {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    // Stowing any active mail card when Yumi grabs a physical world object so mail never stays glued to her hands!
+    if (this.state.activeMailCard !== null) {
+      this.openMailCard(null);
+    }
     carouselLiveRef.carriedObject = kind;
     carouselLiveRef.carriedBlockIndex = kind === 'block' ? Math.max(0, Math.min(2, blockIndex)) : -1;
     carouselLiveRef.carryWeight = CAROUSEL_OBJECT_WEIGHTS[kind];

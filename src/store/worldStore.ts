@@ -2223,6 +2223,21 @@ class WorldStore {
     );
   }
 
+  /** Silently stows the active hand-held prop (optionally only if it matches `onlyIf`), with no chatter. */
+  public clearHeldPropSilently(onlyIf?: MiHeldProp): void {
+    if (onlyIf && this.anim.heldProp !== onlyIf && this.state.heldProp !== onlyIf) {
+      return;
+    }
+    if (this.anim.heldProp === 'none' && this.state.heldProp === 'none') {
+      return;
+    }
+    this.anim.heldProp = 'none';
+    this.anim.isCarrying = false;
+    if (this.state.heldProp !== 'none') {
+      this.setState({ heldProp: 'none' });
+    }
+  }
+
   public equipHeldProp(
     prop: MiHeldProp,
     source: 'user' | 'slash' | 'companion' = 'user',

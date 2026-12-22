@@ -262,7 +262,8 @@ export function CarouselHud() {
     // Project Carousel `!mail` convention: deliver tilted handwritten postcard directly
     if (/\s*!mail$/i.test(trimmed)) {
       const card = carouselStore.deliverNewMail(trimmed, '@creator');
-      worldStore.equipHeldProp('letter', 'user');
+      carouselStore.dropOrThrowCarriedObject('drop');
+      worldStore.equipHeldProp('letter', 'companion');
       actionRunner.handleTurn(`You just received viewer mail from ${card.author}: "${card.text}"`);
       return;
     }
@@ -289,7 +290,8 @@ export function CarouselHud() {
     carouselStore.deliverNewMail(msg, mailAuthor.trim() || '@viewer');
     setMailDraft('');
     carouselStore.setCreatorDrawerOpen(false);
-    worldStore.equipHeldProp('letter', 'user');
+    carouselStore.dropOrThrowCarriedObject('drop');
+    worldStore.equipHeldProp('letter', 'companion');
     speakSyncedHudReaction('mailbox', 'happy', 4200);
   };
 
@@ -458,7 +460,10 @@ export function CarouselHud() {
       {activeMail && !anySystemModalOpen && (
         <div
           className="fixed inset-0 z-30 pointer-events-auto"
-          onClick={() => carouselStore.openMailCard(null)}
+          onClick={() => {
+            carouselStore.openMailCard(null);
+            worldStore.clearHeldPropSilently('letter');
+          }}
         >
           <article
             role="dialog"
@@ -502,7 +507,10 @@ export function CarouselHud() {
                   type="button"
                   data-testid="close-mail-card"
                   aria-label="Close letter"
-                  onClick={() => carouselStore.openMailCard(null)}
+                  onClick={() => {
+                    carouselStore.openMailCard(null);
+                    worldStore.clearHeldPropSilently('letter');
+                  }}
                   className="w-8 h-8 rounded-lg flex items-center justify-center text-[#1E1D20] hover:bg-[#1E1D20]/10 cursor-pointer"
                 >
                   <X className="w-4 h-4" />

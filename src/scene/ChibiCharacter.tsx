@@ -1881,12 +1881,22 @@ export function ChibiCharacter() {
     prevManualOverrideRef.current = manualOverride;
 
     // 5. Strict 2-Tier Expression Priority Stack (zero allocations, zero setState)
+    const isCarryingCarouselObjNow =
+      carouselLiveRef.enabled &&
+      (carouselLiveRef.carriedObject !== 'none' || storeState.portableLanternCarried);
     const activeHeldProp = anim.isDrawing
       ? 'brush'
-      : (storeState.mailboxOpen || (carouselLiveRef.enabled && carouselLiveRef.hasActiveMail)) &&
-          anim.heldProp === 'none'
-        ? 'letter'
-        : anim.heldProp;
+      : isCarryingCarouselObjNow
+        ? 'none'
+        : (storeState.mailboxOpen || (carouselLiveRef.enabled && carouselLiveRef.hasActiveMail)) &&
+            anim.heldProp === 'none'
+          ? 'letter'
+          : anim.heldProp === 'letter' &&
+              carouselLiveRef.enabled &&
+              !carouselLiveRef.hasActiveMail &&
+              !storeState.mailboxOpen
+            ? 'none'
+            : anim.heldProp;
     const isBonkedNow = nowPerfMs < anim.bonkedUntil;
     const isPokeReactionNow = nowPerfMs < anim.pokeReactionUntil;
     const isCaressReactionNow = !isPokeReactionNow && nowPerfMs < anim.caressEmotionUntil;
@@ -2185,6 +2195,19 @@ export function ChibiCharacter() {
         : carouselLiveRef.enabled && storeState.portableLanternCarried
           ? 'lantern'
           : 'none';
+
+    // Never let a paper letter stay stuck in Yumi's hands once she grabs something else or closes the mail!
+    if (
+      (anim.heldProp === 'letter' || storeState.heldProp === 'letter') &&
+      (effectiveCarriedWorldObj !== 'none' ||
+        anim.isDrawing ||
+        anim.isWindingCarousel ||
+        anim.isSwingingNet ||
+        (carouselLiveRef.enabled && !carouselLiveRef.hasActiveMail && !storeState.mailboxOpen))
+    ) {
+      worldStore.clearHeldPropSilently('letter');
+    }
+
     const effectiveCarryWeight =
       effectiveCarriedWorldObj === 'lantern' && carouselLiveRef.carriedObject === 'none'
         ? 0.65
@@ -2206,9 +2229,14 @@ export function ChibiCharacter() {
       heldProp:
         effectiveCarriedWorldObj !== 'none'
           ? 'none'
-          : carouselLiveRef.enabled && carouselLiveRef.hasActiveMail && activeHeldProp === 'none'
+          : anim.heldProp === 'none' && carouselLiveRef.enabled && carouselLiveRef.hasActiveMail
             ? 'letter'
-            : activeHeldProp,
+            : activeHeldProp === 'letter' &&
+                carouselLiveRef.enabled &&
+                !carouselLiveRef.hasActiveMail &&
+                !storeState.mailboxOpen
+              ? 'none'
+              : activeHeldProp,
       carriedWorldObject: effectiveCarriedWorldObj,
       carryWeight: effectiveCarryWeight,
       carryEffortPhase: carouselLiveRef.carryEffortPhase,
