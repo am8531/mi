@@ -1011,12 +1011,48 @@ function CarouselStandingMirror() {
     if (!mount) return;
     const mirrorGeo = new THREE.PlaneGeometry(1.06, 2.02);
     const reflector = new Reflector(mirrorGeo, {
-      clipBias: 0.003,
+      clipBias: 0.006,
       textureWidth: 512,
       textureHeight: 1024,
-      color: 0xeaf0f6,
+      color: 0xe6edf4,
+      multisample: 0,
+      shader: {
+        name: 'CarouselMirrorShader',
+        uniforms: {
+          color: { value: null },
+          tDiffuse: { value: null },
+          textureMatrix: { value: null },
+        },
+        vertexShader: /* glsl */ `
+          uniform mat4 textureMatrix;
+          varying vec4 vUv;
+          varying vec2 vLocalUv;
+          void main() {
+            vUv = textureMatrix * vec4(position, 1.0);
+            vLocalUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform vec3 color;
+          uniform sampler2D tDiffuse;
+          varying vec4 vUv;
+          varying vec2 vLocalUv;
+          void main() {
+            vec4 refl = texture2DProj(tDiffuse, vUv);
+            // Crisp silvery glass tint + subtle diagonal comic specular streak (Ep 11)
+            vec3 glass = mix(refl.rgb, color, 0.16);
+            float streak = smoothstep(0.05, 0.0, abs((vLocalUv.x + vLocalUv.y * 0.55) - 0.85));
+            glass += vec3(0.14) * streak;
+            gl_FragColor = vec4(glass, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }
+        `,
+      },
     });
-    reflector.position.set(0, 1.12, 0.048);
+    // Placed strictly in front of the frame & BackSide outline (z = 0.056 > 0.0375 * 1.14 = 0.043)
+    reflector.position.set(0, 1.12, 0.056);
     mount.add(reflector);
     return () => {
       mount.remove(reflector);
@@ -1069,7 +1105,7 @@ function CarouselStandingMirror() {
       <mesh position={[0, 1.12, 0]} material={frameMat} castShadow receiveShadow>
         <boxGeometry args={[1.18, 2.14, 0.075]} />
       </mesh>
-      <mesh position={[0, 1.12, 0]} scale={[1.045, 1.022, 1.38]} material={outlineMat}>
+      <mesh position={[0, 1.12, 0]} scale={[1.045, 1.022, 1.14]} material={outlineMat}>
         <boxGeometry args={[1.18, 2.14, 0.075]} />
       </mesh>
 
