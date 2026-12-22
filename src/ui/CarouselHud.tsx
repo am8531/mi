@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
 import {
   ArrowUp,
   BookOpen,
@@ -21,13 +28,16 @@ import {
   Mail,
   Menu,
   Move,
+  Music,
   PenTool,
   PersonStanding,
+  Play,
   RotateCcw,
   Settings,
   SlidersHorizontal,
   Sparkles,
   Tag,
+  Upload,
   Users,
   Volume2,
   VolumeX,
@@ -48,7 +58,7 @@ import {
 } from './settings/AvatarCoPlayTab';
 import { openAvatarActionsPanel } from '../components/AvatarActionOverlay';
 import { actionRunner } from '../ai/actionRunner';
-import { soundEngine } from '../audio/soundEngine';
+import { soundEngine, type CustomMusicSlot } from '../audio/soundEngine';
 import { miFirstPersonVision } from '../brain/miFirstPersonVision';
 import { miCortexRuntime } from '../brain/miCortexRuntime';
 import { miEmotionState } from '../brain/miEmotionState';
@@ -163,9 +173,19 @@ export function CarouselHud() {
   const [drawingFinishedAt, setDrawingFinishedAt] = useState<number | null>(null);
   const [quickTeachDismissedAt, setQuickTeachDismissedAt] = useState<number | null>(null);
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
+  const [musicBusySlot, setMusicBusySlot] = useState<CustomMusicSlot | null>(null);
+  const [musicNotice, setMusicNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  const customMusic = useSyncExternalStore(
+    (onChange) => soundEngine.subscribeCustomMusic(onChange),
+    () => soundEngine.getCustomMusicState(),
+    () => soundEngine.getCustomMusicState(),
+  );
 
   const prevDrawModeRef = useRef(drawMode);
   const prevPromptRef = useRef(doodlePrompt);
+  const defaultAudioInputRef = useRef<HTMLInputElement | null>(null);
+  const carouselAudioInputRef = useRef<HTMLInputElement | null>(null);
 
   const isTurnActive = isThinking || isChatBusy;
   const anySystemModalOpen = activeDrawer !== 'none' || drawMode;
@@ -295,6 +315,46 @@ export function CarouselHud() {
     } else {
       speakSyncedHudReaction('snow_and_edge', 'happy', 3600);
     }
+  };
+
+  const handleUploadCustomTrack = async (
+    slot: CustomMusicSlot,
+    e: ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setMusicBusySlot(slot);
+    setMusicNotice(null);
+    const res = await soundEngine.setCustomMusicFile(slot, file);
+    setMusicBusySlot(null);
+
+    if (!res.ok) {
+      setMusicNotice({ kind: 'err', text: res.error || 'Could not load audio file.' });
+      return;
+    }
+    setMusicNotice({
+      kind: 'ok',
+      text:
+        slot === 'default_bgm'
+          ? `Default music set to "${res.name}"`
+          : `Carousel music set to "${res.name}" — tap Spin & Test!`,
+    });
+  };
+
+  const handleResetCustomTrack = async (slot: CustomMusicSlot) => {
+    setMusicBusySlot(slot);
+    setMusicNotice(null);
+    await soundEngine.clearCustomMusic(slot);
+    setMusicBusySlot(null);
+    setMusicNotice({
+      kind: 'ok',
+      text:
+        slot === 'default_bgm'
+          ? 'Default music reset.'
+          : 'Carousel music reset.',
+    });
   };
 
   const activeMail = carousel.activeMailCard;
@@ -1315,6 +1375,159 @@ export function CarouselHud() {
                     <span className="truncate">Plant Flower</span>
                   </button>
                 </div>
+              </section>
+
+              {/* Section E2: Music Tracks (Custom .mp3/.wav/.ogg/.m4a saved locally) */}
+              <section>
+                <h3 className="text-[10px] font-sketch-mono uppercase tracking-[0.12em] text-[#6a6870] mb-2">
+                  Music Tracks
+                </h3>
+                <input
+                  ref={defaultAudioInputRef}
+                  type="file"
+                  accept="audio/*,.mp3,.wav,.ogg,.m4a"
+                  className="hidden"
+                  onChange={(e) => {
+                    void handleUploadCustomTrack('default_bgm', e);
+                  }}
+                />
+                <input
+                  ref={carouselAudioInputRef}
+                  type="file"
+                  accept="audio/*,.mp3,.wav,.ogg,.m4a"
+                  className="hidden"
+                  onChange={(e) => {
+                    void handleUploadCustomTrack('carousel_bgm', e);
+                  }}
+                />
+                <div className="space-y-2">
+                  {/* Default Ambient Music */}
+                  <div className="rounded-xl bg-white border border-[#1E1D20]/30 p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Music className="w-3.5 h-3.5 shrink-0 text-[#1E1D20]" />
+                        <span className="text-[12px] font-medium text-[#1E1D20]">
+                          Default Music
+                        </span>
+                      </div>
+                      <span className="px-1.5 py-0.5 rounded-md border border-[#1E1D20]/20 text-[9px] font-sketch-mono uppercase tracking-wider text-[#525059] shrink-0">
+                        {customMusic.default_bgm.source === 'uploaded'
+                          ? 'Custom'
+                          : customMusic.default_bgm.source === 'bundled'
+                            ? 'Bundled'
+                            : 'Synth'}
+                      </span>
+                    </div>
+                    <p
+                      className="text-[11px] font-sketch-mono text-[#6a6870] truncate"
+                      title={customMusic.default_bgm.name}
+                    >
+                      {customMusic.default_bgm.name}
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={musicBusySlot === 'default_bgm'}
+                        onClick={() => defaultAudioInputRef.current?.click()}
+                        className="flex-1 min-h-[34px] px-2.5 rounded-lg bg-[#1E1D20] text-white text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Upload className="w-3 h-3 shrink-0" />
+                        <span>
+                          {musicBusySlot === 'default_bgm' ? 'Loading…' : 'Upload Audio'}
+                        </span>
+                      </button>
+                      {customMusic.default_bgm.source === 'uploaded' && (
+                        <button
+                          type="button"
+                          disabled={musicBusySlot === 'default_bgm'}
+                          onClick={() => {
+                            void handleResetCustomTrack('default_bgm');
+                          }}
+                          className="min-h-[34px] px-2.5 rounded-lg bg-white border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[11px] font-medium text-[#1E1D20] cursor-pointer disabled:opacity-50"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Carousel Wind-Up Music */}
+                  <div className="rounded-xl bg-white border border-[#1E1D20]/30 p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Music className="w-3.5 h-3.5 shrink-0 text-[#1E1D20]" />
+                        <span className="text-[12px] font-medium text-[#1E1D20]">
+                          Carousel Music
+                        </span>
+                      </div>
+                      <span className="px-1.5 py-0.5 rounded-md border border-[#1E1D20]/20 text-[9px] font-sketch-mono uppercase tracking-wider text-[#525059] shrink-0">
+                        {customMusic.carousel_bgm.source === 'uploaded'
+                          ? 'Custom'
+                          : customMusic.carousel_bgm.source === 'bundled'
+                            ? 'Bundled'
+                            : 'Synth'}
+                      </span>
+                    </div>
+                    <p
+                      className="text-[11px] font-sketch-mono text-[#6a6870] truncate"
+                      title={customMusic.carousel_bgm.name}
+                    >
+                      {customMusic.carousel_bgm.name}
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={musicBusySlot === 'carousel_bgm'}
+                        onClick={() => carouselAudioInputRef.current?.click()}
+                        className="flex-1 min-h-[34px] px-2.5 rounded-lg bg-[#1E1D20] text-white text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Upload className="w-3 h-3 shrink-0" />
+                        <span>
+                          {musicBusySlot === 'carousel_bgm' ? 'Loading…' : 'Upload Audio'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundEngine.unlock();
+                          worldStore.windCarousel('user');
+                          carouselStore.setCreatorDrawerOpen(false);
+                        }}
+                        className="min-h-[34px] px-2.5 rounded-lg bg-white border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[11px] font-medium text-[#1E1D20] flex items-center gap-1 cursor-pointer"
+                        title="Wind the carousel to test its music & slowdown"
+                      >
+                        <Play className="w-3 h-3 shrink-0" />
+                        <span>Spin</span>
+                      </button>
+                      {customMusic.carousel_bgm.source === 'uploaded' && (
+                        <button
+                          type="button"
+                          disabled={musicBusySlot === 'carousel_bgm'}
+                          onClick={() => {
+                            void handleResetCustomTrack('carousel_bgm');
+                          }}
+                          className="min-h-[34px] px-2 rounded-lg bg-white border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[11px] font-medium text-[#1E1D20] cursor-pointer disabled:opacity-50"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {musicNotice && (
+                  <p
+                    className={`mt-1.5 text-[11px] font-sketch-mono ${
+                      musicNotice.kind === 'err' ? 'text-[#9e2a2b]' : 'text-[#3c5a3e]'
+                    }`}
+                  >
+                    {musicNotice.text}
+                  </p>
+                )}
+
+                <p className="mt-1.5 text-[10px] font-sketch-mono text-[#7c7984] leading-snug">
+                  Supports .mp3, .wav, .ogg, .m4a (saved locally). Carousel music automatically slows down &amp; droops in pitch until it stops.
+                </p>
               </section>
 
               {/* Section F: Panels & System */}

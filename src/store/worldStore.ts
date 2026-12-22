@@ -2053,7 +2053,7 @@ class WorldStore {
   public windCarousel(actor: 'user' | 'companion' = 'user'): void {
     soundEngine.unlock();
     this.clearCarouselTimers();
-    soundEngine.stopCarouselWaltz();
+    soundEngine.stopCarouselWaltz(false);
 
     this.anim.isSitting = false;
     this.anim.isNapping = false;

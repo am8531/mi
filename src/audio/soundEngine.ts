@@ -1,6 +1,40 @@
 import type { CompanionMood, VoicePitchOption } from '../types';
 import { miVoiceBlips } from './miVoiceBlips';
 import { miConfigRef } from '../config/miTuneConfig';
+import {
+  deleteCustomMusicTrack,
+  loadCustomMusicTrack,
+  saveCustomMusicTrack,
+  validateAudioArrayBuffer,
+  type CustomMusicSlot,
+  type CustomMusicStateSnapshot,
+  type CustomTrackInfo,
+} from './customMusicStorage';
+
+export type { CustomMusicSlot, CustomMusicStateSnapshot, CustomTrackInfo };
+
+const BUNDLED_AUDIO_CANDIDATES: Record<CustomMusicSlot, readonly string[]> = {
+  default_bgm: [
+    '/audio/default-bgm.mp3',
+    '/audio/default-bgm.wav',
+    '/audio/default-bgm.ogg',
+    '/audio/default-bgm.m4a',
+  ],
+  carousel_bgm: [
+    '/audio/carousel.mp3',
+    '/audio/carousel.wav',
+    '/audio/carousel.ogg',
+    '/audio/carousel.m4a',
+  ],
+};
+
+interface CustomTrackEntry {
+  name: string | null;
+  source: 'uploaded' | 'bundled' | 'synth';
+  bytes: ArrayBuffer | null;
+  buffer: AudioBuffer | null;
+  sizeBytes?: number;
+}
 
 /** Global HMR cleanup hook so hot-reloading NEVER leaves an old music interval colliding with the new one! */
 const GLOBAL_SOUND_CLEANUP_KEY = '__MI_SOUND_ENGINE_CLEANUP__';
@@ -35,6 +69,307 @@ class SoundEngine {
   private lastScratchAt = 0;
   private noiseBuffer: AudioBuffer | null = null;
 
+  // Custom audio file playback (IndexedDB persisted uploads or optional public/audio/* drops)
+  private customHydrationPromise: Promise<void> | null = null;
+  private customSlotVersion: Record<CustomMusicSlot, number> = {
+    default_bgm: 0,
+    carousel_bgm: 0,
+  };
+  private customTracks: Record<CustomMusicSlot, CustomTrackEntry> = {
+    default_bgm: { name: null, source: 'synth', bytes: null, buffer: null },
+    carousel_bgm: { name: null, source: 'synth', bytes: null, buffer: null },
+  };
+  private customDefaultSource: AudioBufferSourceNode | null = null;
+  private customCarouselSource: AudioBufferSourceNode | null = null;
+  private customDefaultPlaying = false;
+  private customMusicListeners = new Set<() => void>();
+  private customMusicSnapshot: CustomMusicStateSnapshot = {
+    default_bgm: { slot: 'default_bgm', name: 'Built-in synth', source: 'synth' },
+    carousel_bgm: { slot: 'carousel_bgm', name: 'Built-in synth', source: 'synth' },
+  };
+
+  constructor() {
+    if (typeof window !== 'undefined') {
+      void this.ensureCustomMusicHydrated();
+    }
+  }
+
+  public getCustomMusicState(): CustomMusicStateSnapshot {
+    return this.customMusicSnapshot;
+  }
+
+  public subscribeCustomMusic(listener: () => void): () => void {
+    this.customMusicListeners.add(listener);
+    return () => {
+      this.customMusicListeners.delete(listener);
+    };
+  }
+
+  private notifyCustomMusicListeners(): void {
+    const buildInfo = (slot: CustomMusicSlot): CustomTrackInfo => {
+      const entry = this.customTracks[slot];
+      return {
+        slot,
+        name: entry.name ?? 'Built-in synth',
+        source: entry.source,
+        sizeBytes: entry.sizeBytes,
+      };
+    };
+    this.customMusicSnapshot = {
+      default_bgm: buildInfo('default_bgm'),
+      carousel_bgm: buildInfo('carousel_bgm'),
+    };
+    for (const listener of this.customMusicListeners) {
+      try {
+        listener();
+      } catch {
+        /* ignore subscriber errors */
+      }
+    }
+  }
+
+  private async probeBundledAudio(slot: CustomMusicSlot): Promise<{ name: string; bytes: ArrayBuffer } | null> {
+    if (typeof fetch !== 'function' || typeof window === 'undefined') return null;
+    for (const url of BUNDLED_AUDIO_CANDIDATES[slot]) {
+      try {
+        const res = await fetch(url, { cache: 'no-cache' });
+        if (!res.ok) continue;
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        // Reject Vite / SPA HTML fallbacks immediately without downloading HTML
+        if (
+          !ct ||
+          ct.includes('text/html') ||
+          (!ct.startsWith('audio/') && ct !== 'application/ogg' && ct !== 'video/mp4' && ct !== 'video/webm')
+        ) {
+          continue;
+        }
+        const bytes = await res.arrayBuffer();
+        if (!validateAudioArrayBuffer(bytes, ct)) continue;
+        const name = url.split('/').pop() || url;
+        return { name, bytes };
+      } catch {
+        /* ignore network errors for optional static audio */
+      }
+    }
+    return null;
+  }
+
+  public ensureCustomMusicHydrated(): Promise<void> {
+    if (typeof window === 'undefined') return Promise.resolve();
+    if (this.customHydrationPromise) return this.customHydrationPromise;
+
+    this.customHydrationPromise = (async () => {
+      const slots: CustomMusicSlot[] = ['default_bgm', 'carousel_bgm'];
+      let changed = false;
+
+      await Promise.all(
+        slots.map(async (slot) => {
+          const startVersion = this.customSlotVersion[slot];
+          const stored = await loadCustomMusicTrack(slot);
+          if (this.customSlotVersion[slot] !== startVersion) return;
+
+          if (stored && validateAudioArrayBuffer(stored.bytes, stored.mimeType)) {
+            this.customTracks[slot] = {
+              name: stored.name,
+              source: 'uploaded',
+              bytes: stored.bytes,
+              buffer: null,
+              sizeBytes: stored.bytes.byteLength,
+            };
+            changed = true;
+            return;
+          }
+
+          const bundled = await this.probeBundledAudio(slot);
+          if (this.customSlotVersion[slot] !== startVersion) return;
+          if (bundled) {
+            this.customTracks[slot] = {
+              name: bundled.name,
+              source: 'bundled',
+              bytes: bundled.bytes,
+              buffer: null,
+              sizeBytes: bundled.bytes.byteLength,
+            };
+            changed = true;
+          }
+        }),
+      );
+
+      if (changed) {
+        this.notifyCustomMusicListeners();
+        // If fallback procedural piano already started before IndexedDB resolved, swap seamlessly!
+        if (
+          this.customTracks.default_bgm.bytes &&
+          this.pianoTimer !== null &&
+          !this.customDefaultPlaying &&
+          !this.muted &&
+          this.ambientMusicEnabled &&
+          !this.carouselWaltzActive &&
+          this.musicBoxTimer === null &&
+          this.ctx?.state === 'running'
+        ) {
+          this.stopAmbientPiano();
+          this.startAmbientPiano();
+        }
+      }
+    })();
+
+    return this.customHydrationPromise;
+  }
+
+  private async decodeCustomSlot(slot: CustomMusicSlot, ctx: AudioContext): Promise<AudioBuffer | null> {
+    const entry = this.customTracks[slot];
+    if (!entry.bytes) return null;
+    if (entry.buffer && entry.buffer.sampleRate === ctx.sampleRate) {
+      return entry.buffer;
+    }
+    const version = this.customSlotVersion[slot];
+    try {
+      // Slice a fresh copy because decodeAudioData detaches the passed ArrayBuffer
+      const decoded = await ctx.decodeAudioData(entry.bytes.slice(0));
+      if (this.customSlotVersion[slot] === version) {
+        this.customTracks[slot].buffer = decoded;
+      }
+      return decoded;
+    } catch {
+      return null;
+    }
+  }
+
+  public async setCustomMusicFile(
+    slot: CustomMusicSlot,
+    file: File,
+  ): Promise<{ ok: boolean; error?: string; name?: string }> {
+    try {
+      const bytes = await file.arrayBuffer();
+      if (!validateAudioArrayBuffer(bytes, file.type)) {
+        return { ok: false, error: 'Unsupported or empty audio file.' };
+      }
+
+      this.unlock();
+      let decoded: AudioBuffer | null = null;
+      if (this.ctx) {
+        try {
+          decoded = await this.ctx.decodeAudioData(bytes.slice(0));
+        } catch {
+          return {
+            ok: false,
+            error: 'Browser could not decode this audio file. Try .mp3, .wav, .ogg, or .m4a.',
+          };
+        }
+      }
+
+      await saveCustomMusicTrack(slot, file.name, file.type || 'audio/mpeg', bytes);
+      this.customSlotVersion[slot]++;
+      this.customTracks[slot] = {
+        name: file.name,
+        source: 'uploaded',
+        bytes,
+        buffer: decoded,
+        sizeBytes: bytes.byteLength,
+      };
+      this.notifyCustomMusicListeners();
+
+      if (slot === 'default_bgm') {
+        this.stopAmbientPiano();
+        if (!this.muted && this.ambientMusicEnabled && !this.carouselWaltzActive && this.musicBoxTimer === null) {
+          if (this.ctx && this.ctx.state === 'suspended') {
+            this.ctx
+              .resume()
+              .then(() => {
+                if (!this.muted && this.ambientMusicEnabled && !this.carouselWaltzActive && this.musicBoxTimer === null) {
+                  this.startAmbientPiano();
+                }
+              })
+              .catch(() => {
+                /* ignore */
+              });
+          } else if (this.ctx?.state === 'running') {
+            this.startAmbientPiano();
+          }
+        }
+      } else if (slot === 'carousel_bgm' && this.carouselWaltzActive) {
+        this.stopCarouselWaltz(false);
+      }
+
+      return { ok: true, name: file.name };
+    } catch {
+      return { ok: false, error: 'Failed to read audio file.' };
+    }
+  }
+
+  public async clearCustomMusic(slot: CustomMusicSlot): Promise<void> {
+    this.customSlotVersion[slot]++;
+    const clearVersion = this.customSlotVersion[slot];
+    await deleteCustomMusicTrack(slot);
+    if (this.customSlotVersion[slot] !== clearVersion) return;
+
+    this.customTracks[slot] = { name: null, source: 'synth', bytes: null, buffer: null };
+    const bundled = await this.probeBundledAudio(slot);
+    if (this.customSlotVersion[slot] !== clearVersion) return;
+    if (bundled) {
+      this.customTracks[slot] = {
+        name: bundled.name,
+        source: 'bundled',
+        bytes: bundled.bytes,
+        buffer: null,
+        sizeBytes: bundled.bytes.byteLength,
+      };
+    }
+    this.notifyCustomMusicListeners();
+
+    if (slot === 'default_bgm') {
+      this.stopAmbientPiano();
+      if (
+        !this.muted &&
+        this.ambientMusicEnabled &&
+        !this.carouselWaltzActive &&
+        this.musicBoxTimer === null &&
+        this.ctx?.state === 'running'
+      ) {
+        this.startAmbientPiano();
+      }
+    } else if (slot === 'carousel_bgm' && this.carouselWaltzActive) {
+      this.stopCarouselWaltz(true);
+    }
+  }
+
+  private computeCustomDefaultGain(): number {
+    return Math.max(
+      0.0001,
+      this.gainScale() * Math.max(0.15, miConfigRef.current.bodyAudio.ambientDroneVolume) * 0.52,
+    );
+  }
+
+  private computeCustomCarouselGain(fadeTail = 1.0): number {
+    return Math.max(
+      0.0001,
+      this.gainScale() *
+        Math.max(0.15, miConfigRef.current.bodyAudio.carouselMusicVolume) *
+        0.65 *
+        fadeTail,
+    );
+  }
+
+  private syncActiveCustomGains(): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (this.customDefaultPlaying && this.customDefaultSource && this.pianoBus) {
+      try {
+        this.pianoBus.gain.setTargetAtTime(this.computeCustomDefaultGain(), now, 0.06);
+      } catch {
+        /* ignore */
+      }
+    }
+    if (this.carouselWaltzActive && this.customCarouselSource && this.waltzBus) {
+      try {
+        this.waltzBus.gain.setTargetAtTime(this.computeCustomCarouselGain(1.0), now, 0.06);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
   /** Immediately stop every music timer, silence active gain buses, and close AudioContext. */
   public disposeAllMusic(): void {
     this.stopMusicBox();
@@ -47,6 +382,8 @@ class SoundEngine {
     this.pianoBus = null;
     this.pianoBarBus = null;
     this.waltzBus = null;
+    this.customTracks.default_bgm.buffer = null;
+    this.customTracks.carousel_bgm.buffer = null;
     if (this.ctx) {
       try {
         void this.ctx.close();
@@ -85,6 +422,7 @@ class SoundEngine {
   public setMasterVolume(vol: number): void {
     this.masterVolume = Math.max(0, Math.min(1, vol));
     miVoiceBlips.setMasterVolume(this.masterVolume);
+    this.syncActiveCustomGains();
   }
 
   public setVoicePitch(pitch: VoicePitchOption): void {
@@ -110,6 +448,7 @@ class SoundEngine {
 
   public unlock(): void {
     if (typeof window === 'undefined') return;
+    void this.ensureCustomMusicHydrated();
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext })
@@ -840,6 +1179,88 @@ class SoundEngine {
     this.carouselWaltzActive = true;
     const mySession = ++this.waltzSessionId;
     const startAt = Date.now();
+
+    // If user uploaded or bundled a real Carousel audio file, play it through waltzBus
+    // with authentic Ep 6 ("until it stops") mechanical spring slowdown & pitch droop!
+    if (this.customTracks.carousel_bgm.bytes) {
+      const ctx = this.getContext();
+      if (ctx) {
+        void this.decodeCustomSlot('carousel_bgm', ctx).then((buffer) => {
+          if (
+            !buffer ||
+            !this.carouselWaltzActive ||
+            this.waltzSessionId !== mySession ||
+            this.muted ||
+            !this.ctx ||
+            this.ctx !== ctx
+          ) {
+            return;
+          }
+          const now = ctx.currentTime;
+          const bus = ctx.createGain();
+          bus.gain.setValueAtTime(0.0001, now);
+          bus.gain.linearRampToValueAtTime(this.computeCustomCarouselGain(1.0), now + 0.14);
+          bus.connect(ctx.destination);
+          this.waltzBus = bus;
+
+          const src = ctx.createBufferSource();
+          src.buffer = buffer;
+          src.loop = true;
+          src.playbackRate.setValueAtTime(1.0, now);
+          src.connect(bus);
+          src.start(now);
+          this.customCarouselSource = src;
+        });
+      }
+
+      const tickCustomCarousel = () => {
+        if (!this.carouselWaltzActive || this.waltzSessionId !== mySession) return;
+        const elapsed = Date.now() - startAt;
+        if (elapsed >= durationMs) {
+          this.stopCarouselWaltz(false);
+          onProgress?.(0);
+          onComplete?.();
+          this.scheduleAmbientPianoResume(1400);
+          return;
+        }
+
+        const progress = elapsed / durationMs; // 0 -> 1
+        const energy = Math.max(0, 1 - progress);
+        onProgress?.(energy);
+
+        // Authentic Ep 6 ("until it stops") mechanical spring wind-down in final 30%
+        const windDown = progress > 0.7 ? (progress - 0.7) / 0.3 : 0; // 0 -> 1
+        const targetRate = Math.max(0.68, 1.0 - windDown * windDown * 0.30);
+        const fadeTail =
+          progress > 0.86
+            ? Math.max(0.02, 1.0 - ((progress - 0.86) / 0.14) * 0.94)
+            : 1.0 - windDown * 0.22;
+
+        if (this.ctx) {
+          const now = this.ctx.currentTime;
+          if (this.customCarouselSource) {
+            try {
+              this.customCarouselSource.playbackRate.setTargetAtTime(targetRate, now, 0.08);
+            } catch {
+              /* ignore */
+            }
+          }
+          if (this.waltzBus) {
+            try {
+              this.waltzBus.gain.setTargetAtTime(this.computeCustomCarouselGain(fadeTail), now, 0.06);
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+
+        this.carouselWaltzTimer = window.setTimeout(tickCustomCarousel, 60);
+      };
+
+      tickCustomCarousel();
+      return;
+    }
+
     let stepIdx = 0;
 
     const playMusicBoxTine = (
@@ -966,7 +1387,9 @@ class SoundEngine {
       clearTimeout(this.carouselWaltzTimer);
       this.carouselWaltzTimer = null;
     }
-    // Smoothly mute any still-ringing carousel tines so there is zero overlap on transition
+    // Smoothly mute any still-ringing carousel tines or custom audio buffer so there is zero overlap
+    const customSrc = this.customCarouselSource;
+    this.customCarouselSource = null;
     if (this.waltzBus && this.ctx) {
       const bus = this.waltzBus;
       this.waltzBus = null;
@@ -975,6 +1398,21 @@ class SoundEngine {
         bus.gain.cancelScheduledValues(now);
         bus.gain.setValueAtTime(Math.max(0.0001, bus.gain.value), now);
         bus.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+        if (customSrc) {
+          customSrc.stop(now + 0.105);
+        }
+      } catch {
+        if (customSrc) {
+          try {
+            customSrc.stop();
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    } else if (customSrc) {
+      try {
+        customSrc.stop();
       } catch {
         /* ignore */
       }
@@ -1034,6 +1472,7 @@ class SoundEngine {
   public startAmbientPiano(): void {
     if (
       this.pianoTimer !== null ||
+      this.customDefaultPlaying ||
       this.muted ||
       !this.ambientMusicEnabled ||
       this.carouselWaltzActive ||
@@ -1044,6 +1483,51 @@ class SoundEngine {
     if (this.pianoResumeTimer !== null) {
       clearTimeout(this.pianoResumeTimer);
       this.pianoResumeTimer = null;
+    }
+
+    // If user uploaded or bundled a custom Default Music track, play it seamlessly on pianoBus!
+    if (this.customTracks.default_bgm.bytes) {
+      const ctx = this.getContext();
+      if (!ctx) return;
+      this.customDefaultPlaying = true;
+      const mySession = ++this.pianoSessionId;
+
+      void this.decodeCustomSlot('default_bgm', ctx).then((buffer) => {
+        if (
+          this.pianoSessionId !== mySession ||
+          this.muted ||
+          !this.ambientMusicEnabled ||
+          this.carouselWaltzActive ||
+          this.musicBoxTimer !== null ||
+          !this.ctx ||
+          this.ctx !== ctx
+        ) {
+          if (this.pianoSessionId === mySession) {
+            this.customDefaultPlaying = false;
+          }
+          return;
+        }
+        if (!buffer) {
+          this.customDefaultPlaying = false;
+          return;
+        }
+
+        const now = ctx.currentTime;
+        const bus = ctx.createGain();
+        bus.gain.setValueAtTime(0.0001, now);
+        bus.gain.linearRampToValueAtTime(this.computeCustomDefaultGain(), now + 0.35);
+        bus.connect(ctx.destination);
+        this.pianoBus = bus;
+        this.pianoBarBus = null;
+
+        const src = ctx.createBufferSource();
+        src.buffer = buffer;
+        src.loop = true;
+        src.connect(bus);
+        src.start(now);
+        this.customDefaultSource = src;
+      });
+      return;
     }
 
     // 16-bar (64 quarter-note beats @ 545ms/beat ≈ 110 BPM) sparse, clean solo felt piano
@@ -1259,6 +1743,7 @@ class SoundEngine {
 
   public stopAmbientPiano(): void {
     this.pianoSessionId++;
+    this.customDefaultPlaying = false;
     if (this.pianoTimer !== null) {
       clearInterval(this.pianoTimer);
       this.pianoTimer = null;
@@ -1267,7 +1752,9 @@ class SoundEngine {
       clearTimeout(this.pianoResumeTimer);
       this.pianoResumeTimer = null;
     }
-    // Immediately damp any ringing piano notes so ambient & carousel NEVER collide!
+    // Immediately damp any ringing piano notes or custom audio buffer so ambient & carousel NEVER collide!
+    const customSrc = this.customDefaultSource;
+    this.customDefaultSource = null;
     if (this.pianoBus && this.ctx) {
       const bus = this.pianoBus;
       this.pianoBus = null;
@@ -1277,6 +1764,21 @@ class SoundEngine {
         bus.gain.cancelScheduledValues(now);
         bus.gain.setValueAtTime(Math.max(0.0001, bus.gain.value), now);
         bus.gain.exponentialRampToValueAtTime(0.0001, now + 0.08);
+        if (customSrc) {
+          customSrc.stop(now + 0.095);
+        }
+      } catch {
+        if (customSrc) {
+          try {
+            customSrc.stop();
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    } else if (customSrc) {
+      try {
+        customSrc.stop();
       } catch {
         /* ignore */
       }
