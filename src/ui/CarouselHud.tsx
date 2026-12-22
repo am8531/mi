@@ -64,7 +64,6 @@ export function CarouselHud() {
   const [inputText, setInputText] = useState('');
   const [mailDraft, setMailDraft] = useState('');
   const [mailAuthor, setMailAuthor] = useState('@viewer');
-  const [flowerName, setFlowerName] = useState('');
 
   const isTurnActive = isThinking || isChatBusy;
   const anySystemModalOpen = activeDrawer !== 'none' || drawMode;
@@ -107,23 +106,22 @@ export function CarouselHud() {
     );
   };
 
-  const handlePlantFlower = (e: FormEvent) => {
-    e.preventDefault();
+  const handlePlantFlower = () => {
     soundEngine.unlock();
-    const planter = flowerName.trim() || 'you';
-    carouselStore.plantViewerFlower(planter);
-    setFlowerName('');
+    carouselStore.plantViewerFlower();
+    carouselStore.setCreatorDrawerOpen(false);
     worldStore.commandWalkTo(
-      CAROUSEL_ANCHORS.garden[0] + 1.55,
+      CAROUSEL_ANCHORS.garden[0] + 1.45,
       CAROUSEL_ANCHORS.garden[2] - 0.15,
       false,
     );
     worldStore.speakReaction(
       {
-        text: `...a new crayon flower. planted by ${planter.toLowerCase()}.`,
+        text: '...a new crayon flower.',
         mood: 'happy',
         gesture: 'hop',
-        durationMs: 4200,
+        hearts: true,
+        durationMs: 3800,
       },
       'user',
     );
@@ -628,24 +626,16 @@ export function CarouselHud() {
                   </button>
                 </div>
 
-                {/* Plant a crayon flower with your name */}
-                <form onSubmit={handlePlantFlower} className="mt-2 flex gap-1.5">
-                  <input
-                    type="text"
-                    value={flowerName}
-                    onChange={(e) => setFlowerName(e.target.value)}
-                    placeholder="Your name to plant a flower..."
-                    maxLength={22}
-                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white border border-[#1E1D20]/30 text-[12px] text-[#1E1D20]"
-                  />
-                  <button
-                    type="submit"
-                    className="px-3 min-h-[36px] rounded-lg bg-white border-[1.5px] border-[#1E1D20] text-[12px] font-medium text-[#1E1D20] flex items-center gap-1 cursor-pointer hover:bg-[#1E1D20] hover:text-white transition-colors"
-                  >
-                    <Flower2 className="w-3.5 h-3.5" />
-                    <span>Plant</span>
-                  </button>
-                </form>
+                {/* Plant a crayon flower (clean, zero names) */}
+                <button
+                  type="button"
+                  data-testid="carousel-plant-flower-btn"
+                  onClick={handlePlantFlower}
+                  className="mt-2 w-full min-h-[40px] rounded-xl bg-white border-[1.5px] border-[#1E1D20] text-[12px] font-medium text-[#1E1D20] flex items-center justify-center gap-1.5 cursor-pointer hover:bg-[#1E1D20] hover:text-white transition-colors"
+                >
+                  <Flower2 className="w-3.5 h-3.5" />
+                  <span>Plant Crayon Flower</span>
+                </button>
               </section>
 
               {/* Section D: Panels & System */}

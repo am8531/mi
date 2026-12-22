@@ -11,13 +11,14 @@ export interface CarouselMailCard {
 
 export interface CarouselViewerFlower {
   id: string;
-  plantedBy: string;
   colorHex: string;
+  centerColorHex?: string;
   style: 'daisy' | 'sunflower' | 'cluster' | 'tulip';
-  plotIndex: number; // 0..3
   offsetX: number;
   offsetZ: number;
   scale: number;
+  height: number;
+  rotY: number;
 }
 
 export interface CarouselShellGameState {
@@ -51,18 +52,18 @@ export interface CarouselWorldState {
   activeMailCard: CarouselMailCard | null;
   /** Queue / archive of !mail postcards. */
   mailArchive: CarouselMailCard[];
-  /** Ep 9 viewer-planted crayon-scribble flowers with "planted by ..." labels. */
+  /** Ep 9 mixed-media crayon-scribble flowers (clean, zero name labels). */
   viewerFlowers: CarouselViewerFlower[];
   /** Ep 10 & Short "Cheater" 3-cup shell game state. */
   shellGame: CarouselShellGameState;
   /** Ep 6 ground ink 3x3 tic-tac-toe board state. */
   ticTacToe: CarouselTicTacToeState;
-  /** Ep 10–12 Ko-fi supporter monolith names. */
-  kofiSupporters: readonly string[];
   /** Ep 12 halftone pine tree pinned viewer handles. */
   treeNotes: readonly string[];
   /** Sequence counter bumped whenever Yumi looks in the Ep 11 standing mirror. */
   mirrorInspectSeq: number;
+  /** Optional custom easel sketch drawn inside Carousel mode (null = Yumi's canonical Ep 5 ink painting). */
+  customEaselDataUrl: string | null;
 }
 
 export const CAROUSEL_DISC_RADIUS = 10.2;
@@ -73,20 +74,19 @@ export const CAROUSEL_WALKABLE_RADIUS = 9.25;
  * Matching `ep10_full_world.png`, `ep11_mirror.png`, and `ep12_winter_world.png`.
  */
 export const CAROUSEL_ANCHORS = {
-  gazebo: [-2.6, 0, -2.5] as [number, number, number],
-  benchSeat: [-2.5, 0, -2.45] as [number, number, number],
-  carousel: [-1.2, 0, -0.88] as [number, number, number],
-  garden: [-4.45, 0, 1.85] as [number, number, number],
-  kofiMonolith: [-5.1, 0, -1.85] as [number, number, number],
-  ticTacToe: [-1.75, 0, 1.85] as [number, number, number],
-  easel: [-3.75, 0, -0.55] as [number, number, number],
-  mailbox: [0.95, 0, -4.2] as [number, number, number],
-  pineTree: [3.25, 0, -2.65] as [number, number, number],
-  lantern: [1.48, 0, -1.05] as [number, number, number],
-  mirror: [3.75, 0, -0.25] as [number, number, number],
-  shellCups: [2.15, 0, 2.2] as [number, number, number],
-  blocks: [2.55, 0, 1.05] as [number, number, number],
-  ball: [3.15, 0, 2.85] as [number, number, number],
+  gazebo: [-2.65, 0, -2.55] as [number, number, number],
+  benchSeat: [-2.55, 0, -2.5] as [number, number, number],
+  carousel: [-1.18, 0, -0.92] as [number, number, number],
+  garden: [-4.15, 0, 1.45] as [number, number, number],
+  ticTacToe: [-1.65, 0, 1.85] as [number, number, number],
+  easel: [-3.55, 0, -0.55] as [number, number, number],
+  mailbox: [0.85, 0, -4.15] as [number, number, number],
+  pineTree: [3.15, 0, -2.75] as [number, number, number],
+  lantern: [1.55, 0, -1.15] as [number, number, number],
+  mirror: [3.25, 0, -0.35] as [number, number, number],
+  shellCups: [2.05, 0, 2.15] as [number, number, number],
+  blocks: [2.35, 0, 0.95] as [number, number, number],
+  ball: [0.95, 0, 1.45] as [number, number, number],
 } as const;
 
 export const CAROUSEL_STATIC_COLLIDERS: ReadonlyArray<{
@@ -98,7 +98,6 @@ export const CAROUSEL_STATIC_COLLIDERS: ReadonlyArray<{
   { id: 'bench', x: CAROUSEL_ANCHORS.benchSeat[0], z: CAROUSEL_ANCHORS.benchSeat[2], radius: 1.05 },
   { id: 'carousel', x: CAROUSEL_ANCHORS.carousel[0], z: CAROUSEL_ANCHORS.carousel[2], radius: 0.56 },
   { id: 'garden', x: CAROUSEL_ANCHORS.garden[0], z: CAROUSEL_ANCHORS.garden[2], radius: 1.25 },
-  { id: 'kofi', x: CAROUSEL_ANCHORS.kofiMonolith[0], z: CAROUSEL_ANCHORS.kofiMonolith[2], radius: 0.85 },
   { id: 'easel', x: CAROUSEL_ANCHORS.easel[0], z: CAROUSEL_ANCHORS.easel[2], radius: 0.65 },
   { id: 'mailbox', x: CAROUSEL_ANCHORS.mailbox[0], z: CAROUSEL_ANCHORS.mailbox[2], radius: 0.48 },
   { id: 'tree', x: CAROUSEL_ANCHORS.pineTree[0], z: CAROUSEL_ANCHORS.pineTree[2], radius: 0.95 },
@@ -143,24 +142,19 @@ export const DEFAULT_MAIL_ARCHIVE: readonly CarouselMailCard[] = [
 ];
 
 export const DEFAULT_VIEWER_FLOWERS: readonly CarouselViewerFlower[] = [
-  { id: 'fl_1', plantedBy: 'Aki', colorHex: '#d94343', style: 'daisy', plotIndex: 0, offsetX: -0.22, offsetZ: -0.18, scale: 1.02 },
-  { id: 'fl_2', plantedBy: 'AwesomeLee3000', colorHex: '#4a7fc1', style: 'cluster', plotIndex: 0, offsetX: 0.24, offsetZ: 0.14, scale: 1.08 },
-  { id: 'fl_3', plantedBy: 'DJ47', colorHex: '#e5a93b', style: 'sunflower', plotIndex: 1, offsetX: -0.18, offsetZ: 0.16, scale: 1.12 },
-  { id: 'fl_4', plantedBy: 'Shin~', colorHex: '#7d5ba6', style: 'daisy', plotIndex: 1, offsetX: 0.24, offsetZ: -0.16, scale: 0.96 },
-  { id: 'fl_5', plantedBy: 'Gizmo:)', colorHex: '#3d9970', style: 'tulip', plotIndex: 2, offsetX: -0.2, offsetZ: -0.12, scale: 0.98 },
-  { id: 'fl_6', plantedBy: 'Dinomumino', colorHex: '#e67e3b', style: 'sunflower', plotIndex: 2, offsetX: 0.2, offsetZ: 0.2, scale: 1.06 },
-  { id: 'fl_7', plantedBy: 'mrasianaphonexay', colorHex: '#4ea8de', style: 'daisy', plotIndex: 3, offsetX: -0.22, offsetZ: 0.15, scale: 1.14 },
-  { id: 'fl_8', plantedBy: 'strifesaint00', colorHex: '#d6455d', style: 'cluster', plotIndex: 3, offsetX: 0.2, offsetZ: -0.18, scale: 0.95 },
-];
-
-export const DEFAULT_KOFI_SUPPORTERS: readonly string[] = [
-  'lucas118',
-  'DeathDemon303',
-  'Retro',
-  'Vesty4409',
-  'Kory Oakley',
-  'Mow',
-  'Amsenal',
+  // Organic lush mixed-media crayon-scribble cluster matching Ep 9 & Ep 12 (zero name labels!)
+  { id: 'fl_1', colorHex: '#3fa7e0', style: 'daisy', offsetX: 0.42, offsetZ: -0.22, scale: 1.38, height: 1.32, rotY: 0.25 },
+  { id: 'fl_2', colorHex: '#eba92a', centerColorHex: '#d5a87e', style: 'sunflower', offsetX: -0.68, offsetZ: 0.14, scale: 1.32, height: 1.18, rotY: -0.18 },
+  { id: 'fl_3', colorHex: '#e65a3c', style: 'daisy', offsetX: 0.62, offsetZ: -0.45, scale: 1.12, height: 1.12, rotY: 0.42 },
+  { id: 'fl_4', colorHex: '#8a62b8', style: 'daisy', offsetX: -0.52, offsetZ: -0.35, scale: 1.15, height: 1.16, rotY: -0.32 },
+  { id: 'fl_5', colorHex: '#2f9d73', style: 'daisy', offsetX: -0.12, offsetZ: -0.52, scale: 1.08, height: 1.08, rotY: 0.12 },
+  { id: 'fl_6', colorHex: '#3c77d1', style: 'tulip', offsetX: 0.02, offsetZ: 0.26, scale: 1.06, height: 0.94, rotY: -0.08 },
+  { id: 'fl_7', colorHex: '#467ed6', style: 'cluster', offsetX: 0.26, offsetZ: 0.58, scale: 1.16, height: 0.88, rotY: 0.16 },
+  { id: 'fl_8', colorHex: '#f0b83a', style: 'cluster', offsetX: -0.24, offsetZ: -0.12, scale: 0.96, height: 0.92, rotY: -0.22 },
+  { id: 'fl_9', colorHex: '#d9485f', style: 'daisy', offsetX: -0.78, offsetZ: 0.52, scale: 0.86, height: 0.72, rotY: 0.35 },
+  { id: 'fl_10', colorHex: '#6a52a8', style: 'cluster', offsetX: 0.78, offsetZ: 0.24, scale: 0.84, height: 0.74, rotY: -0.28 },
+  { id: 'fl_11', colorHex: '#f2c144', style: 'daisy', offsetX: -0.38, offsetZ: 0.66, scale: 0.82, height: 0.68, rotY: 0.18 },
+  { id: 'fl_12', colorHex: '#45a889', style: 'tulip', offsetX: 0.52, offsetZ: 0.52, scale: 0.86, height: 0.72, rotY: -0.14 },
 ];
 
 export const DEFAULT_TREE_NOTES: readonly string[] = [
@@ -237,8 +231,10 @@ export const carouselLiveRef = {
   era: 'ep12_winter' as CarouselEra,
   yumiWearHat: true,
   hasActiveMail: false,
+  /** Timestamp (performance.now()) until which orbiting yellow dizzy stars spin around Yumi's hat. */
+  yumiDizzyUntil: 0,
   /** World-space position & live intensity of Yumi's warm amber lantern (Ep 10–12). */
-  lanternPos: [2.15, 0.25, -1.95] as [number, number, number],
+  lanternPos: [1.55, 0.25, -1.15] as [number, number, number],
   lanternIntensity: 1.0,
   /** Live cup shuffle animation timer & target offsets. */
   cupLiftProgress: [0, 0, 0] as [number, number, number],
@@ -304,9 +300,9 @@ class CarouselStore {
         turn: 'X',
         winner: '',
       },
-      kofiSupporters: DEFAULT_KOFI_SUPPORTERS,
       treeNotes: DEFAULT_TREE_NOTES,
       mirrorInspectSeq: 0,
+      customEaselDataUrl: null,
     };
     carouselLiveRef.enabled = this.state.enabled;
     carouselLiveRef.era = this.state.era;
@@ -401,25 +397,33 @@ class CarouselStore {
     return card;
   }
 
-  public plantViewerFlower(plantedBy: string): CarouselViewerFlower {
+  public plantViewerFlower(): CarouselViewerFlower {
     const idx = this.state.viewerFlowers.length;
-    const plotIndex = idx % 4;
     const angle = idx * 2.39996;
-    const radius = 0.14 + (idx % 3) * 0.08;
+    const radius = 0.28 + (idx % 4) * 0.2;
     const flower: CarouselViewerFlower = {
       id: `fl_${Date.now()}_${idx}`,
-      plantedBy: (plantedBy.trim() || 'you').slice(0, 22),
       colorHex: FLOWER_COLORS[idx % FLOWER_COLORS.length],
       style: FLOWER_STYLES[idx % FLOWER_STYLES.length],
-      plotIndex,
       offsetX: Math.cos(angle) * radius,
       offsetZ: Math.sin(angle) * radius,
-      scale: 0.92 + ((idx * 37) % 24) / 100,
+      scale: 0.88 + ((idx * 37) % 38) / 100,
+      height: 0.72 + ((idx * 29) % 52) / 100,
+      rotY: ((idx * 73) % 100) / 100 - 0.5,
     };
     this.commit({
-      viewerFlowers: [...this.state.viewerFlowers.slice(-15), flower],
+      viewerFlowers: [...this.state.viewerFlowers.slice(-17), flower],
     });
     return flower;
+  }
+
+  public triggerYumiDizzy(durationMs = 3600): void {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    carouselLiveRef.yumiDizzyUntil = Math.max(carouselLiveRef.yumiDizzyUntil, now + durationMs);
+  }
+
+  public setCustomEaselDataUrl(url: string | null): void {
+    this.commit({ customEaselDataUrl: url });
   }
 
   public startShellGame(): void {

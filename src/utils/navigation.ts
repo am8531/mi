@@ -310,14 +310,6 @@ export function resolveMoveTarget(
         sitOnBench: false,
       };
     }
-    if (key === 'kofi' || key === 'monolith') {
-      const [kx, , kz] = CAROUSEL_ANCHORS.kofiMonolith;
-      return {
-        dest: clampToIsland(kx + 1.25, kz + 0.55),
-        lookAt: [kx, 1.0, kz],
-        sitOnBench: false,
-      };
-    }
     if (key === 'tictactoe' || key === 'tic_tac_toe') {
       const [tx, , tz] = CAROUSEL_ANCHORS.ticTacToe;
       return {

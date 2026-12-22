@@ -26,11 +26,12 @@ const COLOR_SPACE_INCLUDE = (THREE.ShaderChunk as Record<string, string>)
 
 /** Shared live uniform references updated ONCE per frame by CarouselAtmosphere (zero GC!). */
 export const sharedCarouselUniforms = {
-  uLightDir: { value: new THREE.Vector3(0.42, 0.78, 0.46).normalize() },
+  // Upper-left-side directional sun matching @moopy33's crisp 2-tone + Ben-Day halftone shading across Ep 1–12
+  uLightDir: { value: new THREE.Vector3(-0.62, 0.72, 0.34).normalize() },
   uAmbientTint: { value: new THREE.Color('#ffffff') },
   uAmbientMix: { value: 0.0 },
-  uLanternPos: { value: new THREE.Vector3(2.15, 0.25, -1.95) },
-  uLanternColor: { value: new THREE.Color('#ff9d36') },
+  uLanternPos: { value: new THREE.Vector3(1.55, 0.25, -1.15) },
+  uLanternColor: { value: new THREE.Color('#ffa238') },
   uLanternIntensity: { value: 0.0 },
 };
 
@@ -65,9 +66,9 @@ export function createCarouselHalftoneMaterial(
 ): THREE.ShaderMaterial {
   const {
     color,
-    shadeFactor = 0.84,
-    halftoneStrength = 0.42,
-    dotScale = 5.6,
+    shadeFactor = 0.80,
+    halftoneStrength = 0.62,
+    dotScale = 4.2,
     side = THREE.FrontSide,
     map = null,
   } = options;
@@ -129,13 +130,13 @@ export function createCarouselHalftoneMaterial(
           albedo *= texture2D(uMap, vUv).rgb;
         }
 
-        // Crisp 2-band cel step
-        float lit = smoothstep(0.08, 0.22, ndl);
+        // Crisp 2-band cel step (angled side-top light so every prop shows distinct lit + shaded halves)
+        float lit = smoothstep(0.18, 0.34, ndl);
         vec3 shadowCol = albedo * uShadeFactor;
         vec3 col = mix(shadowCol, albedo, lit);
 
-        // Signature rotated 30° Ben-Day comic halftone dot grid in shadowed faces
-        float shadowBand = 1.0 - smoothstep(-0.18, 0.32, ndl);
+        // Signature rotated 30° Ben-Day comic halftone dot grid across shaded & mid-tone facets (Ep 1–12)
+        float shadowBand = 1.0 - smoothstep(-0.14, 0.48, ndl);
         if (shadowBand > 0.01 && uHalftoneStrength > 0.01) {
           float angle = 0.52359877;
           float c = cos(angle);
@@ -143,12 +144,12 @@ export function createCarouselHalftoneMaterial(
           vec2 rotCoord = vec2(
             gl_FragCoord.x * c - gl_FragCoord.y * s,
             gl_FragCoord.x * s + gl_FragCoord.y * c
-          ) / max(2.5, uDotScale);
+          ) / max(2.4, uDotScale);
           vec2 cell = fract(rotCoord) - 0.5;
           float dotDist = length(cell);
-          float dotRadius = 0.14 + shadowBand * 0.25;
+          float dotRadius = 0.17 + shadowBand * 0.27;
           float dotMask = 1.0 - smoothstep(dotRadius - 0.06, dotRadius + 0.04, dotDist);
-          col = mix(col, col * (1.0 - uHalftoneStrength * 0.42), dotMask * shadowBand);
+          col = mix(col, col * (1.0 - uHalftoneStrength * 0.54), dotMask * shadowBand);
         }
 
         // Atmosphere tint (overcast winter / twilight)
@@ -158,9 +159,9 @@ export function createCarouselHalftoneMaterial(
         if (uLanternIntensity > 0.01) {
           vec3 toLantern = uLanternPos - vWorldPos;
           float dist = length(toLantern);
-          float atten = 1.0 / (1.0 + dist * dist * 0.42);
-          float warmFace = max(0.28, dot(n, normalize(toLantern)) * 0.72 + 0.28);
-          col += uLanternColor * (atten * warmFace * uLanternIntensity * 0.36);
+          float atten = 1.0 / (1.0 + dist * dist * 0.36);
+          float warmFace = max(0.30, dot(n, normalize(toLantern)) * 0.70 + 0.30);
+          col += uLanternColor * (atten * warmFace * uLanternIntensity * 0.44);
         }
 
         gl_FragColor = vec4(col, 1.0);
@@ -204,26 +205,27 @@ export function getWinterSnowGroundTexture(): THREE.CanvasTexture {
   canvas.height = size;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = '#f2f3f0';
+    // Cool crisp off-white snow base matching Ep 12 "Tomorrow"
+    ctx.fillStyle = '#edf0f4';
     ctx.fillRect(0, 0, size, size);
 
     const rng = createRng(12026);
-    // Soft organic pale blue-gray snow patches across the circular disc
-    for (let i = 0; i < 38; i++) {
+    // Painterly irregular cool blue-grey snow drift blotches (#C8D3E3 / #D6DFEC)
+    for (let i = 0; i < 46; i++) {
       const ang = rng() * Math.PI * 2;
-      const dist = Math.sqrt(rng()) * (size * 0.43);
+      const dist = Math.sqrt(rng()) * (size * 0.42);
       const cx = size * 0.5 + Math.cos(ang) * dist;
       const cy = size * 0.5 + Math.sin(ang) * dist;
-      const rx = 38 + rng() * 115;
-      const ry = 28 + rng() * 88;
+      const rx = 42 + rng() * 124;
+      const ry = 26 + rng() * 88;
       const rot = rng() * Math.PI;
       ctx.save();
       ctx.translate(cx, cy);
       ctx.rotate(rot);
-      const grad = ctx.createRadialGradient(0, 0, Math.min(rx, ry) * 0.15, 0, 0, Math.max(rx, ry));
-      grad.addColorStop(0, i % 3 === 0 ? 'rgba(194, 207, 224, 0.44)' : 'rgba(208, 218, 232, 0.34)');
-      grad.addColorStop(0.68, 'rgba(214, 222, 234, 0.16)');
-      grad.addColorStop(1, 'rgba(242, 243, 240, 0)');
+      const grad = ctx.createRadialGradient(0, 0, Math.min(rx, ry) * 0.18, 0, 0, Math.max(rx, ry));
+      grad.addColorStop(0, i % 2 === 0 ? 'rgba(182, 198, 220, 0.54)' : 'rgba(198, 210, 228, 0.42)');
+      grad.addColorStop(0.64, 'rgba(204, 215, 232, 0.22)');
+      grad.addColorStop(1, 'rgba(237, 240, 244, 0)');
       ctx.fillStyle = grad;
       ctx.beginPath();
       ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
@@ -231,14 +233,23 @@ export function getWinterSnowGroundTexture(): THREE.CanvasTexture {
       ctx.restore();
     }
 
-    // Subtle crisp paper/frost stipple dots
-    for (let i = 0; i < 900; i++) {
+    // Signature Ep 12 pale grey outer circular snow bevel border right inside the black rim
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(size * 0.5, size * 0.5, size * 0.475, 0, Math.PI * 2);
+    ctx.lineWidth = 34;
+    ctx.strokeStyle = 'rgba(194, 200, 208, 0.55)';
+    ctx.stroke();
+    ctx.restore();
+
+    // Subtle crisp frost stipple
+    for (let i = 0; i < 800; i++) {
       const x = rng() * size;
       const y = rng() * size;
       ctx.fillStyle =
         rng() > 0.5
-          ? 'rgba(165, 178, 198, 0.12)'
-          : 'rgba(255, 255, 255, 0.25)';
+          ? 'rgba(154, 170, 192, 0.14)'
+          : 'rgba(255, 255, 255, 0.28)';
       ctx.fillRect(x, y, 2, 2);
     }
   }

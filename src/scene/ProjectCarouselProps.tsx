@@ -15,8 +15,10 @@ import {
   CAROUSEL_ANCHORS,
   CAROUSEL_DISC_RADIUS,
   carouselLiveRef,
+  carouselStore,
   useCarouselStore,
 } from '../store/carouselStore';
+import { createCarouselHalftoneMaterial } from './carouselMaterials';
 import { worldEditStore } from '../store/worldEditStore';
 import { miConfigRef, useMiTuneConfig } from '../config/miTuneConfig';
 import { soundEngine } from '../audio/soundEngine';
@@ -1094,11 +1096,12 @@ export function FlowerGardenPatch() {
  */
 export function StackablePhysicsBlocks() {
   const count = useWorldStore((s) => s.physicsBlockCount);
+  const carouselEnabled = useCarouselStore().enabled;
   const meshRefs = useRef<(THREE.Group | null)[]>([]);
   const eventsRef = useRef<BlockStepEvents>({ bonkedMi: false, startledMi: false, landedCount: 0 });
-  const blockGeo = useMemo(() => new THREE.BoxGeometry(0.42, 0.42, 0.42), []);
+  const blockGeo = useMemo(() => new THREE.BoxGeometry(0.4, 0.4, 0.4), []);
   const edgeGeo = useMemo(() => new THREE.EdgesGeometry(blockGeo), [blockGeo]);
-  const blockMat = useMemo(
+  const legacyBlockMat = useMemo(
     () =>
       new THREE.MeshToonMaterial({
         color: '#c9c6be',
@@ -1106,6 +1109,17 @@ export function StackablePhysicsBlocks() {
       }),
     [],
   );
+  const carouselBlockMat = useMemo(
+    () =>
+      createCarouselHalftoneMaterial({
+        color: '#dfe2df',
+        shadeFactor: 0.76,
+        halftoneStrength: 0.74,
+        dotScale: 3.8,
+      }),
+    [],
+  );
+  const blockMat = carouselEnabled ? carouselBlockMat : legacyBlockMat;
   const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
   const edgeMat = useMemo(
     () => new THREE.LineBasicMaterial({ color: ESPRESSO_INK, toneMapped: false }),
@@ -1116,10 +1130,11 @@ export function StackablePhysicsBlocks() {
     () => () => {
       blockGeo.dispose();
       edgeGeo.dispose();
-      blockMat.dispose();
+      legacyBlockMat.dispose();
+      carouselBlockMat.dispose();
       edgeMat.dispose();
     },
-    [blockGeo, edgeGeo, blockMat, edgeMat],
+    [blockGeo, edgeGeo, legacyBlockMat, carouselBlockMat, edgeMat],
   );
 
   useFrame((_, rawDelta) => {
@@ -1138,6 +1153,15 @@ export function StackablePhysicsBlocks() {
     const ev = stepPhysicsBlocks(blocks, miX, miZ, miHeadY, dt, eventsRef.current);
 
     if (ev.bonkedMi) {
+      if (carouselLiveRef.enabled) {
+        carouselStore.triggerYumiDizzy(3600);
+        worldStore.speakReaction({
+          text: 'the blocks are mean.',
+          mood: 'annoyed',
+          gesture: 'hop',
+          durationMs: 4200,
+        });
+      }
       worldStore.triggerMiBonk();
     } else if (ev.startledMi) {
       const b0 = blocks[blocks.length - 1];
@@ -1158,6 +1182,10 @@ export function StackablePhysicsBlocks() {
       g.visible = true;
       g.position.set(b.x, b.y, b.z);
       g.rotation.y = b.rotY;
+      // Subtle airborne tumble rotation settling smoothly to upright on landing
+      const airTilt = b.grounded ? 0 : Math.sin(b.y * 2.8 + i) * 0.24;
+      g.rotation.x += (airTilt - g.rotation.x) * Math.min(1, dt * 12);
+      g.rotation.z += (airTilt * 0.7 - g.rotation.z) * Math.min(1, dt * 12);
     }
   });
 

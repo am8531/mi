@@ -204,6 +204,10 @@ export interface MiRigInput {
   expressionRig?: ExpressionRigRenderView;
   handPose?: MiHandPoseId;
   hasActiveTimedReaction?: boolean;
+  /** Authentic @moopy33 Project Carousel face, hop-waddle physics, and dizzy-star rig. */
+  carouselMode?: boolean;
+  /** Shows orbiting yellow 5-point cartoon stars around Yumi's hat brim (Short "Cheater" / block bonk). */
+  isDizzy?: boolean;
 }
 
 export interface MiPalette {
@@ -221,11 +225,11 @@ export interface MiPalette {
 
 export const MI_OUTFIT_PALETTES: Record<MiOutfitTheme, Partial<MiPalette>> = {
   plum: {
-    cloak: '#2e3468',
-    dress: '#6a3858',
-    bow: '#5a2840',
-    hat: '#5d3e59',
-    hatRibbon: '#f4efe6',
+    cloak: '#3d427e',
+    dress: '#7a4362',
+    bow: '#632f4a',
+    hat: '#6e4665',
+    hatRibbon: '#f5f1e9',
   },
   sage: {
     cloak: '#557867',
@@ -265,15 +269,15 @@ export const MI_OUTFIT_PALETTES: Record<MiOutfitTheme, Partial<MiPalette>> = {
 };
 
 const BASE_PALETTE: MiPalette = {
-  skin: '#fbf4ea',
-  hair: '#2c2b5e',
-  cloak: '#2e3468',
-  dress: '#6a3858',
-  collar: '#faf5ec',
-  hand: '#fcf8f2',
-  bow: '#5a2840',
-  hat: '#4d3248',
-  hatRibbon: '#f4efe6',
+  skin: '#f7eee1',
+  hair: '#37356e',
+  cloak: '#3d427e',
+  dress: '#7a4362',
+  collar: '#f7f3ea',
+  hand: '#faf7f0',
+  bow: '#632f4a',
+  hat: '#6e4665',
+  hatRibbon: '#f5f1e9',
   outline: '#1e1d20',
 };
 
@@ -326,9 +330,9 @@ function createHalftoneCelMaterial(options: {
     uniforms: {
       uBaseColor: { value: baseCol },
       uShadeFactor: { value: options.shadeFactor ?? 0.82 },
-      uHalftoneStrength: { value: options.halftoneStrength ?? 0.36 },
-      uDotScale: { value: options.dotScale ?? 5.5 },
-      uLightDir: { value: new THREE.Vector3(0.38, 0.80, 0.56).normalize() },
+      uHalftoneStrength: { value: options.halftoneStrength ?? 0.45 },
+      uDotScale: { value: options.dotScale ?? 4.4 },
+      uLightDir: sharedCarouselUniforms.uLightDir,
       uNightTint: { value: new THREE.Color('#cfd5f0') },
       uNightMix: { value: 0.0 },
       uHasFaceMap: { value: hasFaceMap ? 1.0 : 0.0 },
@@ -376,10 +380,10 @@ function createHalftoneCelMaterial(options: {
         float ndl = dot(normalize(vWorldNormal), normalize(uLightDir));
 
         // 2-band cel shading
-        float shadeMask = 1.0 - smoothstep(0.04, 0.14, ndl);
+        float shadeMask = 1.0 - smoothstep(0.08, 0.22, ndl);
         vec3 shadedCol = col * uShadeFactor;
 
-        // Rotated 30-degree comic halftone dots on shaded side
+        // Rotated 30-degree Ben-Day comic halftone dots on shaded side
         if (uHalftoneStrength > 0.01 && shadeMask > 0.02) {
           float angle = 0.5236;
           float s = sin(angle);
@@ -390,9 +394,9 @@ function createHalftoneCelMaterial(options: {
           );
           vec2 cell = fract(rotCoord / uDotScale) - 0.5;
           float dist = length(cell);
-          float dotRadius = mix(0.24, 0.37, clamp(-ndl * 0.5 + 0.5, 0.0, 1.0));
+          float dotRadius = mix(0.26, 0.40, clamp(-ndl * 0.5 + 0.5, 0.0, 1.0));
           float dotHit = 1.0 - smoothstep(dotRadius - 0.06, dotRadius + 0.06, dist);
-          shadedCol = mix(shadedCol, col * (uShadeFactor * 0.72), dotHit * uHalftoneStrength);
+          shadedCol = mix(shadedCol, col * (uShadeFactor * 0.66), dotHit * uHalftoneStrength);
         }
 
         vec3 finalCol = mix(col, shadedCol, shadeMask);
@@ -1017,7 +1021,12 @@ class MiFaceCanvas {
     blushIntensity: number;
     blinkClosed: number;
     rigView?: ExpressionRigRenderView;
+    carouselMode?: boolean;
   }): void {
+    if (params.carouselMode) {
+      this.renderCarouselFace(params);
+      return;
+    }
     if (params.rigView) {
       this.render28Channel(params.rigView, params.eyeDartX, params.eyeDartY, params.speakOpen);
       return;
@@ -1435,6 +1444,245 @@ class MiFaceCanvas {
       ctx.stroke();
     }
     // Neutral / Content / Cozy / Curious / Shy silent face stays clean & peaceful!
+
+    this.texture.needsUpdate = true;
+  }
+
+  /**
+   * 1:1 Authentic @moopy33 Project Carousel Face Renderer (Ep 1–12):
+   * Pure matte #1E1D20 vertical oval bean eyes (ZERO anime eyelashes, ZERO iris highlights,
+   * ZERO floating separate eyebrows, ZERO permanent blush), crisp direct lid cuts (\ / mad, / \ sad),
+   * clean happy arches (^ ^) with rosy pink horizontal ovals, hollow O O shock rings,
+   * and minimalist silent resting face with clean small 'o' speaking lip-sync.
+   */
+  private renderCarouselFace(params: {
+    emotion: string;
+    eyeDartX: number;
+    eyeDartY: number;
+    eyeSquintHappy: number;
+    mouthOpen: number;
+    speakOpen: number;
+    blushIntensity: number;
+    blinkClosed: number;
+    rigView?: ExpressionRigRenderView;
+  }): void {
+    const emo = (params.emotion || 'neutral').toLowerCase();
+    const rigBlink = params.rigView ? params.rigView.blinkClosed : 0;
+    const blinkAmt = Math.max(params.blinkClosed, rigBlink);
+    const speakAmt = Math.max(
+      clamp(params.speakOpen, 0, 1),
+      params.rigView ? clamp(params.rigView.channels[CH_MOUTH_OPEN], 0, 1) * 0.7 : 0,
+    );
+
+    const key = [
+      'carousel',
+      emo,
+      Math.round(params.eyeDartX * 24),
+      Math.round(params.eyeDartY * 24),
+      Math.round(params.eyeSquintHappy * 10),
+      Math.round(speakAmt * 14),
+      Math.round(params.blushIntensity * 10),
+      blinkAmt > 0.5 ? 1 : 0,
+    ].join('|');
+
+    if (key === this.lastDrawKey) return;
+    this.lastDrawKey = key;
+
+    const ctx = this.ctx;
+    const W = 512;
+    const H = 512;
+    ctx.clearRect(0, 0, W, H);
+
+    // Subtle soft lower-chin shadow matching original Project Carousel head modeling
+    const chinGrad = ctx.createLinearGradient(0, 385, 0, 512);
+    chinGrad.addColorStop(0, 'rgba(166, 146, 128, 0.0)');
+    chinGrad.addColorStop(1, 'rgba(166, 146, 128, 0.14)');
+    ctx.fillStyle = chinGrad;
+    ctx.fillRect(0, 385, W, 127);
+
+    const ink = '#1e1d20';
+    const gx = clamp(params.eyeDartX, -1, 1) * 18;
+    const gy = clamp(params.eyeDartY, -1, 1) * 11;
+    const eyeSpan = 96;
+    const eyeY = 278 + gy;
+    const leftX = W * 0.5 - eyeSpan + gx;
+    const rightX = W * 0.5 + eyeSpan + gx;
+    const sides: ReadonlyArray<{ x: number; sign: 1 | -1 }> = [
+      { x: leftX, sign: 1 },
+      { x: rightX, sign: -1 },
+    ];
+
+    const isSleep = emo === 'sleepy' || emo === 'sleepy_drowsy' || emo === 'sleepy_heavy';
+    const isHappy =
+      emo === 'happy' ||
+      emo === 'joyful_giddy' ||
+      emo === 'tender' ||
+      emo === 'cozy' ||
+      params.eyeSquintHappy > 0.72;
+    const isMad =
+      emo === 'annoyed' || emo === 'pouty' || emo === 'sulky' || emo === 'huffy_glare';
+    const isSad =
+      emo === 'sad' ||
+      emo === 'lonely' ||
+      emo === 'wistful' ||
+      emo === 'lonely_wistful' ||
+      emo === 'gloomy_shadow';
+    const isShock =
+      emo === 'surprised' ||
+      emo === 'startled' ||
+      emo === 'startled_pinprick' ||
+      emo === 'awe_struck' ||
+      emo === 'dramatic_gasp';
+    const isSmug = emo === 'smug' || emo === 'mischievous';
+    const isShy = emo === 'shy' || emo === 'bashful_flustered';
+    const isConfused = emo === 'confused' || emo === 'confused_tilt' || emo === 'quizzical_onebrow';
+
+    // Cheek blush ONLY when genuinely happy or shy/bashful (NEVER permanently painted on resting face!)
+    if (isHappy || isShy) {
+      const bAlpha = isShy ? 0.58 : 0.48;
+      ctx.save();
+      ctx.fillStyle = `rgba(235, 138, 156, ${bAlpha})`;
+      ctx.beginPath();
+      ctx.ellipse(leftX - 28, eyeY + 56, 26, 13, 0, 0, Math.PI * 2);
+      ctx.ellipse(rightX + 28, eyeY + 56, 26, 13, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.strokeStyle = ink;
+    ctx.fillStyle = ink;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const drawClippedBeanEye = (
+      cx: number,
+      cy: number,
+      sign: 1 | -1,
+      dropFrac: number,
+      tiltRad: number,
+    ) => {
+      const rx = 34;
+      const ry = 48;
+      const lidY = cy - ry + dropFrac * (ry * 2.0);
+      ctx.save();
+      ctx.translate(cx, lidY);
+      ctx.rotate(tiltRad * sign);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(-rx - 22, 0, (rx + 22) * 2, ry * 2.4);
+      ctx.clip();
+      ctx.fillStyle = ink;
+      ctx.beginPath();
+      ctx.ellipse(0, cy - lidY, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 9.5;
+      ctx.beginPath();
+      ctx.moveTo(-rx - 10, 0);
+      ctx.lineTo(rx + 10, 0);
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    if (blinkAmt > 0.5 || isSleep) {
+      // Clean flat horizontal blink / sleep dashes (Ep 12 goodnight)
+      ctx.lineWidth = 10.5;
+      for (const s of sides) {
+        ctx.beginPath();
+        ctx.moveTo(s.x - 32, eyeY + 6);
+        ctx.lineTo(s.x + 32, eyeY + 6);
+        ctx.stroke();
+      }
+    } else if (isHappy) {
+      // Signature Ep 8 happy curved arches (^ ^) with soft pink cheek ovals
+      ctx.lineWidth = 12.0;
+      for (const s of sides) {
+        ctx.beginPath();
+        ctx.moveTo(s.x - 34, eyeY + 14);
+        ctx.quadraticCurveTo(s.x, eyeY - 26, s.x + 34, eyeY + 14);
+        ctx.stroke();
+      }
+    } else if (isShock) {
+      // Crisp hollow white circles with bold #1E1D20 ink rings (O O)
+      ctx.fillStyle = '#faf6ee';
+      ctx.lineWidth = 10.5;
+      for (const s of sides) {
+        ctx.beginPath();
+        ctx.ellipse(s.x, eyeY, 34, 44, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    } else if (isMad) {
+      // Exact Ep 6 / Ep 5 / Short "Shes mad" straight inward-slanted cuts (\ /)
+      for (const s of sides) {
+        drawClippedBeanEye(s.x, eyeY, s.sign, 0.36, 0.32);
+      }
+    } else if (isSad) {
+      // Gentle outward-sloping worried/lonely cuts (/ \)
+      for (const s of sides) {
+        drawClippedBeanEye(s.x, eyeY, s.sign, 0.34, -0.26);
+      }
+    } else if (isSmug) {
+      // Flat calm half-lids across upper half
+      for (const s of sides) {
+        drawClippedBeanEye(s.x, eyeY, s.sign, 0.42, 0.0);
+      }
+    } else if (isConfused) {
+      // Subtle asymmetric puzzled look: one open oval, one gentle flat half-lid
+      ctx.beginPath();
+      ctx.ellipse(leftX, eyeY, 34, 48, 0, 0, Math.PI * 2);
+      ctx.fill();
+      drawClippedBeanEye(rightX, eyeY, -1, 0.34, 0.12);
+    } else {
+      // CANONICAL RESTING PROJECT CAROUSEL EYES (Ep 1–12):
+      // Pure solid matte #1E1D20 vertical oval beans — clean, soulful, iconic, ZERO anime clutter!
+      const shiftX = isShy ? 10 : 0;
+      for (const s of sides) {
+        ctx.beginPath();
+        ctx.ellipse(s.x + shiftX, eyeY, 34, 48, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Minimalist Mouth: completely clean when idle/neutral; quiet small 'o' when speaking or shocked!
+    const mouthX = W * 0.5 + gx * 0.3;
+    const mouthY = 366 + gy * 0.3;
+    if (speakAmt > 0.16) {
+      const mRx = lerp(8.0, 13.5, speakAmt);
+      const mRy = lerp(8.5, 14.5, speakAmt);
+      ctx.fillStyle = '#e7dcd0';
+      ctx.lineWidth = 7.5;
+      ctx.beginPath();
+      ctx.ellipse(mouthX, mouthY, mRx, mRy, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (isShock) {
+      ctx.fillStyle = '#e7dcd0';
+      ctx.lineWidth = 7.0;
+      ctx.beginPath();
+      ctx.ellipse(mouthX, mouthY, 8.5, 10.0, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (isMad) {
+      ctx.lineWidth = 6.5;
+      ctx.beginPath();
+      ctx.moveTo(mouthX - 10, mouthY + 3);
+      ctx.lineTo(mouthX + 10, mouthY + 3);
+      ctx.stroke();
+    } else if (isSmug) {
+      ctx.lineWidth = 6.2;
+      ctx.beginPath();
+      ctx.moveTo(mouthX - 8, mouthY + 2);
+      ctx.quadraticCurveTo(mouthX + 2, mouthY + 5, mouthX + 11, mouthY - 3);
+      ctx.stroke();
+    } else if (emo === 'joyful_giddy') {
+      ctx.lineWidth = 6.5;
+      ctx.beginPath();
+      ctx.moveTo(mouthX - 11, mouthY - 1);
+      ctx.quadraticCurveTo(mouthX, mouthY + 8, mouthX + 11, mouthY - 1);
+      ctx.stroke();
+    }
 
     this.texture.needsUpdate = true;
   }
@@ -2192,25 +2440,25 @@ class MiEmoteGlyphSprite {
       ctx.scale(s, s);
       ctx.beginPath();
       ctx.moveTo(0, 18);
-      ctx.bezierCurveTo(-24, -2, -26, -26, -10, -26);
-      ctx.bezierCurveTo(-2, -26, 0, -16, 0, -12);
-      ctx.bezierCurveTo(0, -16, 2, -26, 10, -26);
-      ctx.bezierCurveTo(26, -26, 24, -2, 0, 18);
+      ctx.bezierCurveTo(-22, -2, -25, -24, -10, -25);
+      ctx.bezierCurveTo(-2, -25, 0, -15, 0, -11);
+      ctx.bezierCurveTo(0, -15, 2, -25, 10, -25);
+      ctx.bezierCurveTo(25, -24, 22, -2, 0, 18);
       ctx.closePath();
-      ctx.lineWidth = 7;
-      ctx.strokeStyle = '#faf6ef';
-      ctx.stroke();
       ctx.fillStyle = fill;
       ctx.fill();
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = fill;
+      ctx.stroke();
       ctx.restore();
     };
 
     if (kind === 'exclaim') {
-      drawOutlineText('!', 0, 0, '900 128px ui-rounded, system-ui, sans-serif');
+      drawOutlineText('!', 0, 0, '800 132px "DM Sans", system-ui, sans-serif');
     } else if (kind === 'question') {
-      drawOutlineText('?', 0, 0, '900 124px ui-rounded, system-ui, sans-serif');
+      drawOutlineText('?', 0, 0, '700 124px "DM Sans", system-ui, sans-serif', '#7a7c84');
     } else if (kind === 'exclaim_question' || kind === 'bonked') {
-      drawOutlineText('!?', 0, 0, '900 112px ui-rounded, system-ui, sans-serif');
+      drawOutlineText('!?', 0, 0, '800 112px "DM Sans", system-ui, sans-serif');
     } else if (kind === 'sweat') {
       ctx.beginPath();
       ctx.moveTo(0, -34);
@@ -2226,28 +2474,26 @@ class MiEmoteGlyphSprite {
       drawOutlineText('♪', -22, 10, '900 92px ui-rounded, system-ui, sans-serif');
       drawOutlineText('♫', 36, -24, '900 66px ui-rounded, system-ui, sans-serif');
     } else if (kind === 'heart') {
-      drawHeart(0, 2, 1.35, inkHex);
+      drawHeart(0, 2, 1.35, '#ec6d8b');
     } else if (kind === 'pink_hearts') {
-      // Ep 6 Carousel Music Box floating rosy-pink hearts!
-      drawHeart(-34, 18, 0.95, '#f07c98');
-      drawHeart(28, -22, 1.15, '#f07c98');
-      drawHeart(-6, -48, 0.72, '#f59eb3');
+      // Ep 6 & Ep 12 floating crayon-pink hearts
+      drawHeart(-36, 18, 0.96, '#ec6d8b');
+      drawHeart(30, -24, 1.15, '#ec6d8b');
+      drawHeart(-8, -52, 0.72, '#f28aa3');
     } else if (kind === 'anger') {
-      const drawCorner = (sx: number, sy: number) => {
-        ctx.beginPath();
-        ctx.moveTo(sx * 14, sy * 44);
-        ctx.quadraticCurveTo(sx * 14, sy * 14, sx * 44, sy * 14);
-        ctx.strokeStyle = '#faf6ef';
-        ctx.lineWidth = 18;
-        ctx.stroke();
-        ctx.strokeStyle = inkHex;
-        ctx.lineWidth = 10;
-        ctx.stroke();
-      };
-      drawCorner(1, 1);
-      drawCorner(-1, 1);
-      drawCorner(1, -1);
-      drawCorner(-1, -1);
+      // Hand-scribbled dark frustration knot matching Short "Shes mad."
+      ctx.strokeStyle = inkHex;
+      ctx.lineWidth = 8.5;
+      ctx.beginPath();
+      for (let i = 0; i < 18; i++) {
+        const a = i * 1.15;
+        const r = 16 + (i % 3) * 14;
+        const px = Math.cos(a) * r * 1.1;
+        const py = Math.sin(a) * r * 0.85;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
     } else if (kind === 'sleep') {
       drawOutlineText('Z', -34, 26, '900 72px ui-rounded, system-ui, sans-serif');
       drawOutlineText('z', 14, -6, '900 58px ui-rounded, system-ui, sans-serif');
@@ -2489,6 +2735,9 @@ export class MiCharacterRig {
 
   private readonly leftSitLeg: THREE.Group;
   private readonly rightSitLeg: THREE.Group;
+  private readonly dizzyStarsGroup: THREE.Group;
+  private readonly dizzyStarTex: THREE.CanvasTexture;
+  private readonly dizzyStarMat: THREE.SpriteMaterial;
   private readonly faceCanvas: MiFaceCanvas;
   private readonly emoteGlyph: MiEmoteGlyphSprite;
 
@@ -2516,6 +2765,9 @@ export class MiCharacterRig {
   private blinkClosed = 0;
   private springPop = 0;
   private springPopVel = 0;
+  private hatBounceY = 0;
+  private hatBounceVel = 0;
+  private prevWalkHop = 0;
   private lastAutoPopTime = -10;
   private lastEmotion = 'neutral';
   private wasSpeaking = false;
@@ -2542,14 +2794,14 @@ export class MiCharacterRig {
       dotScale: 6.0,
       faceMap: this.faceCanvas.texture,
     });
-    this.hairMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.hair, shadeFactor: 0.80, halftoneStrength: 0.36, dotScale: 5.4 });
-    this.cloakMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.cloak, shadeFactor: 0.78, halftoneStrength: 0.44, dotScale: 5.4 });
-    this.dressMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.dress, shadeFactor: 0.80, halftoneStrength: 0.36, dotScale: 5.4 });
-    this.collarMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.collar, shadeFactor: 0.90, halftoneStrength: 0.14, dotScale: 5.8 });
-    this.handMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.hand, shadeFactor: 0.88, halftoneStrength: 0.32, dotScale: 5.0 });
-    this.bowMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.bow, shadeFactor: 0.80, halftoneStrength: 0.28, dotScale: 5.5 });
-    this.hatMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.hat, shadeFactor: 0.78, halftoneStrength: 0.42, dotScale: 5.4 });
-    this.hatRibbonMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.hatRibbon, shadeFactor: 0.90, halftoneStrength: 0.16, dotScale: 5.5 });
+    this.hairMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.hair, shadeFactor: 0.78, halftoneStrength: 0.56, dotScale: 4.3 });
+    this.cloakMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.cloak, shadeFactor: 0.76, halftoneStrength: 0.62, dotScale: 4.3 });
+    this.dressMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.dress, shadeFactor: 0.78, halftoneStrength: 0.54, dotScale: 4.3 });
+    this.collarMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.collar, shadeFactor: 0.86, halftoneStrength: 0.36, dotScale: 4.5 });
+    this.handMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.hand, shadeFactor: 0.86, halftoneStrength: 0.44, dotScale: 4.4 });
+    this.bowMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.bow, shadeFactor: 0.78, halftoneStrength: 0.42, dotScale: 4.5 });
+    this.hatMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.hat, shadeFactor: 0.76, halftoneStrength: 0.64, dotScale: 4.2 });
+    this.hatRibbonMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.hatRibbon, shadeFactor: 0.84, halftoneStrength: 0.52, dotScale: 4.2 });
 
     this.outlineMat = createOutlineMaterial(BASE_PALETTE.outline, 0.0145);
     this.fineOutlineMat = createOutlineMaterial(BASE_PALETTE.outline, 0.010);
@@ -2651,9 +2903,52 @@ export class MiCharacterRig {
     this.hatPerchAnchor.position.set(0, 0.68, 0.02);
     this.headPivot.add(this.hatPerchAnchor);
 
-    // 3e. Floating 6 FPS comic emote glyph billboard
+    // 3e. Floating 6 FPS comic emote glyph billboard + orbiting yellow cartoon dizzy stars (Short "Cheater")
     this.emoteGlyph.sprite.position.set(0.28, 0.88, 0.06);
     this.headPivot.add(this.emoteGlyph.sprite);
+
+    const starCanvas = document.createElement('canvas');
+    starCanvas.width = 128;
+    starCanvas.height = 128;
+    const starCtx = starCanvas.getContext('2d');
+    if (starCtx) {
+      starCtx.translate(64, 64);
+      starCtx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+        const r = i % 2 === 0 ? 48 : 22;
+        const px = Math.cos(a) * r;
+        const py = Math.sin(a) * r;
+        if (i === 0) starCtx.moveTo(px, py);
+        else starCtx.lineTo(px, py);
+      }
+      starCtx.closePath();
+      starCtx.fillStyle = '#ffd846';
+      starCtx.fill();
+      starCtx.lineWidth = 8;
+      starCtx.strokeStyle = '#1e1d20';
+      starCtx.lineJoin = 'round';
+      starCtx.stroke();
+    }
+    this.dizzyStarTex = new THREE.CanvasTexture(starCanvas);
+    this.dizzyStarTex.colorSpace = THREE.SRGBColorSpace;
+    this.dizzyStarMat = new THREE.SpriteMaterial({
+      map: this.dizzyStarTex,
+      transparent: true,
+      depthWrite: false,
+    });
+    this.dizzyStarsGroup = new THREE.Group();
+    this.dizzyStarsGroup.name = 'mi_dizzy_stars';
+    this.dizzyStarsGroup.position.set(0, 0.66, 0);
+    this.dizzyStarsGroup.visible = false;
+    for (let i = 0; i < 2; i++) {
+      const sp = new THREE.Sprite(this.dizzyStarMat);
+      sp.scale.set(0.26, 0.26, 1);
+      const ang = i * Math.PI;
+      sp.position.set(Math.cos(ang) * 0.44, 0, Math.sin(ang) * 0.44);
+      this.dizzyStarsGroup.add(sp);
+    }
+    this.headPivot.add(this.dizzyStarsGroup);
 
     // 4. Detached puff hands + butterfly hand-perch anchor + 4 props
     this.leftHand = buildDetachedPuffHandGroup(-1, this.handMat, this.fineOutlineMat, this.fineOutlineMat);
@@ -2669,6 +2964,19 @@ export class MiCharacterRig {
 
     // 5. Multi-zone touch hitboxes
     this.buildTouchHitboxes();
+
+    // Enable real directional cast shadows on Yumi's visible body/head/hat/hand meshes
+    this.root.traverse((obj) => {
+      if (
+        obj instanceof THREE.Mesh &&
+        obj !== this.contactShadow &&
+        !obj.name.startsWith('hitbox_') &&
+        obj.material !== this.outlineMat &&
+        obj.material !== this.fineOutlineMat
+      ) {
+        obj.castShadow = true;
+      }
+    });
 
     this.faceCanvas.render({
       emotion: 'neutral',
@@ -2788,14 +3096,39 @@ export class MiCharacterRig {
     this.smoothWalkCadence = lerp(this.smoothWalkCadence, targetCadence, 1.0 - Math.exp(-4.0 * dt));
     this.smoothWalkAmp = lerp(this.smoothWalkAmp, targetAmp, 1.0 - Math.exp(-4.0 * dt));
 
-    this.walkCyclePhase += dt * (6.8 * this.smoothWalkCadence) * Math.max(0.25, this.smoothWalkBlend);
+    const isCarouselMode = Boolean(input.carouselMode);
+    this.walkCyclePhase += dt * ((isCarouselMode ? 7.6 : 6.8) * this.smoothWalkCadence) * Math.max(0.25, this.smoothWalkBlend);
     const breathSpeed = clamp(input.breathSpeed ?? 1.0, 0.6, 1.5);
     this.breathPhase += dt * 2.0 * breathSpeed;
 
-    const stepWave = 0.5 - 0.5 * Math.cos(this.walkCyclePhase * 2.0);
-    const walkHop = this.smoothWalkBlend * stepWave * 0.042 * this.smoothWalkAmp;
-    const walkWaddle = this.smoothWalkBlend * Math.sin(this.walkCyclePhase) * 0.052 * this.smoothWalkAmp;
-    const walkStepSquash = this.smoothWalkBlend * (stepWave - 0.5) * 0.028 * this.smoothWalkAmp;
+    const stepWave = isCarouselMode
+      ? Math.abs(Math.sin(this.walkCyclePhase))
+      : 0.5 - 0.5 * Math.cos(this.walkCyclePhase * 2.0);
+    const walkHop = this.smoothWalkBlend * stepWave * (isCarouselMode ? 0.105 : 0.042) * this.smoothWalkAmp;
+    const walkWaddle =
+      this.smoothWalkBlend *
+      Math.sin(this.walkCyclePhase) *
+      (isCarouselMode ? 0.108 : 0.052) *
+      this.smoothWalkAmp;
+    const walkStepSquash =
+      this.smoothWalkBlend * (stepWave - 0.45) * (isCarouselMode ? 0.058 : 0.028) * this.smoothWalkAmp;
+
+    // Secondary critically-damped hat brim bounce spring driven by hop vertical acceleration!
+    const hopVel = (walkHop - this.prevWalkHop) / Math.max(dt, 0.004);
+    this.prevWalkHop = walkHop;
+    const hatAccel = -180.0 * this.hatBounceY - 16.0 * this.hatBounceVel - hopVel * 0.24;
+    this.hatBounceVel += hatAccel * dt;
+    this.hatBounceY = clamp(this.hatBounceY + this.hatBounceVel * dt, -0.045, 0.065);
+    this.hatContainer.position.y = 0.565 + this.hatBounceY;
+
+    // Orbiting yellow cartoon dizzy stars around Yumi's hat brim (Short "Cheater" & block bonks)
+    const showDizzyStars = Boolean(input.isDizzy);
+    this.dizzyStarsGroup.visible = showDizzyStars;
+    if (showDizzyStars) {
+      this.dizzyStarsGroup.position.y = input.wearHat ? 0.68 : 0.58;
+      this.dizzyStarsGroup.rotation.y = this.elapsed * 3.8;
+      this.dizzyStarsGroup.rotation.z = Math.sin(this.elapsed * 2.6) * 0.12;
+    }
 
     const breath = Math.sin(this.breathPhase) * 0.010;
     const idleSway =
@@ -3151,10 +3484,11 @@ export class MiCharacterRig {
       browTilt: input.browTilt ?? 0,
       mouthCurve: input.mouthCurve ?? 0,
       mouthOpen: input.mouthOpen ?? 0,
-      speakOpen: input.expressionRig ? 0 : speakOpen,
+      speakOpen: isCarouselMode ? speakOpen : input.expressionRig ? 0 : speakOpen,
       blushIntensity: input.blushIntensity ?? 0.30,
       blinkClosed: input.expressionRig ? input.expressionRig.blinkClosed : this.blinkClosed,
       rigView: input.expressionRig,
+      carouselMode: isCarouselMode,
     });
   }
 
@@ -3171,23 +3505,23 @@ export class MiCharacterRig {
     this.currentPalette.hatRibbon = theme.hatRibbon || BASE_PALETTE.hatRibbon;
 
     const night = clamp(input.nightFactor ?? 0, 0, 1);
-    const halftoneMul = input.halftoneEnabled === false ? 0.0 : 1.0;
+    const halftoneMul = input.halftoneEnabled === false ? 0.0 : input.carouselMode ? 1.52 : 1.0;
 
     const setCel = (mat: THREE.ShaderMaterial, hex: string, nightStrength: number, htBase: number) => {
       mat.uniforms.uBaseColor.value.set(hex);
       mat.uniforms.uNightMix.value = night * nightStrength;
-      mat.uniforms.uHalftoneStrength.value = htBase * halftoneMul;
+      mat.uniforms.uHalftoneStrength.value = clamp(htBase * halftoneMul, 0, 0.85);
     };
 
     setCel(this.skinMat, this.currentPalette.skin, 0.20, 0.06);
-    setCel(this.hairMat, this.currentPalette.hair, 0.14, 0.36);
-    setCel(this.cloakMat, this.currentPalette.cloak, 0.14, 0.44);
-    setCel(this.dressMat, this.currentPalette.dress, 0.14, 0.36);
-    setCel(this.collarMat, this.currentPalette.collar, 0.20, 0.14);
-    setCel(this.handMat, this.currentPalette.hand, 0.20, 0.32);
-    setCel(this.bowMat, this.currentPalette.bow, 0.14, 0.28);
-    setCel(this.hatMat, this.currentPalette.hat, 0.14, 0.42);
-    setCel(this.hatRibbonMat, this.currentPalette.hatRibbon, 0.20, 0.16);
+    setCel(this.hairMat, this.currentPalette.hair, 0.14, 0.42);
+    setCel(this.cloakMat, this.currentPalette.cloak, 0.14, 0.50);
+    setCel(this.dressMat, this.currentPalette.dress, 0.14, 0.42);
+    setCel(this.collarMat, this.currentPalette.collar, 0.20, 0.24);
+    setCel(this.handMat, this.currentPalette.hand, 0.20, 0.36);
+    setCel(this.bowMat, this.currentPalette.bow, 0.14, 0.30);
+    setCel(this.hatMat, this.currentPalette.hat, 0.14, 0.54);
+    setCel(this.hatRibbonMat, this.currentPalette.hatRibbon, 0.20, 0.38);
 
     const outMul = clamp(input.outlineThickness ?? 1.0, 0.6, 1.6);
     this.outlineMat.uniforms.uThickness.value = 0.0145 * outMul;
@@ -3208,6 +3542,8 @@ export class MiCharacterRig {
   public dispose(): void {
     this.faceCanvas.dispose();
     this.emoteGlyph.dispose();
+    this.dizzyStarTex.dispose();
+    this.dizzyStarMat.dispose();
     this.root.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const mesh = obj as THREE.Mesh;

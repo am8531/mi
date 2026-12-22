@@ -2049,9 +2049,13 @@ export function ChibiCharacter() {
       showEmoteGlyphs: storeState.settings.showEmoteGlyphs,
       outfitTheme: carouselLiveRef.enabled ? 'plum' : storeState.settings.outfitTheme,
       hairColorHex: carouselLiveRef.enabled
-        ? '#2c2b5e'
+        ? '#37356e'
         : mapHairColorToHex(storeState.settings.hairColor),
       outlineThickness: tune.world.inkOutlineThickness,
+      carouselMode: carouselLiveRef.enabled,
+      isDizzy:
+        carouselLiveRef.enabled &&
+        (nowPerfMs < carouselLiveRef.yumiDizzyUntil || isBonkedNow),
       nightFactor: carouselLiveRef.enabled
         ? carouselLiveRef.era === 'twilight'
           ? 0.48

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CAROUSEL_ANCHORS,
   CAROUSEL_DISC_RADIUS,
   CAROUSEL_WALKABLE_RADIUS,
   carouselLiveRef,
@@ -9,14 +10,16 @@ import {
   pickYumiTicTacToeMove,
 } from './carouselStore';
 
-test('carouselStore defaults to Ep 12 Winter with hat on and compact disc radius', () => {
+test('carouselStore defaults to Ep 12 Winter with hat on, no Ko-fi stone, and anonymous crayon flowers', () => {
   const snap = carouselStore.getSnapshot();
   assert.equal(snap.enabled, true);
   assert.equal(snap.era, 'ep12_winter');
   assert.equal(snap.yumiWearHat, true);
   assert.equal(CAROUSEL_DISC_RADIUS, 10.2);
   assert.ok(CAROUSEL_WALKABLE_RADIUS < CAROUSEL_DISC_RADIUS);
-  assert.ok(snap.viewerFlowers.length >= 8);
+  assert.ok(snap.viewerFlowers.length >= 12);
+  assert.equal('kofiMonolith' in CAROUSEL_ANCHORS, false);
+  assert.equal('plantedBy' in snap.viewerFlowers[0], false);
   assert.ok(snap.mailArchive.length >= 5);
 });
 
@@ -79,10 +82,12 @@ test('shell game lifecycle transitions idle -> shuffling -> picking -> revealed 
   assert.equal(carouselStore.getSnapshot().shellGame.phase, 'idle');
 });
 
-test('plantViewerFlower appends a named crayon flower to the 4 garden plots', () => {
+test('plantViewerFlower appends an anonymous mixed-media flower and triggerYumiDizzy sets timer', () => {
   const before = carouselStore.getSnapshot().viewerFlowers.length;
-  const flower = carouselStore.plantViewerFlower('Luna');
-  assert.equal(flower.plantedBy, 'Luna');
-  assert.ok(flower.plotIndex >= 0 && flower.plotIndex <= 3);
+  const flower = carouselStore.plantViewerFlower();
+  assert.ok(flower.height > 0.5);
   assert.ok(carouselStore.getSnapshot().viewerFlowers.length >= before);
+
+  carouselStore.triggerYumiDizzy(3000);
+  assert.ok(carouselLiveRef.yumiDizzyUntil > 0);
 });

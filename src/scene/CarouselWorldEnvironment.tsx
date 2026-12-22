@@ -15,6 +15,7 @@ import {
   getWinterSnowGroundTexture,
   sharedCarouselUniforms,
 } from './carouselMaterials';
+import { getSoftContactShadowTexture } from './StudioMaterials';
 import {
   CAROUSEL_DISC_RADIUS,
   carouselLiveRef,
@@ -123,20 +124,20 @@ export function CarouselAtmosphere({ shadowsEnabled }: { shadowsEnabled: boolean
       <hemisphereLight ref={hemiRef} args={['#ffffff', '#d8dbe2', 1.18]} />
       <directionalLight
         ref={sunRef}
-        position={[7, 13, 8]}
+        position={[-8.6, 10.2, 4.8]}
         intensity={1.25}
         color="#ffffff"
         castShadow={shadowsEnabled}
-        shadow-mapSize={[1024, 1024]}
-        shadow-radius={3}
-        shadow-camera-left={-12}
-        shadow-camera-right={12}
-        shadow-camera-top={12}
-        shadow-camera-bottom={-12}
+        shadow-mapSize={[2048, 2048]}
+        shadow-radius={2.2}
+        shadow-camera-left={-11.5}
+        shadow-camera-right={11.5}
+        shadow-camera-top={11.5}
+        shadow-camera-bottom={-11.5}
         shadow-camera-near={1}
-        shadow-camera-far={36}
-        shadow-bias={-0.0004}
-        shadow-normalBias={0.018}
+        shadow-camera-far={34}
+        shadow-bias={-0.0003}
+        shadow-normalBias={0.015}
       />
     </>
   );
@@ -240,15 +241,31 @@ export function CarouselFloatingDisc() {
         position={[0, 0, 0]}
         rotation={[-Math.PI / 2, 0, 0]}
         material={discMat}
-        receiveShadow
         onClick={handleGroundClick}
       >
         <circleGeometry args={[CAROUSEL_DISC_RADIUS, 96]} />
       </mesh>
 
+      {/* Real-time soft directional cast shadow receiver overlay (Yumi, gazebo, tree, easel, blocks, ball!) */}
+      <mesh
+        position={[0, 0.004, 0]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        receiveShadow
+        raycast={NOOP_RAYCAST}
+        renderOrder={1}
+      >
+        <circleGeometry args={[CAROUSEL_DISC_RADIUS - 0.06, 96]} />
+        <shadowMaterial
+          transparent
+          opacity={era === 'twilight' ? 0.28 : 0.18}
+          color="#262e42"
+          depthWrite={false}
+        />
+      </mesh>
+
       {/* Signature bold black-ink circular horizon rim */}
-      <mesh position={[0, 0.008, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
-        <ringGeometry args={[CAROUSEL_DISC_RADIUS - 0.065, CAROUSEL_DISC_RADIUS + 0.065, 96]} />
+      <mesh position={[0, 0.009, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
+        <ringGeometry args={[CAROUSEL_DISC_RADIUS - 0.075, CAROUSEL_DISC_RADIUS + 0.075, 96]} />
         <meshBasicMaterial color={CAROUSEL_INK} toneMapped={false} />
       </mesh>
 
@@ -319,22 +336,23 @@ function buildFlatPebbleGeometry(): THREE.BufferGeometry {
 export function CarouselMonochromeRocksAndSpikes() {
   const era = useCarouselStore().era;
   const outlineMat = useMemo(() => getCarouselOutlineMaterial(), []);
+  const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
 
   const { rockGeo, rockMat, spikeGeo, spikeMat } = useMemo(() => {
     const rGeo = buildFlatPebbleGeometry();
     const rMat = createCarouselHalftoneMaterial({
-      color: '#e5e5e2',
-      shadeFactor: 0.8,
-      halftoneStrength: 0.55,
-      dotScale: 4.8,
+      color: '#dfe1df',
+      shadeFactor: 0.78,
+      halftoneStrength: 0.72,
+      dotScale: 4.0,
     });
-    const sGeo = new THREE.ConeGeometry(0.055, 0.34, 4);
+    const sGeo = new THREE.ConeGeometry(0.06, 0.34, 4);
     sGeo.translate(0, 0.17, 0);
     const sMat = createCarouselHalftoneMaterial({
-      color: '#ecece8',
-      shadeFactor: 0.76,
-      halftoneStrength: 0.45,
-      dotScale: 4.5,
+      color: '#d8dada',
+      shadeFactor: 0.72,
+      halftoneStrength: 0.65,
+      dotScale: 3.8,
     });
     return { rockGeo: rGeo, rockMat: rMat, spikeGeo: sGeo, spikeMat: sMat };
   }, []);
@@ -368,6 +386,10 @@ export function CarouselMonochromeRocksAndSpikes() {
         >
           <mesh geometry={rockGeo} material={rockMat} castShadow receiveShadow />
           <mesh geometry={rockGeo} material={outlineMat} scale={[1.05, 1.12, 1.05]} />
+          <mesh position={[0, -0.36, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
+            <circleGeometry args={[0.92, 16]} />
+            <meshBasicMaterial map={shadowTex} transparent opacity={0.34} depthWrite={false} />
+          </mesh>
         </group>
       ))}
 
