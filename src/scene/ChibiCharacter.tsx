@@ -2035,7 +2035,8 @@ export function ChibiCharacter() {
       isWindingCarousel: anim.isWindingCarousel,
       isSwingingNet: anim.isSwingingNet,
       heldProp: activeHeldProp,
-      emoteGlyphOverride: emoteOverride,
+      emoteGlyphOverride:
+        carouselLiveRef.enabled && storeState.isThinking ? 'none' : emoteOverride,
       emoteTriggerSeq,
       isThinking: storeState.isThinking,
       isSpeaking: anim.isTypingSpeech,

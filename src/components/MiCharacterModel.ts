@@ -224,7 +224,7 @@ export const MI_OUTFIT_PALETTES: Record<MiOutfitTheme, Partial<MiPalette>> = {
     cloak: '#2e3468',
     dress: '#6a3858',
     bow: '#5a2840',
-    hat: '#4d3248',
+    hat: '#5d3e59',
     hatRibbon: '#f4efe6',
   },
   sage: {

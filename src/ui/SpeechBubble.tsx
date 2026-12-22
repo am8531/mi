@@ -141,7 +141,7 @@ export function SpeechBubble() {
             aria-label="Yumi is thinking"
             className="flex items-center justify-center p-1 animate-bubble-pop"
           >
-            <span className="block w-9 h-9 rounded-full border-[3.25px] border-white/95 border-t-transparent drop-shadow-[0_1px_5px_rgba(30,29,32,0.34)] animate-spin" />
+            <span className="block w-9 h-9 rounded-full border-[3.5px] border-white border-t-[#1E1D20]/30 shadow-[0_0_0_1.5px_rgba(30,29,32,0.38),0_2px_8px_rgba(30,29,32,0.18)] animate-spin" />
           </div>
         ) : (
           /* Legacy comic hand-drawn thought cloud */

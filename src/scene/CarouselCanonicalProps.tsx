@@ -790,10 +790,26 @@ function CarouselEaselAndTicTacToe() {
           <mesh material={outlineMat} scale={[1.04, 1.04, 1.45]}>
             <boxGeometry args={[0.96, 0.96, 0.042]} />
           </mesh>
-          <mesh position={[0, 0, 0.024]}>
+          {/* Pure white paper backing + Yumi's Ep 5 ink painting (or transparent user sketch overlay) */}
+          <mesh position={[0, 0, 0.023]}>
             <planeGeometry args={[0.9, 0.9]} />
-            <meshBasicMaterial map={customEaselTex ?? defaultPaintingTex} toneMapped={false} />
+            <meshBasicMaterial
+              map={customEaselTex ? undefined : defaultPaintingTex}
+              color="#faf9f5"
+              toneMapped={false}
+            />
           </mesh>
+          {customEaselTex && (
+            <mesh position={[0, 0, 0.026]}>
+              <planeGeometry args={[0.9, 0.9]} />
+              <meshBasicMaterial
+                map={customEaselTex}
+                transparent
+                depthWrite={false}
+                toneMapped={false}
+              />
+            </mesh>
+          )}
         </group>
       </group>
     </group>
@@ -892,12 +908,12 @@ function CarouselHalftonePineTree() {
   }, [pineMat, trunkMat, tierGeos]);
 
   const notePlacements: ReadonlyArray<{ pos: [number, number, number]; rot: [number, number, number] }> = [
-    { pos: [-0.66, 0.92, 0.72], rot: [-0.36, -0.52, 0.1] },
-    { pos: [0.58, 1.05, 0.74], rot: [-0.38, 0.48, -0.08] },
-    { pos: [-0.42, 1.72, 0.58], rot: [-0.38, -0.4, -0.06] },
-    { pos: [0.46, 1.82, 0.54], rot: [-0.38, 0.45, 0.08] },
-    { pos: [0.02, 2.38, 0.46], rot: [-0.38, 0.04, -0.05] },
-    { pos: [-0.52, 1.08, -0.78], rot: [0.38, Math.PI + 0.42, 0.06] },
+    { pos: [-0.76, 0.88, 0.88], rot: [-0.52, -0.56, 0.08] },
+    { pos: [0.68, 0.96, 0.92], rot: [-0.52, 0.5, -0.07] },
+    { pos: [-0.52, 1.62, 0.76], rot: [-0.54, -0.44, -0.05] },
+    { pos: [0.56, 1.68, 0.72], rot: [-0.54, 0.48, 0.06] },
+    { pos: [0.02, 2.26, 0.64], rot: [-0.56, 0.03, -0.04] },
+    { pos: [-0.62, 1.0, -0.94], rot: [0.52, Math.PI + 0.44, 0.05] },
   ];
 
   return (
@@ -946,9 +962,16 @@ function CarouselHalftonePineTree() {
         const handle = treeNotes[idx % treeNotes.length];
         const tex = getPinnedNoteTexture(handle);
         return (
-          <mesh key={`tnote_${idx}`} position={np.pos} rotation={np.rot}>
-            <planeGeometry args={[0.42, 0.31]} />
-            <meshBasicMaterial map={tex} side={THREE.DoubleSide} toneMapped={false} />
+          <mesh key={`tnote_${idx}`} position={np.pos} rotation={np.rot} renderOrder={2}>
+            <planeGeometry args={[0.38, 0.28]} />
+            <meshBasicMaterial
+              map={tex}
+              side={THREE.DoubleSide}
+              toneMapped={false}
+              polygonOffset
+              polygonOffsetFactor={-2}
+              polygonOffsetUnits={-2}
+            />
           </mesh>
         );
       })}
@@ -1008,7 +1031,7 @@ function CarouselStandingMirror() {
     <group
       name="carousel_standing_mirror"
       position={CAROUSEL_ANCHORS.mirror}
-      rotation={[0, -1.05, 0]}
+      rotation={[0, -0.78, 0]}
       onPointerOver={(e) => {
         e.stopPropagation();
         setHover(true, 'mirror · tap for yumi to look');
