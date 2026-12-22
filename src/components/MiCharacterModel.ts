@@ -3504,7 +3504,7 @@ export class MiCharacterRig {
     if (emo === 'surprised' || emo === 'awe_struck' || emo === 'eureka_aha') return 'exclaim';
     if (emo === 'confused' || emo === 'confused_tilt' || emo === 'quizzical_onebrow') return 'question';
     if (emo === 'annoyed' || emo === 'sulky' || emo === 'huffy_glare') return 'anger';
-    if (emo === 'sleepy' || emo === 'sleepy_drowsy' || emo === 'sleepy_heavy') return 'sleep';
+    if (emo === 'sleepy_heavy') return 'sleep';
     if (emo === 'awkward_sweat' || emo === 'dizzy_overwhelmed') return 'sweat';
     if (emo === 'fascinated_sparkle' || emo === 'proud_puff' || emo === 'playful_spark') return 'sparkle';
     return 'none';

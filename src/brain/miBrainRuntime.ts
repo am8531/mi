@@ -619,6 +619,10 @@ class MiBrainRuntime {
     return this.lastExpertWeights;
   }
 
+  public getEnergyLevel(): number {
+    return this.brain.drives.energy;
+  }
+
   public setManualEmotionOverride(
     emotion: string | null,
     durationMs = DEV_LAB_MANUAL_EMOTION_TTL_MS,
@@ -1144,7 +1148,9 @@ class MiBrainRuntime {
       bodyHold: this.touchSignals.body_hold,
       rapidPoke: this.touchSignals.rapid_poke,
       isNapping: anim.isNapping,
-      isLateNight: hour >= 22.0 || hour < 5.5,
+      isLateNight: carouselLiveRef.enabled
+        ? carouselLiveRef.era === 'twilight'
+        : hour >= 22.0 || hour < 5.5,
       isUserDrawing: anim.isUserDrawingNow,
       sulkyTimerSec: this.sulkyTimerSec,
       startledTimerSec: this.startledTimerSec,
@@ -1454,7 +1460,9 @@ class MiBrainRuntime {
     const brainTune = miConfigRef.current.brain;
     const driftDt = brainTune.moodBaselineLock ? 0 : dtSec * brainTune.moodDriftSpeed;
     const d = this.brain.drives;
-    const isLateNight = hour >= 22.0 || hour < 5.5;
+    const isLateNight = carouselLiveRef.enabled
+      ? carouselLiveRef.era === 'twilight'
+      : hour >= 22.0 || hour < 5.5;
     if (driftDt > 0) {
       if (worldStore.anim.isNapping) {
         d.energy = clamp(d.energy + driftDt * 0.018, 0.05, 0.96);
@@ -1462,7 +1470,7 @@ class MiBrainRuntime {
           worldStore.anim.isNapping = false;
         }
       } else {
-        const energyDrift = isLateNight ? -0.0085 : 0.0016;
+        const energyDrift = isLateNight ? -0.0045 : 0.0032;
         d.energy = clamp(d.energy + driftDt * energyDrift, 0.08, 0.96);
       }
 

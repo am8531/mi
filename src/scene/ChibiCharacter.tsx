@@ -1904,12 +1904,19 @@ export function ChibiCharacter() {
       anim.isCrouching ||
       Boolean(anim.focusTarget && !walkingNow && anim.focusTarget.id !== 'sky') ||
       Boolean(anim.lookTarget && !walkingNow && (mood === 'curious' || storeState.mailboxOpen));
-    const isLateNightLowEnergy =
-      (anim.circadianHour >= 22.0 || anim.circadianHour < 5.5) && anim.ambientLightLevel < 0.35;
+    const energyLive = miBrainRuntime.getEnergyLevel();
+    const dreamyLive = moeWeightsLive[4] ?? 0.15;
+    // Never force sleep expression solely from real-world wall clock when she isn't genuinely dreamy/low-energy!
+    const isLateNightLowEnergy = carouselLiveRef.enabled
+      ? carouselLiveRef.era === 'twilight' && (energyLive < 0.28 || dreamyLive >= 0.38)
+      : (anim.circadianHour >= 22.0 || anim.circadianHour < 5.5) &&
+        anim.ambientLightLevel < 0.35 &&
+        energyLive < 0.42;
     const isHurryingNow = walkingNow && walkSpeed > 2.35;
 
     // 1:1 Single-Source-of-Truth Emotion Sync between Brain Observatory (`domEmotion`) and 3D Face!
-    // Prevents Brain Observatory showing "lonely" / "pouty" / "sleepy" while her 3D face smiles.
+    // Prevents Brain Observatory showing "lonely" / "pouty" while her face smiles, AND never forces
+    // closed sleeping eyes unless she is genuinely napping or very dreamy/low-energy!
     const brainMoodSyncPreset: MiExpressionPresetId | null =
       carouselLiveRef.enabled && carouselLiveRef.era === 'white_void'
         ? 'lonely_wistful'
@@ -1919,8 +1926,10 @@ export function ChibiCharacter() {
             ? 'huffy_glare'
             : domEmotion === 'pouty'
               ? 'pouty_cheeks'
-              : domEmotion === 'sleepy_drowsy'
-                ? 'sleepy_heavy'
+              : domEmotion === 'sleepy_drowsy' && (anim.isNapping || energyLive < 0.30 || dreamyLive >= 0.38)
+                ? anim.isNapping
+                  ? 'sleepy_heavy'
+                  : 'daydreaming'
                 : domEmotion === 'shy' || domEmotion === 'bashful_flustered'
                   ? 'shy_avert'
                   : domEmotion === 'smug' || domEmotion === 'mischievous'
@@ -1934,7 +1943,7 @@ export function ChibiCharacter() {
         : isWatchingButterflyNow || isInspectingNow || anim.isSwingingNet || anim.isWindingCarousel
           ? 'curious_headtilt'
           : isLateNightLowEnergy
-            ? 'sleepy_heavy'
+            ? 'daydreaming'
             : brainMoodSyncPreset ?? 'neutral';
 
     // Tick two-tier emotional continuity engine (Layer A acute + Layer B lingering grudge/afterglow + anti-jitter dwell)
