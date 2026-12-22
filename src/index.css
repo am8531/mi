@@ -52,6 +52,10 @@
   font-family: 'Fraunces', Georgia, serif;
 }
 
+.font-mail-hand {
+  font-family: 'Caveat', 'Fraunces', Georgia, cursive;
+}
+
 /* Stark Minimalist Paper & Ink Surfaces (Zero backdrop-filter over WebGL) */
 .ink-card {
   background-color: rgba(248, 247, 243, 0.96);
