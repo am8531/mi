@@ -1620,7 +1620,7 @@ class MiFaceCanvas {
     const isCheering = Boolean(params.isCheering);
 
     const key = [
-      'carousel_v7_eyes_bigger',
+      'carousel_v8_lower_blush',
       emo,
       isDizzy ? 1 : 0,
       isPeeking ? 1 : 0,
@@ -1724,8 +1724,8 @@ class MiFaceCanvas {
       ctx.save();
       ctx.fillStyle = strong ? strongBlushCol : softBlushCol;
       ctx.beginPath();
-      ctx.ellipse(leftX - 28, eyeY + 64, 37, 17.5, 0, 0, Math.PI * 2);
-      ctx.ellipse(rightX + 28, eyeY + 64, 37, 17.5, 0, 0, Math.PI * 2);
+      ctx.ellipse(leftX - 28, eyeY + 76, 37, 17.5, 0, 0, Math.PI * 2);
+      ctx.ellipse(rightX + 28, eyeY + 76, 37, 17.5, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     };
