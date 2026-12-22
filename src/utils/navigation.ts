@@ -5,6 +5,12 @@ import {
   groundPatchPoolStore,
 } from '../world/miGroundCanvasPool';
 import { computeWalkableRadius } from '../scene/worldSpaceMath';
+import {
+  CAROUSEL_ANCHORS,
+  CAROUSEL_STATIC_COLLIDERS,
+  CAROUSEL_WALKABLE_RADIUS,
+  carouselLiveRef,
+} from '../store/carouselStore';
 
 export interface Vec2 {
   x: number;
@@ -68,6 +74,10 @@ function colliderIdToBuiltInId(colliderId: string): string | null {
 }
 
 export function getEffectiveStaticColliders(): CircleCollider[] {
+  if (carouselLiveRef.enabled) {
+    if (carouselLiveRef.era === 'white_void') return [];
+    return CAROUSEL_STATIC_COLLIDERS as CircleCollider[];
+  }
   const draggingId = dynamicDraggingIdGetter ? dynamicDraggingIdGetter() : null;
   const out: CircleCollider[] = [];
   for (const col of STATIC_COLLIDERS) {
@@ -158,6 +168,9 @@ export const STATIC_COLLIDERS: CircleCollider[] = [
 ];
 
 export function getLiveWalkableRadius(): number {
+  if (carouselLiveRef.enabled) {
+    return CAROUSEL_WALKABLE_RADIUS;
+  }
   return computeWalkableRadius(miConfigRef.current.world.clearingRadius);
 }
 
@@ -271,6 +284,120 @@ export function resolveMoveTarget(
   props: WorldProp[],
 ): { dest: Vec2; lookAt: [number, number, number] | null; sitOnBench: boolean } {
   const key = (target || '').toLowerCase().trim();
+
+  if (carouselLiveRef.enabled) {
+    if (key === 'bench' || key === 'gazebo') {
+      const [bx, , bz] = CAROUSEL_ANCHORS.benchSeat;
+      return {
+        dest: clampToIsland(bx + 0.35, bz + 0.55),
+        lookAt: [0, 0.85, 1.4],
+        sitOnBench: true,
+      };
+    }
+    if (key === 'carousel' || key === 'music_box_carousel') {
+      const [cx, , cz] = CAROUSEL_ANCHORS.carousel;
+      return {
+        dest: clampToIsland(cx + 0.72, cz + 0.62),
+        lookAt: [cx, 0.65, cz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'garden' || key === 'flowers' || key === 'flower_patch') {
+      const [gx, , gz] = CAROUSEL_ANCHORS.garden;
+      return {
+        dest: clampToIsland(gx + 1.55, gz - 0.15),
+        lookAt: [gx, 0.35, gz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'kofi' || key === 'monolith') {
+      const [kx, , kz] = CAROUSEL_ANCHORS.kofiMonolith;
+      return {
+        dest: clampToIsland(kx + 1.25, kz + 0.55),
+        lookAt: [kx, 1.0, kz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'tictactoe' || key === 'tic_tac_toe') {
+      const [tx, , tz] = CAROUSEL_ANCHORS.ticTacToe;
+      return {
+        dest: clampToIsland(tx + 0.95, tz - 0.55),
+        lookAt: [tx, 0.08, tz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'easel' || key === 'easel_canvas') {
+      const [ex, , ez] = CAROUSEL_ANCHORS.easel;
+      return {
+        dest: clampToIsland(ex + 0.85, ez + 0.72),
+        lookAt: [ex, 1.32, ez],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'mailbox' || key === 'postbox' || key === 'letters') {
+      const [mx, , mz] = CAROUSEL_ANCHORS.mailbox;
+      return {
+        dest: clampToIsland(mx - 0.15, mz + 0.92),
+        lookAt: [mx, 1.05, mz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'tree' || key === 'pine' || key === 'pine_tree') {
+      const [px, , pz] = CAROUSEL_ANCHORS.pineTree;
+      return {
+        dest: clampToIsland(px - 1.15, pz + 1.05),
+        lookAt: [px, 1.55, pz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'lamp' || key === 'streetlamp' || key === 'lantern') {
+      const [lx, , lz] = CAROUSEL_ANCHORS.lantern;
+      return {
+        dest: clampToIsland(lx - 0.55, lz + 0.68),
+        lookAt: [lx, 0.35, lz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'mirror') {
+      const [mx, , mz] = CAROUSEL_ANCHORS.mirror;
+      return {
+        dest: clampToIsland(mx - 1.25, mz + 0.55),
+        lookAt: [mx, 1.05, mz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'cups' || key === 'shell_cups' || key === 'shell_game') {
+      const [sx, , sz] = CAROUSEL_ANCHORS.shellCups;
+      return {
+        dest: clampToIsland(sx - 0.78, sz - 0.65),
+        lookAt: [sx, 0.2, sz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'blocks' || key === 'blocks_pile' || key === 'toy_blocks' || key === 'wood_blocks') {
+      const [bx, , bz] = CAROUSEL_ANCHORS.blocks;
+      return {
+        dest: clampToIsland(bx - 0.75, bz + 0.55),
+        lookAt: [bx, 0.35, bz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'ball') {
+      const [bx, , bz] = CAROUSEL_ANCHORS.ball;
+      return {
+        dest: clampToIsland(bx - 0.72, bz - 0.45),
+        lookAt: [bx, 0.28, bz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'center' || key === 'home') {
+      return {
+        dest: { x: 0, z: -0.25 },
+        lookAt: null,
+        sitOnBench: false,
+      };
+    }
+  }
 
   if (key === 'floor' || key === 'floor_canvas') {
     return {
@@ -513,6 +640,17 @@ export function canvasNormToWorld(
   if (canvas === 'floor') {
     const activePatch = groundPatchPoolStore.getActivePatch();
     return groundPatchNormToWorld(activePatch, u, v);
+  }
+
+  if (carouselLiveRef.enabled) {
+    const [easelX, easelY, easelZ] = CAROUSEL_ANCHORS.easel;
+    const rotY = 0.72;
+    const localX = (u - 0.5) * 1.15;
+    const localY = easelY + (1.35 - (v - 0.5) * 1.05);
+    const localZ = 0.14;
+    const cos = Math.cos(rotY);
+    const sin = Math.sin(rotY);
+    return [easelX + localX * cos + localZ * sin, localY, easelZ - localX * sin + localZ * cos];
   }
 
   // Easel uses live transform from worldEditStore so moved/rotated/30m easel strokes match 3D world coords

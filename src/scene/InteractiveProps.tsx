@@ -3,6 +3,7 @@ import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { WorldProp } from '../types';
 import { worldStore, useWorldStore } from '../store/worldStore';
+import { useCarouselStore } from '../store/carouselStore';
 import { useWorldEditStore, worldEditStore } from '../store/worldEditStore';
 import { EditSelectionIndicator } from './EditableWorldProp';
 import { shouldTreatPointerAsTap } from './worldEditMath';
@@ -1388,6 +1389,7 @@ function StudioCameraProp({ prop, selected, onTap }: SinglePropProps) {
 export function InteractiveProps() {
   const props = useWorldStore((s) => s.props);
   const selectedPropId = useWorldStore((s) => s.selectedPropId);
+  const carouselEnabled = useCarouselStore().enabled;
 
   const handleTap = (prop: WorldProp) => {
     worldStore.selectProp(prop.id);
@@ -1415,6 +1417,10 @@ export function InteractiveProps() {
           case 'dice':
             return <InkDiceProp key={prop.id} prop={prop} selected={selected} onTap={handleTap} />;
           case 'ball':
+            if (carouselEnabled && prop.id === 'ball_welcome') {
+              // CarouselShellCupsBallAndBlocks renders the faithful Ep 1 halftone white ball
+              return null;
+            }
             return <BouncyBallProp key={prop.id} prop={prop} selected={selected} onTap={handleTap} />;
           case 'paper_plane':
             return <PaperPlaneProp key={prop.id} prop={prop} selected={selected} onTap={handleTap} />;

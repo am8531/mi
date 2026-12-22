@@ -46,6 +46,7 @@ import {
 import type { FocusTargetInfo } from '../types';
 import { dampSpring } from '../world/miMeadowPolish';
 import { groundPatchPoolStore } from '../world/miGroundCanvasPool';
+import { CAROUSEL_ANCHORS, CAROUSEL_DISC_RADIUS, carouselLiveRef } from '../store/carouselStore';
 
 // Pre-allocated scratch vectors & spring states outside useFrame (zero per-frame GC!)
 const _desiredPos = new THREE.Vector3(0, 2.42, 5.85);
@@ -532,14 +533,18 @@ export function CameraRig() {
       isUserInteracting.current = false;
       worldStore.setUserOrbitingCamera(false);
     }
-    const clearingRadius = miConfigRef.current.world.clearingRadius;
+    const clearingRadius = carouselLiveRef.enabled
+      ? CAROUSEL_DISC_RADIUS
+      : miConfigRef.current.world.clearingRadius;
     controls.rotateSpeed = camCfg.orbitSensitivity;
     controls.zoomSpeed = camCfg.pinchZoomSpeed;
     controls.minDistance = camCfg.minZoomDist;
-    controls.maxDistance = Math.max(
-      camCfg.minZoomDist + 1.0,
-      computeOrbitMaxDistance(clearingRadius, camCfg.maxZoomDist),
-    );
+    controls.maxDistance = carouselLiveRef.enabled
+      ? 19.5
+      : Math.max(
+          camCfg.minZoomDist + 1.0,
+          computeOrbitMaxDistance(clearingRadius, camCfg.maxZoomDist),
+        );
     if (camera instanceof THREE.PerspectiveCamera) {
       const desiredFar = computeCameraFar(clearingRadius);
       if (Math.abs(camera.far - desiredFar) > 0.5) {
@@ -779,8 +784,16 @@ export function CameraRig() {
         _desiredTarget.set(patch.x, 0.08, patch.z);
         _desiredPos.set(patch.x, isPortrait ? 4.35 : 3.55, patch.z + 0.65);
         targetFov = baseFov;
+      } else if (carouselLiveRef.enabled) {
+        const [ex, ey, ez] = CAROUSEL_ANCHORS.easel;
+        const rotY = 0.72;
+        const sinR = Math.sin(rotY);
+        const cosR = Math.cos(rotY);
+        _desiredTarget.set(ex + sinR * 0.14, ey + 1.38, ez + cosR * 0.14);
+        const dist = isPortrait ? 3.2 : 2.65;
+        _desiredPos.set(ex + sinR * (dist + 0.14), ey + 1.5, ez + cosR * (dist + 0.14));
+        targetFov = 42;
       } else {
-        // Perpendicular front view of the wooden easel respecting moved/rotated Edit Mode transform
         const eTr = worldEditStore.getBuiltInTransform('easel');
         const sinR = Math.sin(eTr.rotY);
         const cosR = Math.cos(eTr.rotY);
@@ -888,6 +901,20 @@ export function CameraRig() {
           _desiredTarget,
           clearingRadius,
         );
+      } else if (carouselLiveRef.enabled) {
+        // Faithful Project Carousel elevated 3/4 orbital framing:
+        // Calm, intimate framing that keeps Yumi centered with the Ep 12 props & bold black disc rim behind her.
+        const [mx, my, mz] = anim.position;
+        const dist = isPortrait ? 8.35 : 6.65;
+        const elevY = isPortrait ? 2.85 : 2.52;
+        const az = 0.12;
+        _desiredTarget.set(mx * 0.72, my + (isPortrait ? 0.96 : 0.92), mz * 0.72 - 0.2);
+        _desiredPos.set(
+          _desiredTarget.x + Math.sin(az) * dist,
+          elevY,
+          _desiredTarget.z + Math.cos(az) * dist,
+        );
+        targetFov = isPortrait ? 48 : 44;
       } else {
         // `auto` Smart Director: two-shot when Mi walks to / inspects a prop or user focused a prop,
         // warm medium shot when Mi is idle or talking to the user.
