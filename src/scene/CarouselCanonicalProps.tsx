@@ -397,7 +397,9 @@ function CarouselGazeboBenchAndMusicBox() {
           e.stopPropagation();
           setHover(
             true,
-            carouselSpinning ? 'mini carousel · spinning' : 'mini carousel · tap to wind',
+            carouselSpinning || carouselWinding
+              ? 'mini carousel · tap to stop'
+              : 'mini carousel · tap to wind',
           );
         }}
         onPointerOut={() => setHover(false)}
@@ -405,7 +407,7 @@ function CarouselGazeboBenchAndMusicBox() {
           if (worldStore.getState().drawMode || e.delta > 6) return;
           e.stopPropagation();
           soundEngine.unlock();
-          worldStore.windCarousel('user');
+          worldStore.toggleCarousel('user');
         }}
       >
         <mesh position={[0, 0.011, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>

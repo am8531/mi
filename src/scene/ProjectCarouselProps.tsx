@@ -120,7 +120,7 @@ export function WindUpCarouselMusicBox() {
     if (worldStore.getState().drawMode || e.delta > 6) return;
     e.stopPropagation();
     soundEngine.unlock();
-    worldStore.windCarousel('user');
+    worldStore.toggleCarousel('user');
   };
 
   return (
@@ -132,7 +132,9 @@ export function WindUpCarouselMusicBox() {
         e.stopPropagation();
         setPropHover(
           true,
-          carouselSpinning ? 'carousel music box · spinning' : 'wind-up carousel · tap to wind',
+          carouselSpinning || carouselWinding
+            ? 'carousel music box · tap to stop'
+            : 'wind-up carousel · tap to wind',
         );
       }}
       onPointerOut={() => setPropHover(false)}

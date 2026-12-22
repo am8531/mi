@@ -157,6 +157,7 @@ export function CarouselHud() {
   const heldProp = useWorldStore((s) => s.heldProp);
   const mood = useWorldStore((s) => s.mood);
   const portableLanternCarried = useWorldStore((s) => s.portableLanternCarried);
+  const carouselActive = useWorldStore((s) => s.carouselSpinning || s.carouselWinding);
   const statusError = useWorldStore((s) => s.statusError);
   const localFeedback = useWorldStore((s) => s.lastLocalRouteFeedback);
   const doodlePrompt = useWorldStore((s) => s.doodleTeachPrompt);
@@ -1298,14 +1299,23 @@ export function CarouselHud() {
                     type="button"
                     onClick={() => {
                       soundEngine.unlock();
-                      worldStore.windCarousel('user');
+                      const wasActive = carouselActive;
+                      worldStore.toggleCarousel('user');
                       carouselStore.setCreatorDrawerOpen(false);
-                      speakSyncedHudReaction('carousel', 'happy', 3800);
+                      if (!wasActive) {
+                        speakSyncedHudReaction('carousel', 'happy', 3800);
+                      }
                     }}
-                    className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[12px] font-medium text-[#1E1D20] flex items-center gap-2 cursor-pointer"
+                    className={`min-h-[42px] px-2.5 py-1.5 rounded-xl border text-[12px] font-medium flex items-center gap-2 cursor-pointer ${
+                      carouselActive
+                        ? 'bg-[#1E1D20] text-white border-[#1E1D20]'
+                        : 'bg-white text-[#1E1D20] border-[#1E1D20]/30 hover:border-[#1E1D20]'
+                    }`}
                   >
                     <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">Wind Carousel</span>
+                    <span className="truncate">
+                      {carouselActive ? 'Stop Carousel' : 'Wind Carousel'}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -1528,14 +1538,24 @@ export function CarouselHud() {
                         type="button"
                         onClick={() => {
                           soundEngine.unlock();
-                          worldStore.windCarousel('user');
-                          carouselStore.setCreatorDrawerOpen(false);
+                          worldStore.toggleCarousel('user');
+                          if (!carouselActive) {
+                            carouselStore.setCreatorDrawerOpen(false);
+                          }
                         }}
-                        className="min-h-[34px] px-2.5 rounded-lg bg-white border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[11px] font-medium text-[#1E1D20] flex items-center gap-1 cursor-pointer"
-                        title="Wind the carousel to test its music & slowdown"
+                        className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
+                          carouselActive
+                            ? 'bg-[#7D426C] text-white border-[#1E1D20]'
+                            : 'bg-white border-[#1E1D20]/30 hover:border-[#1E1D20] text-[#1E1D20]'
+                        }`}
+                        title={
+                          carouselActive
+                            ? 'Stop the spinning carousel'
+                            : 'Wind the carousel to test its music & slowdown'
+                        }
                       >
                         <Play className="w-3 h-3 shrink-0" />
-                        <span>Spin</span>
+                        <span>{carouselActive ? 'Stop' : 'Spin'}</span>
                       </button>
                       {customMusic.carousel_bgm.source === 'uploaded' && (
                         <button

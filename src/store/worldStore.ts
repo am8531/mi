@@ -2062,6 +2062,49 @@ class WorldStore {
     this.carouselCrankTimers = [];
   }
 
+  public stopCarousel(actor: 'user' | 'companion' = 'user'): void {
+    const wasActive = this.state.carouselSpinning || this.state.carouselWinding;
+    this.clearCarouselTimers();
+    this.anim.isWindingCarousel = false;
+    this.anim.isSittingOnGround = false;
+    soundEngine.stopCarouselWaltz(true);
+    if (!wasActive) return;
+
+    soundEngine.playCrankClick();
+    this.setState({
+      carouselWinding: false,
+      carouselSpinning: false,
+      carouselEnergy: 0,
+      lastActivityAt: Date.now(),
+    });
+
+    if (actor === 'user') {
+      this.recordPhysicalEvent('[user stopped the red-and-white carousel music box]');
+      this.triggerTimedReaction('curious', 2600);
+      this.speakReaction(
+        {
+          text: '...oh. quiet again.',
+          mood: 'curious',
+          gesture: 'tilt',
+          durationMs: 3000,
+        },
+        'user',
+      );
+    }
+    this.onWorldEvent?.(
+      `${actor === 'user' ? 'User' : 'Mi'} stopped the red-and-white carousel music box`,
+      'world',
+    );
+  }
+
+  public toggleCarousel(actor: 'user' | 'companion' = 'user'): void {
+    if (this.state.carouselSpinning || this.state.carouselWinding) {
+      this.stopCarousel(actor);
+    } else {
+      this.windCarousel(actor);
+    }
+  }
+
   public windCarousel(actor: 'user' | 'companion' = 'user'): void {
     soundEngine.unlock();
     this.clearCarouselTimers();
