@@ -7,6 +7,11 @@ import type {
   RoutingTier,
 } from '../types';
 import { worldStore } from '../store/worldStore';
+import {
+  CAROUSEL_ANCHORS,
+  carouselLiveRef,
+  carouselStore,
+} from '../store/carouselStore';
 import { miConfigRef } from '../config/miTuneConfig';
 import {
   canvasNormToWorld,
@@ -126,6 +131,53 @@ function resolveLookTarget(
 ): [number, number, number] | null {
   const key = target.trim().toLowerCase();
   if (key === 'user' || key === 'camera' || key === 'me') return null;
+
+  if (carouselLiveRef.enabled) {
+    if (key === 'mirror') return [CAROUSEL_ANCHORS.mirror[0], 1.05, CAROUSEL_ANCHORS.mirror[2]];
+    if (key === 'lantern' || key === 'lamp' || key === 'streetlamp') {
+      return [CAROUSEL_ANCHORS.lantern[0], 0.35, CAROUSEL_ANCHORS.lantern[2]];
+    }
+    if (key === 'shell_cups' || key === 'cups' || key === 'shell_game') {
+      return [CAROUSEL_ANCHORS.shellCups[0], 0.22, CAROUSEL_ANCHORS.shellCups[2]];
+    }
+    if (key === 'tictactoe' || key === 'tic_tac_toe') {
+      return [CAROUSEL_ANCHORS.ticTacToe[0], 0.08, CAROUSEL_ANCHORS.ticTacToe[2]];
+    }
+    if (key === 'pine_tree' || key === 'pine' || key === 'tree') {
+      return [CAROUSEL_ANCHORS.pineTree[0], 1.65, CAROUSEL_ANCHORS.pineTree[2]];
+    }
+    if (key === 'blocks' || key === 'blocks_pile') {
+      return [CAROUSEL_ANCHORS.blocks[0], 0.32, CAROUSEL_ANCHORS.blocks[2]];
+    }
+    if (key === 'carousel' || key === 'music_box') {
+      return [CAROUSEL_ANCHORS.carousel[0], 0.65, CAROUSEL_ANCHORS.carousel[2]];
+    }
+    if (key === 'easel' || key === 'easel_canvas') {
+      return [CAROUSEL_ANCHORS.easel[0], 1.32, CAROUSEL_ANCHORS.easel[2]];
+    }
+    if (key === 'bench' || key === 'gazebo') {
+      return [CAROUSEL_ANCHORS.benchSeat[0], 0.85, CAROUSEL_ANCHORS.benchSeat[2]];
+    }
+    if (key === 'mailbox' || key === 'letters') {
+      return [CAROUSEL_ANCHORS.mailbox[0], 1.05, CAROUSEL_ANCHORS.mailbox[2]];
+    }
+    if (key === 'garden' || key === 'flowers') {
+      return [CAROUSEL_ANCHORS.garden[0], 0.35, CAROUSEL_ANCHORS.garden[2]];
+    }
+    if (key === 'ball') {
+      return worldStore.anim.ballWorldPos
+        ? [
+            worldStore.anim.ballWorldPos[0],
+            worldStore.anim.ballWorldPos[1],
+            worldStore.anim.ballWorldPos[2],
+          ]
+        : [CAROUSEL_ANCHORS.ball[0], 0.28, CAROUSEL_ANCHORS.ball[2]];
+    }
+    if (key === 'sky' || key === 'clouds' || key === 'butterflies') {
+      return [0.4, 2.3, -0.4];
+    }
+  }
+
   if (key === 'sun') return [-1.85, 2.95, -7.2];
   if (key === 'sky' || key === 'clouds') return [0, 3.4, -7.6];
   if (key === 'floor' || key === 'floor_canvas') {
@@ -1305,20 +1357,57 @@ class ActionRunner {
     });
 
     const tok = estimateTokenCount(built.reply);
-    onnxSenses.logVoiceReply('Built-In Cortex', tok, built.strategy);
+    onnxSenses.logVoiceReply(
+      carouselLiveRef.enabled ? 'Carousel Yumi Net' : 'Built-In Cortex',
+      tok,
+      built.strategy,
+    );
+
+    const builtSteps: ActionStep[] = [
+      { type: 'emote', emotion: built.mood, gesture: built.gesture },
+      { type: 'speak', text: built.reply, emotion: built.mood },
+    ];
+    const ca = built.carouselAction;
+    if (carouselLiveRef.enabled && ca) {
+      if (ca.triggerDizzy) {
+        carouselStore.triggerYumiDizzy(3600);
+      }
+      if (ca.bumpMirror) {
+        carouselStore.bumpMirrorInspect();
+      }
+      if (ca.windCarousel) {
+        worldStore.windCarousel('companion');
+      }
+      if (ca.shuffleCups) {
+        carouselStore.startShellGame();
+      }
+      if (ca.openLatestMail) {
+        carouselStore.openLatestMail();
+      }
+      if (ca.kickBall) {
+        const existingBall = st.props.find((p) => p.kind === 'ball');
+        if (existingBall) {
+          builtSteps.push({ type: 'interact_prop', propId: existingBall.id, interaction: 'kick' });
+        } else {
+          builtSteps.push({ type: 'move_to', target: 'ball' });
+        }
+      } else if (ca.walkTo) {
+        builtSteps.push({ type: 'move_to', target: ca.walkTo });
+      }
+      if (ca.lookAt) {
+        builtSteps.push({ type: 'look_at', target: ca.lookAt, ms: 950 });
+      }
+    }
 
     return {
       summary: built.actionSummary,
-      voiceLabel: 'Built-In Cortex',
-      sourceLabel: 'Built-In Cortex',
+      voiceLabel: carouselLiveRef.enabled ? 'Carousel Yumi Net' : 'Built-In Cortex',
+      sourceLabel: carouselLiveRef.enabled ? 'Carousel Yumi Net' : 'Built-In Cortex',
       latencyMs: Math.max(1, Math.round(built.cortexOutput.forwardMs)),
       tokenCount: tok,
       response: {
         mood: built.mood,
-        steps: [
-          { type: 'emote', emotion: built.mood, gesture: built.gesture },
-          { type: 'speak', text: built.reply, emotion: built.mood },
-        ],
+        steps: builtSteps,
       },
     };
   }
@@ -1775,7 +1864,16 @@ class ActionRunner {
         }
 
         // Priority 3: Spatial Queries & Semantic 3D World Actions (Look-Before-You-Speak!)
-        const spatialIntent = parseSpatialQueryIntent(cleanInput);
+        // In Project Carousel built-in mode (when Native Slot 1 LLM is not loaded), let CarouselYumiNet
+        // handle Project Carousel topics (mirror, cups, snow, ball, pine tree, blocks, lantern, flowers)
+        // directly so Yumi responds in her authentic lowercase Project Carousel voice + actions!
+        const isCarouselTopicQuery =
+          carouselLiveRef.enabled &&
+          !miNativeLlm.isReady() &&
+          /\b(mirror|reflection|cups?|shell|cheat|cheater|snow|winter|pine|blocks?|lantern|crayon|flowers?|mail|postcard|carousel|tic\s*tac\s*toe|hat|void)\b/i.test(
+            cleanInput,
+          );
+        const spatialIntent = isCarouselTopicQuery ? null : parseSpatialQueryIntent(cleanInput);
         if (spatialIntent) {
           if (spatialIntent.kind === 'inspect_drawing') {
             this.running = false;
@@ -2179,6 +2277,7 @@ class ActionRunner {
       const useOfflineRouter =
         !forceCloudGemini &&
         !nativeLlmReady &&
+        !carouselLiveRef.enabled &&
         Boolean(cleanInput) &&
         (st.settings.offlineFirstRouting || st.settings.localFastActions || isOffline);
 
@@ -2496,12 +2595,19 @@ class ActionRunner {
           break;
         }
         if (key === 'survey_world') {
-          const pts: [number, number, number][] = [
-            [LANDMARKS.tree.x, 1.8, LANDMARKS.tree.z],
-            [LANDMARKS.puddle.x, 0.2, LANDMARKS.puddle.z],
-            [LANDMARKS.benchSeat.x, 0.8, LANDMARKS.benchSeat.z],
-            [LANDMARKS.books.x, 0.4, LANDMARKS.books.z],
-          ];
+          const pts: [number, number, number][] = carouselLiveRef.enabled
+            ? [
+                [CAROUSEL_ANCHORS.pineTree[0], 1.65, CAROUSEL_ANCHORS.pineTree[2]],
+                [CAROUSEL_ANCHORS.mirror[0], 1.05, CAROUSEL_ANCHORS.mirror[2]],
+                [CAROUSEL_ANCHORS.benchSeat[0], 0.85, CAROUSEL_ANCHORS.benchSeat[2]],
+                [CAROUSEL_ANCHORS.lantern[0], 0.35, CAROUSEL_ANCHORS.lantern[2]],
+              ]
+            : [
+                [LANDMARKS.tree.x, 1.8, LANDMARKS.tree.z],
+                [LANDMARKS.puddle.x, 0.2, LANDMARKS.puddle.z],
+                [LANDMARKS.benchSeat.x, 0.8, LANDMARKS.benchSeat.z],
+                [LANDMARKS.books.x, 0.4, LANDMARKS.books.z],
+              ];
           worldStore.anim.gazeQueue = buildWorldSurveySequence(pts);
           await sleep(step.ms ?? 1600, signal);
           break;
@@ -2552,7 +2658,11 @@ class ActionRunner {
           );
         if (isApologyUser && miEmotionState.getGrudgeScore() >= 0.16) {
           miEmotionState.recordApology(Date.now());
-        } else if (speechPriority === 'user' && meta?.sourceLabel !== 'Built-In Cortex') {
+        } else if (
+          speechPriority === 'user' &&
+          meta?.sourceLabel !== 'Built-In Cortex' &&
+          meta?.sourceLabel !== 'Carousel Yumi Net'
+        ) {
           const cat: LingeringCategory =
             emotion === 'annoyed'
               ? 'grudge'

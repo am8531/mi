@@ -11,6 +11,12 @@
 
 import { worldStore } from '../store/worldStore';
 import { worldEditStore } from '../store/worldEditStore';
+import {
+  CAROUSEL_ANCHORS,
+  CAROUSEL_DISC_RADIUS,
+  carouselLiveRef,
+  carouselStore,
+} from '../store/carouselStore';
 import { miConfigRef } from '../config/miTuneConfig';
 import { LANDMARKS } from '../utils/navigation';
 import { formatClockHour, getCircadianPhase } from '../utils/circadian';
@@ -258,6 +264,130 @@ const STATIC_WORLD_OBJECTS: readonly StaticObjectDef[] = [
     moveTarget: 'center',
     semanticDescription:
       'colorful paper butterflies fluttering wings flying perched on hat or hand',
+  },
+];
+
+/**
+ * Canonical Project Carousel Ep 1–12 floating disc objects (r = 10.2m).
+ * ZERO Ko-fi stone, ZERO flower name labels, ZERO legacy meadow props.
+ */
+const CAROUSEL_STATIC_WORLD_OBJECTS: readonly StaticObjectDef[] = [
+  {
+    id: 'carousel',
+    canonicalName: 'mini carousel',
+    category: 'landmark',
+    position: [CAROUSEL_ANCHORS.carousel[0], 0.65, CAROUSEL_ANCHORS.carousel[2]],
+    moveTarget: 'carousel',
+    semanticDescription:
+      'carousel music box spinny red striped merry-go-round crank toy waltz song',
+  },
+  {
+    id: 'easel',
+    canonicalName: 'ink easel',
+    category: 'landmark',
+    position: [CAROUSEL_ANCHORS.easel[0], 1.32, CAROUSEL_ANCHORS.easel[2]],
+    moveTarget: 'easel',
+    semanticDescription:
+      'wooden painting easel drawing board canvas sketchpad black ink spiral sketch',
+  },
+  {
+    id: 'bench',
+    canonicalName: 'gazebo bench',
+    category: 'landmark',
+    position: [CAROUSEL_ANCHORS.benchSeat[0], 0.75, CAROUSEL_ANCHORS.benchSeat[2]],
+    moveTarget: 'bench',
+    semanticDescription:
+      'wooden bench seat under the halftone gazebo pavilion sit rest',
+  },
+  {
+    id: 'gazebo',
+    canonicalName: 'halftone gazebo',
+    category: 'landmark',
+    position: [CAROUSEL_ANCHORS.gazebo[0], 2.1, CAROUSEL_ANCHORS.gazebo[2]],
+    moveTarget: 'bench',
+    semanticDescription:
+      'octagonal lantern roof gazebo pavilion canopy shelter over the bench',
+  },
+  {
+    id: 'garden',
+    canonicalName: 'crayon flower garden',
+    category: 'landmark',
+    position: [CAROUSEL_ANCHORS.garden[0], 0.35, CAROUSEL_ANCHORS.garden[2]],
+    moveTarget: 'garden',
+    semanticDescription:
+      'crayon scribble paper flowers garden patch colorful petals swaying',
+  },
+  {
+    id: 'mailbox',
+    canonicalName: 'mailbox',
+    category: 'landmark',
+    position: [CAROUSEL_ANCHORS.mailbox[0], 1.05, CAROUSEL_ANCHORS.mailbox[2]],
+    moveTarget: 'mailbox',
+    semanticDescription:
+      'halftone mailbox postbox viewer mail postcards letters notes',
+  },
+  {
+    id: 'tree',
+    canonicalName: 'winter pine tree',
+    category: 'landmark',
+    position: [CAROUSEL_ANCHORS.pineTree[0], 1.75, CAROUSEL_ANCHORS.pineTree[2]],
+    moveTarget: 'pine_tree',
+    semanticDescription:
+      'halftone winter pine tree evergreen branches with pinned paper notes tags',
+  },
+  {
+    id: 'lantern',
+    canonicalName: 'warm lantern',
+    category: 'landmark',
+    position: [CAROUSEL_ANCHORS.lantern[0], 0.35, CAROUSEL_ANCHORS.lantern[2]],
+    moveTarget: 'lantern',
+    semanticDescription:
+      'warm amber glowing lantern on the ground cozy orange light lamp',
+  },
+  {
+    id: 'mirror',
+    canonicalName: 'standing mirror',
+    category: 'landmark',
+    position: [CAROUSEL_ANCHORS.mirror[0], 1.05, CAROUSEL_ANCHORS.mirror[2]],
+    moveTarget: 'mirror',
+    semanticDescription:
+      'tall wooden standing mirror live reflection glass copying yumi',
+  },
+  {
+    id: 'shell_cups',
+    canonicalName: 'three shell cups',
+    category: 'landmark',
+    position: [CAROUSEL_ANCHORS.shellCups[0], 0.22, CAROUSEL_ANCHORS.shellCups[2]],
+    moveTarget: 'shell_cups',
+    semanticDescription:
+      'three red cups shell game shuffle cup guessing game cheater levitate',
+  },
+  {
+    id: 'tictactoe',
+    canonicalName: 'tic-tac-toe grid',
+    category: 'landmark',
+    position: [CAROUSEL_ANCHORS.ticTacToe[0], 0.08, CAROUSEL_ANCHORS.ticTacToe[2]],
+    moveTarget: 'tictactoe',
+    semanticDescription:
+      'hand drawn ink tic tac toe grid 3x3 board x and o on the ground',
+  },
+  {
+    id: 'blocks',
+    canonicalName: 'wooden blocks',
+    category: 'landmark',
+    position: [CAROUSEL_ANCHORS.blocks[0], 0.32, CAROUSEL_ANCHORS.blocks[2]],
+    moveTarget: 'blocks',
+    semanticDescription:
+      'stacked wooden toy blocks cubes pile mean blocks tower',
+  },
+  {
+    id: 'butterflies',
+    canonicalName: 'three butterflies',
+    category: 'creature',
+    position: [0.4, 1.85, -0.4],
+    moveTarget: 'center',
+    semanticDescription:
+      'three halftone paper butterflies fluttering softly above the disc',
   },
 ];
 
@@ -806,6 +936,94 @@ export class MiWorldModel {
     const facing = worldStore.anim.facingAngle;
     const objects: WorldObjectPerception[] = [];
 
+    if (carouselLiveRef.enabled) {
+      const cs = carouselStore.getSnapshot();
+      // Ep 7 White Void: literally nothing exists on the disc
+      if (cs.era === 'white_void') {
+        return [];
+      }
+
+      for (const def of CAROUSEL_STATIC_WORLD_OBJECTS) {
+        const resolvedPos: [number, number, number] = def.position;
+        let liveState = 'resting quietly on the disc';
+        if (def.id === 'carousel') {
+          liveState = st.carouselSpinning
+            ? 'spinning and playing a quiet waltz'
+            : 'stopped, waiting to be wound';
+        } else if (def.id === 'bench') {
+          liveState = worldStore.anim.isSitting ? 'yumi is sitting here' : 'empty under the gazebo';
+        } else if (def.id === 'gazebo') {
+          liveState = cs.era === 'ep12_winter' ? 'halftone roof dusted with snow' : 'sheltering the bench';
+        } else if (def.id === 'garden') {
+          liveState = `${cs.viewerFlowers.length} crayon-scribble flowers swaying`;
+        } else if (def.id === 'mailbox') {
+          liveState = `${cs.mailArchive.length} viewer postcards archived`;
+        } else if (def.id === 'tree') {
+          liveState = `halftone winter pine with ${cs.treeNotes.length} pinned notes`;
+        } else if (def.id === 'lantern') {
+          liveState = carouselLiveRef.lanternIntensity > 0.15 ? 'glowing warm amber' : 'dimmed';
+        } else if (def.id === 'mirror') {
+          liveState =
+            cs.mirrorInspectSeq > 0
+              ? `standing mirror reflecting yumi (checked ${cs.mirrorInspectSeq}x)`
+              : 'tall standing mirror reflecting the disc';
+        } else if (def.id === 'shell_cups') {
+          liveState = `three cups (${cs.shellGame.phase})`;
+        } else if (def.id === 'tictactoe') {
+          liveState = cs.ticTacToe.winner
+            ? `3x3 ink grid (${cs.ticTacToe.winner})`
+            : '3x3 ink grid waiting for next move';
+        } else if (def.id === 'blocks') {
+          liveState = 'wooden blocks stacked by the edge';
+        } else if (def.id === 'easel') {
+          liveState = cs.customEaselDataUrl
+            ? 'custom sketch on the easel paper'
+            : 'black ink spirals drawn on white paper';
+        } else if (def.id === 'butterflies') {
+          liveState = 'three halftone butterflies drifting overhead';
+        }
+
+        const eg = computeEgocentricBearing(miX, miZ, facing, resolvedPos[0], resolvedPos[2]);
+        objects.push({
+          id: def.id,
+          canonicalName: def.canonicalName,
+          taughtNickname: this.getNicknameForObject(def.id),
+          category: def.category,
+          position: resolvedPos,
+          moveTarget: def.moveTarget,
+          ...eg,
+          liveState,
+          semanticDescription: def.semanticDescription,
+        });
+      }
+
+      const liveBall = st.props.find((p) => p.kind === 'ball');
+      const ballPos: [number, number, number] = worldStore.anim.ballWorldPos
+        ? [
+            worldStore.anim.ballWorldPos[0],
+            worldStore.anim.ballWorldPos[1],
+            worldStore.anim.ballWorldPos[2],
+          ]
+        : liveBall
+          ? liveBall.position
+          : CAROUSEL_ANCHORS.ball;
+      const ballEg = computeEgocentricBearing(miX, miZ, facing, ballPos[0], ballPos[2]);
+      objects.push({
+        id: 'ball',
+        canonicalName: 'grey ball',
+        taughtNickname: this.getNicknameForObject('ball'),
+        category: 'prop',
+        position: ballPos,
+        moveTarget: liveBall ? liveBall.id : 'ball',
+        ...ballEg,
+        liveState: 'resting on the disc',
+        semanticDescription: 'round grey ball bouncy rolling ball',
+      });
+
+      objects.sort((a, b) => a.distance - b.distance);
+      return objects;
+    }
+
     const activeButterflies = getEffectiveButterflyCount(
       miConfigRef.current.world.butterflyCount,
       st.settings.ambientLife,
@@ -972,6 +1190,26 @@ export class MiWorldModel {
     }
 
     // Priority 2b: Direct synonym match for common world landmarks
+    if (/\b(mirror|reflection|looking\s+glass)\b/i.test(lower)) {
+      const obj = objects.find((o) => o.id === 'mirror');
+      if (obj) return { object: obj, score: 0.95, matchedBy: 'exact' };
+    }
+    if (/\b(shell\s*cups?|three\s+cups?|shell\s+game)\b/i.test(lower)) {
+      const obj = objects.find((o) => o.id === 'shell_cups');
+      if (obj) return { object: obj, score: 0.95, matchedBy: 'exact' };
+    }
+    if (/\b(tic\s*tac\s*toe|tictactoe|3x3\s+grid)\b/i.test(lower)) {
+      const obj = objects.find((o) => o.id === 'tictactoe');
+      if (obj) return { object: obj, score: 0.94, matchedBy: 'exact' };
+    }
+    if (/\b(pine\s+tree|winter\s+tree|pine|tree\s+notes)\b/i.test(lower)) {
+      const obj = objects.find((o) => o.id === 'tree');
+      if (obj) return { object: obj, score: 0.94, matchedBy: 'exact' };
+    }
+    if (/\b(warm\s+lantern|amber\s+lantern|lantern)\b/i.test(lower) && !/\b(roof|pavilion|gazebo)\b/i.test(lower)) {
+      const obj = objects.find((o) => o.id === 'lantern');
+      if (obj) return { object: obj, score: 0.93, matchedBy: 'exact' };
+    }
     if (/\b(spinny\s+thing|merry[\s-]*go[\s-]*round|carousel)\b/i.test(lower)) {
       const obj = objects.find((o) => o.id === 'carousel');
       if (obj) return { object: obj, score: 0.94, matchedBy: 'exact' };
@@ -1000,8 +1238,8 @@ export class MiWorldModel {
       const obj = objects.find((o) => o.id === 'picnic');
       if (obj) return { object: obj, score: 0.93, matchedBy: 'exact' };
     }
-    if (/\b(toy\s+blocks?|blocks?\s+pile|wooden\s+blocks?)\b/i.test(lower)) {
-      const obj = objects.find((o) => o.id === 'blocks_pile');
+    if (/\b(toy\s+blocks?|blocks?\s+pile|wooden\s+blocks?|blocks?)\b/i.test(lower)) {
+      const obj = objects.find((o) => o.id === 'blocks') ?? objects.find((o) => o.id === 'blocks_pile');
       if (obj) return { object: obj, score: 0.93, matchedBy: 'exact' };
     }
 
@@ -1055,7 +1293,9 @@ export class MiWorldModel {
    */
   public getGroundLevelObjects(maxDist = 5.5): WorldObjectPerception[] {
     const st = worldStore.getState();
-    const groundIds = new Set(['puddle', 'garden', 'sprout', 'books', 'bench', 'carousel']);
+    const groundIds = carouselLiveRef.enabled
+      ? new Set(['garden', 'bench', 'carousel', 'lantern', 'shell_cups', 'tictactoe', 'blocks'])
+      : new Set(['puddle', 'garden', 'sprout', 'books', 'bench', 'carousel']);
     const all = this.getPerceivedObjects();
     return all.filter((o) => {
       if (o.distance > maxDist) return false;
@@ -1222,13 +1462,22 @@ export class MiWorldModel {
     out[7] = st.floorDataUrl || st.easelDataUrl ? 1 : 0;
 
     // 8..15: Mi body & world prop state
-    out[8] = clamp(worldStore.anim.position[0] / 10, -1, 1);
-    out[9] = clamp(worldStore.anim.position[2] / 10, -1, 1);
+    const discNorm = carouselLiveRef.enabled ? CAROUSEL_DISC_RADIUS : 10;
+    out[8] = clamp(worldStore.anim.position[0] / discNorm, -1, 1);
+    out[9] = clamp(worldStore.anim.position[2] / discNorm, -1, 1);
     out[10] = Math.sin(worldStore.anim.facingAngle);
     out[11] = Math.cos(worldStore.anim.facingAngle);
     out[12] = worldStore.anim.isSitting ? 1 : 0;
-    out[13] = st.settings.gazeboEnabled ? 1 : 0;
-    out[14] = clamp(st.gardenFlowers / 8, 0, 1);
+    out[13] = carouselLiveRef.enabled
+      ? carouselLiveRef.era === 'white_void'
+        ? 0
+        : 1
+      : st.settings.gazeboEnabled
+        ? 1
+        : 0;
+    out[14] = carouselLiveRef.enabled
+      ? clamp(carouselStore.getSnapshot().viewerFlowers.length / 16, 0, 1)
+      : clamp(st.gardenFlowers / 8, 0, 1);
     out[15] = st.originalBallRemoved ? -0.5 : 1;
 
     // 16..23: Social & causal memory recency signals

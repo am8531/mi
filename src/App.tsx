@@ -28,6 +28,7 @@ import { useOnlineStatus } from './hooks/usePWAInstall';
 import { useWorldStore, worldStore } from './store/worldStore';
 import { useWorldEditStore, worldEditStore } from './store/worldEditStore';
 import { carouselStore, useCarouselStore } from './store/carouselStore';
+import { carouselYumiNet } from './brain/carouselYumiNet';
 import { CarouselHud } from './ui/CarouselHud';
 import {
   CAROUSEL_DAYLIGHT_VOID,
@@ -179,6 +180,9 @@ export default function App() {
       (
         window as unknown as { __carouselStore?: typeof carouselStore }
       ).__carouselStore = carouselStore;
+      (
+        window as unknown as { __carouselYumiNet?: typeof carouselYumiNet }
+      ).__carouselYumiNet = carouselYumiNet;
     }
     const unlockAudio = () => soundEngine.unlock();
     const onKeyDown = (e: KeyboardEvent) => {

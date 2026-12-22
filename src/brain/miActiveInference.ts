@@ -48,6 +48,12 @@ export const CANONICAL_TARGETS = [
   'mailbox',
   'streetlamp',
   'clearing',
+  'mirror',
+  'lantern',
+  'shell_cups',
+  'tictactoe',
+  'pine_tree',
+  'blocks',
 ] as const;
 
 export type CanonicalExpectationTarget = (typeof CANONICAL_TARGETS)[number];
@@ -138,6 +144,12 @@ const TARGET_DISPLAY_NAMES: Record<string, string> = {
   mailbox: 'mailbox',
   streetlamp: 'streetlamp',
   clearing: 'clearing',
+  mirror: 'mirror',
+  lantern: 'warm lantern',
+  shell_cups: 'three cups',
+  tictactoe: 'tic-tac-toe grid',
+  pine_tree: 'winter pine tree',
+  blocks: 'wooden blocks',
 };
 
 const LANDMARK_WORLD_COORDS: ReadonlyArray<{ target: CanonicalExpectationTarget; x: number; z: number }> = [
@@ -188,6 +200,11 @@ export function canonicalizeSurpriseTarget(
   worldPos?: { x: number; z: number } | null,
 ): CanonicalExpectationTarget {
   const s = (rawTarget ?? '').trim().toLowerCase();
+  if (s.includes('mirror') || s.includes('reflection')) return 'mirror';
+  if (s.includes('shell') || s.includes('cups')) return 'shell_cups';
+  if (s.includes('tictactoe') || s.includes('tic_tac_toe') || s.includes('grid')) return 'tictactoe';
+  if (s.includes('pine')) return 'pine_tree';
+  if (s.includes('block')) return 'blocks';
   if (s.includes('floor') || s.includes('ground')) return 'ground';
   if (s.includes('easel') || s.includes('canvas') || s.includes('board') || s.includes('sketch')) {
     return 'easel';
