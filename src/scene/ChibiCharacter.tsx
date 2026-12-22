@@ -379,6 +379,8 @@ export function ChibiCharacter() {
 
   const headingRef = useRef(0);
   const prevHeadingRef = useRef(0);
+  const prevHorizSpeedRef = useRef(0);
+  const prevBodyRecoilSeqRef = useRef(0);
   const prevHugPhaseRef = useRef(avatarHugState.phase);
   const walkSpeedRampRef = useRef({ value: 0, vel: { value: 0 } });
   const bankRollSpringRef = useRef({ value: 0, vel: { value: 0 } });
@@ -900,11 +902,13 @@ export function ChibiCharacter() {
     const hesitationMult =
       hesitation > 0.48 && hesWave > 0.78 ? Math.max(0.28, 1 - hesitation * 0.72) : 1;
     const agencyBoost = miAgencyEngine.getSnapshot().speedBoostMultiplier;
+    const carryWeightNow = carouselLiveRef.enabled ? carouselLiveRef.carryWeight : 0;
     const walkSpeed =
       baseWalkSpeed *
       strideCadence *
       hesitationMult *
       agencyBoost *
+      (1.0 - carryWeightNow * 0.24) *
       (anim.isNapping ? 0.6 : 1);
 
     // 1a. Direct WASD / Arrow-Key strolling
@@ -1026,7 +1030,7 @@ export function ChibiCharacter() {
       const beat = Math.floor(walkCycleRef.current / Math.PI);
       if (beat !== lastStepBeatRef.current) {
         lastStepBeatRef.current = beat;
-        soundEngine.playFootstep();
+        soundEngine.playFootstep(carryWeightNow);
         if (activeStepSpeed > 0.5) {
           footstepPuffBus.emit(anim.position[0], anim.position[2], (dx / len) * activeStepSpeed, (dz / len) * activeStepSpeed, 0.9);
         }
@@ -1079,7 +1083,7 @@ export function ChibiCharacter() {
         const beat = Math.floor(walkCycleRef.current / Math.PI);
         if (beat !== lastStepBeatRef.current) {
           lastStepBeatRef.current = beat;
-          soundEngine.playFootstep();
+          soundEngine.playFootstep(carryWeightNow);
           if (activeStepSpeed > 0.55) {
             footstepPuffBus.emit(
               anim.position[0],
@@ -1101,6 +1105,25 @@ export function ChibiCharacter() {
     anim.velocity[0] = (anim.position[0] - prevX) / safeDt;
     anim.velocity[1] = (anim.position[2] - prevZ) / safeDt;
     const horizSpeed = Math.hypot(anim.velocity[0], anim.velocity[1]);
+    // Real acceleration/deceleration inertia pitch (lean forward on start, carry momentum & settle on stop!)
+    const rawAccelFwd = (horizSpeed - prevHorizSpeedRef.current) / safeDt;
+    prevHorizSpeedRef.current = horizSpeed;
+    const bodyAccelPitch = THREE.MathUtils.clamp(rawAccelFwd * 0.032, -0.12, 0.14);
+
+    // Expire transient lift/throw effort phase cleanly & trigger body recoil impulses (bumps, bonks, heaves)
+    const nowPhysMs = performance.now();
+    if (
+      carouselLiveRef.carryEffortPhase !== 'none' &&
+      carouselLiveRef.carryEffortPhase !== 'holding' &&
+      nowPhysMs >= carouselLiveRef.carryEffortUntil
+    ) {
+      carouselLiveRef.carryEffortPhase =
+        carouselLiveRef.carriedObject !== 'none' ? 'holding' : 'none';
+    }
+    if (carouselLiveRef.bodyRecoilSeq !== prevBodyRecoilSeqRef.current) {
+      prevBodyRecoilSeqRef.current = carouselLiveRef.bodyRecoilSeq;
+      miRig.triggerPop(carouselLiveRef.bodyRecoilSquash || -0.09);
+    }
 
     // Compute subtle velocity-driven forward lean (±4°) and turn banking (±4°)
     let dHeading = headingRef.current - prevHeadingRef.current;
@@ -2070,6 +2093,18 @@ export function ChibiCharacter() {
       ? carouselLiveRef.yumiWearHat
       : storeState.settings.wearHat;
 
+    // Sync portable lantern carry weight cleanly with carouselLiveRef
+    const effectiveCarriedWorldObj =
+      carouselLiveRef.enabled && carouselLiveRef.carriedObject !== 'none'
+        ? carouselLiveRef.carriedObject
+        : carouselLiveRef.enabled && storeState.portableLanternCarried
+          ? 'lantern'
+          : 'none';
+    const effectiveCarryWeight =
+      effectiveCarriedWorldObj === 'lantern' && carouselLiveRef.carriedObject === 'none'
+        ? 0.65
+        : carouselLiveRef.carryWeight;
+
     miRig.update(dt, {
       emotion: liveEmotion,
       isWalking: walkingNow,
@@ -2080,13 +2115,19 @@ export function ChibiCharacter() {
       isCarouselSwaying: musicPlayingNow && !walkingNow,
       isInspecting: isInspectingNow,
       isDrawing: anim.isDrawing,
-      isCarrying: anim.isCarrying,
+      isCarrying: anim.isCarrying || effectiveCarriedWorldObj !== 'none',
       isWindingCarousel: anim.isWindingCarousel,
       isSwingingNet: anim.isSwingingNet,
       heldProp:
-        carouselLiveRef.enabled && carouselLiveRef.hasActiveMail && activeHeldProp === 'none'
-          ? 'letter'
-          : activeHeldProp,
+        effectiveCarriedWorldObj !== 'none'
+          ? 'none'
+          : carouselLiveRef.enabled && carouselLiveRef.hasActiveMail && activeHeldProp === 'none'
+            ? 'letter'
+            : activeHeldProp,
+      carriedWorldObject: effectiveCarriedWorldObj,
+      carryWeight: effectiveCarryWeight,
+      carryEffortPhase: carouselLiveRef.carryEffortPhase,
+      bodyAccelPitch,
       emoteGlyphOverride:
         carouselLiveRef.enabled && storeState.isThinking ? 'none' : emoteOverride,
       emoteTriggerSeq,
@@ -2358,6 +2399,13 @@ export function ChibiCharacter() {
       anim.handPerchWorldPos[0] = _vecA.x;
       anim.handPerchWorldPos[1] = _vecA.y;
       anim.handPerchWorldPos[2] = _vecA.z;
+
+      // Exact live midpoint between Yumi's left & right white sphere hands for physical 3D object carrying!
+      miRig.leftHand.getWorldPosition(_vecA);
+      miRig.rightHand.getWorldPosition(_headWorldPos);
+      carouselLiveRef.carryAnchorWorldPos[0] = (_vecA.x + _headWorldPos.x) * 0.5;
+      carouselLiveRef.carryAnchorWorldPos[1] = (_vecA.y + _headWorldPos.y) * 0.5;
+      carouselLiveRef.carryAnchorWorldPos[2] = (_vecA.z + _headWorldPos.z) * 0.5;
 
       // Exact live eye/head gaze origin matching Mi's 3D headPivot orientation
       miRig.headPivot.getWorldPosition(_headWorldPos);

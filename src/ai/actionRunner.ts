@@ -1384,7 +1384,77 @@ class ActionRunner {
       if (ca.openLatestMail) {
         carouselStore.openLatestMail();
       }
-      if (ca.kickBall) {
+      if (ca.dropCarried) {
+        if (worldStore.getState().portableLanternCarried) {
+          worldStore.togglePortableLantern('toggle_carry');
+        }
+        const dropped = carouselStore.dropOrThrowCarriedObject('drop');
+        if (dropped !== 'none') {
+          worldStore.recordPhysicalEvent(`[Yumi gently set down the ${dropped.replace(/_/g, ' ')}]`);
+        }
+      } else if (ca.toppleBlocks) {
+        carouselStore.triggerBlocksTopple();
+        worldStore.recordPhysicalEvent('[Yumi knocked over the halftone blocks]');
+      } else if (ca.restackBlocks) {
+        carouselStore.triggerBlocksRestack();
+        worldStore.recordPhysicalEvent('[Yumi stacked the halftone blocks back up]');
+      } else if (ca.throwCarried) {
+        const alreadyKind = carouselLiveRef.carriedObject;
+        if (alreadyKind === 'ball' || alreadyKind === 'block') {
+          const ang = worldStore.anim.facingAngle;
+          carouselStore.dropOrThrowCarriedObject('throw', Math.sin(ang), Math.cos(ang), 5.6);
+          worldStore.recordPhysicalEvent(`[Yumi threw the ${alreadyKind} across the disc]`);
+        } else if (ca.pickUpObject === 'ball' || ca.pickUpObject === 'block') {
+          const objKind = ca.pickUpObject;
+          const objPos =
+            objKind === 'ball'
+              ? (worldStore.anim.ballWorldPos ?? CAROUSEL_ANCHORS.ball)
+              : carouselLiveRef.blockWorldPositions[2];
+          worldStore.commandWalkTo(objPos[0], objPos[2], false);
+          window.setTimeout(() => {
+            if (!carouselLiveRef.enabled) return;
+            carouselStore.pickUpWorldObject(objKind, 2);
+            soundEngine.playLiftHeave(objKind === 'block' ? 0.85 : 0.45);
+            window.setTimeout(() => {
+              if (carouselLiveRef.carriedObject === objKind) {
+                const ang = worldStore.anim.facingAngle + (Math.random() - 0.5) * 0.4;
+                carouselStore.dropOrThrowCarriedObject('throw', Math.sin(ang), Math.cos(ang), 5.4);
+                worldStore.recordPhysicalEvent(`[Yumi picked up and threw the ${objKind}]`);
+              }
+            }, 680);
+          }, 900);
+        }
+      } else if (ca.pickUpObject) {
+        const objKind = ca.pickUpObject;
+        if (objKind === 'lantern') {
+          if (!worldStore.getState().portableLanternCarried) {
+            worldStore.togglePortableLantern('toggle_carry');
+          }
+          carouselStore.pickUpWorldObject('lantern');
+          soundEngine.playLiftHeave(0.65);
+          worldStore.recordPhysicalEvent('[Yumi lifted the warm amber lantern]');
+        } else if (objKind === 'watering_can') {
+          builtSteps.push({ type: 'move_to', target: 'garden' });
+          window.setTimeout(() => {
+            if (carouselLiveRef.enabled) {
+              carouselStore.triggerWaterFlowers();
+              worldStore.recordPhysicalEvent('[Yumi picked up the watering can and watered the crayon flowers]');
+            }
+          }, 950);
+        } else {
+          const objPos =
+            objKind === 'ball'
+              ? (worldStore.anim.ballWorldPos ?? CAROUSEL_ANCHORS.ball)
+              : carouselLiveRef.blockWorldPositions[2];
+          worldStore.commandWalkTo(objPos[0], objPos[2], false);
+          window.setTimeout(() => {
+            if (!carouselLiveRef.enabled) return;
+            carouselStore.pickUpWorldObject(objKind, 2);
+            soundEngine.playLiftHeave(objKind === 'block' ? 0.85 : 0.45);
+            worldStore.recordPhysicalEvent(`[Yumi lifted and carried the ${objKind}]`);
+          }, 900);
+        }
+      } else if (ca.kickBall) {
         const existingBall = st.props.find((p) => p.kind === 'ball');
         if (existingBall) {
           builtSteps.push({ type: 'interact_prop', propId: existingBall.id, interaction: 'kick' });

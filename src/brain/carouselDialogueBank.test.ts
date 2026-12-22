@@ -269,5 +269,56 @@ describe('CarouselDialogueBank — 1,000+ Mood- & Expression-Synced Project Caro
     assert.notEqual(lonelyFeelRes.expressionPreset, 'happy');
     assert.notEqual(lonelyFeelRes.expressionPreset, 'beaming_joy');
     worldStore.anim.dominantEmotion = 'curious';
+
+    // 7. Physical lifting, carrying, throwing, stacking, and dropping real 3D world objects
+    const liftBall = synthesizeCarouselYumiReply(
+      { userText: 'pick up the ball', timeOfDay: 'morning', weather: 'breeze', grudgeScore: 0 },
+      cortex,
+      yumiNet,
+    );
+    assert.equal(liftBall.carouselAction?.pickUpObject, 'ball');
+
+    const liftBlock = synthesizeCarouselYumiReply(
+      { userText: 'lift the block', timeOfDay: 'morning', weather: 'breeze', grudgeScore: 0 },
+      cortex,
+      yumiNet,
+    );
+    assert.equal(liftBlock.carouselAction?.pickUpObject, 'block');
+
+    const throwBlock = synthesizeCarouselYumiReply(
+      { userText: 'throw the block', timeOfDay: 'morning', weather: 'breeze', grudgeScore: 0 },
+      cortex,
+      yumiNet,
+    );
+    assert.equal(throwBlock.carouselAction?.throwCarried, true);
+
+    const restackBlocks = synthesizeCarouselYumiReply(
+      { userText: 'stack the blocks back up', timeOfDay: 'morning', weather: 'breeze', grudgeScore: 0 },
+      cortex,
+      yumiNet,
+    );
+    assert.equal(restackBlocks.carouselAction?.restackBlocks, true);
+
+    const carryLantern = synthesizeCarouselYumiReply(
+      { userText: 'carry the lantern', timeOfDay: 'morning', weather: 'breeze', grudgeScore: 0 },
+      cortex,
+      yumiNet,
+    );
+    assert.equal(carryLantern.carouselAction?.pickUpObject, 'lantern');
+
+    carouselStore.pickUpWorldObject('block', 2);
+    const holdingRes = synthesizeCarouselYumiReply(
+      { userText: 'what are you holding?', timeOfDay: 'morning', weather: 'breeze', grudgeScore: 0 },
+      cortex,
+      yumiNet,
+    );
+    assert.match(holdingRes.reply, /block/);
+    const dropRes = synthesizeCarouselYumiReply(
+      { userText: 'put it down', timeOfDay: 'morning', weather: 'breeze', grudgeScore: 0 },
+      cortex,
+      yumiNet,
+    );
+    assert.equal(dropRes.carouselAction?.dropCarried, true);
+    carouselStore.dropOrThrowCarriedObject('drop');
   });
 });

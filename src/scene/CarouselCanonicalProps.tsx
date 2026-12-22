@@ -629,12 +629,21 @@ function CarouselCrayonGarden() {
     };
   }, [canMat, dropMat]);
 
+  const lastWaterSeqRef = useRef(carouselLiveRef.waterFlowersSeq);
+
   useFrame(({ clock }, rawDelta) => {
     const dt = Math.min(rawDelta, 0.06);
     const t = clock.getElapsedTime();
+    if (carouselLiveRef.waterFlowersSeq !== lastWaterSeqRef.current) {
+      lastWaterSeqRef.current = carouselLiveRef.waterFlowersSeq;
+      waterTimerRef.current = 2.45;
+      waterPlantedRef.current = false;
+      soundEngine.playWaterSplash();
+      carouselStore.pickUpWorldObject('watering_can');
+    }
     if (waterTimerRef.current > 0) {
       waterTimerRef.current = Math.max(0, waterTimerRef.current - dt);
-      const progress = 1 - waterTimerRef.current / 2.35;
+      const progress = 1 - waterTimerRef.current / 2.45;
       // Bloom a new anonymous crayon flower partway through pouring
       if (!waterPlantedRef.current && progress > 0.48) {
         waterPlantedRef.current = true;
@@ -643,8 +652,31 @@ function CarouselCrayonGarden() {
       }
       const pourCurve = Math.sin(Math.min(1, progress) * Math.PI);
       if (wateringCanRef.current) {
-        wateringCanRef.current.position.y = pourCurve * 0.28;
-        wateringCanRef.current.rotation.z = -pourCurve * 0.74;
+        // Physically lift the actual 3D watering can into Yumi's hands if she is near, else lift cleanly in place!
+        const [gx, , gz] = CAROUSEL_ANCHORS.garden;
+        const canWorldX = gx + 0.92;
+        const canWorldZ = gz + 0.42;
+        const distMi = Math.hypot(
+          worldStore.anim.position[0] - canWorldX,
+          worldStore.anim.position[2] - canWorldZ,
+        );
+        if (distMi < 2.2) {
+          const [cx, cy, cz] = carouselLiveRef.carryAnchorWorldPos;
+          const dx = cx - canWorldX;
+          const dz = cz - canWorldZ;
+          // Transform into parent group rotated by -2.55 rad around Y
+          const cosR = Math.cos(2.55);
+          const sinR = Math.sin(2.55);
+          const lx = dx * cosR - dz * sinR;
+          const lz = dx * sinR + dz * cosR;
+          const ease = 1 - Math.exp(-10 * dt);
+          wateringCanRef.current.position.x += (lx * pourCurve - wateringCanRef.current.position.x) * ease;
+          wateringCanRef.current.position.y += (Math.max(0.18, cy - 0.1) * pourCurve - wateringCanRef.current.position.y) * ease;
+          wateringCanRef.current.position.z += (lz * pourCurve - wateringCanRef.current.position.z) * ease;
+        } else {
+          wateringCanRef.current.position.y = pourCurve * 0.34;
+        }
+        wateringCanRef.current.rotation.z = -pourCurve * 0.78;
       }
       if (waterDropsRef.current) {
         waterDropsRef.current.visible = pourCurve > 0.25;
@@ -660,10 +692,16 @@ function CarouselCrayonGarden() {
           children[i].scale.setScalar(Math.max(0.01, sc));
         }
       }
+      if (waterTimerRef.current <= 0 && carouselLiveRef.carriedObject === 'watering_can') {
+        carouselStore.dropOrThrowCarriedObject('drop');
+      }
     } else {
       if (wateringCanRef.current) {
-        wateringCanRef.current.position.y += (0 - wateringCanRef.current.position.y) * Math.min(1, dt * 8);
-        wateringCanRef.current.rotation.z += (0 - wateringCanRef.current.rotation.z) * Math.min(1, dt * 8);
+        const settle = Math.min(1, dt * 9);
+        wateringCanRef.current.position.x += (0 - wateringCanRef.current.position.x) * settle;
+        wateringCanRef.current.position.y += (0 - wateringCanRef.current.position.y) * settle;
+        wateringCanRef.current.position.z += (0 - wateringCanRef.current.position.z) * settle;
+        wateringCanRef.current.rotation.z += (0 - wateringCanRef.current.rotation.z) * settle;
       }
       if (waterDropsRef.current && waterDropsRef.current.visible) {
         waterDropsRef.current.visible = false;
@@ -713,8 +751,9 @@ function CarouselCrayonGarden() {
           if (worldStore.getState().drawMode || e.delta > 6) return;
           e.stopPropagation();
           soundEngine.unlock();
-          soundEngine.playPaperPop();
-          waterTimerRef.current = 2.35;
+          soundEngine.playWaterSplash();
+          carouselStore.pickUpWorldObject('watering_can');
+          waterTimerRef.current = 2.45;
           waterPlantedRef.current = false;
           worldStore.commandWalkTo(
             CAROUSEL_ANCHORS.garden[0] + 1.38,
@@ -2054,22 +2093,62 @@ function CarouselAmberLantern() {
 
   useEffect(() => () => metalMat.dispose(), [metalMat]);
 
-  useFrame(({ clock }) => {
-    const t = clock.getElapsedTime();
-    let lx = CAROUSEL_ANCHORS.lantern[0];
-    let ly = 0.0;
-    let lz = CAROUSEL_ANCHORS.lantern[2];
+  const pendStateRef = useRef({ ax: 0, vx: 0, az: 0, vz: 0, prevVx: 0, prevVz: 0 });
+  const lanternPosRef = useRef<[number, number, number]>([
+    CAROUSEL_ANCHORS.lantern[0],
+    0,
+    CAROUSEL_ANCHORS.lantern[2],
+  ]);
 
-    if (carried) {
+  useFrame(({ clock }, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.05);
+    const t = clock.getElapsedTime();
+    let targetX = CAROUSEL_ANCHORS.lantern[0];
+    let targetY = 0.0;
+    let targetZ = CAROUSEL_ANCHORS.lantern[2];
+
+    const isLanternHeld = carried || carouselLiveRef.carriedObject === 'lantern';
+    if (isLanternHeld) {
       const [hx, hy, hz] = worldStore.anim.handPerchWorldPos;
-      lx = hx;
-      ly = Math.max(0.18, hy - 0.16);
-      lz = hz;
+      targetX = hx;
+      targetY = Math.max(0.18, hy - 0.24);
+      targetZ = hz;
+    }
+
+    // Smoothly lift & lower the real 3D lantern with physical ease instead of teleporting!
+    const liftEase = 1 - Math.exp(-13 * dt);
+    lanternPosRef.current[0] += (targetX - lanternPosRef.current[0]) * liftEase;
+    lanternPosRef.current[1] += (targetY - lanternPosRef.current[1]) * liftEase;
+    lanternPosRef.current[2] += (targetZ - lanternPosRef.current[2]) * liftEase;
+    const lx = lanternPosRef.current[0];
+    const ly = lanternPosRef.current[1];
+    const lz = lanternPosRef.current[2];
+
+    // Real acceleration-driven pendulum swing while Yumi carries the warm lantern!
+    const ps = pendStateRef.current;
+    const mvx = worldStore.anim.velocity[0] || 0;
+    const mvz = worldStore.anim.velocity[1] || 0;
+    const accX = (mvx - ps.prevVx) / Math.max(dt, 0.008);
+    const accZ = (mvz - ps.prevVz) / Math.max(dt, 0.008);
+    ps.prevVx = mvx;
+    ps.prevVz = mvz;
+
+    if (isLanternHeld) {
+      ps.vz += (-26.0 * ps.az - 3.6 * ps.vz + THREE.MathUtils.clamp(accX * 0.14 + mvx * 0.35, -3.2, 3.2)) * dt;
+      ps.vx += (-26.0 * ps.ax - 3.6 * ps.vx - THREE.MathUtils.clamp(accZ * 0.14 + mvz * 0.35, -3.2, 3.2)) * dt;
+      ps.az = THREE.MathUtils.clamp(ps.az + ps.vz * dt, -0.42, 0.42);
+      ps.ax = THREE.MathUtils.clamp(ps.ax + ps.vx * dt, -0.42, 0.42);
+    } else {
+      ps.az += (0 - ps.az) * Math.min(1, dt * 10);
+      ps.ax += (0 - ps.ax) * Math.min(1, dt * 10);
+      ps.vx = 0;
+      ps.vz = 0;
     }
 
     if (groupRef.current) {
       groupRef.current.position.set(lx, ly, lz);
-      groupRef.current.rotation.z = carried ? Math.sin(t * 2.6) * 0.08 : 0;
+      groupRef.current.rotation.x = ps.ax;
+      groupRef.current.rotation.z = ps.az;
     }
 
     const flicker = lit ? 0.94 + Math.sin(t * 5.2) * 0.06 + Math.cos(t * 8.4) * 0.03 : 0;
@@ -2373,11 +2452,13 @@ function CarouselShellCupsBallAndBlocks() {
 
   // Real 3D rigid-body tumble/topple/restack physics for the 3 halftone wooden blocks (`step_567_shot_3`)!
   const blockRefs = useRef<(THREE.Group | null)[]>([null, null, null]);
+  const blockShadowRefs = useRef<(THREE.Mesh | null)[]>([null, null, null]);
+  // Full world-space rigid-body cubes so Yumi OR the Creator can carry/throw any block ANYWHERE on the disc!
   const blockBodiesRef = useRef<CarouselBlockBody[]>(
     BLOCK_REST_POS.map((p, i) => ({
-      px: p[0],
+      px: CAROUSEL_ANCHORS.blocks[0] + p[0],
       py: p[1],
-      pz: p[2],
+      pz: CAROUSEL_ANCHORS.blocks[2] + p[2],
       vx: 0,
       vy: 0,
       vz: 0,
@@ -2392,6 +2473,165 @@ function CarouselShellCupsBallAndBlocks() {
   const blocksScatteredRef = useRef(false);
   const blocksRestackingRef = useRef(false);
   const lastBlockCountRef = useRef(worldStore.physicsBlocks.length);
+  const lastThrowSeqRef = useRef(carouselLiveRef.throwObjectSeq);
+  const lastRestackSeqRef = useRef(carouselLiveRef.blocksRestackSeq);
+  const lastBonkAtRef = useRef(0);
+
+  // Zero-GC direct Creator grab & toss state (mouse / touch drag on ball or any halftone block!)
+  const { camera, controls } = useThree((s) => ({
+    camera: s.camera,
+    controls: s.controls as { enabled: boolean } | null,
+  }));
+  const dragStateRef = useRef<{
+    kind: 'none' | 'ball' | 'block';
+    blockIdx: number;
+    pointerId: number;
+    downClientX: number;
+    downClientY: number;
+    moved: boolean;
+    prevWorldX: number;
+    prevWorldZ: number;
+    velX: number;
+    velZ: number;
+    lastMoveMs: number;
+  }>({
+    kind: 'none',
+    blockIdx: -1,
+    pointerId: -1,
+    downClientX: 0,
+    downClientY: 0,
+    moved: false,
+    prevWorldX: 0,
+    prevWorldZ: 0,
+    velX: 0,
+    velZ: 0,
+    lastMoveMs: 0,
+  });
+  const dragRayRef = useRef(new THREE.Raycaster());
+  const dragNdcRef = useRef(new THREE.Vector2());
+  const dragPlaneRef = useRef(new THREE.Plane(new THREE.Vector3(0, 1, 0), -1.05));
+  const dragHitRef = useRef(new THREE.Vector3());
+
+  useEffect(() => {
+    const projectClientToLiftPlane = (clientX: number, clientY: number): THREE.Vector3 | null => {
+      const w = window.innerWidth || 1;
+      const h = window.innerHeight || 1;
+      dragNdcRef.current.set((clientX / w) * 2 - 1, -(clientY / h) * 2 + 1);
+      dragRayRef.current.setFromCamera(dragNdcRef.current, camera);
+      const hit = dragRayRef.current.ray.intersectPlane(dragPlaneRef.current, dragHitRef.current);
+      if (!hit) return null;
+      const r = Math.hypot(hit.x, hit.z);
+      const maxR = CAROUSEL_WALKABLE_RADIUS - 0.25;
+      if (r > maxR && r > 0.001) {
+        hit.x = (hit.x / r) * maxR;
+        hit.z = (hit.z / r) * maxR;
+      }
+      return hit;
+    };
+
+    const onWindowPointerMove = (ev: PointerEvent) => {
+      const ds = dragStateRef.current;
+      if (ds.kind === 'none' || ev.pointerId !== ds.pointerId) return;
+      const distPx = Math.hypot(ev.clientX - ds.downClientX, ev.clientY - ds.downClientY);
+      if (!ds.moved && distPx > 8) {
+        ds.moved = true;
+        carouselLiveRef.userDraggingProp = true;
+        if (controls) controls.enabled = false;
+        soundEngine.playLiftHeave(ds.kind === 'block' ? 0.72 : 0.45);
+        // Release from Yumi's hands if user snatches the object she was carrying!
+        if (
+          (ds.kind === 'ball' && carouselLiveRef.carriedObject === 'ball') ||
+          (ds.kind === 'block' && carouselLiveRef.carriedObject === 'block' && carouselLiveRef.carriedBlockIndex === ds.blockIdx)
+        ) {
+          carouselLiveRef.carriedObject = 'none';
+          carouselLiveRef.carriedBlockIndex = -1;
+          carouselLiveRef.carryWeight = 0;
+          carouselLiveRef.carryEffortPhase = 'none';
+        }
+      }
+      if (!ds.moved) return;
+
+      const hit = projectClientToLiftPlane(ev.clientX, ev.clientY);
+      if (!hit) return;
+      const now = performance.now();
+      const dtSec = Math.max(0.012, (now - ds.lastMoveMs) / 1000);
+      ds.velX = THREE.MathUtils.clamp((hit.x - ds.prevWorldX) / dtSec, -10, 10);
+      ds.velZ = THREE.MathUtils.clamp((hit.z - ds.prevWorldZ) / dtSec, -10, 10);
+      ds.prevWorldX = hit.x;
+      ds.prevWorldZ = hit.z;
+      ds.lastMoveMs = now;
+
+      if (ds.kind === 'ball') {
+        ballPosRef.current.set(hit.x, 1.05, hit.z);
+        ballVelRef.current.set(0, 0, 0);
+        worldStore.anim.lookTarget = [hit.x, 1.05, hit.z];
+      } else if (ds.kind === 'block' && ds.blockIdx >= 0) {
+        const b = blockBodiesRef.current[ds.blockIdx];
+        if (b) {
+          blocksScatteredRef.current = true;
+          blocksRestackingRef.current = false;
+          b.px = hit.x;
+          b.py = 1.15;
+          b.pz = hit.z;
+          b.vx = 0;
+          b.vy = 0;
+          b.vz = 0;
+          worldStore.anim.lookTarget = [hit.x, 1.15, hit.z];
+        }
+      }
+    };
+
+    const finishDrag = (ev: PointerEvent) => {
+      const ds = dragStateRef.current;
+      if (ds.kind === 'none' || ev.pointerId !== ds.pointerId) return;
+      const wasMoved = ds.moved;
+      const kind = ds.kind;
+      const bIdx = ds.blockIdx;
+      const throwVx = ds.velX * 0.65;
+      const throwVz = ds.velZ * 0.65;
+      ds.kind = 'none';
+      ds.blockIdx = -1;
+      ds.pointerId = -1;
+      ds.moved = false;
+      carouselLiveRef.userDraggingProp = false;
+      if (controls) controls.enabled = true;
+
+      if (!wasMoved) return;
+      if (kind === 'ball') {
+        ballVelRef.current.set(throwVx, 2.2, throwVz);
+        soundEngine.playBallKick();
+        worldStore.recordPhysicalEvent('[user lifted and tossed the white halftone ball]');
+        speakCarouselPropReaction('ball', 'surprised', { durationMs: 3200 });
+      } else if (kind === 'block' && bIdx >= 0) {
+        const b = blockBodiesRef.current[bIdx];
+        if (b) {
+          blocksScatteredRef.current = true;
+          blocksRestackingRef.current = false;
+          b.vx = throwVx;
+          b.vy = 1.1;
+          b.vz = throwVz;
+          b.avx = (Math.random() - 0.5) * 8;
+          b.avy = (Math.random() - 0.5) * 6;
+          b.avz = (Math.random() - 0.5) * 8;
+          soundEngine.playBlockThud();
+          worldStore.recordPhysicalEvent('[user picked up and dropped a halftone block onto the disc]');
+        }
+      }
+    };
+
+    window.addEventListener('pointermove', onWindowPointerMove);
+    window.addEventListener('pointerup', finishDrag);
+    window.addEventListener('pointercancel', finishDrag);
+    return () => {
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('pointerup', finishDrag);
+      window.removeEventListener('pointercancel', finishDrag);
+      if (carouselLiveRef.userDraggingProp) {
+        carouselLiveRef.userDraggingProp = false;
+        if (controls) controls.enabled = true;
+      }
+    };
+  }, [camera, controls]);
 
   const outlineMat = useMemo(() => getCarouselOutlineMaterial(), []);
   const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
@@ -2622,100 +2862,157 @@ function CarouselShellCupsBallAndBlocks() {
       }
     }
 
-    // --- B. Full 3D Rigid-Body Rolling & Bouncing Physics for Ep 1 Halftone White Ball ---
+    // --- B. Full 3D Rigid-Body Rolling, Lifting, Throwing & Bowling Physics for Ep 1 Halftone White Ball ---
     const bp = ballPosRef.current;
     const bv = ballVelRef.current;
     const anim = worldStore.anim;
     const ballR = 0.25;
+    const isBallCarried = carouselLiveRef.carriedObject === 'ball';
+    const isBallDragged = dragStateRef.current.kind === 'ball' && dragStateRef.current.moved;
+
+    // Handle one-shot Yumi throw / drop impulse for ball OR halftone block!
+    if (carouselLiveRef.throwObjectSeq !== lastThrowSeqRef.current) {
+      lastThrowSeqRef.current = carouselLiveRef.throwObjectSeq;
+      const [ax, ay, az] = carouselLiveRef.carryAnchorWorldPos;
+      const [dx, isThrowFlag, dz] = carouselLiveRef.throwDir;
+      const pwr = carouselLiveRef.throwPower || 4.8;
+      if (carouselLiveRef.throwObjectKind === 'ball') {
+        bp.set(ax, Math.max(ballR + 0.05, ay), az);
+        bv.set(dx * pwr, isThrowFlag > 0.5 ? 3.5 + pwr * 0.22 : 0.45, dz * pwr);
+        soundEngine.playBallKick();
+      } else if (carouselLiveRef.throwObjectKind === 'block' && carouselLiveRef.throwBlockIndex >= 0) {
+        const b = blockBodiesRef.current[carouselLiveRef.throwBlockIndex];
+        if (b) {
+          blocksScatteredRef.current = true;
+          blocksRestackingRef.current = false;
+          b.px = ax;
+          b.py = Math.max(0.24, ay);
+          b.pz = az;
+          b.vx = dx * pwr * 0.82;
+          b.vy = isThrowFlag > 0.5 ? 3.1 + pwr * 0.16 : 0.35;
+          b.vz = dz * pwr * 0.82;
+          b.avx = (Math.random() - 0.5) * 7.5;
+          b.avy = (Math.random() - 0.5) * 6.0;
+          b.avz = (Math.random() - 0.5) * 7.5;
+          soundEngine.playBlockThud();
+        }
+      }
+    }
 
     if (anim.ballKickSeq !== lastKickSeqRef.current) {
       lastKickSeqRef.current = anim.ballKickSeq;
+      if (carouselLiveRef.carriedObject === 'ball') {
+        carouselLiveRef.carriedObject = 'none';
+        carouselLiveRef.carryWeight = 0;
+        carouselLiveRef.carryEffortPhase = 'none';
+      }
       bv.set(anim.ballKickVel[0], anim.ballKickVel[1], anim.ballKickVel[2]);
     }
 
-    if (bv.lengthSq() > 0.0008 || bp.y > ballR + 0.004) {
-      bv.y -= 14.5 * dt;
-      bp.x += bv.x * dt;
-      bp.y += bv.y * dt;
-      bp.z += bv.z * dt;
-
-      // Ground bounce + rolling friction
-      if (bp.y <= ballR) {
-        bp.y = ballR;
-        if (Math.abs(bv.y) > 0.72) {
-          bv.y = -bv.y * 0.62;
-          soundEngine.playPaperPop();
+    if (isBallCarried) {
+      // Smoothly seat the actual 3D white halftone ball right between Yumi's two white sphere hands!
+      const [cx, cy, cz] = carouselLiveRef.carryAnchorWorldPos;
+      const ease = 1 - Math.exp(-18 * dt);
+      bp.x += (cx - bp.x) * ease;
+      bp.y += (Math.max(ballR, cy) - bp.y) * ease;
+      bp.z += (cz - bp.z) * ease;
+      bv.set(0, 0, 0);
+    } else if (!isBallDragged) {
+      // ALWAYS check solid physical bump between Yumi and the ball (even when stationary!)
+      const mdx0 = bp.x - anim.position[0];
+      const mdz0 = bp.z - anim.position[2];
+      const md0 = Math.hypot(mdx0, mdz0);
+      if (md0 < 0.64 && md0 > 0.001 && bp.y < 1.05) {
+        const nx = mdx0 / md0;
+        const nz = mdz0 / md0;
+        bp.x = anim.position[0] + nx * 0.64;
+        bp.z = anim.position[2] + nz * 0.64;
+        const miSpd = Math.hypot(anim.velocity[0] || 0, anim.velocity[1] || 0);
+        if (miSpd > 0.25) {
+          // Yumi's solid footsteps physically push & roll the ball!
+          bv.x = (anim.velocity[0] || 0) * 1.45 + nx * 1.65;
+          bv.z = (anim.velocity[1] || 0) * 1.45 + nz * 1.65;
+          bv.y = Math.max(bv.y, 0.75);
+          soundEngine.playBallKick();
+          carouselStore.triggerBodyRecoil(-0.04, 0.06);
         } else {
-          bv.y = 0;
-        }
-        const damp = Math.exp(-1.55 * dt);
-        bv.x *= damp;
-        bv.z *= damp;
-        if (Math.hypot(bv.x, bv.z) < 0.04) {
-          bv.x = 0;
-          bv.z = 0;
-        }
-      }
-
-      // Disc edge bounce (`r = CAROUSEL_WALKABLE_RADIUS`)
-      const distR = Math.hypot(bp.x, bp.z);
-      const maxBallR = CAROUSEL_WALKABLE_RADIUS - 0.1;
-      if (distR > maxBallR && distR > 0.001) {
-        const nx = bp.x / distR;
-        const nz = bp.z / distR;
-        bp.x = nx * maxBallR;
-        bp.z = nz * maxBallR;
-        const vn = bv.x * nx + bv.z * nz;
-        if (vn > 0) {
-          bv.x -= 1.75 * vn * nx;
-          bv.z -= 1.75 * vn * nz;
-          soundEngine.playPaperPop();
-        }
-      }
-
-      // Bounce cleanly off static props & Yumi!
-      for (let c = 0; c < CAROUSEL_STATIC_COLLIDERS.length; c++) {
-        const col = CAROUSEL_STATIC_COLLIDERS[c];
-        const dx = bp.x - col.x;
-        const dz = bp.z - col.z;
-        const d = Math.hypot(dx, dz);
-        const minD = col.radius + ballR;
-        if (d < minD && d > 0.001) {
-          const nx = dx / d;
-          const nz = dz / d;
-          bp.x = col.x + nx * minD;
-          bp.z = col.z + nz * minD;
           const vn = bv.x * nx + bv.z * nz;
           if (vn < 0) {
-            bv.x -= 1.65 * vn * nx;
-            bv.z -= 1.65 * vn * nz;
+            bv.x -= 1.55 * vn * nx;
+            bv.z -= 1.55 * vn * nz;
           }
         }
       }
 
-      // Yumi soft bump collision
-      const mdx = bp.x - anim.position[0];
-      const mdz = bp.z - anim.position[2];
-      const md = Math.hypot(mdx, mdz);
-      if (md < 0.62 && md > 0.001 && bp.y < 1.1) {
-        const nx = mdx / md;
-        const nz = mdz / md;
-        bp.x = anim.position[0] + nx * 0.62;
-        bp.z = anim.position[2] + nz * 0.62;
-        const vn = bv.x * nx + bv.z * nz;
-        if (vn < 0) {
-          bv.x -= 1.55 * vn * nx;
-          bv.z -= 1.55 * vn * nz;
-        }
-      }
+      if (bv.lengthSq() > 0.0008 || bp.y > ballR + 0.004) {
+        bv.y -= 15.2 * dt;
+        bp.x += bv.x * dt;
+        bp.y += bv.y * dt;
+        bp.z += bv.z * dt;
 
-      // True rolling quaternion rotation matching exact XZ velocity vector (zero GC!)
-      const horizSpeed = Math.hypot(bv.x, bv.z);
-      if (ballMeshRef.current && horizSpeed > 0.01) {
-        _rollAxis.set(bv.z, 0, -bv.x).normalize();
-        const angle = (horizSpeed * dt) / ballR;
-        _rollQuat.setFromAxisAngle(_rollAxis, angle);
-        ballMeshRef.current.quaternion.premultiply(_rollQuat);
+        // Ground bounce + rolling friction
+        if (bp.y <= ballR) {
+          bp.y = ballR;
+          if (Math.abs(bv.y) > 0.72) {
+            bv.y = -bv.y * 0.62;
+            soundEngine.playBallKick();
+          } else {
+            bv.y = 0;
+          }
+          const damp = Math.exp(-1.55 * dt);
+          bv.x *= damp;
+          bv.z *= damp;
+          if (Math.hypot(bv.x, bv.z) < 0.04) {
+            bv.x = 0;
+            bv.z = 0;
+          }
+        }
+
+        // Disc edge bounce (`r = CAROUSEL_WALKABLE_RADIUS`)
+        const distR = Math.hypot(bp.x, bp.z);
+        const maxBallR = CAROUSEL_WALKABLE_RADIUS - 0.1;
+        if (distR > maxBallR && distR > 0.001) {
+          const nx = bp.x / distR;
+          const nz = bp.z / distR;
+          bp.x = nx * maxBallR;
+          bp.z = nz * maxBallR;
+          const vn = bv.x * nx + bv.z * nz;
+          if (vn > 0) {
+            bv.x -= 1.75 * vn * nx;
+            bv.z -= 1.75 * vn * nz;
+            soundEngine.playPaperPop();
+          }
+        }
+
+        // Bounce cleanly off static props (excluding blocks since ball bowls blocks!)
+        for (let c = 0; c < CAROUSEL_STATIC_COLLIDERS.length; c++) {
+          const col = CAROUSEL_STATIC_COLLIDERS[c];
+          if (col.id === 'blocks') continue;
+          const dx = bp.x - col.x;
+          const dz = bp.z - col.z;
+          const d = Math.hypot(dx, dz);
+          const minD = col.radius + ballR;
+          if (d < minD && d > 0.001) {
+            const nx = dx / d;
+            const nz = dz / d;
+            bp.x = col.x + nx * minD;
+            bp.z = col.z + nz * minD;
+            const vn = bv.x * nx + bv.z * nz;
+            if (vn < 0) {
+              bv.x -= 1.65 * vn * nx;
+              bv.z -= 1.65 * vn * nz;
+            }
+          }
+        }
+
+        // True rolling quaternion rotation matching exact XZ velocity vector (zero GC!)
+        const horizSpeed = Math.hypot(bv.x, bv.z);
+        if (ballMeshRef.current && horizSpeed > 0.01) {
+          _rollAxis.set(bv.z, 0, -bv.x).normalize();
+          const angle = (horizSpeed * dt) / ballR;
+          _rollQuat.setFromAxisAngle(_rollAxis, angle);
+          ballMeshRef.current.quaternion.premultiply(_rollQuat);
+        }
       }
     }
 
@@ -2727,7 +3024,7 @@ function CarouselShellCupsBallAndBlocks() {
     }
     if (ballShadowRef.current) {
       const lift = Math.max(0, bp.y - ballR);
-      const sc = Math.max(0.45, 1.0 - lift * 0.25);
+      const sc = Math.max(0.42, 1.0 - lift * 0.28);
       ballShadowRef.current.scale.setScalar(sc);
     }
     if (!anim.ballWorldPos) {
@@ -2738,10 +3035,14 @@ function CarouselShellCupsBallAndBlocks() {
       anim.ballWorldPos[2] = bp.z;
     }
 
-    // --- C. Live 3D Rigid-Body Topple/Tumble & Spring Re-Stack for the 3 Halftone Blocks ---
+    // --- C. Full World-Space Rigid-Body Physics, Lifting, Bowling & Head-Bonk for the 3 Halftone Blocks ---
     if (carouselLiveRef.blocksToppleSeq !== lastToppleSeqRef.current) {
       lastToppleSeqRef.current = carouselLiveRef.blocksToppleSeq;
       triggerToppleBlocks();
+    }
+    if (carouselLiveRef.blocksRestackSeq !== lastRestackSeqRef.current) {
+      lastRestackSeqRef.current = carouselLiveRef.blocksRestackSeq;
+      blocksRestackingRef.current = true;
     }
     if (worldStore.physicsBlocks.length !== lastBlockCountRef.current) {
       lastBlockCountRef.current = worldStore.physicsBlocks.length;
@@ -2753,19 +3054,50 @@ function CarouselShellCupsBallAndBlocks() {
     }
 
     const bodies = blockBodiesRef.current;
+    const ballSpeedNow = Math.hypot(bv.x, bv.y, bv.z);
     let allRestacked = true;
+    const nowPerf = performance.now();
+
     for (let i = 0; i < 3; i++) {
       const b = bodies[i];
       const grp = blockRefs.current[i];
       if (!grp) continue;
 
-      if (blocksRestackingRef.current) {
-        const rest = BLOCK_REST_POS[i];
+      const isThisCarried =
+        carouselLiveRef.carriedObject === 'block' && carouselLiveRef.carriedBlockIndex === i;
+      const isThisDragged =
+        dragStateRef.current.kind === 'block' &&
+        dragStateRef.current.moved &&
+        dragStateRef.current.blockIdx === i;
+
+      if (isThisCarried) {
+        // Physically lock the actual 3D halftone cube between Yumi's two white sphere hands!
+        const [cx, cy, cz] = carouselLiveRef.carryAnchorWorldPos;
+        const ease = 1 - Math.exp(-18 * dt);
+        b.px += (cx - b.px) * ease;
+        b.py += (Math.max(0.24, cy) - b.py) * ease;
+        b.pz += (cz - b.pz) * ease;
+        b.rx += (0 - b.rx) * ease;
+        b.ry += (anim.facingAngle - b.ry) * ease;
+        b.rz += (0 - b.rz) * ease;
+        b.vx = 0;
+        b.vy = 0;
+        b.vz = 0;
+        b.avx = 0;
+        b.avy = 0;
+        b.avz = 0;
+        allRestacked = false;
+      } else if (isThisDragged) {
+        allRestacked = false;
+      } else if (blocksRestackingRef.current) {
+        const restX = CAROUSEL_ANCHORS.blocks[0] + BLOCK_REST_POS[i][0];
+        const restY = BLOCK_REST_POS[i][1];
+        const restZ = CAROUSEL_ANCHORS.blocks[2] + BLOCK_REST_POS[i][2];
         const restYaw = BLOCK_REST_YAW[i];
         const ease = 1 - Math.exp(-8.2 * dt);
-        b.px += (rest[0] - b.px) * ease;
-        b.py += (rest[1] - b.py) * ease;
-        b.pz += (rest[2] - b.pz) * ease;
+        b.px += (restX - b.px) * ease;
+        b.py += (restY - b.py) * ease;
+        b.pz += (restZ - b.pz) * ease;
         b.rx += (0 - b.rx) * ease;
         b.ry += (restYaw - b.ry) * ease;
         b.rz += (0 - b.rz) * ease;
@@ -2775,54 +3107,140 @@ function CarouselShellCupsBallAndBlocks() {
         b.avx = 0;
         b.avy = 0;
         b.avz = 0;
-        if (Math.hypot(b.px - rest[0], b.py - rest[1], b.pz - rest[2]) > 0.015) {
+        if (Math.hypot(b.px - restX, b.py - restY, b.pz - restZ) > 0.015) {
           allRestacked = false;
         }
-      } else if (blocksScatteredRef.current) {
-        b.vy -= 14.8 * dt;
-        b.px += b.vx * dt;
-        b.py += b.vy * dt;
-        b.pz += b.vz * dt;
-        b.rx += b.avx * dt;
-        b.ry += b.avy * dt;
-        b.rz += b.avz * dt;
-
-        // Floor impact & tumble damping
-        if (b.py <= 0.18) {
-          b.py = 0.18;
-          if (Math.abs(b.vy) > 0.65) {
-            b.vy = -b.vy * 0.44;
-            soundEngine.playPaperPop();
-          } else {
-            b.vy = 0;
-          }
-          const damp = Math.exp(-4.6 * dt);
-          b.vx *= damp;
-          b.vz *= damp;
-          b.avx *= damp;
-          b.avy *= damp;
-          b.avz *= damp;
-          // Settle flat onto nearest 90° cube face once nearly stopped
-          if (Math.hypot(b.vx, b.vz) < 0.08 && Math.abs(b.vy) < 0.05) {
-            const snapX = Math.round(b.rx / (Math.PI * 0.5)) * (Math.PI * 0.5);
-            const snapZ = Math.round(b.rz / (Math.PI * 0.5)) * (Math.PI * 0.5);
-            b.rx += (snapX - b.rx) * Math.min(1, dt * 10);
-            b.rz += (snapZ - b.rz) * Math.min(1, dt * 10);
+      } else {
+        // Ball ↔ Block Bowling Collision (rolling or thrown ball knocks stacked blocks flying!)
+        if (!isBallCarried && !isBallDragged && ballSpeedNow > 0.95) {
+          const bdx = b.px - bp.x;
+          const bdy = b.py - bp.y;
+          const bdz = b.pz - bp.z;
+          const bd = Math.hypot(bdx, bdy, bdz);
+          if (bd < 0.56 && bd > 0.001) {
+            if (!blocksScatteredRef.current) {
+              triggerToppleBlocks();
+              worldStore.recordPhysicalEvent('[the rolling ball bowled over the halftone blocks]');
+              soundEngine.playBlockTopple(3);
+            }
+            const nx = bdx / bd;
+            const nz = bdz / bd;
+            b.vx += bv.x * 0.72 + nx * 1.4;
+            b.vy = Math.max(b.vy, 1.9);
+            b.vz += bv.z * 0.72 + nz * 1.4;
+            b.avx += (Math.random() - 0.5) * 9;
+            b.avz += (Math.random() - 0.5) * 9;
+            bv.x *= 0.65;
+            bv.z *= 0.65;
           }
         }
-        // Keep blocks safely within local scatter zone so they never fall off the disc
-        const localR = Math.hypot(b.px, b.pz);
-        if (localR > 1.85) {
-          const s = 1.85 / localR;
-          b.px *= s;
-          b.pz *= s;
-          b.vx *= -0.5;
-          b.vz *= -0.5;
+
+        // Yumi ↔ Loose Block solid push OR falling-block Head-Bonk ("ow... the blocks are mean.")!
+        const ydx = b.px - anim.position[0];
+        const ydz = b.pz - anim.position[2];
+        const yd = Math.hypot(ydx, ydz);
+        if (yd < 0.56 && yd > 0.001) {
+          if (b.py > 0.62 && b.vy < -0.75 && nowPerf - lastBonkAtRef.current > 2400) {
+            // REAL HEAD BONK!
+            lastBonkAtRef.current = nowPerf;
+            const nx = ydx / yd;
+            const nz = ydz / yd;
+            b.vx = nx * 2.2;
+            b.vy = 2.6;
+            b.vz = nz * 2.2;
+            b.avx = 7.5;
+            b.avz = -6.5;
+            soundEngine.playBonkBoing();
+            carouselStore.triggerBodyRecoil(-0.14, 0.16);
+            carouselStore.triggerYumiDizzy(3600);
+            worldStore.recordPhysicalEvent('[a falling halftone block bonked Yumi on the head]');
+            speakCarouselPropReaction('blocks', 'annoyed', {
+              durationMs: 4200,
+              overrideText: '...ow. the blocks are mean.',
+            });
+          } else if (blocksScatteredRef.current && b.py < 0.45) {
+            // Solid floor-level push when Yumi walks into a scattered cube!
+            const nx = ydx / yd;
+            const nz = ydz / yd;
+            b.px = anim.position[0] + nx * 0.56;
+            b.pz = anim.position[2] + nz * 0.56;
+            const miSpd = Math.hypot(anim.velocity[0] || 0, anim.velocity[1] || 0);
+            if (miSpd > 0.25) {
+              b.vx = (anim.velocity[0] || 0) * 0.95 + nx * 0.85;
+              b.vz = (anim.velocity[1] || 0) * 0.95 + nz * 0.85;
+              b.avy += (Math.random() - 0.5) * 3.5;
+            }
+          }
+        }
+
+        // Integrate rigid-body gravity & tumble whenever scattered or moving
+        if (
+          blocksScatteredRef.current ||
+          Math.abs(b.vx) > 0.02 ||
+          Math.abs(b.vy) > 0.02 ||
+          Math.abs(b.vz) > 0.02 ||
+          b.py > 0.2
+        ) {
+          const isRestStackedTop = !blocksScatteredRef.current && i === 2;
+          if (!isRestStackedTop) {
+            b.vy -= 15.2 * dt;
+            b.px += b.vx * dt;
+            b.py += b.vy * dt;
+            b.pz += b.vz * dt;
+            b.rx += b.avx * dt;
+            b.ry += b.avy * dt;
+            b.rz += b.avz * dt;
+
+            if (b.py <= 0.18) {
+              b.py = 0.18;
+              if (Math.abs(b.vy) > 0.65) {
+                b.vy = -b.vy * 0.42;
+                soundEngine.playBlockThud();
+              } else {
+                b.vy = 0;
+              }
+              const damp = Math.exp(-4.6 * dt);
+              b.vx *= damp;
+              b.vz *= damp;
+              b.avx *= damp;
+              b.avy *= damp;
+              b.avz *= damp;
+              if (Math.hypot(b.vx, b.vz) < 0.08 && Math.abs(b.vy) < 0.05) {
+                const snapX = Math.round(b.rx / (Math.PI * 0.5)) * (Math.PI * 0.5);
+                const snapZ = Math.round(b.rz / (Math.PI * 0.5)) * (Math.PI * 0.5);
+                b.rx += (snapX - b.rx) * Math.min(1, dt * 10);
+                b.rz += (snapZ - b.rz) * Math.min(1, dt * 10);
+              }
+            }
+            // Keep scattered/thrown blocks safely inside the floating circular disc!
+            const discR = Math.hypot(b.px, b.pz);
+            const maxDiscR = CAROUSEL_WALKABLE_RADIUS - 0.22;
+            if (discR > maxDiscR && discR > 0.001) {
+              const nx = b.px / discR;
+              const nz = b.pz / discR;
+              b.px = nx * maxDiscR;
+              b.pz = nz * maxDiscR;
+              const vn = b.vx * nx + b.vz * nz;
+              if (vn > 0) {
+                b.vx -= 1.5 * vn * nx;
+                b.vz -= 1.5 * vn * nz;
+              }
+            }
+          }
         }
       }
 
       grp.position.set(b.px, b.py, b.pz);
       grp.rotation.set(b.rx, b.ry, b.rz);
+      const bSh = blockShadowRefs.current[i];
+      if (bSh) {
+        bSh.position.set(b.px, 0.011, b.pz);
+        const lift = Math.max(0, b.py - 0.18);
+        bSh.scale.setScalar(Math.max(0.45, 1.0 - lift * 0.28));
+      }
+      carouselLiveRef.blockWorldPositions[i][0] = b.px;
+      carouselLiveRef.blockWorldPositions[i][1] = b.py;
+      carouselLiveRef.blockWorldPositions[i][2] = b.pz;
     }
     if (blocksRestackingRef.current && allRestacked) {
       blocksRestackingRef.current = false;
@@ -2954,20 +3372,44 @@ function CarouselShellCupsBallAndBlocks() {
         </mesh>
       </group>
 
-      {/* Ep 1 Iconic Halftone White Ball ("it is the ball.") with Full 3D Rigid-Body Physics */}
+      {/* Ep 1 Iconic Halftone White Ball ("it is the ball.") — Tap to Roll, Drag to Lift & Toss! */}
       <group
         ref={ballRootRef}
         position={[CAROUSEL_ANCHORS.ball[0], 0, CAROUSEL_ANCHORS.ball[2]]}
         onPointerOver={(e) => {
           e.stopPropagation();
-          setHover(true, 'the ball · tap to roll');
+          setHover(true, 'the ball · tap to roll · drag to lift & toss');
         }}
         onPointerOut={() => setHover(false)}
-        onClick={(e) => {
-          if (worldStore.getState().drawMode || e.delta > 6) return;
+        onPointerDown={(e) => {
+          if (worldStore.getState().drawMode) return;
           e.stopPropagation();
           soundEngine.unlock();
-          soundEngine.playPaperPop();
+          const ds = dragStateRef.current;
+          ds.kind = 'ball';
+          ds.blockIdx = -1;
+          ds.pointerId = e.pointerId;
+          ds.downClientX = e.clientX;
+          ds.downClientY = e.clientY;
+          ds.moved = false;
+          ds.prevWorldX = ballPosRef.current.x;
+          ds.prevWorldZ = ballPosRef.current.z;
+          ds.velX = 0;
+          ds.velZ = 0;
+          ds.lastMoveMs = performance.now();
+          carouselLiveRef.userDraggingProp = true;
+        }}
+        onClick={(e) => {
+          if (worldStore.getState().drawMode || e.delta > 8) return;
+          e.stopPropagation();
+          soundEngine.unlock();
+          soundEngine.playBallKick();
+          if (carouselLiveRef.carriedObject === 'ball') {
+            const ang = worldStore.anim.facingAngle;
+            carouselStore.dropOrThrowCarriedObject('throw', Math.sin(ang), Math.cos(ang), 5.2);
+            speakCarouselPropReaction('ball', 'happy', { durationMs: 3200 });
+            return;
+          }
           const ang = Math.atan2(
             ballPosRef.current.z - worldStore.anim.position[2],
             ballPosRef.current.x - worldStore.anim.position[0],
@@ -2997,57 +3439,89 @@ function CarouselShellCupsBallAndBlocks() {
         </group>
       </group>
 
-      {/* Ep 3 / Ep 8 / Short "Blocks are mean." Interactive Toppling & Re-Stacking Halftone Cubes */}
-      <group
-        position={CAROUSEL_ANCHORS.blocks}
-        onPointerOver={(e) => {
-          e.stopPropagation();
-          setHover(
-            true,
-            blocksScatteredRef.current
-              ? 'halftone blocks · tap to stack back up'
-              : 'halftone blocks · tap to knock over',
-          );
-        }}
-        onPointerOut={() => setHover(false)}
-        onClick={(e) => {
-          if (worldStore.getState().drawMode || e.delta > 6) return;
-          e.stopPropagation();
-          soundEngine.unlock();
-          soundEngine.playPaperPop();
-          worldStore.anim.lookTarget = [
-            CAROUSEL_ANCHORS.blocks[0],
-            0.35,
-            CAROUSEL_ANCHORS.blocks[2],
-          ];
-          if (!blocksScatteredRef.current) {
-            triggerToppleBlocks();
-            worldStore.recordPhysicalEvent('[user knocked over the stack of halftone blocks]');
-            worldStore.commandWalkTo(
-              CAROUSEL_ANCHORS.blocks[0] - 0.85,
-              CAROUSEL_ANCHORS.blocks[2] + 0.45,
-              false,
-            );
-            speakCarouselPropReaction('blocks', 'annoyed', { durationMs: 4000 });
-          } else {
-            blocksRestackingRef.current = true;
-            worldStore.recordPhysicalEvent('[user stacked the halftone blocks back up]');
-            speakCarouselPropReaction('blocks', 'happy', { durationMs: 3400 });
-          }
-        }}
-      >
+      {/* Ep 3 / Ep 8 / Short "Blocks are mean." Interactive World-Space Liftable, Throwable & Bonkable Halftone Cubes */}
+      <group name="carousel_world_blocks">
         {BLOCK_REST_POS.map((pos, idx) => (
-          <group
-            key={`cblk_${idx}`}
-            ref={(el) => {
-              blockRefs.current[idx] = el;
-            }}
-            position={pos}
-            rotation={[0, BLOCK_REST_YAW[idx], 0]}
-          >
-            <mesh geometry={blockGeo} material={blockMat} castShadow receiveShadow />
-            <mesh geometry={blockGeo} material={outlineMat} scale={[1.07, 1.07, 1.07]} />
-            <lineSegments geometry={blockEdgesGeo} material={edgeMat} />
+          <group key={`cblk_wrap_${idx}`}>
+            <mesh
+              ref={(el) => {
+                blockShadowRefs.current[idx] = el;
+              }}
+              position={[CAROUSEL_ANCHORS.blocks[0] + pos[0], 0.011, CAROUSEL_ANCHORS.blocks[2] + pos[2]]}
+              rotation={[-Math.PI / 2, 0, 0]}
+              raycast={NOOP_RAYCAST}
+            >
+              <circleGeometry args={[0.29, 16]} />
+              <meshBasicMaterial map={shadowTex} transparent opacity={0.34} depthWrite={false} />
+            </mesh>
+            <group
+              ref={(el) => {
+                blockRefs.current[idx] = el;
+              }}
+              position={[CAROUSEL_ANCHORS.blocks[0] + pos[0], pos[1], CAROUSEL_ANCHORS.blocks[2] + pos[2]]}
+              rotation={[0, BLOCK_REST_YAW[idx], 0]}
+              onPointerOver={(e) => {
+                e.stopPropagation();
+                setHover(
+                  true,
+                  blocksScatteredRef.current
+                    ? 'halftone block · tap to stack · drag to lift & drop'
+                    : 'halftone block · tap to topple · drag to lift & drop',
+                );
+              }}
+              onPointerOut={() => setHover(false)}
+              onPointerDown={(e) => {
+                if (worldStore.getState().drawMode) return;
+                e.stopPropagation();
+                soundEngine.unlock();
+                const b = blockBodiesRef.current[idx];
+                const ds = dragStateRef.current;
+                ds.kind = 'block';
+                ds.blockIdx = idx;
+                ds.pointerId = e.pointerId;
+                ds.downClientX = e.clientX;
+                ds.downClientY = e.clientY;
+                ds.moved = false;
+                ds.prevWorldX = b.px;
+                ds.prevWorldZ = b.pz;
+                ds.velX = 0;
+                ds.velZ = 0;
+                ds.lastMoveMs = performance.now();
+                carouselLiveRef.userDraggingProp = true;
+              }}
+              onClick={(e) => {
+                if (worldStore.getState().drawMode || e.delta > 8) return;
+                e.stopPropagation();
+                soundEngine.unlock();
+                soundEngine.playBlockThud();
+                const b = blockBodiesRef.current[idx];
+                worldStore.anim.lookTarget = [b.px, Math.max(0.35, b.py), b.pz];
+                if (carouselLiveRef.carriedObject === 'block' && carouselLiveRef.carriedBlockIndex === idx) {
+                  const ang = worldStore.anim.facingAngle;
+                  carouselStore.dropOrThrowCarriedObject('throw', Math.sin(ang), Math.cos(ang), 4.4);
+                  speakCarouselPropReaction('blocks', 'smug', { durationMs: 3200 });
+                  return;
+                }
+                if (!blocksScatteredRef.current) {
+                  triggerToppleBlocks();
+                  worldStore.recordPhysicalEvent('[user knocked over the stack of halftone blocks]');
+                  worldStore.commandWalkTo(
+                    CAROUSEL_ANCHORS.blocks[0] - 0.85,
+                    CAROUSEL_ANCHORS.blocks[2] + 0.45,
+                    false,
+                  );
+                  speakCarouselPropReaction('blocks', 'annoyed', { durationMs: 4000 });
+                } else {
+                  blocksRestackingRef.current = true;
+                  worldStore.recordPhysicalEvent('[user stacked the halftone blocks back up]');
+                  speakCarouselPropReaction('blocks', 'happy', { durationMs: 3400 });
+                }
+              }}
+            >
+              <mesh geometry={blockGeo} material={blockMat} castShadow receiveShadow />
+              <mesh geometry={blockGeo} material={outlineMat} scale={[1.07, 1.07, 1.07]} />
+              <lineSegments geometry={blockEdgesGeo} material={edgeMat} />
+            </group>
           </group>
         ))}
       </group>

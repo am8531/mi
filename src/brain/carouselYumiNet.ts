@@ -214,6 +214,11 @@ export interface CarouselReplyActionDirective {
   triggerDizzy?: boolean;
   openLatestMail?: boolean;
   sitBench?: boolean;
+  pickUpObject?: 'ball' | 'block' | 'lantern' | 'watering_can';
+  throwCarried?: boolean;
+  dropCarried?: boolean;
+  toppleBlocks?: boolean;
+  restackBlocks?: boolean;
 }
 
 export interface CarouselBuiltInReplyResult extends BuiltInReplyResult {
@@ -1750,12 +1755,21 @@ export function synthesizeCarouselYumiReply(
     } else if (/\bin\s+front\s+of\s+you\b/.test(lower) && aheadObj) {
       reply = `...right in front of me is the ${aheadObj.canonicalName.toLowerCase()}.`;
     } else if (/\bholding\b/.test(lower)) {
+      const carriedNow = carouselLiveRef.carriedObject;
       reply =
-        heldPropNow && heldPropNow !== 'none'
-          ? `...i'm holding the ${heldPropNow.replace(/_/g, ' ')}.`
-          : cs.activeMailCard
-            ? `...holding a postcard from ${cs.activeMailCard.author.toLowerCase()}.`
-            : '...my mittens are empty right now.';
+        carriedNow === 'ball'
+          ? '...holding the white ball in both hands. heavier than it looks.'
+          : carriedNow === 'block'
+            ? '...carrying a halftone block. my arms feel it.'
+            : carriedNow === 'lantern'
+              ? '...carrying the warm amber lantern.'
+              : carriedNow === 'watering_can'
+                ? '...holding the little watering can.'
+                : heldPropNow && heldPropNow !== 'none'
+                  ? `...i'm holding the ${heldPropNow.replace(/_/g, ' ')}.`
+                  : cs.activeMailCard
+                    ? `...holding a postcard from ${cs.activeMailCard.author.toLowerCase()}.`
+                    : '...my mittens are empty right now.';
     } else if (isSittingNow) {
       reply = '...sitting quietly on the gazebo bench, resting my feet.';
     } else if (isDrawingNow) {
@@ -1999,19 +2013,93 @@ export function synthesizeCarouselYumiReply(
       thought = 'starting ep 10 three-cup shell game';
     }
   }
-  // 5d. Ep 1–3 The Ball
-  else if (/\b(ball|kick|roll|bounce)\b/.test(lower)) {
-    strategy = 'playful_tease';
-    applyBundle(pickSynced('ball', sulky ? 'annoyed' : dominantExpert === 'mischievous' ? 'smug' : 'happy'));
-    carouselAction = { walkTo: 'ball', lookAt: 'ball', kickBall: true };
-    thought = 'interacting with canonical grey ball';
+  // 5d-0. Explicit Put Down / Drop / Throw Whatever Yumi Is Carrying!
+  else if (
+    /\b(put\s+(?:it|that|the\s+(?:ball|block|lantern))\s+down|set\s+(?:it|that|the\s+(?:ball|block|lantern))\s+down|drop\s+(?:it|that|the\s+(?:ball|block|lantern))|let\s+go)\b/.test(
+      lower,
+    )
+  ) {
+    strategy = 'quiet_presence';
+    if (carouselLiveRef.carriedObject !== 'none' || ws.portableLanternCarried) {
+      emo = 'neutral';
+      forcedPreset = 'soft_content';
+      reply = pickCarouselLine(
+        ['...setting it down gently. oof, my arms.', '...okay. back onto the snow it goes.', '...putting it down right here.'],
+        seedHint,
+      );
+      carouselAction = { dropCarried: true };
+    } else {
+      emo = 'curious';
+      forcedPreset = 'curious_headtilt';
+      reply = '...my hands are already empty though.';
+    }
+    thought = 'physical drop / set-down command';
   }
-  // 5e. Ep 2–3 Mean Wooden Blocks
+  // 5d. Ep 1–3 The Ball (supports lift/carry, throw/toss, AND kick/roll!)
+  else if (/\b(ball|kick|roll|bounce)\b/.test(lower)) {
+    const wantsLift = /\b(pick\s+up|lift|carry|hold|grab|bring|scoop)\b/.test(lower);
+    const wantsThrow = /\b(throw|toss|fling|yeet|chuck)\b/.test(lower);
+    strategy = 'playful_tease';
+    if (wantsThrow) {
+      applyBundle(pickSynced('ball', sulky ? 'annoyed' : 'happy'));
+      reply = pickCarouselLine(
+        ['...hup! throwing the ball!', '...here it goes— catch!', '...heaving it across the disc.'],
+        seedHint,
+      );
+      carouselAction = { walkTo: 'ball', lookAt: 'ball', throwCarried: true, pickUpObject: 'ball' };
+      thought = 'physically throwing the halftone ball';
+    } else if (wantsLift) {
+      applyBundle(pickSynced('ball', sulky ? 'annoyed' : 'happy'));
+      reply = pickCarouselLine(
+        ['...oof, got it. cradling the ball in both hands.', '...picked up the ball. want me to throw it?', '...holding the ball. rounder and heavier up close.'],
+        seedHint,
+      );
+      carouselAction = { walkTo: 'ball', lookAt: 'ball', pickUpObject: 'ball' };
+      thought = 'physically lifting & carrying the halftone ball';
+    } else {
+      applyBundle(pickSynced('ball', sulky ? 'annoyed' : dominantExpert === 'mischievous' ? 'smug' : 'happy'));
+      carouselAction = { walkTo: 'ball', lookAt: 'ball', kickBall: true };
+      thought = 'interacting with canonical grey ball';
+    }
+  }
+  // 5e. Ep 2–3 Mean Wooden Blocks (supports lift/carry, throw/toss, knock over, AND re-stack!)
   else if (/\b(blocks?|stack|tower|cubes?)\b/.test(lower)) {
+    const wantsLift = /\b(pick\s+up|lift|carry|hold|grab|bring)\b/.test(lower);
+    const wantsThrow = /\b(throw|toss|fling|chuck)\b/.test(lower);
+    const wantsTopple = /\b(knock|topple|push|kick|tip|break)\b/.test(lower);
+    const wantsRestack = /\b(re-?stack|stack\s+(?:them|the\s+blocks|back)|fix|tidy|build)\b/.test(lower);
     strategy = 'share_observation';
-    applyBundle(pickSynced('blocks', sulky || Math.random() < 0.45 ? 'annoyed' : 'curious'));
-    carouselAction = { walkTo: 'blocks', lookAt: 'blocks' };
-    thought = 'ep 2-3 wooden blocks skepticism';
+    if (wantsThrow) {
+      applyBundle(pickSynced('blocks', 'smug'));
+      reply = pickCarouselLine(
+        ['...heavy block incoming. watch your toes.', '...hup! tossing this mean cube away.'],
+        seedHint,
+      );
+      carouselAction = { walkTo: 'blocks', lookAt: 'blocks', throwCarried: true, pickUpObject: 'block' };
+      thought = 'physically lifting & tossing a halftone block';
+    } else if (wantsLift) {
+      applyBundle(pickSynced('blocks', 'curious'));
+      reply = pickCarouselLine(
+        ['...oof. lifted a block. definitely heavy.', '...got one in both hands. where should i put it?', '...carrying a halftone cube. hope it behaves.'],
+        seedHint,
+      );
+      carouselAction = { walkTo: 'blocks', lookAt: 'blocks', pickUpObject: 'block' };
+      thought = 'physically lifting & carrying a heavy halftone block';
+    } else if (wantsTopple) {
+      applyBundle(pickSynced('blocks', 'annoyed'));
+      reply = '...knocks them right over. they started it.';
+      carouselAction = { walkTo: 'blocks', lookAt: 'blocks', toppleBlocks: true };
+      thought = 'toppling the halftone block tower';
+    } else if (wantsRestack) {
+      applyBundle(pickSynced('blocks', 'happy'));
+      reply = '...stacking them back up carefully. one, two, three.';
+      carouselAction = { walkTo: 'blocks', lookAt: 'blocks', restackBlocks: true };
+      thought = 're-stacking the halftone blocks';
+    } else {
+      applyBundle(pickSynced('blocks', sulky || Math.random() < 0.45 ? 'annoyed' : 'curious'));
+      carouselAction = { walkTo: 'blocks', lookAt: 'blocks' };
+      thought = 'ep 2-3 wooden blocks skepticism';
+    }
   }
   // 5f. Ep 6 Mini Carousel Music Box (aware if already spinning!)
   else if (/\b(carousel|music|waltz|song|wind\s+it|spin)\b/.test(lower)) {
@@ -2053,18 +2141,36 @@ export function synthesizeCarouselYumiReply(
     carouselAction = { walkTo: 'pine_tree', lookAt: 'pine_tree' };
     thought = `ep 12 winter pine tree (${cs.treeNotes.length} notes)`;
   }
-  // 5j. Ep 10–12 Warm Amber Lantern
+  // 5j. Ep 10–12 Warm Amber Lantern (supports physical lifting & carrying!)
   else if (/\b(lantern|lamp|light|amber|glow|dark|twilight|night)\b/.test(lower)) {
+    const wantsCarry = /\b(pick\s+up|lift|carry|hold|bring|take)\b/.test(lower);
     strategy = 'warm_reciprocate';
     applyBundle(pickSynced('lantern', sulky ? 'annoyed' : cs.era === 'twilight' ? 'sleepy' : 'happy'));
-    carouselAction = { walkTo: 'lantern', lookAt: 'lantern' };
+    if (wantsCarry) {
+      reply = pickCarouselLine(
+        ['...lifted the lantern. warm right against my cloak.', '...carrying the amber lantern with me now.'],
+        seedHint,
+      );
+      carouselAction = { walkTo: 'lantern', lookAt: 'lantern', pickUpObject: 'lantern' };
+    } else {
+      carouselAction = { walkTo: 'lantern', lookAt: 'lantern' };
+    }
     thought = 'ep 10-12 warm amber lantern';
   }
-  // 5k. Ep 9 Anonymous Mixed-Media Crayon Flowers (ZERO flower names!)
+  // 5k. Ep 9 Anonymous Mixed-Media Crayon Flowers (ZERO flower names! Supports real watering can lift & pour!)
   else if (/\b(flowers?|garden|crayon|petals?|bloom|plant|water(?:ing)?)\b/.test(lower)) {
+    const wantsWater = /\b(water|watering|pour|can)\b/.test(lower);
     strategy = 'share_observation';
     applyBundle(pickSynced('garden', sulky ? 'annoyed' : 'happy'));
-    carouselAction = { walkTo: 'garden', lookAt: 'garden' };
+    if (wantsWater) {
+      reply = pickCarouselLine(
+        ['...picking up the watering can. giving the crayon petals a drink.', '...pouring a little water over the garden.'],
+        seedHint,
+      );
+      carouselAction = { walkTo: 'garden', lookAt: 'garden', pickUpObject: 'watering_can' };
+    } else {
+      carouselAction = { walkTo: 'garden', lookAt: 'garden' };
+    }
     thought = `ep 9 anonymous crayon garden (${cs.viewerFlowers.length} flowers)`;
   }
   // 5l. Ep 5 Ink Easel & Live Sketches

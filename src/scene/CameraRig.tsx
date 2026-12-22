@@ -528,8 +528,16 @@ export function CameraRig() {
     const multiTouchLocked = isMultiTouchNavigationActive(nowPerf);
     controls.enableRotate = !multiTouchLocked && !isFirstPersonNow;
     controls.enabled =
-      !drawMode && !isDraggingProp && !anim.caressOrbitLocked && !multiTouchLocked && !isFirstPersonNow;
-    if ((anim.caressOrbitLocked || multiTouchLocked || isFirstPersonNow) && isUserInteracting.current) {
+      !drawMode &&
+      !isDraggingProp &&
+      !carouselLiveRef.userDraggingProp &&
+      !anim.caressOrbitLocked &&
+      !multiTouchLocked &&
+      !isFirstPersonNow;
+    if (
+      (anim.caressOrbitLocked || carouselLiveRef.userDraggingProp || multiTouchLocked || isFirstPersonNow) &&
+      isUserInteracting.current
+    ) {
       isUserInteracting.current = false;
       worldStore.setUserOrbitingCamera(false);
     }

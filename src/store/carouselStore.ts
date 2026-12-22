@@ -1,6 +1,16 @@
 import { useSyncExternalStore } from 'react';
 
 export type CarouselEra = 'ep12_winter' | 'daylight_void' | 'white_void' | 'twilight';
+export type CarouselCarriedObject = 'none' | 'ball' | 'block' | 'lantern' | 'watering_can';
+export type CarouselCarryEffortPhase = 'none' | 'squat_grab' | 'holding' | 'windup_throw';
+
+export const CAROUSEL_OBJECT_WEIGHTS: Record<CarouselCarriedObject, number> = {
+  none: 0,
+  ball: 0.45,
+  watering_can: 0.55,
+  lantern: 0.65,
+  block: 0.85,
+};
 
 export interface CarouselMailCard {
   id: string;
@@ -256,6 +266,39 @@ export const carouselLiveRef = {
   cupOrder: [0, 1, 2] as [number, number, number],
   /** Incremented whenever Yumi autonomously knocks over the wooden blocks. */
   blocksToppleSeq: 0,
+  /** Incremented whenever blocks should physically spring back into a neat 3-cube stack. */
+  blocksRestackSeq: 0,
+  /** Real 3D world object currently lifted & cradled by Yumi's two white sphere hands. */
+  carriedObject: 'none' as CarouselCarriedObject,
+  /** Which halftone block (0..2) is currently lifted when carriedObject === 'block'. */
+  carriedBlockIndex: -1,
+  /** Normalized physical mass of carried object (0 = empty, 0.85 = heavy halftone cube). */
+  carryWeight: 0,
+  /** Physical effort phase driving squat-grab crouch, weighted hold, and throw wind-up. */
+  carryEffortPhase: 'none' as CarouselCarryEffortPhase,
+  carryEffortUntil: 0,
+  /** Live world-space midpoint between Yumi's two hands (updated every frame in ChibiCharacter). */
+  carryAnchorWorldPos: [0, 0.56, 0.44] as [number, number, number],
+  /** One-shot physical throw/drop impulse consumed by CarouselCanonicalProps. */
+  throwObjectSeq: 0,
+  throwObjectKind: 'none' as 'none' | 'ball' | 'block',
+  throwBlockIndex: -1,
+  throwDir: [0, 0, 1] as [number, number, number],
+  throwPower: 5.2,
+  /** Physical body recoil impulse fed into Yumi's squash & pitch springs on impact/bonk/heave. */
+  bodyRecoilSeq: 0,
+  bodyRecoilSquash: 0,
+  bodyRecoilPitch: 0,
+  /** Live world-space centers of all 3 halftone blocks for Yumi collision & pickup targeting. */
+  blockWorldPositions: [
+    [CAROUSEL_ANCHORS.blocks[0] - 0.24, 0.18, CAROUSEL_ANCHORS.blocks[2] + 0.04],
+    [CAROUSEL_ANCHORS.blocks[0] + 0.24, 0.18, CAROUSEL_ANCHORS.blocks[2] - 0.05],
+    [CAROUSEL_ANCHORS.blocks[0] + 0.01, 0.54, CAROUSEL_ANCHORS.blocks[2] - 0.01],
+  ] as [[number, number, number], [number, number, number], [number, number, number]],
+  /** True while user is directly grabbing/dragging the ball or a block with pointer. */
+  userDraggingProp: false,
+  /** Incremented to trigger Yumi picking up & pouring the real 3D watering can. */
+  waterFlowersSeq: 0,
 };
 
 function loadPersisted(): Partial<
@@ -453,6 +496,68 @@ class CarouselStore {
 
   public triggerBlocksTopple(): void {
     carouselLiveRef.blocksToppleSeq += 1;
+  }
+
+  public triggerBlocksRestack(): void {
+    carouselLiveRef.blocksRestackSeq += 1;
+  }
+
+  public triggerWaterFlowers(): void {
+    carouselLiveRef.waterFlowersSeq += 1;
+  }
+
+  public triggerBodyRecoil(squash = -0.09, pitch = 0.12): void {
+    carouselLiveRef.bodyRecoilSquash = squash;
+    carouselLiveRef.bodyRecoilPitch = pitch;
+    carouselLiveRef.bodyRecoilSeq += 1;
+  }
+
+  /**
+   * Yumi physically squats, wraps both hands around a real 3D world object, and lifts it!
+   */
+  public pickUpWorldObject(kind: Exclude<CarouselCarriedObject, 'none'>, blockIndex = 2): void {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    carouselLiveRef.carriedObject = kind;
+    carouselLiveRef.carriedBlockIndex = kind === 'block' ? Math.max(0, Math.min(2, blockIndex)) : -1;
+    carouselLiveRef.carryWeight = CAROUSEL_OBJECT_WEIGHTS[kind];
+    carouselLiveRef.carryEffortPhase = 'squat_grab';
+    carouselLiveRef.carryEffortUntil = now + 420;
+    this.triggerBodyRecoil(-0.085 * carouselLiveRef.carryWeight, 0.14 * carouselLiveRef.carryWeight);
+  }
+
+  /**
+   * Yumi either sets down or physically heaves/throws the currently carried 3D world object.
+   */
+  public dropOrThrowCarriedObject(
+    mode: 'drop' | 'throw',
+    dirX = 0,
+    dirZ = 1,
+    power = 5.2,
+  ): CarouselCarriedObject {
+    const prev = carouselLiveRef.carriedObject;
+    if (prev === 'none') return 'none';
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const len = Math.hypot(dirX, dirZ) || 1;
+    const nx = dirX / len;
+    const nz = dirZ / len;
+
+    if (prev === 'ball' || prev === 'block') {
+      carouselLiveRef.throwObjectKind = prev;
+      carouselLiveRef.throwBlockIndex = prev === 'block' ? Math.max(0, carouselLiveRef.carriedBlockIndex) : -1;
+      carouselLiveRef.throwDir[0] = nx;
+      carouselLiveRef.throwDir[1] = mode === 'throw' ? 1 : 0;
+      carouselLiveRef.throwDir[2] = nz;
+      carouselLiveRef.throwPower = mode === 'throw' ? power : 1.15;
+      carouselLiveRef.throwObjectSeq += 1;
+    }
+
+    carouselLiveRef.carriedObject = 'none';
+    carouselLiveRef.carriedBlockIndex = -1;
+    carouselLiveRef.carryWeight = 0;
+    carouselLiveRef.carryEffortPhase = mode === 'throw' ? 'windup_throw' : 'squat_grab';
+    carouselLiveRef.carryEffortUntil = now + (mode === 'throw' ? 280 : 300);
+    this.triggerBodyRecoil(mode === 'throw' ? 0.095 : -0.055, mode === 'throw' ? 0.16 : 0.10);
+    return prev;
   }
 
   public triggerYumiCheering(durationMs = 2600): void {

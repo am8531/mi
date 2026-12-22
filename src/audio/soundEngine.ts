@@ -199,45 +199,70 @@ class SoundEngine {
     src.start(now, Math.random() * 0.25, 0.065);
   }
 
-  /** Tiny muted felt/paper footstep tap (60% quieter than legacy bounce) */
-  public playFootstep(): void {
+  /** Grounded felt/snow footstep tap scaled by carried weight (0 = light, 0.85 = heavy block) */
+  public playFootstep(weight = 0): void {
     const ctx = this.getContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const scale = this.gainScale() * miConfigRef.current.bodyAudio.footstepVolume;
+    const w = Math.max(0, Math.min(1, weight));
+    const scale = this.gainScale() * miConfigRef.current.bodyAudio.footstepVolume * (1 + w * 0.55);
     if (scale <= 0.001) return;
 
-    // Subtle muted felt thump
+    // Grounded body-mass low thump (deeper & slightly fuller when carrying heavy blocks/ball/lantern)
     const osc = ctx.createOscillator();
     const oscGain = ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(115 + Math.random() * 16, now);
-    osc.frequency.exponentialRampToValueAtTime(64, now + 0.036);
+    const startHz = 112 - w * 24 + Math.random() * 14;
+    osc.frequency.setValueAtTime(startHz, now);
+    osc.frequency.exponentialRampToValueAtTime(52 - w * 10, now + 0.044 + w * 0.015);
 
     oscGain.gain.setValueAtTime(0.0001, now);
-    oscGain.gain.linearRampToValueAtTime(0.02 * scale, now + 0.005);
-    oscGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.038);
+    oscGain.gain.linearRampToValueAtTime((0.026 + w * 0.018) * scale, now + 0.005);
+    oscGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.048 + w * 0.02);
 
     osc.connect(oscGain);
     oscGain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.042);
+    osc.stop(now + 0.075);
 
-    // Whisper-soft low-pass paper brush
+    // Whisper-soft low-pass snow/paper crunch
     const src = ctx.createBufferSource();
     src.buffer = this.getNoiseBuffer(ctx);
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(480, now);
+    lp.frequency.setValueAtTime(520 - w * 110, now);
     const noiseGain = ctx.createGain();
     noiseGain.gain.setValueAtTime(0.0001, now);
-    noiseGain.gain.linearRampToValueAtTime(0.011 * scale, now + 0.004);
-    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.034);
+    noiseGain.gain.linearRampToValueAtTime((0.014 + w * 0.008) * scale, now + 0.004);
+    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.04);
 
     src.connect(lp);
     lp.connect(noiseGain);
     noiseGain.connect(ctx.destination);
-    src.start(now, Math.random() * 0.25, 0.04);
+    src.start(now, Math.random() * 0.25, 0.048);
+  }
+
+  /** Tactile soft heave/thump when Yumi squats and lifts a heavy 3D block, ball, or lantern */
+  public playLiftHeave(weight = 0.6): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const w = Math.max(0.2, Math.min(1, weight));
+    const scale = this.gainScale();
+    if (scale <= 0.001) return;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(110 - w * 25, now);
+    osc.frequency.exponentialRampToValueAtTime(175 - w * 20, now + 0.09);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.055 * w * scale, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.15);
   }
 
   /** Crisp paper crinkle & pop when spawning a custom standee or folding paper plane */

@@ -212,6 +212,14 @@ export interface MiRigInput {
   isPeeking?: boolean;
   /** Raises both white sphere hands high beside Yumi's hat (`^ ^` + `u` victory cheer). */
   isCheering?: boolean;
+  /** Real 3D world object Yumi is physically gripping & carrying (drives hand grip & weight feel). */
+  carriedWorldObject?: 'none' | 'ball' | 'block' | 'lantern' | 'watering_can';
+  /** Normalized physical mass of carried world object (0..0.9). */
+  carryWeight?: number;
+  /** Physical lift/carry/throw effort phase. */
+  carryEffortPhase?: 'none' | 'squat_grab' | 'holding' | 'windup_throw';
+  /** Acceleration/deceleration forward/backward momentum lean (radians). */
+  bodyAccelPitch?: number;
 }
 
 export interface MiPalette {
@@ -3141,6 +3149,12 @@ export class MiCharacterRig {
   private hatBounceY = 0;
   private hatBounceVel = 0;
   private prevWalkHop = 0;
+  private carrySagY = 0;
+  private carrySagVel = 0;
+  private headLagPitch = 0;
+  private headLagPitchVel = 0;
+  private smoothAccelPitch = 0;
+  private prevStepIdx = 0;
   private lastAutoPopTime = -10;
   private lastEmotion = 'neutral';
   private wasSpeaking = false;
@@ -3498,29 +3512,85 @@ export class MiCharacterRig {
     this.smoothWalkAmp = lerp(this.smoothWalkAmp, targetAmp, 1.0 - Math.exp(-4.0 * dt));
 
     const isCarouselMode = Boolean(input.carouselMode);
-    this.walkCyclePhase += dt * ((isCarouselMode ? 7.6 : 6.8) * this.smoothWalkCadence) * Math.max(0.25, this.smoothWalkBlend);
+    const carriedWorldObj = input.carriedWorldObject ?? 'none';
+    const carryWeight = clamp(input.carryWeight ?? 0, 0, 1.0);
+    const carryEffortPhase = input.carryEffortPhase ?? 'none';
+    const walkRateScale = 1.0 - carryWeight * 0.18;
+    this.walkCyclePhase +=
+      dt *
+      ((isCarouselMode ? 7.2 : 6.8) * this.smoothWalkCadence * walkRateScale) *
+      Math.max(0.25, this.smoothWalkBlend);
     const breathSpeed = clamp(input.breathSpeed ?? 1.0, 0.6, 1.5);
     this.breathPhase += dt * 2.0 * breathSpeed;
 
+    // Grounded Gravity-Weighted Step Physics (parabolic gravity arc + crisp foot-plant impact squash!)
+    const stepIndex = Math.floor(this.walkCyclePhase / Math.PI);
+    const stepFrac = ((this.walkCyclePhase % Math.PI) + Math.PI) % Math.PI / Math.PI; // 0..1 per footstep
+    const gravityParabola = 4.0 * stepFrac * (1.0 - stepFrac); // true v0*t - 0.5*g*t^2 arc
     const stepWave = isCarouselMode
-      ? Math.abs(Math.sin(this.walkCyclePhase))
+      ? Math.pow(gravityParabola, 0.82)
       : 0.5 - 0.5 * Math.cos(this.walkCyclePhase * 2.0);
-    const walkHop = this.smoothWalkBlend * stepWave * (isCarouselMode ? 0.068 : 0.042) * this.smoothWalkAmp;
+    // Crisp foot-plant weight impact right as each foot touches down (first 26% of stride)
+    const plantPulse =
+      isCarouselMode && stepFrac < 0.26
+        ? Math.sin((stepFrac / 0.26) * Math.PI)
+        : 0;
+    const plantImpactSquash =
+      -this.smoothWalkBlend * plantPulse * (0.056 + carryWeight * 0.036) * this.smoothWalkAmp;
+    if (isCarouselMode && this.smoothWalkBlend > 0.35 && stepIndex !== this.prevStepIdx) {
+      this.prevStepIdx = stepIndex;
+      // Inject tactile downward mass impulse into head & carried object springs on each footfall!
+      this.headLagPitchVel += (0.55 + carryWeight * 0.45) * this.smoothWalkAmp;
+      this.carrySagVel -= (0.42 + carryWeight * 0.65) * this.smoothWalkAmp;
+    }
+
+    const walkHop =
+      this.smoothWalkBlend *
+      stepWave *
+      (isCarouselMode ? 0.062 * (1.0 - carryWeight * 0.32) : 0.042) *
+      this.smoothWalkAmp;
     const walkWaddle =
       this.smoothWalkBlend *
       Math.sin(this.walkCyclePhase) *
-      (isCarouselMode ? 0.072 : 0.052) *
+      (isCarouselMode ? 0.076 * (1.0 + carryWeight * 0.28) : 0.052) *
       this.smoothWalkAmp;
     const walkStepSquash =
-      this.smoothWalkBlend * (stepWave - 0.45) * (isCarouselMode ? 0.038 : 0.028) * this.smoothWalkAmp;
+      isCarouselMode
+        ? plantImpactSquash + this.smoothWalkBlend * (stepWave - 0.38) * 0.022 * this.smoothWalkAmp
+        : this.smoothWalkBlend * (stepWave - 0.45) * 0.028 * this.smoothWalkAmp;
 
-    // Secondary critically-damped hat brim bounce spring driven by hop vertical acceleration!
+    // Secondary critically-damped mass springs (hat brim, carried-load sag, head vertical bobble lag)
     const hopVel = (walkHop - this.prevWalkHop) / Math.max(dt, 0.004);
     this.prevWalkHop = walkHop;
-    const hatAccel = -180.0 * this.hatBounceY - 16.0 * this.hatBounceVel - hopVel * 0.24;
+    const hatAccel = -165.0 * this.hatBounceY - 15.0 * this.hatBounceVel - hopVel * 0.28;
     this.hatBounceVel += hatAccel * dt;
-    this.hatBounceY = clamp(this.hatBounceY + this.hatBounceVel * dt, -0.045, 0.065);
+    this.hatBounceY = clamp(this.hatBounceY + this.hatBounceVel * dt, -0.052, 0.072);
     this.hatContainer.position.y = 0.565 + this.hatBounceY;
+
+    const carryTargetSag = -carryWeight * 0.045;
+    const carryAccel = -135.0 * (this.carrySagY - carryTargetSag) - 14.5 * this.carrySagVel - hopVel * (0.22 + carryWeight * 0.25);
+    this.carrySagVel += carryAccel * dt;
+    this.carrySagY = clamp(this.carrySagY + this.carrySagVel * dt, -0.11, 0.055);
+
+    const headLagAccel = -120.0 * this.headLagPitch - 14.0 * this.headLagPitchVel - hopVel * 0.48;
+    this.headLagPitchVel += headLagAccel * dt;
+    this.headLagPitch = clamp(this.headLagPitch + this.headLagPitchVel * dt, -0.14, 0.16);
+
+    // Physical lift squat / carry counterbalance / throw lunge body weight posture
+    const squatDropY = carryEffortPhase === 'squat_grab' ? -0.075 : 0;
+    const squatScaleY = carryEffortPhase === 'squat_grab' ? -0.085 : -carryWeight * 0.028;
+    const effortPitch =
+      carryEffortPhase === 'squat_grab'
+        ? 0.22
+        : carryEffortPhase === 'windup_throw'
+          ? 0.18
+          : carriedWorldObj !== 'none'
+            ? -0.075 * carryWeight // slight backward counterbalance lean when carrying heavy objects!
+            : 0;
+
+    // Smooth acceleration/deceleration momentum pitch
+    const accelPitchTarget = clamp(input.bodyAccelPitch ?? 0, -0.16, 0.18);
+    this.smoothAccelPitch = lerp(this.smoothAccelPitch, accelPitchTarget, 1.0 - Math.exp(-9.0 * dt));
 
     // Orbiting yellow cartoon dizzy stars around Yumi's hat brim (Short "Cheater" & block bonks)
     const showDizzyStars = Boolean(input.isDizzy);
@@ -3535,20 +3605,24 @@ export class MiCharacterRig {
     const idleSway =
       (1.0 - this.smoothWalkBlend * 0.6) *
       Math.sin(this.elapsed * 1.25) *
-      0.012 *
+      (isCarouselMode ? 0.005 : 0.012) *
       clamp(input.cloakSwayAmp ?? 1.0, 0, 1.4);
 
     const slump = clamp(input.torsoSlump ?? 0, 0, 1);
-    const leanFwd = clamp(input.torsoLeanForward ?? 0, -0.14, 0.16) + slump * 0.05;
+    const leanFwd =
+      clamp(input.torsoLeanForward ?? 0, -0.16, 0.20) +
+      slump * 0.05 +
+      effortPitch +
+      this.smoothAccelPitch;
 
     const scaleBase = clamp(input.characterScale ?? 1.0, 0.75, 1.35);
-    const finalScaleY = scaleBase * popY * (1.0 + breath + walkStepSquash - slump * 0.025);
-    const finalScaleXZ = scaleBase * popXZ * (1.0 - (breath + walkStepSquash) * 0.45);
+    const finalScaleY = scaleBase * popY * (1.0 + breath + walkStepSquash + squatScaleY - slump * 0.025);
+    const finalScaleXZ = scaleBase * popXZ * (1.0 - (breath + walkStepSquash + squatScaleY) * 0.48);
     this.bodyGroup.scale.set(finalScaleXZ, finalScaleY, finalScaleXZ);
-    this.bodyGroup.position.y = -0.04 * this.smoothSitBlend + walkHop;
-    const maxTiltRad = (clamp(input.maxCloakTiltDeg ?? 7.5, 4.0, 12.0) * Math.PI) / 180;
+    this.bodyGroup.position.y = Math.max(-0.08, -0.04 * this.smoothSitBlend + walkHop + squatDropY);
+    const maxTiltRad = (clamp(input.maxCloakTiltDeg ?? 8.5, 4.0, 13.0) * Math.PI) / 180;
     this.bodyGroup.rotation.z = clamp(walkWaddle + idleSway, -maxTiltRad, maxTiltRad);
-    this.bodyGroup.rotation.x = leanFwd;
+    this.bodyGroup.rotation.x = clamp(leanFwd, -0.22, 0.32);
 
     // Show & gently swing cute dangling legs while sitting on the bench!
     this.sittingLegsGroup.visible = this.smoothSitBlend > 0.35;
@@ -3613,9 +3687,9 @@ export class MiCharacterRig {
 
     this.bodyGroup.rotation.y = this.smoothBodyYaw;
     this.headPivot.rotation.set(
-      this.smoothHeadPitch,
+      this.smoothHeadPitch + this.headLagPitch,
       this.smoothHeadYaw - this.smoothBodyYaw,
-      this.smoothHeadRoll - walkWaddle * 0.35
+      this.smoothHeadRoll - walkWaddle * 0.42
     );
 
     // Update butterfly hat perch anchor height smoothly based on hat state
@@ -3711,6 +3785,53 @@ export class MiCharacterRig {
       rx = 0.20 + Math.cos(crank) * 0.065;
       ry = 0.48 + Math.sin(crank) * 0.065;
       rz = 0.39;
+    } else if (carriedWorldObj === 'ball') {
+      // Physically cradling the actual 3D white halftone ball (r=0.25) between BOTH hands with real weight sag!
+      const isSquat = carryEffortPhase === 'squat_grab';
+      const liftY = isSquat ? 0.34 : 0.56 + this.carrySagY;
+      const liftZ = isSquat ? 0.48 : 0.44;
+      lx = -0.255;
+      ly = liftY + bobL * 0.3;
+      lz = liftZ;
+      rx = 0.255;
+      ry = liftY + bobR * 0.3;
+      rz = liftZ;
+    } else if (carriedWorldObj === 'block') {
+      // Physically gripping & lifting a heavy 0.36m halftone cube with BOTH white sphere hands!
+      const isSquat = carryEffortPhase === 'squat_grab';
+      const liftY = isSquat ? 0.33 : 0.59 + this.carrySagY;
+      const liftZ = isSquat ? 0.46 : 0.42;
+      lx = -0.225;
+      ly = liftY + bobL * 0.25;
+      lz = liftZ;
+      rx = 0.225;
+      ry = liftY + bobR * 0.25;
+      rz = liftZ;
+    } else if (carriedWorldObj === 'lantern') {
+      // Carrying the real glowing amber lantern out in front on right hand with pendulum weight!
+      lx = -0.30;
+      ly = 0.44 + bobL * 0.6;
+      lz = 0.24;
+      rx = 0.24;
+      ry = 0.60 + this.carrySagY + bobR * 0.35;
+      rz = 0.42;
+    } else if (carriedWorldObj === 'watering_can') {
+      // Physically lifting & tilting the real 3D halftone watering can to pour over crayon flowers!
+      lx = -0.20;
+      ly = 0.52 + this.carrySagY;
+      lz = 0.36;
+      rx = 0.20;
+      ry = 0.55 + this.carrySagY;
+      rz = 0.42;
+      rightRotX = 0.48 + Math.sin(this.elapsed * 5.2) * 0.14;
+    } else if (carryEffortPhase === 'windup_throw') {
+      // Crisp follow-through lunge right after tossing a ball or block!
+      lx = -0.24;
+      ly = 0.66;
+      lz = 0.48;
+      rx = 0.24;
+      ry = 0.66;
+      rz = 0.48;
     } else if (isCarrying) {
       lx = -0.16;
       ly = 0.50 + bobL * 0.4;
@@ -3904,7 +4025,8 @@ export class MiCharacterRig {
     );
 
     this.contactShadow.visible = this.smoothSitBlend < 0.5;
-    const shadowScale = scaleBase * (1.0 - walkHop * 1.2);
+    const groundedPress = 1.0 + carryWeight * 0.12 - squatDropY * 1.1 - plantImpactSquash * 1.4;
+    const shadowScale = scaleBase * clamp(groundedPress - walkHop * 2.1, 0.72, 1.24);
     this.contactShadow.scale.set(shadowScale, shadowScale, 1);
 
     // Fast comic blink

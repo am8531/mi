@@ -827,16 +827,41 @@ class MiAutonomousLife {
             [bPos[0], 0.28, bPos[2]],
             signal,
             8_000,
-            0.74,
+            0.78,
           );
           if (!ok || signal.aborted) break;
-          worldStore.anim.soloActionPose = 'kicking';
-          const inward = Math.atan2(-bPos[0], -bPos[2]) + (Math.random() - 0.5) * 1.25;
-          worldStore.kickBall(Math.cos(inward), Math.sin(inward), 4.2 + Math.random() * 1.8);
-          this.speakCarouselActivity('ball', grudge >= 0.45 ? 'annoyed' : 'happy');
-          await sleepAbortable(650, signal);
-          worldStore.anim.soloActionPose = 'none';
-          await sleepAbortable(1300, signal);
+          // 50% of the time Yumi physically squats, lifts the real 3D ball in both hands, carries it, and tosses it!
+          if (Math.random() < 0.5 && carouselLiveRef.carriedObject === 'none') {
+            worldStore.anim.autonomousActivityLabel = 'Carrying the ball';
+            carouselStore.pickUpWorldObject('ball');
+            soundEngine.playLiftHeave(0.45);
+            this.speakCarouselActivity('ball', 'happy');
+            await sleepAbortable(750, signal);
+            if (signal.aborted) {
+              carouselStore.dropOrThrowCarriedObject('drop');
+              break;
+            }
+            const ang = Math.random() * Math.PI * 2;
+            const destX = Math.cos(ang) * 2.4;
+            const destZ = Math.sin(ang) * 2.4;
+            await this.walkTo(destX, destZ, [0, 0.4, 0], signal, 5_500, 0.6);
+            if (signal.aborted) {
+              carouselStore.dropOrThrowCarriedObject('drop');
+              break;
+            }
+            const tossAng = Math.atan2(-worldStore.anim.position[0], -worldStore.anim.position[2]) + (Math.random() - 0.5) * 0.9;
+            carouselStore.dropOrThrowCarriedObject('throw', Math.cos(tossAng), Math.sin(tossAng), 4.8);
+            worldStore.recordPhysicalEvent('[Yumi carried the white ball and tossed it across the disc]');
+            await sleepAbortable(1100, signal);
+          } else {
+            worldStore.anim.soloActionPose = 'kicking';
+            const inward = Math.atan2(-bPos[0], -bPos[2]) + (Math.random() - 0.5) * 1.25;
+            worldStore.kickBall(Math.cos(inward), Math.sin(inward), 4.2 + Math.random() * 1.8);
+            this.speakCarouselActivity('ball', grudge >= 0.45 ? 'annoyed' : 'happy');
+            await sleepAbortable(650, signal);
+            worldStore.anim.soloActionPose = 'none';
+            await sleepAbortable(1300, signal);
+          }
           break;
         }
         case 'wind_carousel': {
@@ -867,20 +892,53 @@ class MiAutonomousLife {
           const target = resolveMoveTarget('lantern', undefined, undefined, st.props);
           const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
           if (!ok || signal.aborted) break;
-          worldStore.anim.isCrouching = true;
-          this.speakCarouselActivity('lantern', 'happy');
-          await sleepAbortable(2600, signal);
-          worldStore.anim.isCrouching = false;
+          if (Math.random() < 0.38 && carouselLiveRef.carriedObject === 'none') {
+            worldStore.anim.autonomousActivityLabel = 'Carrying the amber lantern';
+            if (!worldStore.getState().portableLanternCarried) {
+              worldStore.togglePortableLantern('toggle_carry');
+            }
+            carouselStore.pickUpWorldObject('lantern');
+            soundEngine.playLiftHeave(0.65);
+            this.speakCarouselActivity('lantern', 'happy');
+            await sleepAbortable(650, signal);
+            if (!signal.aborted) {
+              await this.walkTo(
+                CAROUSEL_ANCHORS.lantern[0] - 1.2,
+                CAROUSEL_ANCHORS.lantern[2] + 1.4,
+                [0, 0.5, 0],
+                signal,
+                5_500,
+                0.55,
+              );
+            }
+            await sleepAbortable(1400, signal);
+            if (worldStore.getState().portableLanternCarried) {
+              worldStore.togglePortableLantern('toggle_carry');
+            }
+            carouselStore.dropOrThrowCarriedObject('drop');
+          } else {
+            worldStore.anim.isCrouching = true;
+            this.speakCarouselActivity('lantern', 'happy');
+            await sleepAbortable(2600, signal);
+            worldStore.anim.isCrouching = false;
+          }
           break;
         }
         case 'admire_crayon_garden': {
           const target = resolveMoveTarget('garden', undefined, undefined, st.props);
           const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
           if (!ok || signal.aborted) break;
-          worldStore.anim.isCrouching = true;
-          this.speakCarouselActivity('garden', 'happy');
-          await sleepAbortable(2400, signal);
-          worldStore.anim.isCrouching = false;
+          if (Math.random() < 0.42 && carouselLiveRef.carriedObject === 'none') {
+            worldStore.anim.autonomousActivityLabel = 'Watering crayon flowers';
+            carouselStore.triggerWaterFlowers();
+            this.speakCarouselActivity('garden', 'happy');
+            await sleepAbortable(2600, signal);
+          } else {
+            worldStore.anim.isCrouching = true;
+            this.speakCarouselActivity('garden', 'happy');
+            await sleepAbortable(2400, signal);
+            worldStore.anim.isCrouching = false;
+          }
           break;
         }
         case 'check_mailbox': {
@@ -973,8 +1031,8 @@ class MiAutonomousLife {
           break;
         }
         case 'count_blocks': {
-          const target = resolveMoveTarget('blocks', undefined, undefined, st.props);
-          const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
+          const blkPos = carouselLiveRef.blockWorldPositions[2];
+          const ok = await this.walkTo(blkPos[0], blkPos[2], [blkPos[0], 0.35, blkPos[2]], signal, 8_000, 0.85);
           if (!ok || signal.aborted) break;
           if (grudge >= 0.45) {
             worldStore.anim.soloActionPose = 'kicking';
@@ -982,6 +1040,38 @@ class MiAutonomousLife {
             this.speakCarouselActivity('blocks', 'annoyed');
             await sleepAbortable(1600, signal);
             worldStore.anim.soloActionPose = 'none';
+          } else if (Math.random() < 0.52 && carouselLiveRef.carriedObject === 'none') {
+            // Physically squat & heft a real 3D halftone block with both hands, carry it a few steps, and set/toss it!
+            worldStore.anim.autonomousActivityLabel = 'Lifting a heavy block';
+            carouselStore.pickUpWorldObject('block', 2);
+            soundEngine.playLiftHeave(0.85);
+            this.speakCarouselActivity('blocks', 'curious');
+            await sleepAbortable(850, signal);
+            if (signal.aborted) {
+              carouselStore.dropOrThrowCarriedObject('drop');
+              break;
+            }
+            await this.walkTo(
+              CAROUSEL_ANCHORS.blocks[0] - 1.35,
+              CAROUSEL_ANCHORS.blocks[2] + 0.85,
+              [0, 0.3, 0],
+              signal,
+              5_500,
+              0.6,
+            );
+            if (!signal.aborted) {
+              const ang = worldStore.anim.facingAngle;
+              carouselStore.dropOrThrowCarriedObject(
+                Math.random() < 0.45 ? 'throw' : 'drop',
+                Math.sin(ang),
+                Math.cos(ang),
+                3.8,
+              );
+              worldStore.recordPhysicalEvent('[Yumi lifted a heavy halftone block and moved it]');
+              await sleepAbortable(1000, signal);
+            } else {
+              carouselStore.dropOrThrowCarriedObject('drop');
+            }
           } else {
             worldStore.anim.isCrouching = true;
             this.speakCarouselActivity('blocks', 'curious');
