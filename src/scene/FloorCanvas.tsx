@@ -5,6 +5,7 @@ import type { DrawOperation } from '../types';
 import { worldStore, useWorldStore, type CanvasBridge } from '../store/worldStore';
 import { worldEditStore, type BuiltInGroundPropId } from '../store/worldEditStore';
 import {
+  CAROUSEL_ANCHORS,
   CAROUSEL_STATIC_COLLIDERS,
   CAROUSEL_WALKABLE_RADIUS,
   carouselLiveRef,
@@ -63,8 +64,15 @@ export function collectMeadowSketchObstacles(): MeadowObstacleFootprint[] {
   const obstacles: MeadowObstacleFootprint[] = [];
   if (carouselLiveRef.enabled) {
     for (const c of CAROUSEL_STATIC_COLLIDERS) {
-      obstacles.push({ x: c.x, z: c.z, radius: c.radius + 0.35 });
+      const extraPad = c.id === 'shell_cups' ? 0.95 : 0.35;
+      obstacles.push({ x: c.x, z: c.z, radius: c.radius + extraPad });
     }
+    // Keep ground sketches clear of the Ep 6 boiling-ink Tic-Tac-Toe grid as well
+    obstacles.push({
+      x: CAROUSEL_ANCHORS.ticTacToe[0],
+      z: CAROUSEL_ANCHORS.ticTacToe[2],
+      radius: 1.45,
+    });
     const props = worldStore.getState().props;
     for (const p of props) {
       obstacles.push({ x: p.position[0], z: p.position[2], radius: 0.75 });
@@ -270,6 +278,18 @@ export function FloorCanvas() {
       },
       clear: () => {
         const rt = getActiveRuntime();
+        const activeHasInk = hasActiveCanvasInk(
+          rt.recentUserStrokes.length,
+          rt.lastStamp !== null && rt.lastStamp !== 'blank',
+          rt.hasInkPixels,
+        );
+        if (!activeHasInk && groundPatchPoolStore.getInkedPatches().length > 0) {
+          // If the active patch is already empty, pressing Clear again wipes all scattered floor sketches cleanly!
+          groundPatchPoolStore.resetAll();
+          worldStore.markCanvasDirty('floor');
+          miCortexRuntime.onCanvasClearedOrStamped('floor', null);
+          return;
+        }
         pushUndo(rt);
         rt.ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
         rt.recentUserStrokes = [];

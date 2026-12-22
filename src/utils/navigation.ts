@@ -579,30 +579,74 @@ export function resolveMoveTarget(
 }
 
 /**
- * Picks a clean non-overlapping drop position for newly spawned props near the central sketchbook area.
+ * Checks whether a dynamic prop position `(x, z)` is safely clear of all static landmarks
+ * (especially the 3-cup shell game, tic-tac-toe grid, easel, gazebo, blocks, and mirror).
+ */
+export function isPropPositionClearOfStaticObstacles(x: number, z: number): boolean {
+  const activeStaticColliders = getEffectiveStaticColliders();
+  for (const col of activeStaticColliders) {
+    // 3-cup shell game spans 3 wide cups + shuffling arcs, so keep a generous clear radius!
+    const extraPad = col.id === 'shell_cups' ? 1.18 : 0.58;
+    if (Math.hypot(x - col.x, z - col.z) < col.radius + extraPad) {
+      return false;
+    }
+  }
+  if (carouselLiveRef.enabled) {
+    if (Math.hypot(x - CAROUSEL_ANCHORS.shellCups[0], z - CAROUSEL_ANCHORS.shellCups[2]) < 1.7) {
+      return false;
+    }
+    if (Math.hypot(x - CAROUSEL_ANCHORS.ticTacToe[0], z - CAROUSEL_ANCHORS.ticTacToe[2]) < 1.45) {
+      return false;
+    }
+    if (Math.hypot(x - CAROUSEL_ANCHORS.lantern[0], z - CAROUSEL_ANCHORS.lantern[2]) < 0.85) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Picks a clean non-overlapping drop position for newly spawned props near the central sketchbook area,
+ * strictly avoiding static props (3-cup shell game, tic-tac-toe, easel, gazebo, blocks, etc.).
  */
 export function pickPropDropPosition(
   props: WorldProp[],
   seedIndex?: number,
 ): [number, number, number] {
-  const candidates: [number, number][] = [
-    [2.3, 0.6],
-    [-2.4, 1.1],
-    [2.6, 2.5],
-    [-2.5, 3.2],
-    [1.8, -1.6],
-    [-1.9, -2.5],
-    [3.5, 1.4],
-    [-3.6, 2.2],
-    [0.8, -2.8],
-    [3.2, -0.8],
-    [-3.1, 0.1],
-    [1.4, 4.9],
-  ];
+  const candidates: [number, number][] = carouselLiveRef.enabled
+    ? [
+        [0.25, 3.35],
+        [-0.35, -2.25],
+        [4.55, 2.35],
+        [-3.65, 3.85],
+        [0.95, 4.65],
+        [-1.35, 4.35],
+        [4.85, -0.85],
+        [-4.95, -2.05],
+        [3.95, 4.25],
+        [-0.45, -4.45],
+        [2.95, -4.65],
+        [-4.55, -4.15],
+      ]
+    : [
+        [2.3, 0.6],
+        [-2.4, 1.1],
+        [2.6, 2.5],
+        [-2.5, 3.2],
+        [1.8, -1.6],
+        [-1.9, -2.5],
+        [3.5, 1.4],
+        [-3.6, 2.2],
+        [0.8, -2.8],
+        [3.2, -0.8],
+        [-3.1, 0.1],
+        [1.4, 4.9],
+      ];
 
   const start = (seedIndex ?? props.length) % candidates.length;
   for (let i = 0; i < candidates.length; i++) {
     const [cx, cz] = candidates[(start + i) % candidates.length];
+    if (!isPropPositionClearOfStaticObstacles(cx, cz)) continue;
     const occupied = props.some(
       (p) => Math.hypot(p.position[0] - cx, p.position[2] - cz) < 1.05,
     );
@@ -611,10 +655,48 @@ export function pickPropDropPosition(
     }
   }
 
-  const angle = ((props.length * 137.5) * Math.PI) / 180;
-  const radius = Math.min(getLiveWalkableRadius() - 0.8, 3.2 + (props.length % 3) * 0.9);
-  const clamped = clampToIsland(Math.cos(angle) * radius, Math.sin(angle) * radius);
+  const maxR = Math.max(2.6, getLiveWalkableRadius() - 0.9);
+  for (let i = 0; i < 36; i++) {
+    const angle = (((props.length + i) * 137.5) * Math.PI) / 180;
+    const radius = Math.min(maxR, 2.4 + ((props.length + i) % 5) * 0.95);
+    const clamped = clampToIsland(Math.cos(angle) * radius, Math.sin(angle) * radius);
+    if (!isPropPositionClearOfStaticObstacles(clamped.x, clamped.z)) continue;
+    const occupied = props.some(
+      (p) => Math.hypot(p.position[0] - clamped.x, p.position[2] - clamped.z) < 0.95,
+    );
+    if (!occupied) {
+      return [clamped.x, 0, clamped.z];
+    }
+  }
+
+  const clamped = clampToIsland(0.25, 3.35);
   return [clamped.x, 0, clamped.z];
+}
+
+/**
+ * Relocates any persisted dynamic props (e.g. a saved paper plane) that sit inside
+ * the 3-cup shell game or another static obstacle in the active world mode.
+ */
+export function relocatePropsAwayFromStaticObstacles(
+  props: WorldProp[],
+): { props: WorldProp[]; changed: boolean } {
+  let changed = false;
+  const placed: WorldProp[] = [];
+  for (const prop of props) {
+    // Keep the welcome ball untouched (in Carousel mode CarouselCanonicalProps renders the ball)
+    if (prop.id === 'ball_welcome') {
+      placed.push(prop);
+      continue;
+    }
+    if (isPropPositionClearOfStaticObstacles(prop.position[0], prop.position[2])) {
+      placed.push(prop);
+      continue;
+    }
+    const freshPos = pickPropDropPosition(placed, placed.length);
+    placed.push({ ...prop, position: freshPos });
+    changed = true;
+  }
+  return { props: changed ? placed : props, changed };
 }
 
 /**

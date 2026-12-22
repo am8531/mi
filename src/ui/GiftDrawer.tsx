@@ -108,6 +108,7 @@ const BUILTIN_GIFTS: {
  */
 export function GiftDrawer() {
   const activeDrawer = useWorldStore((s) => s.activeDrawer);
+  const props = useWorldStore((s) => s.props);
   const wearHat = useWorldStore((s) => s.settings.wearHat);
   const gazeboEnabled = useWorldStore((s) => s.settings.gazeboEnabled);
   const heldProp = useWorldStore((s) => s.heldProp);
@@ -117,6 +118,8 @@ export function GiftDrawer() {
   const [showNoteField, setShowNoteField] = useState(false);
 
   if (activeDrawer !== 'gift') return null;
+
+  const removableProps = props.filter((p) => p.id !== 'ball_welcome');
 
   const handleDropGift = (kind: BuiltInPropKind) => {
     soundEngine.unlock();
@@ -372,6 +375,35 @@ export function GiftDrawer() {
           >
             Place Sign
           </button>
+        </div>
+      )}
+
+      {/* Placed toys on the ground — 1-tap remove any toy (e.g. paper plane) */}
+      {removableProps.length > 0 && (
+        <div className="pt-2 border-t border-[#242329]/16 space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-sketch-mono text-[#6c6a74]">
+              placed toys ({removableProps.length}) · tap × to remove
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {removableProps.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                data-testid={`remove-prop-${p.id}`}
+                onClick={() => {
+                  soundEngine.unlock();
+                  soundEngine.playPaperPop();
+                  worldStore.removeProp(p.id);
+                }}
+                className="px-2 py-1 rounded-full bg-white border border-[#242329]/30 hover:border-[#9e2a2b] hover:text-[#9e2a2b] text-[11px] font-sketch-mono text-[#242329] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <span className="max-w-[120px] truncate">{p.name}</span>
+                <X className="w-3 h-3 shrink-0" />
+              </button>
+            ))}
+          </div>
         </div>
       )}
 

@@ -46,6 +46,7 @@ export interface PickSketchSpotOptions {
   minRadius?: number;
   maxRadius?: number;
   patchSize?: number;
+  forceFresh?: boolean;
 }
 
 export interface PickedSketchSpot {
@@ -103,10 +104,10 @@ export function pickFreshMeadowSketchSpot(options: PickSketchSpotOptions): Picke
     40.0,
   );
   const patchSize = options.patchSize ?? GROUND_PATCH_WORLD_SIZE;
-  const minR = Math.max(1.4, Math.min(options.minRadius ?? 2.5, safeClearing * 0.45));
+  const minR = Math.max(1.2, Math.min(options.minRadius ?? 2.5, safeClearing * 0.35));
   const maxR = Math.max(
     minR + 0.6,
-    Math.min(options.maxRadius ?? 22.0, safeClearing - Math.max(2.2, patchSize * 0.85)),
+    Math.min(options.maxRadius ?? 22.0, safeClearing - Math.max(2.0, patchSize * 0.78)),
   );
   const seed = Math.abs(Math.floor(options.seed ?? 1));
   const obstacleMargin = Math.max(0.85, patchSize * 0.44);
@@ -127,17 +128,19 @@ export function pickFreshMeadowSketchSpot(options: PickSketchSpotOptions): Picke
   if (options.preferNear) {
     const [px, pz] = clampToMeadow(options.preferNear[0], options.preferNear[1]);
 
-    // Check if an existing active patch is already right here
-    for (let i = 0; i < options.existingPatches.length; i++) {
-      const p = options.existingPatches[i];
-      if (!p.active) continue;
-      if (Math.hypot(px - p.x, pz - p.z) <= patchSize * 0.48) {
-        return { x: p.x, z: p.z, reusedExistingIndex: i };
+    // Check if an existing active patch is already right here (unless caller explicitly requested a fresh non-overlapping spot)
+    if (!options.forceFresh) {
+      for (let i = 0; i < options.existingPatches.length; i++) {
+        const p = options.existingPatches[i];
+        if (!p.active) continue;
+        if (Math.hypot(px - p.x, pz - p.z) <= patchSize * 0.48) {
+          return { x: p.x, z: p.z, reusedExistingIndex: i };
+        }
       }
     }
 
     // Try exact target first, then expanding concentric ring around preferNear
-    const radii = [0, 1.15, 1.85, 2.6, 3.4, 4.4];
+    const radii = [0, 1.15, 1.85, 2.6, 3.4, 4.4, 5.4];
     for (const r of radii) {
       const steps = r === 0 ? 1 : 10;
       for (let k = 0; k < steps; k++) {
@@ -164,7 +167,7 @@ export function pickFreshMeadowSketchSpot(options: PickSketchSpotOptions): Picke
 
   // Mode B: Whole-meadow exploration (Mi picking a fresh scenic drawing patch across 2.5m..22m)
   const goldenAngle = 2.399963229728653;
-  const candidateCount = 36;
+  const candidateCount = 64;
   let bestSpot: [number, number] | null = null;
   let bestScore = -Infinity;
 
@@ -200,15 +203,30 @@ export function pickFreshMeadowSketchSpot(options: PickSketchSpotOptions): Picke
     return { x: bestSpot[0], z: bestSpot[1], reusedExistingIndex: null };
   }
 
-  // Guaranteed clear fallback avoiding obstacles with relaxed patch spacing
-  for (let i = 0; i < 24; i++) {
-    const ang = (i / 24) * Math.PI * 2 + seed * 0.7;
-    const rad = minR + ((i % 4) / 4) * (maxR - minR) * 0.7;
+  // Guaranteed clear fallback avoiding obstacles while maximizing distance from existing patches
+  let fallbackSpot: [number, number] | null = null;
+  let fallbackBestDist = -1;
+  for (let i = 0; i < 40; i++) {
+    const ang = (i / 40) * Math.PI * 2 + seed * 0.7;
+    const rad = minR + ((i % 5) / 4) * (maxR - minR) * 0.85;
     const cx = round2(Math.cos(ang) * rad);
     const cz = round2(Math.sin(ang) * rad);
-    if (isSpotClear(cx, cz, options.obstacles, [], 0, obstacleMargin * 0.65)) {
-      return { x: cx, z: cz, reusedExistingIndex: null };
+    if (!isSpotClear(cx, cz, options.obstacles, [], 0, obstacleMargin * 0.65)) {
+      continue;
     }
+    let nearestExisting = 99;
+    for (const p of options.existingPatches) {
+      if (!p.active) continue;
+      const d = Math.hypot(cx - p.x, cz - p.z);
+      if (d < nearestExisting) nearestExisting = d;
+    }
+    if (nearestExisting > fallbackBestDist) {
+      fallbackBestDist = nearestExisting;
+      fallbackSpot = [cx, cz];
+    }
+  }
+  if (fallbackSpot) {
+    return { x: fallbackSpot[0], z: fallbackSpot[1], reusedExistingIndex: null };
   }
 
   return {
@@ -481,6 +499,7 @@ class GroundPatchPoolStore {
       existingPatches: this.slots,
       preferNear: opts.preferNear,
       seed: this.spotSeed,
+      forceFresh: opts.forceFresh,
     });
     if (picked.reusedExistingIndex !== null && !opts.forceFresh) {
       return { slot: this.focusSlot(picked.reusedExistingIndex), evictedOldest: false };

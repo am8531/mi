@@ -36,7 +36,12 @@ import { getCachedPropBounds } from '../scene/propBoundsRegistry';
 import { sanitizeSpokenText } from '../ai/actionSchema';
 import { resolveBallIdentityReaction } from '../ai/slashCommands';
 import { timeOfDayPresetToHour } from '../utils/circadian';
-import { clampToIsland, LANDMARKS, pickPropDropPosition } from '../utils/navigation';
+import {
+  clampToIsland,
+  LANDMARKS,
+  pickPropDropPosition,
+  relocatePropsAwayFromStaticObstacles,
+} from '../utils/navigation';
 import {
   buildPropDoubleTakeSequence,
   buildWorldSurveySequence,
@@ -2021,6 +2026,13 @@ class WorldStore {
       },
       true,
     );
+  }
+
+  public relocateConflictingProps(): void {
+    const res = relocatePropsAwayFromStaticObstacles(this.state.props);
+    if (res.changed) {
+      this.setState({ props: res.props }, true);
+    }
   }
 
   public removeProp(propId: string): void {

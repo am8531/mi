@@ -1391,6 +1391,11 @@ export function InteractiveProps() {
   const selectedPropId = useWorldStore((s) => s.selectedPropId);
   const carouselEnabled = useCarouselStore().enabled;
 
+  // Automatically clear any previously saved spawned toys (like a paper plane) out of the 3-cup shell game
+  useEffect(() => {
+    worldStore.relocateConflictingProps();
+  }, [carouselEnabled]);
+
   const handleTap = (prop: WorldProp) => {
     worldStore.selectProp(prop.id);
     if (prop.kind === 'music_box') {

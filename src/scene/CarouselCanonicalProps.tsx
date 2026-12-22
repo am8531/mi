@@ -10,7 +10,6 @@ import {
   getCrayonFlowerTexture,
   getCupMotionArcTexture,
   getMailboxEnvelopeIconTexture,
-  getYumiAbstractPaintingTexture,
 } from './carouselMaterials';
 import {
   ESPRESSO_INK,
@@ -856,7 +855,6 @@ function CarouselEaselAndTicTacToe() {
   const [hasLiveEaselInk, setHasLiveEaselInk] = useState(false);
 
   const outlineMat = useMemo(() => getCarouselOutlineMaterial(), []);
-  const defaultPaintingTex = useMemo(() => getYumiAbstractPaintingTexture(), []);
 
   const { easelCanvas, easelCtx, easelLiveTex } = useMemo(() => {
     const c = document.createElement('canvas');
@@ -989,6 +987,7 @@ function CarouselEaselAndTicTacToe() {
         inkCentroidWorldRef.current = null;
         setHasLiveEaselInk(false);
         easelLiveTex.needsUpdate = true;
+        carouselStore.setCustomEaselDataUrl(null);
         worldStore.markCanvasDirty('easel');
         miCortexRuntime.onCanvasClearedOrStamped('easel', null);
       },
@@ -1017,6 +1016,7 @@ function CarouselEaselAndTicTacToe() {
           drawStampStar(easelCtx);
           worldStore.recordPhysicalEvent('[user stamped dot-to-dot star on easel]');
         } else {
+          carouselStore.setCustomEaselDataUrl(null);
           worldStore.recordPhysicalEvent('[user cleared easel canvas]');
         }
         soundEngine.playPaperPop();
@@ -1057,6 +1057,7 @@ function CarouselEaselAndTicTacToe() {
           inkCentroidWorldRef.current = null;
           setHasLiveEaselInk(false);
           easelLiveTex.needsUpdate = true;
+          carouselStore.setCustomEaselDataUrl(null);
           return;
         }
         if (op.op === 'erase_region') {
@@ -1556,7 +1557,6 @@ function CarouselEaselAndTicTacToe() {
           >
             <planeGeometry args={[0.9, 0.9]} />
             <meshBasicMaterial
-              map={customEaselTex || hasLiveEaselInk || (drawMode && activeCanvas === 'easel') ? undefined : defaultPaintingTex}
               color="#faf9f5"
               toneMapped={false}
             />

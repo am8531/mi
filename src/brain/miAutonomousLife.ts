@@ -974,7 +974,8 @@ class MiAutonomousLife {
             nowMs - this.lastEaselDrawCompletedAtMs >= drawCooldownMs &&
             Math.random() < 0.55
           ) {
-            const useEasel = Math.random() < 0.65;
+            const easelOccupied = Boolean(worldStore.canvases.easel?.hasInk?.());
+            const useEasel = !easelOccupied && Math.random() < 0.55;
             worldStore.recordMiActionStatus(
               useEasel ? 'sketch_easel' : 'draw_ground',
               'walking',

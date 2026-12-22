@@ -38,6 +38,7 @@ import {
   Sparkles,
   Tag,
   Upload,
+  UserX,
   Users,
   Volume2,
   VolumeX,
@@ -898,6 +899,34 @@ export function CarouselHud() {
 
             <button
               type="button"
+              data-testid="carousel-dock-avatar-btn"
+              aria-label={avatarEnabled ? 'Remove my character' : 'Bring my character'}
+              aria-pressed={avatarEnabled}
+              title={avatarEnabled ? 'Remove my character from the world' : 'Bring my character into the world'}
+              onClick={() => {
+                soundEngine.unlock();
+                soundEngine.playPaperPop();
+                const next = !avatarEnabled;
+                setAvatarWalkModeEnabled(next);
+                if (!next) {
+                  miTuneStore.updateParam('camera', 'showCameraJoystick', false);
+                }
+              }}
+              className={`min-h-[38px] min-w-[38px] rounded-full border-[1.25px] flex items-center justify-center shrink-0 shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer ${
+                avatarEnabled
+                  ? 'bg-[#7D426C] text-[#FAF8F2] border-[#1E1D20]'
+                  : 'bg-white/92 hover:bg-white text-[#1E1D20] border-[#1E1D20]/35 hover:border-[#1E1D20]'
+              }`}
+            >
+              {avatarEnabled ? (
+                <UserX className="w-3.5 h-3.5" />
+              ) : (
+                <PersonStanding className="w-3.5 h-3.5" />
+              )}
+            </button>
+
+            <button
+              type="button"
               data-testid="carousel-dock-joystick-btn"
               aria-label={showJoystick ? 'Hide Joystick' : 'Show Joystick'}
               aria-pressed={showJoystick}
@@ -1021,19 +1050,28 @@ export function CarouselHud() {
                     onClick={() => {
                       soundEngine.unlock();
                       soundEngine.playPaperPop();
-                      setAvatarWalkModeEnabled(!avatarEnabled);
-                      if (!avatarEnabled) {
+                      const next = !avatarEnabled;
+                      setAvatarWalkModeEnabled(next);
+                      if (next) {
                         carouselStore.setCreatorDrawerOpen(false);
+                      } else {
+                        miTuneStore.updateParam('camera', 'showCameraJoystick', false);
                       }
                     }}
                     className={`min-h-[42px] px-2.5 py-1.5 rounded-xl border text-[12px] font-medium flex items-center gap-2 cursor-pointer ${
                       avatarEnabled
-                        ? 'bg-[#1E1D20] text-white border-[#1E1D20]'
+                        ? 'bg-[#7D426C] text-white border-[#1E1D20]'
                         : 'bg-white text-[#1E1D20] border-[#1E1D20]/30 hover:border-[#1E1D20]'
                     }`}
                   >
-                    <PersonStanding className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{avatarEnabled ? 'Avatar: On' : 'Walk With Yumi'}</span>
+                    {avatarEnabled ? (
+                      <UserX className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <PersonStanding className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span className="truncate">
+                      {avatarEnabled ? 'Remove Character' : 'Bring Character'}
+                    </span>
                   </button>
                   <button
                     type="button"

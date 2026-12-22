@@ -298,7 +298,7 @@ export const DEFAULT_MI_TUNE_CONFIG: MiTuneConfig = {
     soloActivityPace: 1.0,
     autonomousDrawingEnabled: true,
     autoDrawFrequency: 1.0,
-    allowMiClearOldSketches: false,
+    allowMiClearOldSketches: true,
     miInitiativeLevel: 'balanced',
     llmAutonomousDecisions: true,
   },

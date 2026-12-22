@@ -148,4 +148,20 @@ describe('miAutoSketcher procedural doodles & protection rules', () => {
       `expected reply to mention easel, got: "${res.reply}"`,
     );
   });
+
+  it('switches to floor when autonomous sketching has no preferredCanvas and easel already has ink', () => {
+    const now = 500_000;
+    const placed = resolveAutoSketchPlacement({
+      easelHidden: false,
+      easelHasInk: true,
+      floorHasInk: false,
+      easelLastUserDrawAt: 0,
+      floorLastUserDrawAt: 0,
+      allowMiClearOldSketches: false,
+      quadrantCursor: 0,
+      nowMs: now,
+    });
+    assert.equal(placed.canvas, 'floor');
+    assert.equal(placed.clearFirst, false);
+  });
 });

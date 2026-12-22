@@ -10,6 +10,17 @@ import {
   selectGroundPatchSlotIndex,
   type MeadowObstacleFootprint,
 } from './miGroundCanvasPool';
+import {
+  CAROUSEL_ANCHORS,
+  CAROUSEL_WALKABLE_RADIUS,
+  carouselLiveRef,
+} from '../store/carouselStore';
+import {
+  isPropPositionClearOfStaticObstacles,
+  pickPropDropPosition,
+  relocatePropsAwayFromStaticObstacles,
+} from '../utils/navigation';
+import type { WorldProp } from '../types';
 
 describe('miGroundCanvasPool whole-meadow multi-spot ground drawing', () => {
   const sampleObstacles: MeadowObstacleFootprint[] = [
@@ -119,5 +130,56 @@ describe('miGroundCanvasPool whole-meadow multi-spot ground drawing', () => {
     const rimDist = Math.hypot(stand.standX - patch.x, stand.standZ - patch.z);
     assert.ok(rimDist >= patch.size * 0.5 + 0.45);
     assert.deepEqual(stand.lookAt, [10.0, 0.06, -7.5]);
+  });
+
+  it('respects forceFresh near existing patches and keeps Carousel spawned props (paper_plane) clear of 3-cup shell game', () => {
+    // 1. forceFresh should pick a distinct non-overlapping spot instead of reusing the same patch
+    const first = pickFreshMeadowSketchSpot({
+      clearingRadius: CAROUSEL_WALKABLE_RADIUS,
+      obstacles: [{ x: CAROUSEL_ANCHORS.shellCups[0], z: CAROUSEL_ANCHORS.shellCups[2], radius: 1.5 }],
+      existingPatches: [{ x: 0, z: 2.35, active: true }],
+      preferNear: [0.1, 2.4],
+      seed: 2,
+      forceFresh: true,
+    });
+    assert.equal(first.reusedExistingIndex, null);
+    assert.ok(Math.hypot(first.x - 0, first.z - 2.35) >= 1.5, 'forceFresh must move away from occupied patch');
+
+    // 2. Spawned and saved paper_plane props must stay well clear of the 3-cup shell game
+    const prevEnabled = carouselLiveRef.enabled;
+    carouselLiveRef.enabled = true;
+    try {
+      const dropPos = pickPropDropPosition([], 2);
+      assert.ok(
+        isPropPositionClearOfStaticObstacles(dropPos[0], dropPos[2]),
+        'new prop drop must be clear of all Carousel static obstacles',
+      );
+      const distFromCups = Math.hypot(
+        dropPos[0] - CAROUSEL_ANCHORS.shellCups[0],
+        dropPos[2] - CAROUSEL_ANCHORS.shellCups[2],
+      );
+      assert.ok(distFromCups >= 1.7, `expected prop >= 1.7m from shell cups, got ${distFromCups}`);
+
+      const stuckPaperPlane: WorldProp = {
+        id: 'paper_plane_stuck',
+        kind: 'paper_plane',
+        name: 'paper plane',
+        position: [2.6, 0, 2.5], // legacy candidate right inside Cup #3!
+        rotationY: 0,
+        colorBloom: 0,
+        active: false,
+        createdAt: 1,
+      };
+      const relocated = relocatePropsAwayFromStaticObstacles([stuckPaperPlane]);
+      assert.equal(relocated.changed, true);
+      const newPos = relocated.props[0].position;
+      const newDist = Math.hypot(
+        newPos[0] - CAROUSEL_ANCHORS.shellCups[0],
+        newPos[2] - CAROUSEL_ANCHORS.shellCups[2],
+      );
+      assert.ok(newDist >= 1.7, `relocated paper plane still too close to cups: ${newDist}`);
+    } finally {
+      carouselLiveRef.enabled = prevEnabled;
+    }
   });
 });

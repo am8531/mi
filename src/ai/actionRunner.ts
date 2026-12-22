@@ -9,9 +9,14 @@ import type {
 import { worldStore } from '../store/worldStore';
 import {
   CAROUSEL_ANCHORS,
+  CAROUSEL_WALKABLE_RADIUS,
   carouselLiveRef,
   carouselStore,
 } from '../store/carouselStore';
+import {
+  computeGroundPatchStandPoint,
+  groundPatchPoolStore,
+} from '../world/miGroundCanvasPool';
 import { miConfigRef } from '../config/miTuneConfig';
 import {
   canvasNormToWorld,
@@ -55,7 +60,11 @@ import {
 } from '../brain/miBuiltInResponder';
 import { miAutonomousLife } from '../brain/miAutonomousLife';
 import { miReflectionEngine } from '../brain/miReflectionEngine';
-import { miAutoSketcher } from '../character/miAutoSketcher';
+import {
+  collectLiveSketchObstacles,
+  miAutoSketcher,
+  USER_DRAW_PROTECTION_MS,
+} from '../character/miAutoSketcher';
 import { LLM_CHAT_EXPRESSION_TTL_MS } from '../scene/miExpressionPriority';
 import { getEffectiveButterflyCount } from '../scene/raycastVisibility';
 import {
@@ -2792,11 +2801,59 @@ class ActionRunner {
         const bridge = worldStore.canvases[step.canvas];
         if (!bridge) break;
 
-        const edge = resolveMoveTarget(step.canvas, undefined, undefined, []);
+        const nowDrawMs = Date.now();
+        const hasExplicitClearOrErase = step.operations.some(
+          (op) => op.op === 'clear' || op.op === 'erase_region',
+        );
+        const existingStamp = bridge.getLastStamp?.() ?? null;
+        const isActiveGameStamp = existingStamp !== null && existingStamp !== 'blank';
+        const lastUserDrawAt = bridge.getLastUserDrawAt?.() ?? 0;
+        const userRecentlyDrew =
+          lastUserDrawAt > 0 && nowDrawMs - lastUserDrawAt < USER_DRAW_PROTECTION_MS;
+
+        // Give every standalone new drawing its own clean non-overlapping space!
+        let floorPatchStand: { standX: number; standZ: number; lookAt: [number, number, number] } | null = null;
+        if (
+          step.canvas === 'floor' &&
+          !hasExplicitClearOrErase &&
+          !isActiveGameStamp &&
+          !userRecentlyDrew &&
+          bridge.hasInk()
+        ) {
+          const liveRadius = carouselLiveRef.enabled
+            ? CAROUSEL_WALKABLE_RADIUS
+            : miConfigRef.current.world.clearingRadius;
+          const allocated = groundPatchPoolStore.spawnFreshMeadowPatch({
+            clearingRadius: liveRadius,
+            obstacles: collectLiveSketchObstacles(worldStore.getState().props),
+            owner: 'mi',
+            forceFresh: true,
+          });
+          floorPatchStand = computeGroundPatchStandPoint(
+            allocated.slot,
+            worldStore.anim.position[0],
+            worldStore.anim.position[2],
+          );
+          bridge.beginAutoSketch?.(true);
+        } else if (
+          step.canvas === 'easel' &&
+          !hasExplicitClearOrErase &&
+          !isActiveGameStamp &&
+          !userRecentlyDrew &&
+          bridge.hasInk()
+        ) {
+          bridge.beginAutoSketch?.(true);
+        }
+
+        const edge = floorPatchStand
+          ? { dest: { x: floorPatchStand.standX, z: floorPatchStand.standZ } }
+          : resolveMoveTarget(step.canvas, undefined, undefined, []);
         const [cx, , cz] = worldStore.anim.position;
         if (Math.hypot(edge.dest.x - cx, edge.dest.z - cz) > 0.9) {
           await this.runStep(
-            { type: 'move_to', target: step.canvas },
+            floorPatchStand
+              ? { type: 'move_to', target: 'point', x: floorPatchStand.standX, z: floorPatchStand.standZ }
+              : { type: 'move_to', target: step.canvas },
             defaultMood,
             signal,
           );
@@ -2808,8 +2865,13 @@ class ActionRunner {
         worldStore.setMood('focused');
 
         if (worldStore.getState().cameraFocus === 'auto') {
+          const activePatch = groundPatchPoolStore.getActivePatch();
           worldStore.setAutoCameraTarget(
-            step.canvas === 'floor' ? [0, 0.1, 2.2] : [-3.85, 1.5, -2.1],
+            step.canvas === 'floor'
+              ? [activePatch.x, 0.1, activePatch.z]
+              : carouselLiveRef.enabled
+                ? [CAROUSEL_ANCHORS.easel[0], 1.35, CAROUSEL_ANCHORS.easel[2]]
+                : [-3.85, 1.5, -2.1],
           );
         }
 

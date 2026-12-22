@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { BrushSize, InkColor } from '../types';
 import { worldStore, useWorldStore } from '../store/worldStore';
+import { CAROUSEL_WALKABLE_RADIUS, carouselLiveRef } from '../store/carouselStore';
 import { miCortexRuntime, useCortexSnapshot } from '../brain/miCortexRuntime';
 import { soundEngine } from '../audio/soundEngine';
 import { miConfigRef } from '../config/miTuneConfig';
@@ -112,7 +113,9 @@ export function DrawToolbar() {
             onClick={() => {
               soundEngine.unlock();
               groundPatchPoolStore.spawnFreshMeadowPatch({
-                clearingRadius: miConfigRef.current.world.clearingRadius,
+                clearingRadius: carouselLiveRef.enabled
+                  ? CAROUSEL_WALKABLE_RADIUS
+                  : miConfigRef.current.world.clearingRadius,
                 obstacles: collectMeadowSketchObstacles(),
                 owner: 'user',
                 forceFresh: true,
