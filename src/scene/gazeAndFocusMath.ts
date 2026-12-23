@@ -672,6 +672,8 @@ export interface BlinkCadenceInput {
   isCuriousOrStartled: boolean;
   isNapping: boolean;
   blinkRateScale?: number;
+  /** Optional distance from user/camera in meters (softly calms blink rate up close). */
+  userDistM?: number;
   rng?: () => number;
 }
 
@@ -700,12 +702,27 @@ export function createBlinkCadenceState(initialIntervalSec = 3.2): BlinkCadenceS
   };
 }
 
+function evalWeightedBlinkEnvelope(p: number): number {
+  const u = clamp(p, 0, 1);
+  // Crisp 28% eyelid close -> calm 24% closed hold -> softer 48% relaxed open
+  if (u < 0.28) {
+    const t = u / 0.28;
+    return 0.5 - 0.5 * Math.cos(t * Math.PI);
+  }
+  if (u < 0.52) {
+    return 1.0;
+  }
+  const t = (u - 0.52) / 0.48;
+  return 0.5 + 0.5 * Math.cos(t * Math.PI);
+}
+
 /**
  * Blink Coupling & Irregular Blink Cadence:
  * - Triggers a natural blink whenever the gaze target jumps by > 25°.
  * - Uses jittered 2.4–5.8s intervals (never fixed-interval).
  * - ~15% double-blink chance at rest, boosted to ~32% when curious/startled.
  * - 1.4x slower blink duration when sleepy, lonely, or twilight.
+ * - Softly calms blink rate when user/camera leans close (< 2.4m).
  */
 export function stepBlinkCadence(
   state: BlinkCadenceState,
@@ -745,6 +762,13 @@ export function stepBlinkCadence(
 
   const durationScale = input.isSleepyOrLonelyOrTwilight ? SLEEPY_BLINK_DURATION_MULT : 1.0;
   const doubleBlinkChance = input.isCuriousOrStartled ? 0.32 : 0.15;
+  const closeCalmScale =
+    input.userDistM !== undefined &&
+    Number.isFinite(input.userDistM) &&
+    input.userDistM < 2.4 &&
+    !input.isCuriousOrStartled
+      ? 0.86
+      : 1.0;
 
   const startBlink = (fromGazeShift: boolean) => {
     state.phase = 'closing';
@@ -767,7 +791,7 @@ export function stepBlinkCadence(
   ) {
     startBlink(true);
   } else if (state.phase === 'open') {
-    const rate = clamp(input.blinkRateScale ?? 1.0, 0.45, 1.9);
+    const rate = clamp((input.blinkRateScale ?? 1.0) * closeCalmScale, 0.4, 1.9);
     state.nextBlinkInSec -= dt * rate;
     if (state.nextBlinkInSec <= 0) {
       startBlink(false);
@@ -780,11 +804,11 @@ export function stepBlinkCadence(
     }
   }
 
-  // Advance active blink envelope
+  // Advance active blink envelope (weighted 3-phase close -> hold -> relaxed open)
   if (state.phase === 'closing') {
     state.phaseElapsedSec += dt;
     const p = clamp(state.phaseElapsedSec / Math.max(0.04, state.activeBlinkDurationSec), 0, 1);
-    out.blinkAmount = Math.sin(p * Math.PI);
+    out.blinkAmount = p >= 1 ? 0 : evalWeightedBlinkEnvelope(p);
     out.phase = 'closing';
     out.isDoubleBlink = state.pendingDoubleBlink;
     out.blinkDurationSec = state.activeBlinkDurationSec;
@@ -818,7 +842,7 @@ export function stepBlinkCadence(
   // double_closing
   state.phaseElapsedSec += dt;
   const p = clamp(state.phaseElapsedSec / Math.max(0.04, state.activeBlinkDurationSec), 0, 1);
-  out.blinkAmount = Math.sin(p * Math.PI);
+  out.blinkAmount = p >= 1 ? 0 : evalWeightedBlinkEnvelope(p);
   out.phase = 'double_closing';
   out.isDoubleBlink = true;
   out.blinkDurationSec = state.activeBlinkDurationSec;
@@ -828,6 +852,158 @@ export function stepBlinkCadence(
     state.phaseElapsedSec = 0;
     state.pendingDoubleBlink = false;
   }
+  return out;
+}
+
+// ============================================================================
+// Gaze Continuity: Post-Focus Linger & Deliberate Camera-Orbit Notice
+// ============================================================================
+
+export const GAZE_LINGER_HOLD_SEC = 1.15;
+export const CAMERA_ORBIT_NOTICE_THRESHOLD_RAD = 0.30; // ~17 deg deliberate orbit
+export const CAMERA_ORBIT_NOTICE_HOLD_SEC = 2.35;
+
+export interface GazeContinuityState {
+  hasPrevCameraAz: boolean;
+  prevCameraAz: number;
+  accumulatedOrbitRad: number;
+  cameraNoticeRemainingSec: number;
+  hasLingerTarget: boolean;
+  lingerBuf: [number, number, number];
+  lingerTilt: number;
+  lingerRemainingSec: number;
+}
+
+export interface GazeContinuityInput {
+  dt: number;
+  cameraAzimuthRad: number;
+  cameraPos: readonly [number, number, number];
+  canNoticeCameraOrbit: boolean;
+  explicitTarget: readonly [number, number, number] | null;
+  explicitTilt: number;
+  shouldLingerOnRelease: boolean;
+}
+
+export interface GazeContinuityOutput {
+  target: [number, number, number] | null;
+  tilt: number;
+  isLingering: boolean;
+  isNoticingCamera: boolean;
+}
+
+export function createGazeContinuityState(): GazeContinuityState {
+  return {
+    hasPrevCameraAz: false,
+    prevCameraAz: 0,
+    accumulatedOrbitRad: 0,
+    cameraNoticeRemainingSec: 0,
+    hasLingerTarget: false,
+    lingerBuf: [0, 0, 0],
+    lingerTilt: 0,
+    lingerRemainingSec: 0,
+  };
+}
+
+/**
+ * Gives Yumi natural gaze continuity with zero per-frame heap allocations:
+ * - When an explicit look target (tapped object, mail card, etc.) ends, lingers calmly
+ *   on that spot for ~1.15s instead of jerking abruptly back to forward center.
+ * - When the user deliberately drags/orbits the camera around her (>17 deg) while she is
+ *   idle and calm, she glances gently toward the camera for ~2.35s so she feels present.
+ */
+export function stepGazeContinuity(
+  state: GazeContinuityState,
+  input: GazeContinuityInput,
+  out: GazeContinuityOutput = {
+    target: null,
+    tilt: 0,
+    isLingering: false,
+    isNoticingCamera: false,
+  },
+): GazeContinuityOutput {
+  const dt = clamp(input.dt, 0, 0.1);
+
+  // 1. Track deliberate user camera orbit delta (shortest angular arc)
+  if (!state.hasPrevCameraAz) {
+    state.prevCameraAz = input.cameraAzimuthRad;
+    state.hasPrevCameraAz = true;
+  } else {
+    let dAz = input.cameraAzimuthRad - state.prevCameraAz;
+    while (dAz > Math.PI) dAz -= Math.PI * 2;
+    while (dAz < -Math.PI) dAz += Math.PI * 2;
+    state.prevCameraAz = input.cameraAzimuthRad;
+
+    state.accumulatedOrbitRad = Math.max(0, state.accumulatedOrbitRad * Math.exp(-dt * 2.4) + Math.abs(dAz));
+    if (
+      input.canNoticeCameraOrbit &&
+      !input.explicitTarget &&
+      state.accumulatedOrbitRad >= CAMERA_ORBIT_NOTICE_THRESHOLD_RAD
+    ) {
+      state.cameraNoticeRemainingSec = CAMERA_ORBIT_NOTICE_HOLD_SEC;
+      state.accumulatedOrbitRad = 0;
+    }
+  }
+
+  // 2. Explicit target takes top priority and refreshes linger memory
+  if (input.explicitTarget) {
+    state.cameraNoticeRemainingSec = 0;
+    if (input.shouldLingerOnRelease) {
+      state.lingerBuf[0] = input.explicitTarget[0];
+      state.lingerBuf[1] = input.explicitTarget[1];
+      state.lingerBuf[2] = input.explicitTarget[2];
+      state.lingerTilt = input.explicitTilt;
+      state.hasLingerTarget = true;
+      state.lingerRemainingSec = GAZE_LINGER_HOLD_SEC;
+    } else {
+      state.hasLingerTarget = false;
+      state.lingerRemainingSec = 0;
+    }
+    // Copy into lingerBuf or return input directly? Return lingerBuf when populated to guarantee tuple safety.
+    state.lingerBuf[0] = input.explicitTarget[0];
+    state.lingerBuf[1] = input.explicitTarget[1];
+    state.lingerBuf[2] = input.explicitTarget[2];
+    out.target = state.lingerBuf;
+    out.tilt = input.explicitTilt;
+    out.isLingering = false;
+    out.isNoticingCamera = false;
+    return out;
+  }
+
+  // 3. Post-release linger hold (smoothly lingers for 1.15s instead of instant snap)
+  if (state.hasLingerTarget && state.lingerRemainingSec > 0) {
+    state.lingerRemainingSec = Math.max(0, state.lingerRemainingSec - dt);
+    if (state.lingerRemainingSec > 0) {
+      const fade = clamp(state.lingerRemainingSec / GAZE_LINGER_HOLD_SEC, 0, 1);
+      out.target = state.lingerBuf;
+      out.tilt = state.lingerTilt * fade;
+      out.isLingering = true;
+      out.isNoticingCamera = false;
+      return out;
+    }
+    state.hasLingerTarget = false;
+  }
+
+  // 4. Gentle camera-orbit notice when idle & calm
+  if (state.cameraNoticeRemainingSec > 0 && input.canNoticeCameraOrbit) {
+    state.cameraNoticeRemainingSec = Math.max(0, state.cameraNoticeRemainingSec - dt);
+    if (state.cameraNoticeRemainingSec > 0) {
+      state.lingerBuf[0] = input.cameraPos[0];
+      state.lingerBuf[1] = Math.max(0.82, input.cameraPos[1]);
+      state.lingerBuf[2] = input.cameraPos[2];
+      out.target = state.lingerBuf;
+      out.tilt = 0.045;
+      out.isLingering = false;
+      out.isNoticingCamera = true;
+      return out;
+    }
+  } else if (!input.canNoticeCameraOrbit) {
+    state.cameraNoticeRemainingSec = 0;
+  }
+
+  out.target = null;
+  out.tilt = 0;
+  out.isLingering = false;
+  out.isNoticingCamera = false;
   return out;
 }
 

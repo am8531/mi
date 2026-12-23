@@ -120,13 +120,17 @@ import {
   computeLocalHeadLookAngles,
   createBlinkCadenceState,
   createEyesFirstGazeState,
+  createGazeContinuityState,
   createShyGazeAversionState,
   stepBlinkCadence,
   stepEyesFirstGaze,
+  stepGazeContinuity,
   stepShyGazeAversion,
   type BlinkCadenceInput,
   type BlinkCadenceOutput,
   type EyesFirstGazeOutput,
+  type GazeContinuityInput,
+  type GazeContinuityOutput,
   type LocalHeadLookResult,
   type ShyGazeAversionInput,
   type ShyGazeAversionOutput,
@@ -149,6 +153,8 @@ import {
 const _vecA = new THREE.Vector3();
 const _gazeWorldTuple: [number, number, number] = [0, 0, 0];
 const _walkLookTuple: [number, number, number] = [0, 0.72, 0];
+const _mailLookTuple: [number, number, number] = [0, 0.56, 0];
+const _camPosTuple: [number, number, number] = [0, 1.2, 4];
 const _peripheralGlanceTuple: [number, number, number] = [0, 0.5, 0];
 const _easelLookTuple: [number, number, number] = [-3.85, 1.45, -2.1];
 const _proj = new THREE.Vector3();
@@ -393,6 +399,22 @@ export function ChibiCharacter() {
   const prevHopSeqRef = useRef(0);
   const poutOutRef = useRef({ active: false, targetBodyYaw: 0, targetHeadLocalYaw: 0 });
   const gazeHysteresisRef = useRef(createGazeHysteresisState());
+  const gazeContinuityRef = useRef(createGazeContinuityState());
+  const gazeContinuityInRef = useRef<GazeContinuityInput>({
+    dt: 0.016,
+    cameraAzimuthRad: 0,
+    cameraPos: _camPosTuple,
+    canNoticeCameraOrbit: true,
+    explicitTarget: null,
+    explicitTilt: 0,
+    shouldLingerOnRelease: false,
+  });
+  const gazeContinuityOutRef = useRef<GazeContinuityOutput>({
+    target: null,
+    tilt: 0,
+    isLingering: false,
+    isNoticingCamera: false,
+  });
   const handClampOutRef = useRef({ x: 0, y: 0, z: 0 });
 
   // Zero-allocation Yumi micro-behavior state & scratch outputs
@@ -435,6 +457,7 @@ export function ChibiCharacter() {
     isCuriousOrStartled: false,
     isNapping: false,
     blinkRateScale: 1,
+    userDistM: 5,
   });
   const blinkOutRef = useRef<BlinkCadenceOutput>({
     blinkAmount: 0,
@@ -1238,21 +1261,22 @@ export function ChibiCharacter() {
       !isKeyWalking &&
       distToBenchSeat < 1.15;
     if (walkingNow || anim.isMoving || isKeyWalking || !benchSeatedNow) {
-      if (walkingNow || anim.isMoving || isKeyWalking) {
-        sitLiftRef.current = 0;
-      } else {
-        sitLiftRef.current = THREE.MathUtils.damp(sitLiftRef.current, 0, 22, dt);
-        if (sitLiftRef.current < 0.004) sitLiftRef.current = 0;
-      }
+      // Smooth fast release (no 1-frame teleport snap when stepping off the bench!)
+      const dropRate = walkingNow || anim.isMoving || isKeyWalking ? 24 : 18;
+      sitLiftRef.current = THREE.MathUtils.damp(sitLiftRef.current, 0, dropRate, dt);
+      if (sitLiftRef.current < 0.004) sitLiftRef.current = 0;
     } else {
       sitLiftRef.current = THREE.MathUtils.damp(sitLiftRef.current, 0.5, 10, dt);
     }
-    const sitLift = benchSeatedNow ? sitLiftRef.current : 0;
+    const sitLift = sitLiftRef.current;
 
-    // 4. World/butterfly/cursor gaze target & decoupled Head-First Look (with 2.2s autonomous gaze lock)
+    // 4. World/butterfly/cursor gaze target & decoupled Head-First Look (with 2.2s autonomous gaze lock + linger)
     let rawLookPoint: [number, number, number] | null = null;
     let rawWaypointTilt = 0;
     let immediateGaze = false;
+    let shouldLingerGaze = false;
+    const isReadingMailNow =
+      storeState.mailboxOpen || (carouselLiveRef.enabled && carouselLiveRef.hasActiveMail);
 
     const isUserEngagedInChat =
       Boolean(anim.chatFocused) ||
@@ -1327,6 +1351,17 @@ export function ChibiCharacter() {
       }
       rawLookPoint = _gazeWorldTuple;
       immediateGaze = true;
+    } else if (isReadingMailNow && !walkingNow && !anim.isDrawing && !anim.isNapping) {
+      // Softly look down toward the folded mail card held between her hands
+      const fwdX = Math.sin(headingRef.current);
+      const fwdZ = Math.cos(headingRef.current);
+      _mailLookTuple[0] = anim.position[0] + fwdX * 0.44;
+      _mailLookTuple[1] = 0.54;
+      _mailLookTuple[2] = anim.position[2] + fwdZ * 0.44;
+      rawLookPoint = _mailLookTuple;
+      rawWaypointTilt = 0.07;
+      immediateGaze = true;
+      shouldLingerGaze = true;
     } else if (
       anim.focusTarget &&
       (storeState.cameraFocus === 'focus' || performance.now() - anim.focusUpdatedAt < 14_000)
@@ -1344,6 +1379,7 @@ export function ChibiCharacter() {
       }
       rawLookPoint = _gazeWorldTuple;
       immediateGaze = true;
+      shouldLingerGaze = true;
     } else if (
       tune.avatar.avatarEnabled &&
       userAvatarState.active &&
@@ -1396,13 +1432,41 @@ export function ChibiCharacter() {
       }
     }
 
+    // Post-focus/mail gaze linger (1.15s soft hold on release) + deliberate camera-orbit notice
+    _camPosTuple[0] = camera.position.x;
+    _camPosTuple[1] = camera.position.y;
+    _camPosTuple[2] = camera.position.z;
+    const camAz = Math.atan2(
+      camera.position.x - anim.position[0],
+      camera.position.z - anim.position[2],
+    );
+    const gcIn = gazeContinuityInRef.current;
+    gcIn.dt = dt;
+    gcIn.cameraAzimuthRad = camAz;
+    gcIn.cameraPos = _camPosTuple;
+    gcIn.canNoticeCameraOrbit =
+      !walkingNow &&
+      !anim.isDrawing &&
+      !anim.isNapping &&
+      !anim.isWindingCarousel &&
+      !anim.isSwingingNet &&
+      avatarHugState.phase === 'none';
+    gcIn.explicitTarget = rawLookPoint;
+    gcIn.explicitTilt = rawWaypointTilt;
+    gcIn.shouldLingerOnRelease = shouldLingerGaze || isUserEngagedInChat;
+    const gazeCont = stepGazeContinuity(
+      gazeContinuityRef.current,
+      gcIn,
+      gazeContinuityOutRef.current,
+    );
+
     const hysteresisScale = 2.2 / Math.max(0.5, tune.senses.gazeLockHysteresisSec);
     const stabilizedGaze = stepGazeHysteresis(
       gazeHysteresisRef.current,
-      rawLookPoint,
-      rawWaypointTilt,
+      gazeCont.target,
+      gazeCont.tilt,
       dt * hysteresisScale,
-      immediateGaze || walkingNow,
+      immediateGaze || walkingNow || gazeCont.isLingering || gazeCont.isNoticingCamera,
     );
     const activeLookPoint = stabilizedGaze.target;
     const waypointTilt = stabilizedGaze.tilt;
@@ -2198,6 +2262,7 @@ export function ChibiCharacter() {
       isInspectingNow;
     bIn.isNapping = anim.isNapping;
     bIn.blinkRateScale = sf.blinkRateScale;
+    bIn.userDistM = userDistM;
     const blinkOut = stepBlinkCadence(blinkCadenceRef.current, bIn, blinkOutRef.current);
     const combinedBlink = Math.max(rigView.blinkClosed, blinkOut.blinkAmount);
     if (Math.abs(combinedBlink - prevBlinkClosedRef.current) > 0.002) {
@@ -2250,9 +2315,12 @@ export function ChibiCharacter() {
       isHurrying: isHurryingNow,
       isSitting: seatedNow,
       isSittingOnGround: sittingOnGroundNow,
+      isCrouching: anim.isCrouching,
+      isNapping: anim.isNapping,
       isCarouselSwaying: musicPlayingNow && !walkingNow,
       isInspecting: isInspectingNow,
       isDrawing: anim.isDrawing,
+      drawingCanvas: anim.drawingCanvas,
       isCarrying: anim.isCarrying || effectiveCarriedWorldObj !== 'none',
       isWindingCarousel: anim.isWindingCarousel,
       isSwingingNet: anim.isSwingingNet,
@@ -2326,8 +2394,7 @@ export function ChibiCharacter() {
           motionTilt.forwardLeanRad +
           walkPolish.anticipationLeanRad +
           walkPolish.settleForwardPitchRad +
-          startleOut.torsoRecoilPitchRad +
-          (anim.isCrouching ? 0.14 : anim.isNapping ? 0.12 : 0),
+          startleOut.torsoRecoilPitchRad,
         -0.22,
         0.26,
       ),

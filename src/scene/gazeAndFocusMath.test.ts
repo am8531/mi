@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   BASE_BLINK_DURATION_SEC,
   BODY_FOLLOW_YAW_THRESHOLD_RAD,
+  CAMERA_ORBIT_NOTICE_HOLD_SEC,
+  GAZE_LINGER_HOLD_SEC,
   HEAD_PITCH_MAX_RAD,
   HEAD_PITCH_MIN_RAD,
   HEAD_YAW_CLAMP_RAD,
@@ -15,6 +17,7 @@ import {
   computeRasterInkCentroidNormalized,
   createBlinkCadenceState,
   createEyesFirstGazeState,
+  createGazeContinuityState,
   createShyGazeAversionState,
   fillParabolicSightlinePoints,
   hasActiveCanvasInk,
@@ -25,6 +28,7 @@ import {
   resolveLanternGlowFactor,
   stepBlinkCadence,
   stepEyesFirstGaze,
+  stepGazeContinuity,
   stepShyGazeAversion,
   type BlinkCadenceOutput,
   type ShyGazeAversionOutput,
@@ -428,4 +432,83 @@ test('stepBlinkCadence triggers natural blink on gaze shift > 25 deg, uses jitte
   assert.ok(
     Math.abs(out.blinkDurationSec - BASE_BLINK_DURATION_SEC * SLEEPY_BLINK_DURATION_MULT) < 1e-5,
   );
+});
+
+test('stepGazeContinuity lingers calmly after focus release and glances toward deliberate camera orbits', () => {
+  const state = createGazeContinuityState();
+  const focusPos: [number, number, number] = [2.2, 0.85, -1.4];
+  const camPos: [number, number, number] = [0, 1.3, 4.0];
+
+  // Focus on an explicit object with linger enabled
+  const focused = stepGazeContinuity(state, {
+    dt: 0.05,
+    cameraAzimuthRad: 0,
+    cameraPos: camPos,
+    canNoticeCameraOrbit: true,
+    explicitTarget: focusPos,
+    explicitTilt: 0.12,
+    shouldLingerOnRelease: true,
+  });
+  assert.deepEqual(focused.target, focusPos);
+  assert.equal(focused.isLingering, false);
+
+  // Release explicit target -> lingers cleanly on focusPos for ~GAZE_LINGER_HOLD_SEC
+  const lingering = stepGazeContinuity(state, {
+    dt: 0.35,
+    cameraAzimuthRad: 0,
+    cameraPos: camPos,
+    canNoticeCameraOrbit: true,
+    explicitTarget: null,
+    explicitTilt: 0,
+    shouldLingerOnRelease: false,
+  });
+  assert.equal(lingering.isLingering, true);
+  assert.deepEqual(lingering.target, focusPos);
+
+  // Advance past GAZE_LINGER_HOLD_SEC -> releases smoothly to null
+  let released = lingering;
+  for (let i = 0; i < 12; i++) {
+    released = stepGazeContinuity(state, {
+      dt: 0.1,
+      cameraAzimuthRad: 0,
+      cameraPos: camPos,
+      canNoticeCameraOrbit: true,
+      explicitTarget: null,
+      explicitTilt: 0,
+      shouldLingerOnRelease: false,
+    });
+  }
+  assert.ok(GAZE_LINGER_HOLD_SEC >= 1.0);
+  assert.equal(released.target, null);
+
+  // Deliberate camera orbit (> 17 deg) while calm idle triggers camera notice glance
+  const movedCamPos: [number, number, number] = [2.4, 1.35, 3.2];
+  const noticed = stepGazeContinuity(state, {
+    dt: 0.05,
+    cameraAzimuthRad: 0.45,
+    cameraPos: movedCamPos,
+    canNoticeCameraOrbit: true,
+    explicitTarget: null,
+    explicitTilt: 0,
+    shouldLingerOnRelease: false,
+  });
+  assert.equal(noticed.isNoticingCamera, true);
+  assert.deepEqual(noticed.target, movedCamPos);
+
+  // Eventually settles cleanly after CAMERA_ORBIT_NOTICE_HOLD_SEC
+  let settled = noticed;
+  const steps = Math.ceil(CAMERA_ORBIT_NOTICE_HOLD_SEC / 0.1) + 2;
+  for (let i = 0; i < steps; i++) {
+    settled = stepGazeContinuity(state, {
+      dt: 0.1,
+      cameraAzimuthRad: 0.45,
+      cameraPos: movedCamPos,
+      canNoticeCameraOrbit: true,
+      explicitTarget: null,
+      explicitTilt: 0,
+      shouldLingerOnRelease: false,
+    });
+  }
+  assert.equal(settled.isNoticingCamera, false);
+  assert.equal(settled.target, null);
 });

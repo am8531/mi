@@ -37,6 +37,14 @@
 import * as THREE from 'three';
 import { sharedCarouselUniforms } from '../scene/carouselMaterials';
 import {
+  createPostureTransitionState,
+  sampleOrganicBreath,
+  stepPostureTransition,
+  type PostureTransitionInput,
+  type PostureTransitionOutput,
+  type PostureTransitionState,
+} from '../scene/yumiSpringRig';
+import {
   CH_BLUSH,
   CH_BROW_CURVE,
   CH_BROW_HEIGHT_L,
@@ -143,9 +151,12 @@ export interface MiRigInput {
   isHurrying?: boolean;
   isSitting?: boolean;
   isSittingOnGround?: boolean;
+  isCrouching?: boolean;
+  isNapping?: boolean;
   isCarouselSwaying?: boolean;
   isInspecting?: boolean;
   isDrawing?: boolean;
+  drawingCanvas?: 'floor' | 'easel' | null;
   isCarrying?: boolean;
   isWindingCarousel?: boolean;
   isSwingingNet?: boolean;
@@ -3282,6 +3293,10 @@ export class MiCharacterRig {
   public readonly contactShadow: THREE.Mesh;
   public readonly hitboxes: THREE.Mesh[] = [];
 
+  private readonly contactShadowMat: THREE.MeshBasicMaterial;
+  private readonly collarBreathGroup: THREE.Group;
+  private readonly bowGroup: THREE.Group;
+  private readonly hairSwayGroup: THREE.Group;
   private readonly leftSitLeg: THREE.Group;
   private readonly rightSitLeg: THREE.Group;
   private readonly walkFeetGroup: THREE.Group;
@@ -3345,6 +3360,39 @@ export class MiCharacterRig {
   private bodyLeanXVel = 0;
   private bodyLeanZ = 0;
   private bodyLeanZVel = 0;
+  // Secondary hair-bob & collar/bow follow-through springs (zero per-frame allocations)
+  private hairRoll = 0;
+  private hairRollVel = 0;
+  private hairPitch = 0;
+  private hairPitchVel = 0;
+  private hairBounceY = 0;
+  private hairBounceVel = 0;
+  private bowPitch = 0;
+  private bowPitchVel = 0;
+  // Unified activity posture transition solver & pre-allocated scratch buffers
+  private readonly postureState: PostureTransitionState = createPostureTransitionState();
+  private readonly postureIn: PostureTransitionInput = {
+    dt: 0.016,
+    isWalking: false,
+    isSitting: false,
+    isSittingOnGround: false,
+    isCrouching: false,
+    isDrawing: false,
+    drawingCanvas: null,
+    isNapping: false,
+    carryWeight: 0,
+    carryEffortPhase: 'none',
+    hasCarriedObject: false,
+  };
+  private readonly postureOut: PostureTransitionOutput = {
+    activity: 'standing',
+    dropY: 0,
+    squashY: 0,
+    pitchRad: 0,
+    crouchBlend: 0,
+    impulsePop: 0,
+  };
+  private readonly breathSample = { chestRise: 0.5, wave: 0 };
   // Organic posture & hand micro-state (holds calmly for 4.5–9.5s before naturally shifting weight)
   private postureHoldTimer = 3.2;
   private postureLeanXTarget = 0;
@@ -3408,9 +3456,15 @@ export class MiCharacterRig {
     sctx.fillStyle = sgrad;
     sctx.fillRect(0, 0, 128, 128);
     const shadowTex = new THREE.CanvasTexture(shadowCanvas);
+    this.contactShadowMat = new THREE.MeshBasicMaterial({
+      map: shadowTex,
+      transparent: true,
+      opacity: 1,
+      depthWrite: false,
+    });
     this.contactShadow = new THREE.Mesh(
       new THREE.PlaneGeometry(1.16, 1.16),
-      new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false })
+      this.contactShadowMat,
     );
     this.contactShadow.rotation.x = -Math.PI / 2;
     this.contactShadow.position.y = 0.004;
@@ -3427,9 +3481,13 @@ export class MiCharacterRig {
       createFacetedAndOutlinePair(buildFacetedSplitCloakGeometry(), this.cloakMat, this.outlineMat)
     );
 
-    // 2b. Clean low-poly faceted cream-white shawl collar (sits neatly BELOW chin — ZERO clipping!)
+    // 2b. Living breathing shawl collar + front ribbon bow group (subtle chest rise & inertial bow bob!)
+    this.collarBreathGroup = new THREE.Group();
+    this.collarBreathGroup.name = 'mi_collar_breath_group';
+    this.bodyGroup.add(this.collarBreathGroup);
+
     const collarGeo = buildSmoothShawlCollarGeometry();
-    this.bodyGroup.add(
+    this.collarBreathGroup.add(
       createFacetedAndOutlinePair(collarGeo, this.collarMat, this.fineOutlineMat)
     );
 
@@ -3440,9 +3498,9 @@ export class MiCharacterRig {
     this.bodyGroup.add(neckMesh);
 
     // 2c. Neat plum-burgundy front ribbon bow + hanging tails snugly at collar V
-    const bowGroup = buildFrontRibbonBowGroup(this.bowMat, this.fineOutlineMat);
-    bowGroup.position.set(0, 0.648, 0.258);
-    this.bodyGroup.add(bowGroup);
+    this.bowGroup = buildFrontRibbonBowGroup(this.bowMat, this.fineOutlineMat);
+    this.bowGroup.position.set(0, 0.648, 0.258);
+    this.collarBreathGroup.add(this.bowGroup);
 
     // 2d. Cute dangling legs & dark shoes when sitting on the park bench!
     const legs = buildSittingLegsGroup(this.fineOutlineMat);
@@ -3480,17 +3538,25 @@ export class MiCharacterRig {
     headPair.name = 'mi_head_with_face';
     this.headPivot.add(headPair);
 
-    // 3b. Clean faceted indigo bob hair + OUTER-ONLY smooth outline hull (ZERO crown spider-webs or side streaks!)
+    // 3b. Clean faceted indigo bob hair + OUTER-ONLY smooth outline hull inside a crown-pivoted
+    //     secondary follow-through group (exact rest geometry preserved; subtle hair sway on turns/stops!)
     const hairGeo = buildHuggingBobHairGeometry();
     const hairFlatGeo = hairGeo.index ? hairGeo.toNonIndexed() : hairGeo.clone();
     hairFlatGeo.computeVertexNormals();
     ensureDummyFaceUv(hairFlatGeo);
     const hairOutlineGeo = buildBobHairOutlineGeometry();
-    this.headPivot.add(
+    this.hairSwayGroup = new THREE.Group();
+    this.hairSwayGroup.name = 'mi_hair_sway_pivot';
+    this.hairSwayGroup.position.set(0, 0.52, 0);
+    const hairOffsetGroup = new THREE.Group();
+    hairOffsetGroup.position.set(0, -0.52, 0);
+    hairOffsetGroup.add(
       new THREE.Mesh(hairFlatGeo, this.hairMat),
       new THREE.Mesh(hairOutlineGeo, this.outlineMat),
       buildBobCreaseLinesGroup()
     );
+    this.hairSwayGroup.add(hairOffsetGroup);
+    this.headPivot.add(this.hairSwayGroup);
 
     // 3c. Hat container (Ep 8 Sun Hat + optional Beret)
     this.hatContainer = new THREE.Group();
@@ -3847,17 +3913,26 @@ export class MiCharacterRig {
     this.headLagPitchVel += headLagAccel * dt;
     this.headLagPitch = clamp(this.headLagPitch + this.headLagPitchVel * dt, -0.14, 0.16);
 
-    // Physical lift squat / carry counterbalance / throw lunge body weight posture
-    const squatDropY = carryEffortPhase === 'squat_grab' ? -0.075 : 0;
-    const squatScaleY = carryEffortPhase === 'squat_grab' ? -0.085 : -carryWeight * 0.028;
-    const effortPitch =
-      carryEffortPhase === 'squat_grab'
-        ? 0.22
-        : carryEffortPhase === 'windup_throw'
-          ? 0.18
-          : carriedWorldObj !== 'none'
-            ? -0.075 * carryWeight // slight backward counterbalance lean when carrying heavy objects!
-            : 0;
+    // Unified Critically-Damped Activity Posture Transition Blending (standing <-> crouch <-> draw <-> sit <-> grab/throw)
+    const pIn = this.postureIn;
+    pIn.dt = dt;
+    pIn.isWalking = isWalking;
+    pIn.isSitting = isSitting;
+    pIn.isSittingOnGround = Boolean(input.isSittingOnGround);
+    pIn.isCrouching = Boolean(input.isCrouching);
+    pIn.isDrawing = Boolean(input.isDrawing);
+    pIn.drawingCanvas = input.drawingCanvas ?? null;
+    pIn.isNapping = Boolean(input.isNapping);
+    pIn.carryWeight = carryWeight;
+    pIn.carryEffortPhase = carryEffortPhase;
+    pIn.hasCarriedObject = carriedWorldObj !== 'none';
+    const posture = stepPostureTransition(this.postureState, pIn, this.postureOut);
+    if (posture.impulsePop !== 0) {
+      this.triggerPop(posture.impulsePop);
+    }
+    const squatDropY = posture.dropY;
+    const squatScaleY = posture.squashY;
+    const effortPitch = posture.pitchRad;
 
     // Smooth acceleration/deceleration momentum pitch
     const accelPitchTarget = clamp(input.bodyAccelPitch ?? 0, -0.16, 0.18);
@@ -3910,12 +3985,23 @@ export class MiCharacterRig {
       this.dizzyStarsGroup.rotation.z = Math.sin(this.elapsed * 2.6) * 0.12;
     }
 
-    const breath = Math.sin(this.breathPhase) * 0.010;
+    const breathSample = sampleOrganicBreath(this.breathPhase, this.breathSample);
+    const breath = breathSample.wave * 0.0095;
     const idleSway =
       (1.0 - this.smoothWalkBlend * 0.6) *
       Math.sin(this.elapsed * 1.25) *
       (isCarouselMode ? 0.0025 : 0.012) *
       clamp(input.cloakSwayAmp ?? 1.0, 0, 1.4);
+
+    // Subtle living chest rise on collar & soft inertial ribbon-bow micro-bob
+    const chestRise = breathSample.chestRise;
+    this.collarBreathGroup.position.y = chestRise * 0.0048;
+    this.collarBreathGroup.rotation.x = (0.5 - chestRise) * 0.016;
+    const bowTargetPitch = chestRise * 0.032 + clamp(this.smoothAccelPitch * 0.35, -0.05, 0.05);
+    const bowAccel = -130.0 * (this.bowPitch - bowTargetPitch) - 13.5 * this.bowPitchVel - hopVel * 0.32;
+    this.bowPitchVel += bowAccel * dt;
+    this.bowPitch = clamp(this.bowPitch + this.bowPitchVel * dt, -0.09, 0.11);
+    this.bowGroup.rotation.x = this.bowPitch;
 
     const slump = clamp(input.torsoSlump ?? 0, 0, 1);
     const leanFwd =
@@ -3929,7 +4015,7 @@ export class MiCharacterRig {
     const finalScaleY = scaleBase * popY * (1.0 + breath + walkStepSquash + squatScaleY - slump * 0.025);
     const finalScaleXZ = scaleBase * popXZ * (1.0 - (breath + walkStepSquash + squatScaleY) * 0.48);
     this.bodyGroup.scale.set(finalScaleXZ, finalScaleY, finalScaleXZ);
-    this.bodyGroup.position.y = Math.max(-0.08, -0.04 * this.smoothSitBlend + walkHop + squatDropY);
+    this.bodyGroup.position.y = Math.max(-0.115, walkHop + squatDropY);
     const maxTiltRad = (clamp(input.maxCloakTiltDeg ?? 9.5, 4.0, 14.0) * Math.PI) / 180;
     this.bodyGroup.rotation.z = clamp(walkWaddle + idleSway + this.bodyLeanZ, -maxTiltRad, maxTiltRad);
     this.bodyGroup.rotation.x = clamp(leanFwd, -0.22, 0.34);
@@ -4018,6 +4104,18 @@ export class MiCharacterRig {
       this.smoothHeadYaw - this.smoothBodyYaw,
       this.smoothHeadRoll - walkWaddle * 0.42 - this.bodyLeanZ * 0.35
     );
+
+    // Subtle Hair-Bob Secondary Follow-Through (reacts to head turns, walk stops, and footfalls; zero cheek clipping!)
+    const hairTurnImpulse = clamp(-(this.headYawVel * 0.014 + this.headRollVel * 0.018 + bodyYawRate * 0.012), -0.35, 0.35);
+    const hairPitchImpulse = clamp(-(this.headPitchVel * 0.012 + this.smoothAccelPitch * 0.24), -0.25, 0.25);
+    this.hairRollVel += (-145.0 * this.hairRoll - 15.2 * this.hairRollVel + hairTurnImpulse * 16.0) * dt;
+    this.hairRoll = clamp(this.hairRoll + this.hairRollVel * dt, -0.028, 0.028);
+    this.hairPitchVel += (-138.0 * this.hairPitch - 14.8 * this.hairPitchVel + hairPitchImpulse * 14.0) * dt;
+    this.hairPitch = clamp(this.hairPitch + this.hairPitchVel * dt, -0.022, 0.022);
+    this.hairBounceVel += (-175.0 * this.hairBounceY - 16.0 * this.hairBounceVel - hopVel * 0.14) * dt;
+    this.hairBounceY = clamp(this.hairBounceY + this.hairBounceVel * dt, -0.016, 0.020);
+    this.hairSwayGroup.rotation.set(this.hairPitch, 0, this.hairRoll);
+    this.hairSwayGroup.scale.set(1.0 - this.hairBounceY * 0.35, 1.0 + this.hairBounceY, 1.0 - this.hairBounceY * 0.35);
 
     // Update butterfly hat perch anchor height smoothly based on hat state
     this.hatPerchAnchor.position.y = input.wearHat ? 0.785 : 0.675;
@@ -4439,42 +4537,61 @@ export class MiCharacterRig {
       0.06
     );
 
-    this.contactShadow.visible = this.smoothSitBlend < 0.5;
-    const groundedPress = 1.0 + carryWeight * 0.12 - squatDropY * 1.1 - plantImpactSquash * 1.4;
-    const shadowScale = scaleBase * clamp(groundedPress - walkHop * 2.1, 0.72, 1.24);
+    // Smooth grounded contact shadow: fades cleanly on bench sit (no abrupt pop!) & grounds on crouch/carry
+    const sitFade = input.isSittingOnGround ? 1.0 : clamp(1.0 - this.smoothSitBlend * 1.15, 0, 1);
+    const hopFade = clamp(1.0 - walkHop * 3.2, 0.45, 1.0);
+    const shadowAlpha = sitFade * hopFade;
+    this.contactShadow.visible = shadowAlpha > 0.02;
+    this.contactShadowMat.opacity = shadowAlpha;
+    const groundedPress =
+      1.0 +
+      carryWeight * 0.12 +
+      posture.crouchBlend * 0.08 -
+      squatDropY * 0.65 -
+      plantImpactSquash * 1.4;
+    const shadowScale = scaleBase * clamp(groundedPress - walkHop * 2.1, 0.72, 1.26);
     this.contactShadow.scale.set(shadowScale, shadowScale, 1);
 
-    // Weighted 3-Phase Eyelid Blink Envelope (closing -> heavy hold -> relaxed opening + natural double-blink!)
-    const blinkRate = clamp(input.blinkRateScale ?? 1.0, 0.3, 2.2);
-    const baseBlinkInterval = clamp(input.blinkIntervalSec ?? 3.8, 1.5, 8.0);
-    const heavyBlinkDur = isSadHead || emoCategory === 'sleepy' ? 0.24 : 0.175;
-    if (!this.blinkActive) {
-      this.blinkTimer -= dt * blinkRate;
+    // Single authoritative blink clock: when `expressionRig` supplies `stepBlinkCadence` blinks,
+    // use it directly instead of running a second competing random blink timer!
+    let effectiveBlink = 0;
+    if (input.expressionRig) {
+      effectiveBlink = clamp(input.expressionRig.blinkClosed, 0, 1);
+      this.blinkActive = false;
       this.blinkClosed = 0;
-      if (this.blinkTimer <= 0) {
-        this.blinkActive = true;
-        this.blinkPhaseTimer = 0;
-      }
     } else {
-      this.blinkPhaseTimer += dt;
-      const u = this.blinkPhaseTimer / heavyBlinkDur;
-      if (u < 0.24) {
-        this.blinkClosed = u / 0.24; // brisk weighted close
-      } else if (u < 0.54) {
-        this.blinkClosed = 1.0; // calm closed hold
-      } else if (u < 1.0) {
-        this.blinkClosed = 1.0 - (u - 0.54) / 0.46; // softer relaxed opening
-      } else {
-        this.blinkActive = false;
+      const blinkRate = clamp(input.blinkRateScale ?? 1.0, 0.3, 2.2);
+      const baseBlinkInterval = clamp(input.blinkIntervalSec ?? 3.8, 1.5, 8.0);
+      const heavyBlinkDur = isSadHead || emoCategory === 'sleepy' ? 0.24 : 0.175;
+      if (!this.blinkActive) {
+        this.blinkTimer -= dt * blinkRate;
         this.blinkClosed = 0;
-        if (!this.blinkDoublePending && Math.random() < 0.18) {
-          this.blinkDoublePending = true;
-          this.blinkTimer = 0.14;
+        if (this.blinkTimer <= 0) {
+          this.blinkActive = true;
+          this.blinkPhaseTimer = 0;
+        }
+      } else {
+        this.blinkPhaseTimer += dt;
+        const u = this.blinkPhaseTimer / heavyBlinkDur;
+        if (u < 0.24) {
+          this.blinkClosed = u / 0.24;
+        } else if (u < 0.54) {
+          this.blinkClosed = 1.0;
+        } else if (u < 1.0) {
+          this.blinkClosed = 1.0 - (u - 0.54) / 0.46;
         } else {
-          this.blinkDoublePending = false;
-          this.blinkTimer = baseBlinkInterval * (0.65 + Math.random() * 0.85);
+          this.blinkActive = false;
+          this.blinkClosed = 0;
+          if (!this.blinkDoublePending && Math.random() < 0.18) {
+            this.blinkDoublePending = true;
+            this.blinkTimer = 0.14;
+          } else {
+            this.blinkDoublePending = false;
+            this.blinkTimer = baseBlinkInterval * (0.65 + Math.random() * 0.85);
+          }
         }
       }
+      effectiveBlink = this.blinkClosed;
     }
 
     // Subtle Living Micro-Saccade Eye Holds (holds rock-steady 2.4–5.4s, then snaps softly by tiny natural ±0.08)
@@ -4494,11 +4611,6 @@ export class MiCharacterRig {
       const mod = Math.sin(this.elapsed * 7.1) * 0.5 + 0.5;
       speakOpen = syl * (0.35 + 0.65 * mod);
     }
-
-    const effectiveBlink = Math.max(
-      this.blinkClosed,
-      input.expressionRig ? input.expressionRig.blinkClosed : 0,
-    );
     this.faceCanvas.render({
       emotion: emo,
       inkHex: this.currentPalette.outline,

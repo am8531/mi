@@ -25,6 +25,7 @@ import {
   createEmoteSlotState,
   createGazeHysteresisState,
   createHopSquashState,
+  createPostureTransitionState,
   createPoutTurnAwayState,
   createSpeechQueueState,
   createSpring1D,
@@ -34,6 +35,7 @@ import {
   markSpeechFinished,
   markSpeechStarted,
   normalizeAngle,
+  sampleOrganicBreath,
   samplePoutTurnAway,
   solveHeadFirstYaw,
   stepAngleSpring,
@@ -41,6 +43,7 @@ import {
   stepGazeHysteresis,
   stepHopSquash,
   stepPhysicsBlocks,
+  stepPostureTransition,
   stepSpring1D,
   stepStartleFlinch,
   stepWalkMotionPolish,
@@ -480,5 +483,62 @@ describe('yumiSpringRig', () => {
     });
     assert.equal(vuln.active, true);
     assert.equal(vuln.requestShyMicroExpression, true);
+  });
+
+  it('blends posture transitions smoothly with anticipation/settle impulses and asymmetric organic breathing', () => {
+    const pState = createPostureTransitionState();
+    const baseIn = {
+      dt: 0.016,
+      isWalking: false,
+      isSitting: false,
+      isSittingOnGround: false,
+      isCrouching: false,
+      isDrawing: false,
+      drawingCanvas: null as 'floor' | 'easel' | null,
+      isNapping: false,
+      carryWeight: 0,
+      carryEffortPhase: 'none' as const,
+      hasCarriedObject: false,
+    };
+
+    // Entering floor-drawing emits a soft downward settle impulse and eases dropY smoothly (no instant teleport!)
+    const firstCrouch = stepPostureTransition(pState, {
+      ...baseIn,
+      isDrawing: true,
+      drawingCanvas: 'floor',
+    });
+    assert.equal(firstCrouch.activity, 'drawing_floor');
+    assert.ok(firstCrouch.impulsePop < -0.02, 'entering crouch emits downward settle pop');
+    assert.ok(Math.abs(firstCrouch.dropY) < 0.02, 'dropY starts gently instead of snapping instantaneously');
+
+    let settledCrouch = firstCrouch;
+    for (let i = 0; i < 60; i++) {
+      settledCrouch = stepPostureTransition(pState, {
+        ...baseIn,
+        isDrawing: true,
+        drawingCanvas: 'floor',
+      });
+    }
+    assert.ok(settledCrouch.dropY < -0.055, `expected smooth crouch drop, got ${settledCrouch.dropY}`);
+    assert.ok(settledCrouch.pitchRad > 0.12, `expected forward draw lean, got ${settledCrouch.pitchRad}`);
+    assert.equal(settledCrouch.impulsePop, 0);
+
+    // Standing back up emits an upward rise pop and smoothly recovers to 0
+    const standStart = stepPostureTransition(pState, baseIn);
+    assert.equal(standStart.activity, 'standing');
+    assert.ok(standStart.impulsePop > 0.03, 'standing up emits crisp upward rise pop');
+
+    let standSettled = standStart;
+    for (let i = 0; i < 70; i++) {
+      standSettled = stepPostureTransition(pState, baseIn);
+    }
+    assert.ok(Math.abs(standSettled.dropY) < 0.005);
+    assert.ok(Math.abs(standSettled.pitchRad) < 0.01);
+
+    // Organic breath rises cleanly during inhale, peaks near 42% cycle, and rests calmly at exhale pause
+    const inhalePeak = sampleOrganicBreath(Math.PI * 2 * 0.42);
+    const exhalePause = sampleOrganicBreath(Math.PI * 2 * 0.94);
+    assert.ok(inhalePeak.chestRise > 0.95);
+    assert.equal(exhalePause.chestRise, 0);
   });
 });

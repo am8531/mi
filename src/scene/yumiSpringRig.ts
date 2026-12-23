@@ -382,6 +382,7 @@ export function clampOrbHandPosition(
 
 export interface GazeHysteresisState {
   activeTarget: [number, number, number] | null;
+  targetBuf: [number, number, number];
   activeTilt: number;
   lockedForSec: number;
 }
@@ -389,6 +390,7 @@ export interface GazeHysteresisState {
 export function createGazeHysteresisState(): GazeHysteresisState {
   return {
     activeTarget: null,
+    targetBuf: [0, 0, 0],
     activeTilt: 0,
     lockedForSec: GAZE_LOCK_COOLDOWN_SEC,
   };
@@ -398,6 +400,7 @@ export function createGazeHysteresisState(): GazeHysteresisState {
  * Enforces a minimum 2.2s gaze-lock cooldown on autonomous target switching
  * (butterflies, props, carousels) so Mi holds her look calmly instead of whipping
  * back and forth between nearby objects. Explicit user/action targets pass immediate=true.
+ * Zero per-frame heap allocations (reuses `state.targetBuf`).
  */
 export function stepGazeHysteresis(
   state: GazeHysteresisState,
@@ -410,9 +413,14 @@ export function stepGazeHysteresis(
   state.lockedForSec += safeDt;
 
   if (immediate) {
-    state.activeTarget = desiredTarget
-      ? [desiredTarget[0], desiredTarget[1], desiredTarget[2]]
-      : null;
+    if (desiredTarget) {
+      state.targetBuf[0] = desiredTarget[0];
+      state.targetBuf[1] = desiredTarget[1];
+      state.targetBuf[2] = desiredTarget[2];
+      state.activeTarget = state.targetBuf;
+    } else {
+      state.activeTarget = null;
+    }
     state.activeTilt = desiredTilt;
     state.lockedForSec = 0;
     return { target: state.activeTarget, tilt: state.activeTilt };
@@ -449,7 +457,10 @@ export function stepGazeHysteresis(
         desiredTarget[1] - state.activeTarget[1],
         desiredTarget[2] - state.activeTarget[2],
       ) > 0.35;
-    state.activeTarget = [desiredTarget[0], desiredTarget[1], desiredTarget[2]];
+    state.targetBuf[0] = desiredTarget[0];
+    state.targetBuf[1] = desiredTarget[1];
+    state.targetBuf[2] = desiredTarget[2];
+    state.activeTarget = state.targetBuf;
     state.activeTilt = desiredTilt;
     if (movedTarget) {
       state.lockedForSec = 0;
@@ -1067,6 +1078,252 @@ export function computeMoodMotionPhysics(
   out.baselineChinDipRad = 0;
   out.bounceScale = 1.0;
   out.postureSlumpOffset = 0;
+  return out;
+}
+
+// ============================================================================
+// Unified Activity Posture Transition Solver & Natural Respiratory Wave
+// ============================================================================
+
+export type YumiPostureActivity =
+  | 'standing'
+  | 'walking'
+  | 'crouching'
+  | 'drawing_floor'
+  | 'drawing_easel'
+  | 'sitting_bench'
+  | 'sitting_ground'
+  | 'squat_grab'
+  | 'windup_throw'
+  | 'napping';
+
+export interface PostureTransitionState {
+  currentActivity: YumiPostureActivity;
+  dropYSpring: Spring1D;
+  squashYSpring: Spring1D;
+  pitchSpring: Spring1D;
+  crouchBlendSpring: Spring1D;
+  transitionElapsedSec: number;
+}
+
+export interface PostureTransitionInput {
+  dt: number;
+  isWalking: boolean;
+  isSitting: boolean;
+  isSittingOnGround: boolean;
+  isCrouching: boolean;
+  isDrawing: boolean;
+  drawingCanvas?: 'floor' | 'easel' | null;
+  isNapping: boolean;
+  carryWeight: number;
+  carryEffortPhase: 'none' | 'squat_grab' | 'holding' | 'windup_throw';
+  hasCarriedObject: boolean;
+}
+
+export interface PostureTransitionOutput {
+  activity: YumiPostureActivity;
+  /** Critically-damped vertical posture drop (meters, <= 0). */
+  dropY: number;
+  /** Critically-damped vertical squash/compression offset. */
+  squashY: number;
+  /** Critically-damped torso posture pitch (radians). */
+  pitchRad: number;
+  /** Smooth 0..1 crouch/kneel blend for grounded shadow & stance cues. */
+  crouchBlend: number;
+  /** One-shot anticipation/settle pop impulse emitted only on the transition frame (0 otherwise). */
+  impulsePop: number;
+}
+
+export function createPostureTransitionState(): PostureTransitionState {
+  return {
+    currentActivity: 'standing',
+    dropYSpring: createSpring1D(0),
+    squashYSpring: createSpring1D(0),
+    pitchSpring: createSpring1D(0),
+    crouchBlendSpring: createSpring1D(0),
+    transitionElapsedSec: 1.0,
+  };
+}
+
+function classifyPostureActivity(input: PostureTransitionInput): YumiPostureActivity {
+  if (input.carryEffortPhase === 'squat_grab') return 'squat_grab';
+  if (input.carryEffortPhase === 'windup_throw') return 'windup_throw';
+  if (input.isWalking) return 'walking';
+  if (input.isNapping) return 'napping';
+  if (input.isSitting) {
+    return input.isSittingOnGround ? 'sitting_ground' : 'sitting_bench';
+  }
+  if (input.isDrawing) {
+    return input.drawingCanvas === 'easel' ? 'drawing_easel' : 'drawing_floor';
+  }
+  if (input.isCrouching) return 'crouching';
+  return 'standing';
+}
+
+function isLowPosture(a: YumiPostureActivity): boolean {
+  return (
+    a === 'crouching' ||
+    a === 'drawing_floor' ||
+    a === 'sitting_bench' ||
+    a === 'sitting_ground' ||
+    a === 'squat_grab' ||
+    a === 'napping'
+  );
+}
+
+/**
+ * Smoothly blends Yumi between standing, walking, crouching, drawing, sitting,
+ * and lifting/throwing with damped anticipation/settle impulses (zero allocations).
+ */
+export function stepPostureTransition(
+  state: PostureTransitionState,
+  input: PostureTransitionInput,
+  out: PostureTransitionOutput = {
+    activity: 'standing',
+    dropY: 0,
+    squashY: 0,
+    pitchRad: 0,
+    crouchBlend: 0,
+    impulsePop: 0,
+  },
+): PostureTransitionOutput {
+  const safeDt = clampNumber(input.dt, 0, 0.08);
+  const nextActivity = classifyPostureActivity(input);
+  const weight = clampNumber(input.carryWeight, 0, 1);
+  let impulsePop = 0;
+
+  if (nextActivity !== state.currentActivity) {
+    const prev = state.currentActivity;
+    const prevLow = isLowPosture(prev);
+    const nextLow = isLowPosture(nextActivity);
+
+    if (!prevLow && nextLow) {
+      // Soft downward settle anticipation into crouch / sit / floor-draw / grab
+      impulsePop = nextActivity === 'squat_grab' ? -0.052 : -0.036;
+      state.dropYSpring.vel -= 0.16;
+    } else if (prevLow && !nextLow) {
+      // Crisp upward spring rise when standing back up from crouch / sit / grab
+      impulsePop = nextActivity === 'windup_throw' ? 0.064 : 0.048;
+      state.dropYSpring.vel += 0.22;
+    } else if (prev === 'walking' && nextActivity === 'standing') {
+      // Grounded brake settle when coming to a halt
+      impulsePop = -0.026;
+    } else if (nextActivity === 'windup_throw') {
+      impulsePop = 0.055;
+    }
+
+    state.currentActivity = nextActivity;
+    state.transitionElapsedSec = 0;
+  } else {
+    state.transitionElapsedSec += safeDt;
+  }
+
+  let targetDropY = 0;
+  let targetSquashY = -weight * 0.026;
+  let targetPitch = input.hasCarriedObject ? -0.072 * weight : 0;
+  let targetCrouch = 0;
+
+  switch (nextActivity) {
+    case 'squat_grab':
+      targetDropY = -0.078;
+      targetSquashY = -0.082;
+      targetPitch = 0.21;
+      targetCrouch = 1.0;
+      break;
+    case 'windup_throw':
+      targetDropY = -0.014;
+      targetSquashY = 0.028;
+      targetPitch = 0.17;
+      targetCrouch = 0.15;
+      break;
+    case 'drawing_floor':
+      targetDropY = -0.072;
+      targetSquashY = -0.052;
+      targetPitch = 0.165;
+      targetCrouch = 0.92;
+      break;
+    case 'drawing_easel':
+      targetDropY = -0.012;
+      targetSquashY = -0.012;
+      targetPitch = 0.048;
+      targetCrouch = 0.12;
+      break;
+    case 'crouching':
+      targetDropY = -0.068;
+      targetSquashY = -0.056;
+      targetPitch = 0.135;
+      targetCrouch = 0.9;
+      break;
+    case 'sitting_bench':
+      targetDropY = -0.042;
+      targetSquashY = -0.024;
+      targetPitch = 0.025;
+      targetCrouch = 0.35;
+      break;
+    case 'sitting_ground':
+      targetDropY = -0.088;
+      targetSquashY = -0.058;
+      targetPitch = 0.055;
+      targetCrouch = 1.0;
+      break;
+    case 'napping':
+      targetDropY = -0.032;
+      targetSquashY = -0.035;
+      targetPitch = 0.115;
+      targetCrouch = 0.45;
+      break;
+    case 'walking':
+    case 'standing':
+    default:
+      break;
+  }
+
+  // Stiffer springs for snappy grab/throw, gentler organic easing for sit/crouch/stand
+  const isAthletic = nextActivity === 'squat_grab' || nextActivity === 'windup_throw';
+  const k = isAthletic ? 115 : 58;
+  const d = isAthletic ? 18.5 : 13.8;
+
+  stepSpring1D(state.dropYSpring, targetDropY, k, d, safeDt);
+  stepSpring1D(state.squashYSpring, targetSquashY, k * 1.08, d * 1.04, safeDt);
+  stepSpring1D(state.pitchSpring, targetPitch, k * 0.95, d * 0.98, safeDt);
+  stepSpring1D(state.crouchBlendSpring, targetCrouch, 54, 13.5, safeDt);
+
+  out.activity = nextActivity;
+  out.dropY = clampNumber(state.dropYSpring.pos, -0.11, 0.025);
+  out.squashY = clampNumber(state.squashYSpring.pos, -0.10, 0.05);
+  out.pitchRad = clampNumber(state.pitchSpring.pos, -0.14, 0.26);
+  out.crouchBlend = clampNumber(state.crouchBlendSpring.pos, 0, 1);
+  out.impulsePop = impulsePop;
+  return out;
+}
+
+/**
+ * Natural asymmetric respiratory curve (42% soft inhale rise -> gentle crest ->
+ * 58% relaxed exhale with a subtle stillness pause at the bottom of the breath).
+ * Returns `chestRise` in [0..1] and centered `wave` in [-1..1].
+ */
+export function sampleOrganicBreath(
+  phaseRad: number,
+  out: { chestRise: number; wave: number } = { chestRise: 0.5, wave: 0 },
+): { chestRise: number; wave: number } {
+  const twoPi = Math.PI * 2;
+  const u = (((phaseRad % twoPi) + twoPi) % twoPi) / twoPi; // [0..1)
+  let rise: number;
+  if (u < 0.42) {
+    // Smooth cosine inhale (0 -> 1)
+    const t = u / 0.42;
+    rise = 0.5 - 0.5 * Math.cos(t * Math.PI);
+  } else if (u < 0.88) {
+    // Slightly slower, relaxed exhale (1 -> 0)
+    const t = (u - 0.42) / 0.46;
+    const eased = 0.5 + 0.5 * Math.cos(t * Math.PI);
+    rise = eased * eased * (1.25 - 0.25 * eased);
+  } else {
+    // Gentle stillness pause at the bottom of exhale
+    rise = 0;
+  }
+  out.chestRise = clampNumber(rise, 0, 1);
+  out.wave = out.chestRise * 2 - 1;
   return out;
 }
 
