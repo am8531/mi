@@ -40,13 +40,13 @@ function makeContext(overrides: Partial<EmotionSensoryContext> = {}): EmotionSen
   };
 }
 
-test('defines all 18 discrete emotions with complete metadata and local speech murmurs', () => {
-  assert.equal(EMOTION_COUNT, 18);
-  assert.equal(MI_EMOTIONS.length, 18);
+test('defines all 30 discrete emotions with 12-gate expert bias metadata and local speech murmurs', () => {
+  assert.equal(EMOTION_COUNT, 30);
+  assert.equal(MI_EMOTIONS.length, 30);
   for (const id of MI_EMOTIONS) {
     const meta = EMOTION_METADATA[id];
     assert.ok(meta, `missing metadata for ${id}`);
-    assert.equal(meta.expertBias.length, 6);
+    assert.equal(meta.expertBias.length, 12);
     assert.equal(meta.proto4D.length, 4);
     assert.ok(emotionToCompanionMood(id).length > 0);
     assert.ok(EMOTION_MURMURS[id].length >= 3, `expected >= 3 murmurs for ${id}`);
@@ -86,8 +86,11 @@ test('high shyness + close zoom produces shy/bashful_flustered emotion and avoid
   const warmRes = resolveEmotionState(warmAffect, warmDrives, closeCtx);
   assert.equal(warmRes.attitude, 'warm_attached');
   assert.ok(
-    warmRes.dominant === 'tender' || warmRes.dominant === 'happy' || warmRes.dominant === 'cozy',
-    `Expected tender/happy/cozy, got ${warmRes.dominant}`,
+    warmRes.dominant === 'tender' ||
+      warmRes.dominant === 'affectionate' ||
+      warmRes.dominant === 'happy' ||
+      warmRes.dominant === 'cozy',
+    `Expected tender/affectionate/happy/cozy, got ${warmRes.dominant}`,
   );
 });
 
@@ -105,8 +108,11 @@ test('high loneliness drives seeking_closeness attitude and lonely/wistful/sad e
   }
   const res = resolveEmotionState(affect, lonelyDrives, ctx);
   assert.ok(
-    res.dominant === 'lonely' || res.dominant === 'wistful' || res.dominant === 'sad',
-    `Expected lonely/wistful/sad, got ${res.dominant}`,
+    res.dominant === 'lonely' ||
+      res.dominant === 'wistful' ||
+      res.dominant === 'sad' ||
+      res.dominant === 'melancholy',
+    `Expected lonely/wistful/sad/melancholy, got ${res.dominant}`,
   );
   assert.equal(res.attitude, 'seeking_closeness');
 });
@@ -124,8 +130,8 @@ test('rapid poking & low patience drive sulky/pouty emotion and sulky attitude',
   }
   const res = resolveEmotionState(affect, sulkyDrives, ctx);
   assert.ok(
-    res.dominant === 'sulky' || res.dominant === 'pouty',
-    `Expected sulky/pouty, got ${res.dominant}`,
+    res.dominant === 'sulky' || res.dominant === 'pouty' || res.dominant === 'tsundere',
+    `Expected sulky/pouty/tsundere, got ${res.dominant}`,
   );
   assert.equal(res.attitude, 'sulky');
 });
@@ -149,8 +155,11 @@ test('high playfulness & low shyness produce mischievous/playful/giddy attitude;
   assert.ok(
     playRes.dominant === 'mischievous' ||
       playRes.dominant === 'joyful_giddy' ||
-      playRes.dominant === 'smug',
-    `Expected mischievous/joyful_giddy/smug, got ${playRes.dominant}`,
+      playRes.dominant === 'smug' ||
+      playRes.dominant === 'playful_cheeky' ||
+      playRes.dominant === 'giggling' ||
+      playRes.dominant === 'proud',
+    `Expected playful/mischievous/giddy/smug/proud, got ${playRes.dominant}`,
   );
 
   const sleepyDrives = { ...createDefaultDrives(), energy: 0.12 };

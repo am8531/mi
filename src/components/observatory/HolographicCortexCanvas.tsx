@@ -863,7 +863,7 @@ export function HolographicCortexCanvas({
       ctx.font = '600 8px "IBM Plex Mono", ui-monospace, monospace';
       ctx.fillText(
         effectiveSource === 'cortex'
-          ? `BUILT-IN CORTEX SPECTRUM · 128D ENC + 64D GRU`
+          ? `BUILT-IN CORTEX SPECTRUM · 256D ENC + 256D GRU`
           : `EMBEDDING SPECTRUM · ${effectiveDim}-D · ${effectiveSource.toUpperCase()}`,
         10,
         waveTop + 11,

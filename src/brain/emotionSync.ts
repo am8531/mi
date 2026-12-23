@@ -19,7 +19,7 @@ export interface EmotionPairResult {
 export interface LiveSyncedMoodSnapshot {
   /** Exact 39-preset expression currently driving Yumi's 3D face */
   facePreset: string;
-  /** Primary emotion in the 18-emotion model */
+  /** Primary emotion in the 30-emotion model */
   dominant: MiEmotionId;
   /** Secondary nuanced undertone blended into her face & micro-behavior */
   secondary: MiEmotionId;
@@ -124,6 +124,19 @@ const PRESET_TO_PAIR: Readonly<
   dizzy_overwhelmed: { dom: 'startled', sec: 'restless', weight: 0.38, secPreset: 'awkward_sweat' },
   restless: { dom: 'restless', sec: 'curious', weight: 0.28, secPreset: 'confused_tilt' },
   blush_shy: { dom: 'shy', sec: 'tender', weight: 0.32, secPreset: 'flustered_blush' },
+  // Direct 12 new emotions
+  proud: { dom: 'proud', sec: 'happy', weight: 0.30, secPreset: 'proud_puff' },
+  affectionate: { dom: 'affectionate', sec: 'tender', weight: 0.34, secPreset: 'adore_brief' },
+  relieved: { dom: 'relieved', sec: 'cozy', weight: 0.28, secPreset: 'cozy_warm' },
+  playful_cheeky: { dom: 'playful_cheeky', sec: 'mischievous', weight: 0.32, secPreset: 'cheeky_blep' },
+  giggling: { dom: 'giggling', sec: 'joyful_giddy', weight: 0.30, secPreset: 'giggling_squint' },
+  nostalgic: { dom: 'nostalgic', sec: 'wistful', weight: 0.32, secPreset: 'daydreaming' },
+  melancholy: { dom: 'melancholy', sec: 'sad', weight: 0.34, secPreset: 'gloomy_shadow' },
+  skeptical: { dom: 'skeptical', sec: 'curious', weight: 0.32, secPreset: 'skeptical_squint' },
+  tsundere: { dom: 'tsundere', sec: 'shy', weight: 0.38, secPreset: 'tsundere_avert' },
+  vulnerable_teary: { dom: 'vulnerable_teary', sec: 'tender', weight: 0.36, secPreset: 'touched_teary' },
+  serene: { dom: 'serene', sec: 'cozy', weight: 0.26, secPreset: 'zen_peaceful' },
+  starry_eyed: { dom: 'starry_eyed', sec: 'awe_struck', weight: 0.34, secPreset: 'fascinated_sparkle' },
 };
 
 const COMPOUND_LABELS: Readonly<Record<string, string>> = {
@@ -199,6 +212,32 @@ const COMPOUND_LABELS: Readonly<Record<string, string>> = {
   'sad|wistful': 'downcast sigh',
   'sleepy_drowsy|cozy': 'softly drowsy',
   'sleepy_drowsy|wistful': 'dreamy drift',
+
+  // Expanded 12-emotion nuances
+  'proud|happy': 'proud little puff',
+  'proud|smug': 'triumphant grin',
+  'affectionate|tender': 'warm adoration',
+  'affectionate|happy': 'fond & glowing',
+  'relieved|cozy': 'soft relief',
+  'relieved|serene': 'quiet exhale',
+  'playful_cheeky|mischievous': 'cheeky tease',
+  'playful_cheeky|joyful_giddy': 'playful blep',
+  'giggling|joyful_giddy': 'bright giggle',
+  'giggling|happy': 'soft laughter',
+  'nostalgic|wistful': 'quiet nostalgia',
+  'nostalgic|cozy': 'warm memory',
+  'melancholy|sad': 'deep melancholy',
+  'melancholy|lonely': 'heavy stillness',
+  'skeptical|curious': 'skeptical stare',
+  'skeptical|smug': 'narrowed doubt',
+  'tsundere|shy': 'tsundere pout',
+  'tsundere|pouty': 'flustered glare',
+  'vulnerable_teary|tender': 'touched & teary',
+  'vulnerable_teary|wistful': 'soft glistening eyes',
+  'serene|cozy': 'serene stillness',
+  'serene|curious': 'calm & clear',
+  'starry_eyed|awe_struck': 'starry wonder',
+  'starry_eyed|joyful_giddy': 'sparkling delight',
 };
 
 /**
@@ -379,16 +418,25 @@ export function getEmotionCoherenceBand(id: MiEmotionId): EmotionCoherenceBand {
     case 'joyful_giddy':
     case 'tender':
     case 'cozy':
+    case 'proud':
+    case 'affectionate':
+    case 'relieved':
+    case 'giggling':
+    case 'serene':
+    case 'vulnerable_teary':
       return 'warm';
     case 'sleepy_drowsy':
       return 'sleepy';
     case 'wistful':
     case 'lonely':
     case 'sad':
+    case 'nostalgic':
+    case 'melancholy':
       return 'melancholy';
     case 'pouty':
     case 'sulky':
     case 'startled':
+    case 'tsundere':
       return 'grumpy';
     case 'shy':
     case 'bashful_flustered':
@@ -463,7 +511,7 @@ function isRestingCandidateEligible(
   input: RestingStabilizerInput,
 ): boolean {
   if (id === 'sleepy_drowsy' && !input.allowSleepy) return false;
-  if (id === 'sad' && !input.allowDeepSad) return false;
+  if ((id === 'sad' || id === 'melancholy') && !input.allowDeepSad) return false;
   if (id === 'startled' && !input.allowStartled) return false;
   return true;
 }

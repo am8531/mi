@@ -141,7 +141,19 @@ export type MiEmotionName =
   | 'sleepy_drowsy'
   | 'annoyed'
   | 'confused'
-  | 'focused';
+  | 'focused'
+  | 'proud'
+  | 'affectionate'
+  | 'relieved'
+  | 'playful_cheeky'
+  | 'giggling'
+  | 'nostalgic'
+  | 'melancholy'
+  | 'skeptical'
+  | 'tsundere'
+  | 'vulnerable_teary'
+  | 'serene'
+  | 'starry_eyed';
 
 export interface MiRigInput {
   // High-level embodied states
@@ -1744,17 +1756,24 @@ class MiFaceCanvas {
     // - ZERO giant anime D-mouths!
     const isSleepingClosed = emo === 'sleepy_heavy';
     const isDrowsyLidded = emo === 'sleepy' || emo === 'sleepy_drowsy';
-    const isCheekyBlep = !isCheering && emo === 'cheeky_blep';
+    const isCheekyBlep = !isCheering && (emo === 'cheeky_blep' || emo === 'playful_cheeky');
     const isPlayfulWink = !isCheering && (emo === 'teasing_wink' || emo === 'playful_wink');
-    const isProudPuff = !isCheering && emo === 'proud_puff';
-    const isGigglingSquint = !isCheering && emo === 'giggling_squint';
-    const isAdoreWarm = !isCheering && (emo === 'adore_brief' || emo === 'cozy_warm' || emo === 'tender');
+    const isProudPuff = !isCheering && (emo === 'proud_puff' || emo === 'proud');
+    const isGigglingSquint = !isCheering && (emo === 'giggling_squint' || emo === 'giggling');
+    const isAdoreWarm =
+      !isCheering &&
+      (emo === 'adore_brief' ||
+        emo === 'cozy_warm' ||
+        emo === 'tender' ||
+        emo === 'affectionate' ||
+        emo === 'relieved');
     const isWarmFond =
       !isCheering &&
       (emo === 'gentle_smile' ||
         emo === 'soft_content' ||
         emo === 'cozy' ||
-        emo === 'zen_peaceful');
+        emo === 'zen_peaceful' ||
+        emo === 'serene');
     const isCuriousTilt =
       !isCheering && (emo === 'curious_headtilt' || emo === 'listening_intently');
     const isHappyJoy =
@@ -1774,6 +1793,7 @@ class MiFaceCanvas {
       emo === 'scheming_grin' ||
       emo === 'mischievous' ||
       emo === 'skeptical_squint' ||
+      emo === 'skeptical' ||
       emo === 'detective_peer' ||
       emo === 'awkward_sweat';
     const isQuizzical = emo === 'quizzical_onebrow' || emo === 'confused_tilt' || emo === 'confused';
@@ -1788,7 +1808,8 @@ class MiFaceCanvas {
       emo === 'pouty_cheeks' ||
       emo === 'sulky' ||
       emo === 'huffy_glare' ||
-      emo === 'tsundere_avert';
+      emo === 'tsundere_avert' ||
+      emo === 'tsundere';
     const isVeryMad = emo === 'sulky' || emo === 'huffy_glare';
     const isSad =
       emo === 'sad' ||
@@ -1796,7 +1817,10 @@ class MiFaceCanvas {
       emo === 'wistful' ||
       emo === 'lonely_wistful' ||
       emo === 'gloomy_shadow' ||
-      emo === 'touched_teary';
+      emo === 'melancholy' ||
+      emo === 'nostalgic' ||
+      emo === 'touched_teary' ||
+      emo === 'vulnerable_teary';
     const isSurprised =
       emo === 'surprised' ||
       emo === 'startled' ||
@@ -1804,17 +1828,21 @@ class MiFaceCanvas {
       emo === 'awe_struck' ||
       emo === 'dramatic_gasp' ||
       emo === 'fascinated_sparkle' ||
+      emo === 'starry_eyed' ||
       emo === 'eureka_aha';
 
-    const isSkeptical = emo === 'skeptical_squint' || emo === 'detective_peer';
+    const isSkeptical = emo === 'skeptical_squint' || emo === 'skeptical' || emo === 'detective_peer';
     const isAwkward = emo === 'awkward_sweat';
-    const isTsundere = emo === 'tsundere_avert';
+    const isTsundere = emo === 'tsundere_avert' || emo === 'tsundere';
     const isPoutCheeks = emo === 'pouty_cheeks';
-    const isTeary = emo === 'touched_teary';
-    const isGloomy = emo === 'gloomy_shadow';
-    const isDaydream = emo === 'daydreaming' || emo === 'spacing_out';
+    const isTeary = emo === 'touched_teary' || emo === 'vulnerable_teary';
+    const isGloomy = emo === 'gloomy_shadow' || emo === 'melancholy';
+    const isDaydream = emo === 'daydreaming' || emo === 'spacing_out' || emo === 'nostalgic';
     const isAweWonder =
-      emo === 'awe_struck' || emo === 'fascinated_sparkle' || emo === 'eureka_aha';
+      emo === 'awe_struck' ||
+      emo === 'fascinated_sparkle' ||
+      emo === 'starry_eyed' ||
+      emo === 'eureka_aha';
 
     // Nuanced secondary emotion undertone tweaks (subtle, faithful to @moopy33!)
     const secShy = secEmo === 'shy' || secEmo === 'bashful_flustered';
@@ -3990,7 +4018,15 @@ export class MiCharacterRig {
     if (emo === 'annoyed' || emo === 'sulky' || emo === 'huffy_glare') return 'anger';
     if (emo === 'sleepy_heavy') return 'sleep';
     if (emo === 'awkward_sweat' || emo === 'dizzy_overwhelmed') return 'sweat';
-    if (emo === 'fascinated_sparkle' || emo === 'proud_puff' || emo === 'playful_spark') return 'sparkle';
+    if (
+      emo === 'fascinated_sparkle' ||
+      emo === 'starry_eyed' ||
+      emo === 'proud_puff' ||
+      emo === 'proud' ||
+      emo === 'playful_spark'
+    ) {
+      return 'sparkle';
+    }
     return 'none';
   }
 
@@ -4006,21 +4042,21 @@ export class MiCharacterRig {
 
     // Emotion-category physical weight impulses (every expression change physically moves her mass!)
     const emoCategory =
-      emoLower === 'surprised' || emoLower === 'startled' || emoLower === 'startled_pinprick' || emoLower === 'dramatic_gasp' || emoLower === 'awe_struck'
+      emoLower === 'surprised' || emoLower === 'startled' || emoLower === 'startled_pinprick' || emoLower === 'dramatic_gasp' || emoLower === 'awe_struck' || emoLower === 'starry_eyed'
         ? 'surprised'
-        : emoLower === 'annoyed' || emoLower === 'pouty' || emoLower === 'pouty_cheeks' || emoLower === 'sulky' || emoLower === 'huffy_glare' || emoLower === 'tsundere_avert'
+        : emoLower === 'annoyed' || emoLower === 'pouty' || emoLower === 'pouty_cheeks' || emoLower === 'sulky' || emoLower === 'huffy_glare' || emoLower === 'tsundere_avert' || emoLower === 'tsundere'
           ? 'mad'
-          : emoLower === 'sad' || emoLower === 'lonely' || emoLower === 'wistful' || emoLower === 'lonely_wistful' || emoLower === 'gloomy_shadow' || emoLower === 'touched_teary'
+          : emoLower === 'sad' || emoLower === 'lonely' || emoLower === 'wistful' || emoLower === 'lonely_wistful' || emoLower === 'gloomy_shadow' || emoLower === 'melancholy' || emoLower === 'nostalgic' || emoLower === 'touched_teary' || emoLower === 'vulnerable_teary'
             ? 'sad'
-            : emoLower === 'happy' || emoLower === 'beaming_joy' || emoLower === 'joyful_giddy' || emoLower === 'giggling_squint' || emoLower === 'playful_spark' || emoLower === 'proud_puff'
+            : emoLower === 'happy' || emoLower === 'beaming_joy' || emoLower === 'joyful_giddy' || emoLower === 'giggling_squint' || emoLower === 'giggling' || emoLower === 'playful_spark' || emoLower === 'proud_puff' || emoLower === 'proud' || emoLower === 'affectionate'
               ? 'happy'
-              : emoLower === 'smug' || emoLower === 'smug_cat' || emoLower === 'scheming_grin' || emoLower === 'mischievous'
+              : emoLower === 'smug' || emoLower === 'smug_cat' || emoLower === 'scheming_grin' || emoLower === 'mischievous' || emoLower === 'playful_cheeky'
                 ? 'smug'
                 : emoLower === 'shy' || emoLower === 'shy_avert' || emoLower === 'bashful_flustered' || emoLower === 'flustered_blush' || emoLower === 'embarrassed_hide'
                   ? 'shy'
                   : emoLower === 'sleepy' || emoLower === 'sleepy_drowsy' || emoLower === 'sleepy_heavy'
                     ? 'sleepy'
-                    : emoLower === 'curious' || emoLower === 'curious_headtilt' || emoLower === 'confused' || emoLower === 'confused_tilt' || emoLower === 'quizzical_onebrow' || emoLower === 'pondering_hmm'
+                    : emoLower === 'curious' || emoLower === 'curious_headtilt' || emoLower === 'confused' || emoLower === 'confused_tilt' || emoLower === 'quizzical_onebrow' || emoLower === 'pondering_hmm' || emoLower === 'skeptical' || emoLower === 'skeptical_squint'
                       ? 'curious'
                       : 'neutral';
 
@@ -4316,10 +4352,10 @@ export class MiCharacterRig {
 
     const targetHeadYaw = clamp((input.headYawOffset ?? 0) + tsundereYawBias, -0.95, 0.95);
     const isSadHead =
-      emoLower === 'sad' || emoLower === 'lonely' || emoLower === 'wistful' || emoLower === 'lonely_wistful' || emoLower === 'gloomy_shadow';
-    const isProudHead = emoLower === 'proud_puff';
-    const isGiggleHead = emoLower === 'giggling_squint' || emoLower === 'beaming_joy';
-    const isBlepOrSmugHead = emoLower === 'cheeky_blep' || emoLower === 'smug_cat' || emoLower === 'scheming_grin';
+      emoLower === 'sad' || emoLower === 'lonely' || emoLower === 'wistful' || emoLower === 'lonely_wistful' || emoLower === 'gloomy_shadow' || emoLower === 'melancholy';
+    const isProudHead = emoLower === 'proud_puff' || emoLower === 'proud';
+    const isGiggleHead = emoLower === 'giggling_squint' || emoLower === 'giggling' || emoLower === 'beaming_joy';
+    const isBlepOrSmugHead = emoLower === 'cheeky_blep' || emoLower === 'playful_cheeky' || emoLower === 'smug_cat' || emoLower === 'scheming_grin';
     const waltzActive = Boolean(input.isCarouselSwaying) && !isWalking && emoCategory !== 'mad';
     const waltzRoll = waltzActive ? Math.sin(this.elapsed * 2.15) * 0.068 : 0;
     const waltzPitch = waltzActive ? Math.cos(this.elapsed * 4.3) * 0.018 : 0;

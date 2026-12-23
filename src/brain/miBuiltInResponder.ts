@@ -110,10 +110,18 @@ export function resetBuiltInResponderHistory(): void {
 }
 
 function toCompanionMood(rig: MiEmotionName, strategy: CortexDialogueStrategy): CompanionMood {
-  if (strategy === 'gentle_comfort') return 'sad';
-  if (strategy === 'playful_tease') return 'smug';
-  if (strategy === 'apology_forgive') return 'curious';
-  if (strategy === 'greeting_soft' || strategy === 'warm_reciprocate' || strategy === 'remember_name') {
+  if (strategy === 'gentle_comfort' || strategy === 'nostalgic_reflect') return 'sad';
+  if (strategy === 'playful_tease' || strategy === 'proud_boast') return 'smug';
+  if (strategy === 'firm_boundary' || strategy === 'tsundere_deflect') return 'annoyed';
+  if (strategy === 'apology_forgive' || strategy === 'skeptical_probe') return 'curious';
+  if (strategy === 'starry_wonder') return 'surprised';
+  if (
+    strategy === 'greeting_soft' ||
+    strategy === 'warm_reciprocate' ||
+    strategy === 'remember_name' ||
+    strategy === 'tender_reassure' ||
+    strategy === 'serene_muse'
+  ) {
     return 'happy';
   }
   switch (rig) {
@@ -123,24 +131,36 @@ function toCompanionMood(rig: MiEmotionName, strategy: CortexDialogueStrategy): 
     case 'cozy':
     case 'shy':
     case 'bashful_flustered':
+    case 'proud':
+    case 'affectionate':
+    case 'relieved':
+    case 'giggling':
+    case 'vulnerable_teary':
+    case 'serene':
       return 'happy';
     case 'curious':
     case 'awe_struck':
     case 'confused':
+    case 'skeptical':
       return 'curious';
     case 'mischievous':
     case 'smug':
+    case 'playful_cheeky':
       return 'smug';
     case 'sad':
     case 'lonely':
     case 'wistful':
+    case 'nostalgic':
+    case 'melancholy':
       return 'sad';
     case 'annoyed':
     case 'pouty':
     case 'sulky':
+    case 'tsundere':
       return 'annoyed';
     case 'startled':
     case 'surprised':
+    case 'starry_eyed':
       return 'surprised';
     case 'sleepy':
     case 'sleepy_drowsy':
@@ -977,6 +997,160 @@ export function composeBuiltInReply(
         thought = 'curious_followup strategy from residual MLP';
       }
       gesture = 'tilt';
+      break;
+    }
+
+    case 'proud_boast': {
+      const b = pickMoodChatBundle('proud_joy', weaveCtx);
+      reply = b.text;
+      rigEmotion = 'proud';
+      gesture = 'hop';
+      forcedPreset = 'proud_puff';
+      forcedSecondaryTint = 'gentle_smile';
+      forcedPosture = 'hands_hips_pout';
+      forcedEmote = 'sparkle';
+      forcedLingeringCategory = 'warm';
+      thought = 'proud MoE gate puffed up with quiet confidence';
+      break;
+    }
+
+    case 'tender_reassure': {
+      reply = pickFresh(
+        [
+          `you can tell me anything${nameTag}... i'll keep it quiet and safe.`,
+          `stay right here a second... my whole page feels warmer with you.`,
+          `mm... i'm glad you trusted me with that.`,
+        ],
+        seedHint,
+      );
+      rigEmotion = 'affectionate';
+      gesture = 'tilt';
+      forcedPreset = 'adore_brief';
+      forcedSecondaryTint = 'soft_content';
+      forcedPosture = 'hands_rest';
+      forcedEmote = 'heart';
+      forcedLingeringCategory = 'warm';
+      thought = 'tender gate opened warm reassuring reply';
+      break;
+    }
+
+    case 'nostalgic_reflect': {
+      if (topHopfield && topHopfield.cosineSimilarity >= 0.44) {
+        reply = `mm... reminds me of ${topHopfield.meta.topic}, back by the ${topHopfield.meta.landmark}.`;
+      } else {
+        reply = pickFresh(
+          [
+            `funny how quiet moments stay pressed between the pages like dried petals.`,
+            `i still remember how still the meadow felt when we first stood here${nameTag}.`,
+            `some hours just linger warm even after the light shifts.`,
+          ],
+          seedHint,
+        );
+      }
+      rigEmotion = 'nostalgic';
+      gesture = 'tilt';
+      forcedPreset = 'daydreaming';
+      forcedSecondaryTint = 'lonely_wistful';
+      forcedPosture = 'hands_wistful_clutch';
+      forcedLingeringCategory = 'wistful';
+      thought = 'nostalgic_reflect strategy evoked lingering memory warmth';
+      break;
+    }
+
+    case 'skeptical_probe': {
+      reply = pickFresh(
+        [
+          `hmm... narrowing my eyes at you. are you completely sure about that?`,
+          `wait a second... that sounds just slightly suspicious${nameTag}.`,
+          `really? let me tilt my head and check if you're bluffing.`,
+        ],
+        seedHint,
+      );
+      rigEmotion = 'skeptical';
+      gesture = 'tilt';
+      forcedPreset = 'skeptical_squint';
+      forcedSecondaryTint = 'smug_cat';
+      forcedPosture = 'hands_hips_pout';
+      forcedEmote = 'question';
+      forcedLingeringCategory = 'curious';
+      thought = 'skeptical_probe narrowed eyes at dubious claim';
+      break;
+    }
+
+    case 'tsundere_deflect': {
+      reply = pickFresh(
+        [
+          `h-hmph. i'm only still standing here because this spot has nice light.`,
+          `don't look so smug... i wasn't waiting for you or anything.`,
+          `fine, maybe i listened a little. don't make a big deal of it.`,
+        ],
+        seedHint,
+      );
+      rigEmotion = 'tsundere';
+      gesture = 'shrug';
+      forcedPreset = 'tsundere_avert';
+      forcedSecondaryTint = 'shy_avert';
+      forcedPosture = 'hands_tsundere_turn';
+      forcedLingeringCategory = 'shy';
+      thought = 'stubborn + shy gates blended into tsundere deflection';
+      break;
+    }
+
+    case 'serene_muse': {
+      reply = pickFresh(
+        [
+          `everything feels steady and quiet right here... nice just breathing together.`,
+          `soft breeze, calm grass, no hurry at all${nameTag}.`,
+          `it's peaceful when the whole page settles down like this.`,
+        ],
+        seedHint,
+      );
+      rigEmotion = 'serene';
+      gesture = 'tilt';
+      forcedPreset = 'zen_peaceful';
+      forcedSecondaryTint = 'cozy_warm';
+      forcedPosture = 'hands_rest';
+      forcedLingeringCategory = 'warm';
+      thought = 'serene gate grounded calm presence';
+      break;
+    }
+
+    case 'starry_wonder': {
+      reply = pickFresh(
+        [
+          `oh... look how bright that feels. i barely want to blink.`,
+          `little sparkles all through the air right now... so pretty.`,
+          `whoa... didn't think plain paper could glow like that.`,
+        ],
+        seedHint,
+      );
+      rigEmotion = 'starry_eyed';
+      gesture = 'hop';
+      forcedPreset = 'fascinated_sparkle';
+      forcedSecondaryTint = 'beaming_joy';
+      forcedPosture = 'hands_happy_clap';
+      forcedEmote = 'sparkle';
+      forcedLingeringCategory = 'warm';
+      thought = 'awe gate lit up starry-eyed wonder';
+      break;
+    }
+
+    case 'firm_boundary': {
+      reply = pickFresh(
+        [
+          `...hey. that wasn't kind. i'm stepping back a bit.`,
+          `...hmph. talk nicer if you want me smiling at you.`,
+        ],
+        seedHint,
+      );
+      rigEmotion = 'sulky';
+      gesture = 'shrug';
+      forcedPreset = 'huffy_glare';
+      forcedSecondaryTint = 'pouty_cheeks';
+      forcedPosture = 'hands_hips_pout';
+      forcedEmote = 'anger';
+      forcedLingeringCategory = 'grudge';
+      thought = 'stubborn gate held firm boundary';
       break;
     }
 

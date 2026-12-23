@@ -299,19 +299,41 @@ export function resolveDominantMoeFacet(
   grudgeOverride?: number,
 ): DominantMoeFacet {
   const grudge = Math.max(grudgeOverride ?? 0, drives?.grudge ?? 0);
-  const shy = moeTraits?.shy ?? 0.2;
-  const playful = moeTraits?.playful ?? 0.2;
-  const quirky = moeTraits?.quirky ?? 0.18;
-  const dreamy = moeTraits?.dreamy ?? 0.2;
-  const mischievous = moeTraits?.mischievous ?? 0.15;
-  const lonely = moeTraits?.lonely ?? 0.15;
+  const shy = moeTraits?.shy ?? 0.08;
+  const playful = moeTraits?.playful ?? 0.08;
+  const quirky = moeTraits?.quirky ?? 0.08;
+  const dreamy = moeTraits?.dreamy ?? 0.08;
+  const mischievous = moeTraits?.mischievous ?? 0.08;
+  const lonely = moeTraits?.lonely ?? 0.08;
+  const tender = moeTraits?.tender ?? 0.08;
+  const proud = moeTraits?.proud ?? 0.08;
+  const curious = moeTraits?.curious ?? 0.08;
+  const stubborn = moeTraits?.stubborn ?? 0.08;
+  const awe = moeTraits?.awe ?? 0.08;
+  const serene = moeTraits?.serene ?? 0.08;
 
   const scores: Record<DominantMoeFacet, number> = {
-    cozy_gentle: (drives?.warmth ?? 0.55) * 0.65 + (drives?.trust ?? 0.55) * 0.45 + shy * 0.2,
-    shy_tsundere: grudge * 1.45 + shy * 0.55 + mischievous * 0.35,
+    cozy_gentle:
+      (drives?.warmth ?? 0.55) * 0.6 +
+      (drives?.trust ?? 0.55) * 0.4 +
+      tender * 0.85 +
+      serene * 0.6 +
+      shy * 0.15,
+    shy_tsundere: grudge * 1.45 + stubborn * 0.9 + shy * 0.55 + mischievous * 0.3,
     playful_artistic:
-      playful * 0.85 + quirky * 0.55 + (drives?.playfulness ?? 0.45) * 0.5 + (drives?.curiosity ?? 0.5) * 0.3,
-    dreamy_reflective: dreamy * 0.9 + lonely * 0.45 + (1 - (drives?.energy ?? 0.65)) * 0.45,
+      playful * 0.8 +
+      proud * 0.55 +
+      quirky * 0.5 +
+      curious * 0.45 +
+      awe * 0.4 +
+      (drives?.playfulness ?? 0.45) * 0.45 +
+      (drives?.curiosity ?? 0.5) * 0.28,
+    dreamy_reflective:
+      dreamy * 0.85 +
+      lonely * 0.5 +
+      serene * 0.35 +
+      awe * 0.3 +
+      (1 - (drives?.energy ?? 0.65)) * 0.42,
   };
 
   let best: DominantMoeFacet = 'cozy_gentle';

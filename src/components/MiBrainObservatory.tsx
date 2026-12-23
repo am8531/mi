@@ -138,7 +138,8 @@ function MoePersonalityReactor({
   const cx = 56;
   const cy = 56;
   const ringR = 40;
-  const slice = (Math.PI * 2) / 6;
+  const gateCount = Math.max(1, EXPERT_META.length);
+  const slice = (Math.PI * 2) / gateCount;
 
   return (
     <section
@@ -155,13 +156,13 @@ function MoePersonalityReactor({
         </span>
       </div>
 
-      <div className="flex items-center gap-2">
-        {/* Radial 6-Arc Plasma SVG */}
+      <div className="flex items-center gap-1.5">
+        {/* Radial 12-Arc Plasma SVG */}
         <svg
           viewBox="0 0 112 112"
-          className="w-[82px] h-[82px] shrink-0"
+          className="w-[72px] h-[72px] shrink-0"
           role="img"
-          aria-label="6 radial MoE personality gate arcs"
+          aria-label="12 radial MoE personality gate arcs"
         >
           <circle
             cx={cx}
@@ -181,18 +182,18 @@ function MoePersonalityReactor({
             strokeWidth="1"
           />
           {EXPERT_META.map((meta, idx) => {
-            const weight = Math.max(0.05, Math.min(1, expertWeights[idx] ?? 0.16));
+            const weight = Math.max(0.03, Math.min(1, expertWeights[idx] ?? 1 / gateCount));
             const color = MOE_REACTOR_COLORS[idx % MOE_REACTOR_COLORS.length];
-            const gap = 0.14;
+            const gap = 0.085;
             const startAngle = -Math.PI / 2 + idx * slice + gap / 2;
             const maxSpan = slice - gap;
-            const span = maxSpan * Math.max(0.24, Math.min(1, weight * 2.2));
+            const span = maxSpan * Math.max(0.28, Math.min(1, weight * 3.4));
             const endAngle = startAngle + span;
             const x1 = cx + Math.cos(startAngle) * ringR;
             const y1 = cy + Math.sin(startAngle) * ringR;
             const x2 = cx + Math.cos(endAngle) * ringR;
             const y2 = cy + Math.sin(endAngle) * ringR;
-            const innerR = 26 + weight * 8;
+            const innerR = 26 + weight * 10;
             const midAngle = startAngle + maxSpan * 0.5;
             const tx = cx + Math.cos(midAngle) * innerR;
             const ty = cy + Math.sin(midAngle) * innerR;
@@ -202,14 +203,14 @@ function MoePersonalityReactor({
                   d={`M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${ringR} ${ringR} 0 0 1 ${x2.toFixed(1)} ${y2.toFixed(1)}`}
                   fill="none"
                   stroke={color}
-                  strokeWidth={(3 + weight * 3.2).toFixed(1)}
+                  strokeWidth={(2.8 + weight * 3.4).toFixed(1)}
                   strokeLinecap="round"
-                  opacity={(0.4 + weight * 0.6).toFixed(2)}
+                  opacity={(0.42 + weight * 0.58).toFixed(2)}
                 />
                 <circle
                   cx={tx}
                   cy={ty}
-                  r={1.6 + weight * 1.4}
+                  r={1.35 + weight * 1.6}
                   fill={color}
                   opacity={(0.45 + weight * 0.55).toFixed(2)}
                 />
@@ -221,11 +222,11 @@ function MoePersonalityReactor({
             y={cy - 1}
             textAnchor="middle"
             fill="#E2E8F0"
-            fontSize="9"
+            fontSize="8.5"
             fontWeight="700"
             fontFamily="'IBM Plex Mono', ui-monospace, monospace"
           >
-            6-GATE
+            {gateCount}-GATE
           </text>
           <text
             x={cx}
@@ -239,22 +240,23 @@ function MoePersonalityReactor({
           </text>
         </svg>
 
-        {/* Compact 6-Gate Weight Readouts */}
-        <div className="flex-1 min-w-0 grid grid-cols-1 gap-0.5">
+        {/* Compact 12-Gate Weight Readouts (2 columns x 6 rows) */}
+        <div className="flex-1 min-w-0 grid grid-cols-2 gap-x-1.5 gap-y-0.5">
           {EXPERT_META.map((meta, idx) => {
             const pct = Math.round((expertWeights[idx] ?? 0) * 100);
             const color = MOE_REACTOR_COLORS[idx % MOE_REACTOR_COLORS.length];
+            const compactLabel = meta.id === 'mischievous' ? 'Mischief' : meta.shortName;
             return (
               <div
                 key={meta.id}
-                className="flex items-center justify-between gap-1 font-sketch-mono text-[9.5px] leading-tight tabular-nums"
+                className="flex items-center justify-between gap-0.5 font-sketch-mono text-[8px] leading-tight tabular-nums"
               >
                 <span className="flex items-center gap-1 min-w-0 truncate text-slate-300">
                   <span
                     className="w-1.5 h-1.5 rounded-full shrink-0"
-                    style={{ backgroundColor: color, boxShadow: `0 0 6px ${color}` }}
+                    style={{ backgroundColor: color, boxShadow: `0 0 5px ${color}` }}
                   />
-                  <span className="truncate">{meta.shortName}</span>
+                  <span className="truncate">{compactLabel}</span>
                 </span>
                 <span className="text-sky-200/90 shrink-0">{pct}%</span>
               </div>
@@ -992,14 +994,14 @@ export function MiBrainObservatory() {
               )}
             </section>
 
-            {/* Continuous Modern Hopfield Associative Engrams (128-D Softmax Attention) */}
+            {/* Continuous Modern Hopfield Associative Engrams (256-D Softmax Attention) */}
             <section
               data-testid="observatory-hopfield-engrams"
               className="obsidian-hud-card rounded-xl p-3 space-y-2"
             >
               <div className="flex items-center justify-between gap-2">
                 <h3 className="font-sketch-mono text-[10.5px] font-semibold uppercase tracking-wider text-violet-300">
-                  HOPFIELD ASSOCIATIVE MEMORY (128-D)
+                  HOPFIELD ASSOCIATIVE MEMORY (256-D)
                 </h3>
                 <span className="font-sketch-mono text-[10px] text-violet-200/90 tabular-nums">
                   {builtInCortex.hopfieldCount} / {builtInCortex.hopfieldCapacity} SLOTS
@@ -1287,7 +1289,11 @@ export function MiBrainObservatory() {
             >
               <div className="flex items-center justify-between gap-2">
                 <h3 className="font-sketch-mono text-[10px] font-semibold uppercase tracking-wider text-violet-300">
-                  BUILT-IN CORTEX // {formatCortexParamBadge(builtInCortex.paramCount).toUpperCase()} ({builtInCortex.ramKb} KB)
+                  BUILT-IN CORTEX // {formatCortexParamBadge(builtInCortex.paramCount).toUpperCase()} (
+                  {builtInCortex.ramKb >= 1024
+                    ? `${(builtInCortex.ramKb / 1024).toFixed(1)} MB`
+                    : `${builtInCortex.ramKb} KB`}
+                  )
                 </h3>
                 <span className="px-2 py-0.5 rounded border border-emerald-400/45 bg-emerald-500/15 font-sketch-mono text-[9px] font-semibold text-emerald-200 whitespace-nowrap">
                   ALWAYS ON

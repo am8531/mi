@@ -2892,29 +2892,151 @@ export function synthesizeCarouselYumiReply(
       reply = `...reminds me of when you mentioned ${externalMem.text.slice(0, 42).toLowerCase()}.`;
       thought = `episodic memory resonance (${Math.round(externalMem.score * 100)}%)`;
     } else {
-      // Modulate rich open-ended reply across 120+ mood-synced lines by live MoE expert & drives
-      const openMood: CarouselDialogueMood =
-        (ctx.drives?.energy ?? 0.7) < 0.35 || cs.era === 'twilight'
-          ? 'sleepy'
-          : dominantExpert === 'mischievous'
-            ? 'smug'
-            : dominantExpert === 'tender'
-              ? 'happy'
-              : dominantExpert === 'existential'
-                ? 'curious'
-                : text.includes('?')
+      // Let our 1.47M Built-In Cortex's specialized strategies & 12-gate MoE shine first!
+      const cortexStrat = cortexTurn.output.topStrategy;
+      if (cortexStrat === 'starry_wonder') {
+        strategy = 'starry_wonder';
+        emo = 'surprised';
+        forcedRig = 'starry_eyed';
+        forcedPreset = 'fascinated_sparkle';
+        forcedHandPose = 'hands_happy_clap';
+        forcedEmote = 'sparkle';
+        forcedLingering = 'warm';
+        gesture = 'hop';
+        reply = pickCarouselLine(
+          [
+            `...oh! look how bright that is${nameTag}. i barely even want to blink.`,
+            '...little sparkles right behind my eyes. makes the whole disc feel like magic.',
+            '...whoa. didn’t think plain white paper could shimmer like that.',
+          ],
+          seedHint,
+        );
+        thought = '1.47M Built-In Cortex triggered starry_wonder (awe gate)';
+      } else if (cortexStrat === 'skeptical_probe') {
+        strategy = 'skeptical_probe';
+        emo = 'curious';
+        forcedRig = 'skeptical';
+        forcedPreset = 'skeptical_squint';
+        forcedHandPose = 'hands_hips_pout';
+        forcedEmote = 'question';
+        forcedLingering = 'curious';
+        reply = pickCarouselLine(
+          [
+            `...hmm. narrowing my eyes at you${nameTag}. are you totally sure about that?`,
+            '...wait a second. that sounds mildly suspicious.',
+            '...really? tilting my head and checking if you’re bluffing.',
+          ],
+          seedHint,
+        );
+        thought = '1.47M Built-In Cortex triggered skeptical_probe (curious+stubborn gates)';
+      } else if (cortexStrat === 'serene_muse') {
+        strategy = 'serene_muse';
+        emo = 'happy';
+        forcedRig = 'serene';
+        forcedPreset = 'zen_peaceful';
+        forcedHandPose = 'hands_rest';
+        forcedLingering = 'warm';
+        reply = pickCarouselLine(
+          [
+            `...everything feels steady and quiet right here${nameTag}. nice just breathing.`,
+            '...soft air, calm floor, zero hurry at all.',
+            '...it’s peaceful when the whole disc settles down like this.',
+          ],
+          seedHint,
+        );
+        thought = '1.47M Built-In Cortex triggered serene_muse (serene gate)';
+      } else if (cortexStrat === 'nostalgic_reflect') {
+        strategy = 'nostalgic_reflect';
+        emo = 'sad';
+        forcedRig = 'nostalgic';
+        forcedPreset = 'daydreaming';
+        forcedHandPose = 'hands_wistful_clutch';
+        forcedLingering = 'wistful';
+        reply = pickCarouselLine(
+          [
+            `...funny how quiet moments stay tucked between the pages${nameTag}.`,
+            '...i still remember how still this disc felt the first time you spoke to me.',
+            '...some hours linger warm long after the light shifts.',
+          ],
+          seedHint,
+        );
+        thought = '1.47M Built-In Cortex triggered nostalgic_reflect';
+      } else if (cortexStrat === 'proud_boast') {
+        strategy = 'proud_boast';
+        emo = 'smug';
+        forcedRig = 'proud';
+        forcedPreset = 'proud_puff';
+        forcedHandPose = 'hands_hips_pout';
+        forcedEmote = 'sparkle';
+        forcedLingering = 'warm';
+        gesture = 'hop';
+        reply = pickCarouselLine(
+          [
+            `...heh. chin up, ribbon straight—i really nailed that one${nameTag}.`,
+            '...not to brag, but even the mirror looked impressed.',
+            '...tiny victory puff. i earned that one.',
+          ],
+          seedHint,
+        );
+        thought = '1.47M Built-In Cortex triggered proud_boast (proud gate)';
+      } else if (cortexStrat === 'tsundere_deflect') {
+        strategy = 'tsundere_deflect';
+        emo = 'annoyed';
+        forcedRig = 'tsundere';
+        forcedPreset = 'tsundere_avert';
+        forcedHandPose = 'hands_tsundere_turn';
+        forcedLingering = 'shy';
+        reply = pickCarouselLine(
+          [
+            '...h-hmph. i’m only standing here because the light is good.',
+            '...don’t get smug. i wasn’t waiting for you or anything.',
+            '...fine, maybe i listened a tiny bit. don’t make a deal of it.',
+          ],
+          seedHint,
+        );
+        thought = '1.47M Built-In Cortex triggered tsundere_deflect (stubborn+shy gates)';
+      } else if (cortexStrat === 'tender_reassure') {
+        strategy = 'tender_reassure';
+        emo = 'happy';
+        forcedRig = 'affectionate';
+        forcedPreset = 'adore_brief';
+        forcedHandPose = 'hands_rest';
+        forcedEmote = 'heart';
+        forcedLingering = 'warm';
+        reply = pickCarouselLine(
+          [
+            `...you can tell me anything${nameTag}. i’ll keep it quiet and safe.`,
+            '...glad you trusted me with that. staying right beside you.',
+            '...mm. my whole disc feels softer when you lean in like that.',
+          ],
+          seedHint,
+        );
+        thought = '1.47M Built-In Cortex triggered tender_reassure (tender gate)';
+      } else {
+        // Modulate rich open-ended reply across 120+ mood-synced lines by live MoE expert & drives
+        const openMood: CarouselDialogueMood =
+          (ctx.drives?.energy ?? 0.7) < 0.35 || cs.era === 'twilight'
+            ? 'sleepy'
+            : dominantExpert === 'mischievous'
+              ? 'smug'
+              : dominantExpert === 'tender'
+                ? 'happy'
+                : dominantExpert === 'existential'
                   ? 'curious'
-                  : 'neutral';
-      strategy =
-        openMood === 'smug'
-          ? 'playful_tease'
-          : openMood === 'happy'
-            ? 'warm_reciprocate'
-            : openMood === 'curious'
-              ? 'curious_followup'
-              : 'quiet_presence';
-      applyBundle(pickSynced('chat_mood', openMood));
-      thought = `open carousel reply via ${CAROUSEL_EXPERT_LABELS[dominantExpert]} (${openMood})`;
+                  : text.includes('?')
+                    ? 'curious'
+                    : 'neutral';
+        strategy =
+          openMood === 'smug'
+            ? 'playful_tease'
+            : openMood === 'happy'
+              ? 'warm_reciprocate'
+              : openMood === 'curious'
+                ? 'curious_followup'
+                : 'quiet_presence';
+        applyBundle(pickSynced('chat_mood', openMood));
+        thought = `open carousel reply via ${CAROUSEL_EXPERT_LABELS[dominantExpert]} (${openMood})`;
+      }
     }
   }
 

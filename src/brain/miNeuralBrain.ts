@@ -41,8 +41,8 @@ export const SENSORY_DIM = 84;
 export const OU_CHANNELS = 6;
 export const OU_OFFSET = 78; // sensory[78..83] holds live 6-ch Ornstein-Uhlenbeck smooth drift
 
-export const EXPERT_COUNT = 6;
-export const GATE_H_DIM = 32;
+export const EXPERT_COUNT = 12;
+export const GATE_H_DIM = 48;
 export const EXPERT_H_DIM = 32;
 export const EXPERT_OUT_DIM = 24;
 export const GRU_DIM = 32;
@@ -108,6 +108,54 @@ export const EXPERT_META: ReadonlyArray<{
     shortName: 'Quirky',
     color: '#8f5d2b',
     description: 'unexpected micro-tilts, sudden sky glances, eccentric hand orbits',
+  },
+  {
+    id: 'tender',
+    index: 6,
+    name: 'E6 · Tender / Affectionate',
+    shortName: 'Tender',
+    color: '#c0546e',
+    description: 'warm forward lean, gentle lifted hands, rosy cheeks, fond steady gaze',
+  },
+  {
+    id: 'proud',
+    index: 7,
+    name: 'E7 · Proud / Confident',
+    shortName: 'Proud',
+    color: '#b8761c',
+    description: 'chin tilted up, upright tall posture, buoyant stride, confident puff',
+  },
+  {
+    id: 'curious',
+    index: 8,
+    name: 'E8 · Curious / Observant',
+    shortName: 'Curious',
+    color: '#257a8a',
+    description: 'inquisitive head tilt, scanning eyes, alert poised hands, eager step',
+  },
+  {
+    id: 'stubborn',
+    index: 9,
+    name: 'E9 · Stubborn / Guarded',
+    shortName: 'Stubborn',
+    color: '#9e3535',
+    description: 'angled-away shoulder, firm brow glare, puffed cheeks, guarded stance',
+  },
+  {
+    id: 'awe',
+    index: 10,
+    name: 'E10 · Awe / Starstruck',
+    shortName: 'Awe',
+    color: '#7c46a6',
+    description: 'wide sparkling gaze, breathless lifted hands, slow mesmerized wonder',
+  },
+  {
+    id: 'serene',
+    index: 11,
+    name: 'E11 · Serene / Grounded',
+    shortName: 'Serene',
+    color: '#2f7d65',
+    description: 'centered calm balance, unhurried breath, soft composed stillness',
   },
 ];
 
@@ -209,20 +257,20 @@ export interface ReflexOutput {
 }
 
 export interface NeuralForwardResult {
-  expertWeights: Float32Array; // 6 smooth gate probabilities
+  expertWeights: Float32Array; // 12 smooth gate probabilities
   rig: NeuralRigChannels;
   expr: NeuralExpressionChannels;
   reflex: ReflexOutput;
-  actionProbs: Float32Array; // 23
-  emotionLogits: Float32Array; // 18
+  actionProbs: Float32Array; // 24
+  emotionLogits: Float32Array; // 30
   value: number;
 }
 
 export interface MoEControlConfig {
   gateMode: 'auto' | 'manual';
-  manualExpertWeights: [number, number, number, number, number, number];
-  soloExpert: number | null; // 0..5 or null
-  mutedExperts: [boolean, boolean, boolean, boolean, boolean, boolean];
+  manualExpertWeights: number[];
+  soloExpert: number | null; // 0..11 or null
+  mutedExperts: boolean[];
   ouAmplitude: number; // 0 .. 1.8 (default 0.85)
   ouDriftSpeed: number; // 0.2 .. 2.5 (default 0.9)
   gateTemperature: number; // 0.25 .. 2.5 (default 0.9)
@@ -234,9 +282,11 @@ export interface MoEControlConfig {
 export function createDefaultMoEConfig(): MoEControlConfig {
   return {
     gateMode: 'auto',
-    manualExpertWeights: [0.25, 0.15, 0.15, 0.15, 0.15, 0.15],
+    manualExpertWeights: Array.from({ length: EXPERT_COUNT }, (_, i) =>
+      i === 0 ? 0.14 : Number((0.86 / (EXPERT_COUNT - 1)).toFixed(3)),
+    ),
     soloExpert: null,
-    mutedExperts: [false, false, false, false, false, false],
+    mutedExperts: Array.from({ length: EXPERT_COUNT }, () => false),
     ouAmplitude: 0.85,
     ouDriftSpeed: 0.9,
     gateTemperature: 0.9,
@@ -361,7 +411,7 @@ export interface EligibilityEntry {
 }
 
 export interface SerializedMiMind {
-  version: 3;
+  version: 4;
   paramCount: number;
   bootstrapped: boolean;
   totalLearningUpdates: number;
@@ -419,11 +469,11 @@ function registerLayer(
 }
 
 // 1. Gating Network
-const L_GATE_W1 = registerLayer('gate_w1', 'Gate W1 (84 → 32)', 'Gate', GATE_H_DIM, SENSORY_DIM, true);
-const L_GATE_W2 = registerLayer('gate_w2', 'Gate W2 (32 → 6 Experts)', 'Gate', EXPERT_COUNT, GATE_H_DIM, true);
-const L_DIRECT_GATE = registerLayer('direct_gate', 'Direct Synapses → Gate (6 × 84)', 'Direct Synapses', EXPERT_COUNT, SENSORY_DIM, false);
+const L_GATE_W1 = registerLayer('gate_w1', `Gate W1 (${SENSORY_DIM} → ${GATE_H_DIM})`, 'Gate', GATE_H_DIM, SENSORY_DIM, true);
+const L_GATE_W2 = registerLayer('gate_w2', `Gate W2 (${GATE_H_DIM} → ${EXPERT_COUNT} Experts)`, 'Gate', EXPERT_COUNT, GATE_H_DIM, true);
+const L_DIRECT_GATE = registerLayer('direct_gate', `Direct Synapses → Gate (${EXPERT_COUNT} × ${SENSORY_DIM})`, 'Direct Synapses', EXPERT_COUNT, SENSORY_DIM, false);
 
-// 2. 6 Specialist Neural Experts
+// 2. 12 Specialist Neural Experts
 const L_EXPERT_W1: Array<{ wOff: number; bOff: number }> = [];
 const L_EXPERT_W2: Array<{ wOff: number; bOff: number }> = [];
 for (let e = 0; e < EXPERT_COUNT; e++) {
@@ -446,7 +496,7 @@ const L_TRUNK = registerLayer('trunk_w', 'Shared MoE Trunk (56 → 64)', 'Memory
 const L_RIG_HEAD = registerLayer('rig_head', 'Continuous Rig Head (64 → 17)', 'Heads', RIG_DIM, TRUNK_DIM, true);
 const L_EXPR_HEAD = registerLayer('expr_head', 'Expression Head (64 → 7)', 'Heads', EXPR_DIM, TRUNK_DIM, true);
 const L_POLICY_HEAD = registerLayer('policy_head', 'Action Policy Head (64 → 24)', 'Heads', ACTION_COUNT, TRUNK_DIM, true);
-const L_EMOTION_HEAD = registerLayer('emotion_head', 'Emotion Delta Head (64 → 18)', 'Heads', EMOTION_COUNT, TRUNK_DIM, true);
+const L_EMOTION_HEAD = registerLayer('emotion_head', `Emotion Delta Head (64 → ${EMOTION_COUNT})`, 'Heads', EMOTION_COUNT, TRUNK_DIM, true);
 const L_VALUE_HEAD = registerLayer('value_head', 'Value Critic Head (64 → 1)', 'Heads', 1, TRUNK_DIM, true);
 
 // 5. Direct Interpretable Residual Synapses
@@ -454,7 +504,7 @@ const L_DIRECT_RIG = registerLayer('direct_rig', 'Direct Synapses → Rig (17 ×
 const L_DIRECT_EXPR = registerLayer('direct_expr', 'Direct Synapses → Expr (7 × 84)', 'Direct Synapses', EXPR_DIM, SENSORY_DIM, false);
 const L_DIRECT_POLICY = registerLayer('direct_policy', 'Direct Synapses → Actions (24 × 84)', 'Direct Synapses', ACTION_COUNT, SENSORY_DIM, false);
 
-export const TOTAL_PARAMS = _cursor; // 41,852 trainable Float32 parameters
+export const TOTAL_PARAMS = _cursor; // ~66.6k trainable Float32 parameters (12-expert MoE + 30-emotion head)
 export const NEURAL_LAYERS: ReadonlyArray<NeuralLayerDescriptor> = LAYERS_LIST;
 export const NEURAL_LAYER_MAP: Record<string, NeuralLayerDescriptor> = Object.fromEntries(
   LAYERS_LIST.map((l) => [l.id, l]),
@@ -557,16 +607,34 @@ const EXPERT_RIG_PROTOTYPES: ReadonlyArray<readonly number[]> = [
   [0.05, 0.52, 0.16, 0.04, 0.32, 0.25, 0.14, 0.42, 0.05, -0.78, -0.74, 0.42, -0.52, -0.24, 0.06, -0.55, -0.78],
   // E5: Quirky / Wildcard (eccentric tilt, sky glances, playful mid-walk pauses, odd hand orbits)
   [0.24, -0.42, 0.68, 0.42, -0.58, -0.22, 0.12, -0.18, 0.28, 0.28, 0.12, 0.52, 0.56, 0.44, -0.82, 0.65, 0.26],
+  // E6: Tender / Affectionate (warm gentle lean-in, open hands, soft eyes on user, calm breath)
+  [0.04, 0.08, 0.14, 0.02, 0.04, -0.76, 0.44, -0.18, 0.02, 0.18, -0.12, -0.42, 0.32, 0.24, 0.05, 0.15, -0.22],
+  // E7: Proud / Confident (chin high, puffed chest, upright stance, jaunty buoyant stride)
+  [-0.08, -0.32, -0.18, -0.14, -0.18, -0.64, -0.16, -0.76, -0.18, 0.54, 0.42, -0.72, 0.38, 0.54, 0.32, 0.48, 0.14],
+  // E8: Curious / Observant (pronounced head tilt, alert lean, scanning eyes, poised hands)
+  [0.14, -0.18, 0.52, 0.36, -0.22, -0.68, 0.42, -0.28, 0.12, 0.22, 0.18, -0.24, 0.28, 0.18, -0.34, 0.26, 0.12],
+  // E9: Stubborn / Guarded (angled away, rigid upright posture, folded tight hands, sharp side glance)
+  [-0.38, 0.12, -0.22, -0.62, 0.08, 0.68, -0.32, -0.34, 0.84, -0.26, -0.18, 0.46, -0.18, -0.64, 0.28, -0.28, 0.28],
+  // E10: Awe / Starstruck (upward gaze, breathless stillness, floated lifted hands, wide wonder)
+  [0.06, -0.46, 0.18, 0.08, -0.48, -0.58, 0.18, -0.32, 0.04, -0.12, -0.38, 0.32, 0.64, 0.46, 0.08, 0.34, -0.18],
+  // E11: Serene / Grounded (composed balance, quiet poised hands, steady gentle rhythm)
+  [0.0, 0.04, 0.06, 0.0, 0.02, -0.35, 0.08, -0.12, 0.0, -0.32, -0.36, -0.12, -0.12, -0.08, 0.02, -0.22, -0.54],
 ];
 
 const EXPERT_EXPR_PROTOTYPES: ReadonlyArray<readonly number[]> = [
   // [eyelidDroop, eyeSquintHappy, browTilt, mouthCurve, mouthOpen, blushIntensity, blinkRateScale] (all normalized -1..1)
   [-0.82, 0.62, -0.1, 0.82, 0.12, 0.24, 0.22], // E0: Playful
-  [-0.18, -0.55, -0.48, -0.12, -0.65, 0.92, 0.58], // E1: Shy / Bashful (strong blush, fast flutter blinks!)
-  [0.45, -0.85, -0.78, -0.68, -0.68, -0.72, -0.42], // E2: Lonely / Wistful (droopy worried brows, soft frown)
-  [0.28, -0.42, 0.55, 0.42, -0.72, -0.45, -0.18], // E3: Mischievous / Smug (half-lidded cheeky brow + smirk)
-  [0.88, -0.78, -0.22, -0.05, 0.32, -0.62, -0.76], // E4: Dreamy / Drowsy (heavy eyelids, yawn mouthOpen, slow blinks)
-  [-0.65, -0.28, 0.22, 0.28, 0.45, 0.12, 0.38], // E5: Quirky / Wildcard (wide curious eyes, tiny gasp)
+  [-0.18, -0.55, -0.48, -0.12, -0.65, 0.92, 0.58], // E1: Shy / Bashful
+  [0.45, -0.85, -0.78, -0.68, -0.68, -0.72, -0.42], // E2: Lonely / Wistful
+  [0.28, -0.42, 0.55, 0.42, -0.72, -0.45, -0.18], // E3: Mischievous / Smug
+  [0.88, -0.78, -0.22, -0.05, 0.32, -0.62, -0.76], // E4: Dreamy / Drowsy
+  [-0.65, -0.28, 0.22, 0.28, 0.45, 0.12, 0.38], // E5: Quirky / Wildcard
+  [-0.22, 0.46, -0.18, 0.68, -0.35, 0.72, -0.14], // E6: Tender / Affectionate
+  [-0.36, 0.28, 0.36, 0.58, -0.45, 0.34, -0.08], // E7: Proud / Confident
+  [-0.74, -0.12, 0.18, 0.08, -0.15, -0.12, 0.16], // E8: Curious / Observant
+  [0.14, -0.72, 0.84, -0.58, -0.76, 0.32, -0.12], // E9: Stubborn / Guarded
+  [-0.92, -0.08, -0.28, 0.36, 0.62, 0.42, -0.34], // E10: Awe / Starstruck
+  [0.18, 0.16, -0.04, 0.34, -0.62, 0.08, -0.48], // E11: Serene / Grounded
 ];
 
 // ============================================================================
@@ -1342,9 +1410,10 @@ export class MiNeuralBrain {
     const eHPre = this.expertHPre[eIdx];
     const eHGrad = new Float32Array(EXPERT_H_DIM);
 
+    const slotWidth = Math.max(1, Math.floor(EXPERT_OUT_DIM / EXPERT_COUNT));
     for (let i = 0; i < EXPERT_OUT_DIM; i++) {
-      // Orthogonalize each expert's latent slot slightly so experts stay genuinely distinct
-      const slotCenter = (eIdx * 4 <= i && i < (eIdx + 1) * 4) ? 0.55 : 0;
+      // Orthogonalize each expert's latent slot slightly so all 12 experts stay genuinely distinct
+      const slotCenter = eIdx * slotWidth <= i && i < (eIdx + 1) * slotWidth ? 0.55 : 0;
       const dOut = clamp(blendedGrad[i] + (slotCenter - eOut[i]) * 0.14, -1.2, 1.2) * (1 - eOut[i] * eOut[i]);
       const row2 = l2.wOff + i * EXPERT_H_DIM;
       for (let j = 0; j < EXPERT_H_DIM; j++) {
@@ -1384,10 +1453,10 @@ export class MiNeuralBrain {
       }
       w[L_GATE_W2.bOff + e] += lr * 0.5 * g;
 
-      // Train clean direct synapses from drives/OU to gate
+      // Train clean direct synapses from touch/camera/environment/drives/OU to gate
       const dRow = L_DIRECT_GATE.wOff + e * SENSORY_DIM;
       const stepDG = lr * 0.08 * g;
-      for (let k = 62; k < SENSORY_DIM; k++) {
+      for (let k = 30; k < SENSORY_DIM; k++) {
         const xk = input[k];
         if (xk !== 0) w[dRow + k] += stepDG * xk;
       }
@@ -1466,7 +1535,7 @@ export class MiNeuralBrain {
     let emotion: MiEmotionId = 'curious';
     let value = 0.2;
 
-    const bucket = Math.floor(rand() * 14);
+    const bucket = Math.floor(rand() * 20);
     switch (bucket) {
       case 0: // Dusk & lamp off -> interact_lamp + Cozy/Dreamy
         hour = 19.5 + rand() * 3.0;
@@ -1487,7 +1556,7 @@ export class MiNeuralBrain {
         emotion = 'curious';
         value = 0.48;
         break;
-      case 2: // Gentle head pat -> emote_affection + Playful/Tender (works across varied baseline drives!)
+      case 2: // Gentle head pat -> emote_affection + E6 Tender
         outInput[37] = 0.72 + rand() * 0.28;
         trust = 0.4 + rand() * 0.5;
         attachment = 0.4 + rand() * 0.45;
@@ -1495,36 +1564,36 @@ export class MiNeuralBrain {
         valence = 0.3 + rand() * 0.55;
         arousal = 0.48 + rand() * 0.22;
         social = 0.25 + rand() * 0.6;
-        expertIdx = 0;
+        expertIdx = 6;
         action = 'emote_affection';
-        emotion = 'tender';
+        emotion = rand() < 0.55 ? 'tender' : 'affectionate';
         value = 0.92;
         break;
-      case 3: // Rapid poke -> emote_pout + Sulky/Mischievous edge
-        outInput[43] = 0.78 + rand() * 0.22;
-        patience = 0.08 + rand() * 0.22;
-        overstim = 0.75 + rand() * 0.2;
-        valence = -0.6;
-        arousal = 0.68;
-        social = -0.7;
-        mischief = 0.5;
-        expertIdx = 3;
+      case 3: // Rapid poke -> emote_pout + E9 Stubborn/Guarded (works across varied baseline drives!)
+        outInput[43] = 0.75 + rand() * 0.25;
+        patience = 0.08 + rand() * 0.28;
+        overstim = 0.1 + rand() * 0.85;
+        valence = -0.6 + rand() * 0.95;
+        arousal = 0.45 + rand() * 0.35;
+        social = -0.7 + rand() * 1.0;
+        mischief = 0.2 + rand() * 0.45;
+        expertIdx = 9;
         action = 'emote_pout';
-        emotion = 'pouty';
+        emotion = rand() < 0.55 ? 'pouty' : 'tsundere';
         value = -0.75;
         break;
-      case 4: // User drawing -> watch_user_drawing + Quirky/Awe
+      case 4: // User drawing -> watch_user_drawing + E10 Awe/Starstruck
         isDrawing = 1;
         curiosity = 0.82 + rand() * 0.16;
-        valence = 0.52;
-        arousal = 0.72;
-        social = 0.45;
-        expertIdx = 5;
+        valence = 0.62;
+        arousal = 0.76;
+        social = 0.52;
+        expertIdx = 10;
         action = 'watch_user_drawing';
-        emotion = 'awe_struck';
+        emotion = rand() < 0.55 ? 'awe_struck' : 'starry_eyed';
         value = 0.68;
         break;
-      case 5: // Shy & close zoom -> step_back_shy + E1 Shy/Bashful (s[30]=1 means zoomed right in)
+      case 5: // Shy & close zoom -> step_back_shy + E1 Shy/Bashful
         outInput[30] = 0.78 + rand() * 0.22;
         outInput[31] = 0.85 + rand() * 0.15;
         outInput[32] = 0.45 + rand() * 0.5;
@@ -1548,7 +1617,7 @@ export class MiNeuralBrain {
         emotion = 'shy';
         value = 0.05;
         break;
-      case 7: // High loneliness -> sit_bench / approach_camera + E2 Lonely/Wistful
+      case 7: // High loneliness -> sit_bench / leave_quiet_note + E2 Lonely/Wistful/Melancholy
         loneliness = 0.74 + rand() * 0.24;
         outInput[60] = 0.72 + rand() * 0.28;
         valence = -0.55;
@@ -1556,7 +1625,7 @@ export class MiNeuralBrain {
         social = 0.28;
         expertIdx = 2;
         action = rand() < 0.55 ? 'sit_bench' : 'leave_quiet_note';
-        emotion = rand() < 0.6 ? 'lonely' : 'wistful';
+        emotion = rand() < 0.45 ? 'lonely' : rand() < 0.75 ? 'wistful' : 'melancholy';
         value = -0.22;
         break;
       case 8: // High playfulness / bouncy -> E0 Playful
@@ -1569,7 +1638,7 @@ export class MiNeuralBrain {
         social = 0.75;
         expertIdx = 0;
         action = rand() < 0.5 ? 'spawn_favorite_toy' : 'kick_ball';
-        emotion = 'joyful_giddy';
+        emotion = rand() < 0.55 ? 'joyful_giddy' : 'giggling';
         value = 0.72;
         break;
       case 9: // High mischief / smug -> E3 Mischievous
@@ -1581,7 +1650,7 @@ export class MiNeuralBrain {
         social = 0.35;
         expertIdx = 3;
         action = rand() < 0.5 ? 'interact_tree' : 'kick_ball';
-        emotion = rand() < 0.55 ? 'mischievous' : 'smug';
+        emotion = rand() < 0.4 ? 'mischievous' : rand() < 0.75 ? 'smug' : 'playful_cheeky';
         value = 0.52;
         break;
       case 10: // Late night / low energy -> idle_rest_nap + E4 Dreamy/Drowsy
@@ -1615,18 +1684,93 @@ export class MiNeuralBrain {
         emotion = 'happy';
         value = 0.58;
         break;
-      default: // Warm attached close approach -> approach_camera + E0/E4
+      case 13: // Warm attached close approach / body hold -> approach_camera + E6 Tender
         trust = 0.78 + rand() * 0.2;
         attachment = 0.78 + rand() * 0.2;
         shyness = 0.12 + rand() * 0.14;
         outInput[30] = 0.65 + rand() * 0.35;
-        valence = 0.75;
-        arousal = 0.46;
-        social = 0.88;
-        expertIdx = 0;
+        outInput[41] = 0.45 + rand() * 0.5;
+        valence = 0.8;
+        arousal = 0.44;
+        social = 0.9;
+        expertIdx = 6;
         action = 'approach_camera';
-        emotion = 'tender';
-        value = 0.78;
+        emotion = rand() < 0.5 ? 'affectionate' : 'vulnerable_teary';
+        value = 0.84;
+        break;
+      case 14: // Proud / confident doodle & achievement -> draw_spontaneous_doodle + E7 Proud
+        trust = 0.72 + rand() * 0.22;
+        playfulness = 0.72 + rand() * 0.2;
+        energy = 0.76 + rand() * 0.2;
+        mischief = 0.58 + rand() * 0.24;
+        valence = 0.78;
+        arousal = 0.64;
+        social = 0.54;
+        expertIdx = 7;
+        action = rand() < 0.55 ? 'draw_spontaneous_doodle' : 'walk_easel';
+        emotion = 'proud';
+        value = 0.74;
+        break;
+      case 15: // Deep observant curiosity -> walk_easel / interact_books + E8 Curious
+        curiosity = 0.84 + rand() * 0.15;
+        energy = 0.66 + rand() * 0.22;
+        valence = 0.24;
+        arousal = 0.58;
+        social = 0.25;
+        expertIdx = 8;
+        action = rand() < 0.5 ? 'interact_books' : 'interact_sprout';
+        emotion = rand() < 0.65 ? 'curious' : 'skeptical';
+        value = 0.5;
+        break;
+      case 16: // Low patience / stubborn grudge -> step_back_shy / emote_pout + E9 Stubborn
+        patience = 0.12 + rand() * 0.22;
+        shyness = 0.52 + rand() * 0.28;
+        trust = 0.22 + rand() * 0.2;
+        valence = -0.58;
+        arousal = 0.54;
+        social = -0.78;
+        mischief = 0.42;
+        expertIdx = 9;
+        action = 'emote_pout';
+        emotion = rand() < 0.5 ? 'sulky' : 'tsundere';
+        value = -0.62;
+        break;
+      case 17: // Starstruck wonder at sky/puddle -> interact_sun / interact_puddle + E10 Awe
+        curiosity = 0.86 + rand() * 0.13;
+        valence = 0.74;
+        arousal = 0.8;
+        social = 0.6;
+        expertIdx = 10;
+        action = rand() < 0.5 ? 'interact_sun' : 'interact_puddle';
+        emotion = 'starry_eyed';
+        value = 0.76;
+        break;
+      case 18: // Serene, grounded, relieved calm -> sit_bench / interact_tree + E11 Serene
+        patience = 0.85 + rand() * 0.14;
+        trust = 0.68 + rand() * 0.22;
+        overstim = 0.04 + rand() * 0.08;
+        loneliness = 0.12 + rand() * 0.16;
+        energy = 0.52 + rand() * 0.22;
+        valence = 0.44;
+        arousal = 0.2;
+        social = 0.5;
+        expertIdx = 11;
+        action = rand() < 0.5 ? 'sit_bench' : 'interact_tree';
+        emotion = rand() < 0.55 ? 'serene' : 'relieved';
+        value = 0.64;
+        break;
+      default: // Nostalgic twilight stillness -> interact_mailbox / walk_floor + E11/E4
+        hour = 17.5 + rand() * 2.5;
+        ambientLight = 0.42 + rand() * 0.25;
+        loneliness = 0.45 + rand() * 0.22;
+        trust = 0.6 + rand() * 0.25;
+        valence = -0.05;
+        arousal = 0.24;
+        social = 0.35;
+        expertIdx = rand() < 0.5 ? 11 : 2;
+        action = 'interact_mailbox';
+        emotion = 'nostalgic';
+        value = 0.34;
         break;
     }
 
@@ -1678,7 +1822,7 @@ export class MiNeuralBrain {
     };
   }
 
-  public runNewbornBootstrap(totalSteps = 3200, seed = 98765): void {
+  public runNewbornBootstrap(totalSteps = 4400, seed = 98765): void {
     const rand = mulberry32(seed);
     const input = new Float32Array(SENSORY_DIM);
     const usage = new Float32Array(EXPERT_COUNT).fill(1 / EXPERT_COUNT);
@@ -1707,7 +1851,7 @@ export class MiNeuralBrain {
   }
 
   public async runNewbornBootstrapChunked(
-    totalSteps = 3200,
+    totalSteps = 4400,
     chunkSize = 400,
     seed = 98765,
   ): Promise<void> {
@@ -1758,7 +1902,7 @@ export class MiNeuralBrain {
     this.totalLearningUpdates = 0;
     this.totalStepsLived = 0;
     this.lastSeenTimestamp = Date.now();
-    this.runNewbornBootstrap(3200, seed);
+    this.runNewbornBootstrap(4400, seed);
   }
 
   // ============================================================================
@@ -1965,7 +2109,7 @@ export class MiNeuralBrain {
 
   public serializeMind(): SerializedMiMind {
     return {
-      version: 3,
+      version: 4,
       paramCount: this.paramCount,
       bootstrapped: this.bootstrapped,
       totalLearningUpdates: this.totalLearningUpdates,
@@ -1976,22 +2120,8 @@ export class MiNeuralBrain {
       actionPreferences: { ...this.actionPreferences },
       moeConfig: {
         ...this.moeConfig,
-        manualExpertWeights: [...this.moeConfig.manualExpertWeights] as [
-          number,
-          number,
-          number,
-          number,
-          number,
-          number,
-        ],
-        mutedExperts: [...this.moeConfig.mutedExperts] as [
-          boolean,
-          boolean,
-          boolean,
-          boolean,
-          boolean,
-          boolean,
-        ],
+        manualExpertWeights: [...this.moeConfig.manualExpertWeights],
+        mutedExperts: [...this.moeConfig.mutedExperts],
       },
       frozenLayers: Array.from(this.frozenLayers),
       weightsB64: float32ToBase64(this.weights),
@@ -2003,7 +2133,7 @@ export class MiNeuralBrain {
   public deserializeMind(raw: unknown): boolean {
     if (!raw || typeof raw !== 'object') return false;
     const obj = raw as Partial<SerializedMiMind>;
-    if (obj.version !== 3 || obj.paramCount !== TOTAL_PARAMS) return false;
+    if (obj.version !== 4 || obj.paramCount !== TOTAL_PARAMS) return false;
     if (typeof obj.weightsB64 !== 'string' || typeof obj.anchorWeightsB64 !== 'string') {
       return false;
     }
@@ -2064,14 +2194,7 @@ export class MiNeuralBrain {
         gateMode: mc.gateMode === 'manual' ? 'manual' : 'auto',
         manualExpertWeights:
           Array.isArray(mc.manualExpertWeights) && mc.manualExpertWeights.length === EXPERT_COUNT
-            ? (mc.manualExpertWeights.map((n) => clamp(Number(n) || 0, 0, 1)) as [
-                number,
-                number,
-                number,
-                number,
-                number,
-                number,
-              ])
+            ? mc.manualExpertWeights.map((n) => clamp(Number(n) || 0, 0, 1))
             : def.manualExpertWeights,
         soloExpert:
           typeof mc.soloExpert === 'number' && mc.soloExpert >= 0 && mc.soloExpert < EXPERT_COUNT
@@ -2079,14 +2202,7 @@ export class MiNeuralBrain {
             : null,
         mutedExperts:
           Array.isArray(mc.mutedExperts) && mc.mutedExperts.length === EXPERT_COUNT
-            ? (mc.mutedExperts.map(Boolean) as [
-                boolean,
-                boolean,
-                boolean,
-                boolean,
-                boolean,
-                boolean,
-              ])
+            ? mc.mutedExperts.map(Boolean)
             : def.mutedExperts,
         ouAmplitude: clamp(Number(mc.ouAmplitude ?? def.ouAmplitude), 0, 1.8),
         ouDriftSpeed: clamp(Number(mc.ouDriftSpeed ?? def.ouDriftSpeed), 0.2, 2.5),

@@ -533,22 +533,8 @@ class MiBrainRuntime {
       expr: { ...this.lastExpr },
       moeConfig: {
         ...this.brain.moeConfig,
-        manualExpertWeights: [...this.brain.moeConfig.manualExpertWeights] as [
-          number,
-          number,
-          number,
-          number,
-          number,
-          number,
-        ],
-        mutedExperts: [...this.brain.moeConfig.mutedExperts] as [
-          boolean,
-          boolean,
-          boolean,
-          boolean,
-          boolean,
-          boolean,
-        ],
+        manualExpertWeights: [...this.brain.moeConfig.manualExpertWeights],
+        mutedExperts: [...this.brain.moeConfig.mutedExperts],
       },
       frozenLayers: Array.from(this.brain.frozenLayers),
       undoDepth: this.brain.getUndoDepth(),
@@ -1650,7 +1636,7 @@ class MiBrainRuntime {
           1,
         );
       }
-      // Gently blend 6-trait MoE weights (Playful, Shy, Lonely, Mischievous, Dreamy, Quirky)
+      // Gently blend all 12 MoE gates (Playful..Serene) from the upgraded Built-In Cortex
       const moeMix = 0.22 * cortexInfluence;
       const cortexMoeArr = [
         cortexOut.moeWeights.playful,
@@ -1659,25 +1645,32 @@ class MiBrainRuntime {
         cortexOut.moeWeights.mischievous,
         cortexOut.moeWeights.dreamy,
         cortexOut.moeWeights.quirky,
+        cortexOut.moeWeights.tender,
+        cortexOut.moeWeights.proud,
+        cortexOut.moeWeights.curious,
+        cortexOut.moeWeights.stubborn,
+        cortexOut.moeWeights.awe,
+        cortexOut.moeWeights.serene,
       ];
       let wSum = 0;
-      for (let i = 0; i < Math.min(this.lastExpertWeights.length, 6); i++) {
+      const blendLen = Math.min(this.lastExpertWeights.length, cortexMoeArr.length);
+      for (let i = 0; i < blendLen; i++) {
         this.lastExpertWeights[i] =
           this.lastExpertWeights[i] * (1 - moeMix) + cortexMoeArr[i] * moeMix;
         wSum += this.lastExpertWeights[i];
       }
       if (wSum > 1e-5) {
-        for (let i = 0; i < Math.min(this.lastExpertWeights.length, 6); i++) {
+        for (let i = 0; i < blendLen; i++) {
           this.lastExpertWeights[i] /= wSum;
         }
       }
-      // Feed real 128-dim encoder + 64-dim GRU spectrum when Slot 2 hasn't emitted recently
+      // Feed real 256-dim encoder + 256-dim GRU spectrum when Slot 2 hasn't emitted recently
       const specInfo = miMindStream.getEmbeddingSpectrum();
       const slot2Fresh =
         (specInfo.source === 'ears' || specInfo.source === 'eyes') &&
         now - specInfo.updatedAt < 4500;
       if (!slot2Fresh) {
-        miMindStream.recordEmbeddingVector(miBuiltInCortex.getLiveSpectrum64(), 'cortex', 192);
+        miMindStream.recordEmbeddingVector(miBuiltInCortex.getLiveSpectrum64(), 'cortex', 256);
       }
     }
 

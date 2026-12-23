@@ -399,7 +399,7 @@ export const CORTICAL_NODES_3D: ReadonlyArray<CorticalNode3DSpec> = [
     id: 'moe',
     code: 'CH-04',
     label: 'MOE REACTOR',
-    sublabel: '6-GATE STATE',
+    sublabel: '12-GATE STATE',
     x: 0.14,
     y: 1.06,
     z: -0.42,
@@ -436,12 +436,18 @@ export const CORTICAL_SYNAPSE_EDGES: ReadonlyArray<ConstellationEdgeSpec> = [
 ];
 
 export const MOE_REACTOR_COLORS: ReadonlyArray<string> = [
-  '#38BDF8', // Playful (Cyan)
-  '#A78BFA', // Shy (Violet)
-  '#60A5FA', // Lonely (Cobalt)
-  '#F472B6', // Mischievous (Magenta)
-  '#22D3EE', // Dreamy (Aqua)
-  '#FBBF24', // Quirky (Amber)
+  '#38BDF8', // 0: Playful (Sky Cyan)
+  '#A78BFA', // 1: Shy (Violet)
+  '#818CF8', // 2: Lonely (Indigo)
+  '#F472B6', // 3: Mischievous (Magenta)
+  '#60A5FA', // 4: Dreamy (Cobalt)
+  '#FBBF24', // 5: Quirky (Amber)
+  '#FB7185', // 6: Tender (Rose)
+  '#F59E0B', // 7: Proud (Gold)
+  '#22D3EE', // 8: Curious (Aqua)
+  '#F87171', // 9: Stubborn (Coral Red)
+  '#C084FC', // 10: Awe (Orchid)
+  '#34D399', // 11: Serene (Emerald)
 ];
 
 /**

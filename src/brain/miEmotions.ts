@@ -19,10 +19,22 @@ export const MI_EMOTIONS = [
   'startled',
   'restless',
   'sleepy_drowsy',
+  'proud',
+  'affectionate',
+  'relieved',
+  'playful_cheeky',
+  'giggling',
+  'nostalgic',
+  'melancholy',
+  'skeptical',
+  'tsundere',
+  'vulnerable_teary',
+  'serene',
+  'starry_eyed',
 ] as const;
 
 export type MiEmotionId = (typeof MI_EMOTIONS)[number];
-export const EMOTION_COUNT = MI_EMOTIONS.length; // 18
+export const EMOTION_COUNT = MI_EMOTIONS.length; // 30
 
 export type MiAttitudeStance =
   | 'avoidant'
@@ -59,8 +71,21 @@ export interface EmotionMetadata {
   color: string;
   /** Target 4D affective prototype [valence, arousal, socialOpenness, mischief] */
   proto4D: [number, number, number, number];
-  /** Preferred MoE expert affinities [playful, shy, lonely, mischievous, dreamy, quirky] */
-  expertBias: [number, number, number, number, number, number];
+  /** Preferred MoE expert affinities [playful, shy, lonely, mischievous, dreamy, quirky, tender, proud, curious, stubborn, awe, serene] */
+  expertBias: readonly [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
   attitude: MiAttitudeStance;
 }
 
@@ -72,7 +97,7 @@ export const EMOTION_METADATA: Record<MiEmotionId, EmotionMetadata> = {
     legacyMood: 'happy',
     color: '#3e644a',
     proto4D: [0.65, 0.56, 0.55, 0.25],
-    expertBias: [0.55, 0.05, 0.05, 0.12, 0.1, 0.13],
+    expertBias: [0.55, 0.05, 0.05, 0.12, 0.1, 0.13, 0.35, 0.25, 0.18, 0.0, 0.14, 0.28],
     attitude: 'warm_attached',
   },
   joyful_giddy: {
@@ -82,7 +107,7 @@ export const EMOTION_METADATA: Record<MiEmotionId, EmotionMetadata> = {
     legacyMood: 'happy',
     color: '#2e7d55',
     proto4D: [0.95, 0.88, 0.82, 0.48],
-    expertBias: [0.75, 0.0, 0.0, 0.12, 0.0, 0.25],
+    expertBias: [0.8, 0.0, 0.0, 0.14, 0.0, 0.25, 0.28, 0.36, 0.18, 0.0, 0.3, 0.05],
     attitude: 'playful',
   },
   tender: {
@@ -92,7 +117,7 @@ export const EMOTION_METADATA: Record<MiEmotionId, EmotionMetadata> = {
     legacyMood: 'happy',
     color: '#9c4e66',
     proto4D: [0.72, 0.36, 0.9, 0.08],
-    expertBias: [0.22, 0.14, 0.18, 0.0, 0.36, 0.1],
+    expertBias: [0.18, 0.14, 0.14, 0.0, 0.32, 0.08, 0.88, 0.08, 0.1, 0.0, 0.14, 0.46],
     attitude: 'warm_attached',
   },
   cozy: {
@@ -102,7 +127,7 @@ export const EMOTION_METADATA: Record<MiEmotionId, EmotionMetadata> = {
     legacyMood: 'happy',
     color: '#7a5a2c',
     proto4D: [0.52, 0.24, 0.68, 0.1],
-    expertBias: [0.16, 0.08, 0.12, 0.04, 0.52, 0.08],
+    expertBias: [0.14, 0.08, 0.1, 0.04, 0.48, 0.06, 0.56, 0.08, 0.08, 0.0, 0.08, 0.72],
     attitude: 'warm_attached',
   },
   curious: {
@@ -112,7 +137,7 @@ export const EMOTION_METADATA: Record<MiEmotionId, EmotionMetadata> = {
     legacyMood: 'curious',
     color: '#313466',
     proto4D: [0.25, 0.62, 0.35, 0.38],
-    expertBias: [0.3, 0.08, 0.06, 0.18, 0.08, 0.42],
+    expertBias: [0.26, 0.08, 0.06, 0.16, 0.08, 0.4, 0.1, 0.12, 0.88, 0.04, 0.38, 0.14],
     attitude: 'quiet_observant',
   },
   awe_struck: {
@@ -122,7 +147,7 @@ export const EMOTION_METADATA: Record<MiEmotionId, EmotionMetadata> = {
     legacyMood: 'surprised',
     color: '#3a4f7a',
     proto4D: [0.58, 0.72, 0.45, 0.15],
-    expertBias: [0.25, 0.1, 0.08, 0.05, 0.2, 0.45],
+    expertBias: [0.22, 0.08, 0.06, 0.04, 0.18, 0.38, 0.24, 0.12, 0.62, 0.0, 0.92, 0.18],
     attitude: 'quiet_observant',
   },
   mischievous: {
@@ -132,7 +157,7 @@ export const EMOTION_METADATA: Record<MiEmotionId, EmotionMetadata> = {
     legacyMood: 'smug',
     color: '#6b3e73',
     proto4D: [0.46, 0.74, 0.42, 0.92],
-    expertBias: [0.34, 0.0, 0.0, 0.68, 0.0, 0.3],
+    expertBias: [0.36, 0.0, 0.0, 0.82, 0.0, 0.34, 0.04, 0.42, 0.22, 0.12, 0.06, 0.0],
     attitude: 'playful',
   },
   smug: {
@@ -142,7 +167,7 @@ export const EMOTION_METADATA: Record<MiEmotionId, EmotionMetadata> = {
     legacyMood: 'smug',
     color: '#5a3a66',
     proto4D: [0.32, 0.48, 0.2, 0.85],
-    expertBias: [0.14, 0.0, 0.0, 0.78, 0.06, 0.14],
+    expertBias: [0.16, 0.0, 0.0, 0.78, 0.05, 0.14, 0.04, 0.76, 0.12, 0.18, 0.04, 0.06],
     attitude: 'playful',
   },
   shy: {
@@ -152,7 +177,7 @@ export const EMOTION_METADATA: Record<MiEmotionId, EmotionMetadata> = {
     legacyMood: 'curious',
     color: '#78627a',
     proto4D: [0.08, 0.46, -0.62, 0.12],
-    expertBias: [0.06, 0.78, 0.14, 0.0, 0.1, 0.08],
+    expertBias: [0.06, 0.82, 0.12, 0.0, 0.1, 0.08, 0.28, 0.0, 0.16, 0.18, 0.06, 0.14],
     attitude: 'avoidant',
   },
   bashful_flustered: {
@@ -162,7 +187,7 @@ export const EMOTION_METADATA: Record<MiEmotionId, EmotionMetadata> = {
     legacyMood: 'surprised',
     color: '#b34b68',
     proto4D: [0.18, 0.78, -0.82, 0.1],
-    expertBias: [0.08, 0.9, 0.04, 0.0, 0.0, 0.18],
+    expertBias: [0.08, 0.92, 0.04, 0.0, 0.0, 0.18, 0.34, 0.04, 0.08, 0.22, 0.1, 0.0],
     attitude: 'avoidant',
   },
   lonely: {
@@ -172,7 +197,7 @@ export const EMOTION_METADATA: Record<MiEmotionId, EmotionMetadata> = {
     legacyMood: 'sad',
     color: '#4e3c5c',
     proto4D: [-0.52, 0.26, 0.32, 0.06],
-    expertBias: [0.0, 0.16, 0.82, 0.0, 0.24, 0.04],
+    expertBias: [0.0, 0.16, 0.86, 0.0, 0.26, 0.04, 0.22, 0.0, 0.06, 0.08, 0.04, 0.1],
     attitude: 'seeking_closeness',
   },
   wistful: {
@@ -182,7 +207,7 @@ export const EMOTION_METADATA: Record<MiEmotionId, EmotionMetadata> = {
     legacyMood: 'sad',
     color: '#524b69',
     proto4D: [-0.26, 0.24, 0.22, 0.12],
-    expertBias: [0.04, 0.14, 0.66, 0.02, 0.34, 0.12],
+    expertBias: [0.04, 0.14, 0.68, 0.02, 0.42, 0.1, 0.26, 0.0, 0.12, 0.04, 0.18, 0.28],
     attitude: 'seeking_closeness',
   },
   sad: {
@@ -192,7 +217,7 @@ export const EMOTION_METADATA: Record<MiEmotionId, EmotionMetadata> = {
     legacyMood: 'sad',
     color: '#3f455e',
     proto4D: [-0.78, 0.2, -0.18, 0.02],
-    expertBias: [0.0, 0.18, 0.86, 0.0, 0.26, 0.0],
+    expertBias: [0.0, 0.18, 0.88, 0.0, 0.26, 0.0, 0.14, 0.0, 0.04, 0.18, 0.02, 0.06],
     attitude: 'seeking_closeness',
   },
   pouty: {
@@ -202,7 +227,7 @@ export const EMOTION_METADATA: Record<MiEmotionId, EmotionMetadata> = {
     legacyMood: 'annoyed',
     color: '#8c3d3d',
     proto4D: [-0.38, 0.58, -0.46, 0.55],
-    expertBias: [0.08, 0.22, 0.12, 0.54, 0.0, 0.14],
+    expertBias: [0.08, 0.22, 0.1, 0.48, 0.0, 0.12, 0.06, 0.16, 0.08, 0.82, 0.0, 0.0],
     attitude: 'sulky',
   },
   sulky: {
@@ -212,7 +237,7 @@ export const EMOTION_METADATA: Record<MiEmotionId, EmotionMetadata> = {
     legacyMood: 'annoyed',
     color: '#7a2f32',
     proto4D: [-0.66, 0.44, -0.78, 0.34],
-    expertBias: [0.0, 0.34, 0.3, 0.42, 0.08, 0.04],
+    expertBias: [0.0, 0.3, 0.28, 0.36, 0.08, 0.04, 0.0, 0.1, 0.04, 0.92, 0.0, 0.0],
     attitude: 'sulky',
   },
   startled: {
@@ -222,7 +247,7 @@ export const EMOTION_METADATA: Record<MiEmotionId, EmotionMetadata> = {
     legacyMood: 'surprised',
     color: '#9c5c2e',
     proto4D: [-0.15, 0.94, -0.52, 0.1],
-    expertBias: [0.1, 0.52, 0.0, 0.0, 0.0, 0.48],
+    expertBias: [0.1, 0.52, 0.0, 0.0, 0.0, 0.48, 0.04, 0.0, 0.36, 0.16, 0.42, 0.0],
     attitude: 'avoidant',
   },
   restless: {
@@ -232,7 +257,7 @@ export const EMOTION_METADATA: Record<MiEmotionId, EmotionMetadata> = {
     legacyMood: 'curious',
     color: '#4e527a',
     proto4D: [0.1, 0.82, 0.12, 0.62],
-    expertBias: [0.42, 0.04, 0.08, 0.36, 0.0, 0.55],
+    expertBias: [0.42, 0.04, 0.08, 0.34, 0.0, 0.62, 0.04, 0.16, 0.46, 0.14, 0.12, 0.0],
     attitude: 'playful',
   },
   sleepy_drowsy: {
@@ -242,7 +267,127 @@ export const EMOTION_METADATA: Record<MiEmotionId, EmotionMetadata> = {
     legacyMood: 'sleepy',
     color: '#5a5f78',
     proto4D: [0.08, 0.08, 0.15, 0.05],
-    expertBias: [0.0, 0.08, 0.18, 0.0, 0.9, 0.04],
+    expertBias: [0.0, 0.08, 0.18, 0.0, 0.92, 0.04, 0.18, 0.0, 0.04, 0.02, 0.08, 0.46],
+    attitude: 'quiet_observant',
+  },
+  proud: {
+    id: 'proud',
+    label: 'Proud & Puffed',
+    shortLabel: 'proud',
+    legacyMood: 'happy',
+    color: '#b8761c',
+    proto4D: [0.76, 0.64, 0.48, 0.62],
+    expertBias: [0.32, 0.04, 0.0, 0.46, 0.04, 0.14, 0.2, 0.94, 0.14, 0.16, 0.12, 0.12],
+    attitude: 'playful',
+  },
+  affectionate: {
+    id: 'affectionate',
+    label: 'Warmly Affectionate',
+    shortLabel: 'affectionate',
+    legacyMood: 'happy',
+    color: '#c0546e',
+    proto4D: [0.88, 0.48, 0.96, 0.14],
+    expertBias: [0.28, 0.18, 0.06, 0.04, 0.24, 0.08, 0.94, 0.16, 0.12, 0.0, 0.18, 0.44],
+    attitude: 'warm_attached',
+  },
+  relieved: {
+    id: 'relieved',
+    label: 'Softly Relieved',
+    shortLabel: 'relieved',
+    legacyMood: 'happy',
+    color: '#467d6a',
+    proto4D: [0.46, 0.22, 0.56, 0.06],
+    expertBias: [0.1, 0.14, 0.16, 0.0, 0.38, 0.04, 0.66, 0.08, 0.08, 0.0, 0.1, 0.82],
+    attitude: 'warm_attached',
+  },
+  playful_cheeky: {
+    id: 'playful_cheeky',
+    label: 'Playful & Cheeky',
+    shortLabel: 'cheeky',
+    legacyMood: 'smug',
+    color: '#8f4382',
+    proto4D: [0.62, 0.78, 0.58, 0.88],
+    expertBias: [0.68, 0.02, 0.0, 0.84, 0.0, 0.42, 0.12, 0.48, 0.2, 0.06, 0.08, 0.02],
+    attitude: 'playful',
+  },
+  giggling: {
+    id: 'giggling',
+    label: 'Giggling & Bright',
+    shortLabel: 'giggling',
+    legacyMood: 'happy',
+    color: '#2b8a64',
+    proto4D: [0.92, 0.8, 0.78, 0.52],
+    expertBias: [0.84, 0.12, 0.0, 0.3, 0.02, 0.34, 0.42, 0.28, 0.16, 0.0, 0.2, 0.08],
+    attitude: 'playful',
+  },
+  nostalgic: {
+    id: 'nostalgic',
+    label: 'Softly Nostalgic',
+    shortLabel: 'nostalgic',
+    legacyMood: 'sad',
+    color: '#615680',
+    proto4D: [-0.08, 0.2, 0.34, 0.08],
+    expertBias: [0.04, 0.12, 0.52, 0.0, 0.64, 0.1, 0.46, 0.04, 0.16, 0.02, 0.28, 0.48],
+    attitude: 'quiet_observant',
+  },
+  melancholy: {
+    id: 'melancholy',
+    label: 'Deep Melancholy',
+    shortLabel: 'melancholy',
+    legacyMood: 'sad',
+    color: '#3a405c',
+    proto4D: [-0.86, 0.16, -0.34, 0.04],
+    expertBias: [0.0, 0.16, 0.92, 0.0, 0.42, 0.02, 0.12, 0.0, 0.06, 0.24, 0.04, 0.12],
+    attitude: 'seeking_closeness',
+  },
+  skeptical: {
+    id: 'skeptical',
+    label: 'Skeptical & Narrow-Eyed',
+    shortLabel: 'skeptical',
+    legacyMood: 'curious',
+    color: '#4c5278',
+    proto4D: [-0.06, 0.54, -0.18, 0.58],
+    expertBias: [0.08, 0.08, 0.06, 0.44, 0.04, 0.26, 0.02, 0.26, 0.78, 0.52, 0.06, 0.12],
+    attitude: 'quiet_observant',
+  },
+  tsundere: {
+    id: 'tsundere',
+    label: 'Tsundere & Guarded',
+    shortLabel: 'tsundere',
+    legacyMood: 'annoyed',
+    color: '#9e3e52',
+    proto4D: [-0.22, 0.64, -0.68, 0.46],
+    expertBias: [0.06, 0.62, 0.08, 0.32, 0.0, 0.12, 0.28, 0.24, 0.08, 0.88, 0.02, 0.0],
+    attitude: 'sulky',
+  },
+  vulnerable_teary: {
+    id: 'vulnerable_teary',
+    label: 'Touched & Teary',
+    shortLabel: 'touched',
+    legacyMood: 'happy',
+    color: '#7a5c8a',
+    proto4D: [0.42, 0.44, 0.84, 0.02],
+    expertBias: [0.06, 0.36, 0.42, 0.0, 0.28, 0.04, 0.88, 0.02, 0.06, 0.0, 0.34, 0.26],
+    attitude: 'warm_attached',
+  },
+  serene: {
+    id: 'serene',
+    label: 'Serene & Still',
+    shortLabel: 'serene',
+    legacyMood: 'happy',
+    color: '#2f7d65',
+    proto4D: [0.38, 0.18, 0.42, 0.06],
+    expertBias: [0.08, 0.06, 0.1, 0.02, 0.52, 0.08, 0.42, 0.1, 0.22, 0.0, 0.26, 0.94],
+    attitude: 'quiet_observant',
+  },
+  starry_eyed: {
+    id: 'starry_eyed',
+    label: 'Starry-Eyed Wonder',
+    shortLabel: 'starstruck',
+    legacyMood: 'surprised',
+    color: '#6c4ca6',
+    proto4D: [0.78, 0.82, 0.64, 0.18],
+    expertBias: [0.34, 0.08, 0.04, 0.04, 0.22, 0.42, 0.36, 0.14, 0.66, 0.0, 0.96, 0.16],
     attitude: 'quiet_observant',
   },
 };
@@ -380,11 +525,11 @@ export function stepAffectiveCore4D(
 }
 
 /**
- * Resolves all 18 discrete emotions + dominant attitude stance continuously from:
+ * Resolves all 30 discrete emotions + dominant attitude stance continuously from:
  * - 4D Affective Core
  * - Internal Drives
  * - Immediate sensory context
- * - Neural Emotion Head affinities (18 floats)
+ * - Neural Emotion Head affinities (30 floats)
  */
 export function resolveEmotionState(
   affect4D: AffectiveCore4D,
@@ -508,6 +653,82 @@ export function resolveEmotionState(
       case 'happy':
         score += Math.max(0, drives.trust - 0.4) * 0.75 + ctx.headPat * 0.4;
         break;
+      case 'proud':
+        score +=
+          Math.max(0, drives.trust - 0.58) * 0.85 +
+          Math.max(0, drives.playfulness - 0.62) * 0.75 +
+          Math.max(0, affect4D.mischief - 0.45) * 0.65 -
+          drives.shyness * 0.35;
+        break;
+      case 'affectionate':
+        score +=
+          (ctx.bodyHold * 0.95 + ctx.headPat * 0.75 + ctx.cheekRub * 0.6) +
+          Math.max(0, drives.attachment - 0.72) * 1.35 +
+          Math.max(0, drives.trust - 0.76) * 0.9;
+        break;
+      case 'relieved':
+        score +=
+          Math.max(0, drives.patience - 0.72) * 0.55 +
+          Math.max(0, calmTrust - 0.55) * 0.6 +
+          (drives.overstimulation < 0.18 && drives.loneliness < 0.3 ? 0.28 : 0) -
+          ctx.rapidPoke * 0.9;
+        break;
+      case 'playful_cheeky':
+        score +=
+          Math.max(0, drives.playfulness - 0.78) * 1.05 +
+          Math.max(0, affect4D.mischief - 0.68) * 1.05 +
+          Math.max(0, drives.energy - 0.65) * 0.55 -
+          drives.shyness * 0.5;
+        break;
+      case 'giggling':
+        score +=
+          Math.max(0, drives.playfulness - 0.72) * 1.15 +
+          Math.max(0, drives.trust - 0.62) * 0.65 +
+          (ctx.cheekRub > 0.3 && drives.playfulness > 0.58 ? 0.85 : 0);
+        break;
+      case 'nostalgic':
+        score +=
+          Math.max(0, drives.loneliness - 0.35) * 0.85 +
+          Math.max(0, calmTrust - 0.52) * 0.55 +
+          (ctx.isLateNight ? 0.32 : 0);
+        break;
+      case 'melancholy':
+        score +=
+          Math.max(0, drives.loneliness - 0.76) * 1.55 +
+          Math.max(0, -affect4D.valence - 0.52) * 1.15 +
+          Math.max(0, 0.35 - drives.energy) * 0.55;
+        break;
+      case 'skeptical':
+        score +=
+          Math.max(0, drives.curiosity - 0.62) * 0.95 +
+          Math.max(0, 0.58 - drives.trust) * 0.75 +
+          Math.max(0, affect4D.mischief - 0.42) * 0.55;
+        break;
+      case 'tsundere':
+        score +=
+          (ctx.sulkyTimerSec > 2 && drives.shyness > 0.45 ? 1.05 : 0) +
+          Math.max(0, drives.shyness - 0.5) * 0.85 +
+          Math.max(0, 0.5 - drives.patience) * 1.05 +
+          (ctx.cheekRub > 0.25 && ctx.sulkyTimerSec > 0 ? 0.75 : 0);
+        break;
+      case 'vulnerable_teary':
+        score +=
+          (ctx.bodyHold > 0.45 && drives.loneliness > 0.45 ? 1.25 : 0) +
+          Math.max(0, drives.attachment - 0.68) * 0.85 +
+          Math.max(0, drives.loneliness - 0.48) * 0.75 * calmTrust;
+        break;
+      case 'serene':
+        score +=
+          Math.max(0, drives.patience - 0.76) * 0.7 +
+          (drives.overstimulation < 0.16 && drives.loneliness < 0.35 && drives.energy > 0.38 ? 0.42 : 0) -
+          ctx.rapidPoke * 1.1;
+        break;
+      case 'starry_eyed':
+        score +=
+          (ctx.isUserDrawing ? 0.85 : 0) +
+          Math.max(0, drives.curiosity - 0.82) * 1.25 +
+          Math.max(0, affect4D.valence - 0.45) * 0.6;
+        break;
     }
 
     scores[id] = score;
@@ -524,7 +745,12 @@ export function resolveEmotionState(
 
   // Derive overarching behavioral attitude stance
   let attitude: MiAttitudeStance = EMOTION_METADATA[bestId].attitude;
-  if (ctx.sulkyTimerSec > 2.5 || bestId === 'sulky' || bestId === 'pouty') {
+  if (
+    ctx.sulkyTimerSec > 2.5 ||
+    bestId === 'sulky' ||
+    bestId === 'pouty' ||
+    bestId === 'tsundere'
+  ) {
     attitude = 'sulky';
   } else if (
     bestId === 'bashful_flustered' ||
@@ -535,12 +761,16 @@ export function resolveEmotionState(
     bestId === 'lonely' ||
     bestId === 'wistful' ||
     bestId === 'sad' ||
+    bestId === 'melancholy' ||
     drives.loneliness > 0.68
   ) {
     attitude = 'seeking_closeness';
   } else if (
     bestId === 'tender' ||
     bestId === 'cozy' ||
+    bestId === 'affectionate' ||
+    bestId === 'relieved' ||
+    bestId === 'vulnerable_teary' ||
     (calmTrust > 0.64 && affect4D.valence > 0.2)
   ) {
     attitude = 'warm_attached';
@@ -548,7 +778,10 @@ export function resolveEmotionState(
     bestId === 'mischievous' ||
     bestId === 'smug' ||
     bestId === 'joyful_giddy' ||
-    bestId === 'restless'
+    bestId === 'restless' ||
+    bestId === 'proud' ||
+    bestId === 'playful_cheeky' ||
+    bestId === 'giggling'
   ) {
     attitude = 'playful';
   }

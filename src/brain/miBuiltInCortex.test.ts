@@ -2,13 +2,16 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   BUILTIN_EMBED_DIM,
+  BUILTIN_GRU_DIM,
   BUILTIN_HOPFIELD_CAP,
   BUILTIN_PLASTICITY_CLAMP,
   CORTEX_ACTION_POLICIES,
   CORTEX_DIALOGUE_STRATEGIES,
+  CORTEX_MOE_TRAITS,
   CORTEX_RIG_EMOTIONS,
   MiBuiltInCortex,
   encodeBuiltInText128,
+  encodeBuiltInText256,
   formatCortexParamBadge,
   fuseSlot2IntoBuiltIn128,
 } from './miBuiltInCortex';
@@ -25,21 +28,29 @@ function dot(a: Float32Array, b: Float32Array): number {
   return s;
 }
 
-describe('MiBuiltInCortex — Pure Float32Array Neural Cortex', () => {
-  it('stays within 35K–55K Float32Array parameters and < 250 KB RAM', () => {
+describe('MiBuiltInCortex — Pure Float32Array Deep Neural Cortex (~1.47M params)', () => {
+  it('scales cleanly above 1.2M Float32Array parameters with 12 MoE gates, 36 rig emotions, and 24 strategies', () => {
     const cortex = new MiBuiltInCortex({ enablePersistence: false });
     assert.ok(
-      cortex.paramCount >= 35_000 && cortex.paramCount <= 55_000,
-      `Expected paramCount in [35000, 55000], got ${cortex.paramCount}`,
+      cortex.paramCount >= 1_200_000 && cortex.paramCount <= 2_500_000,
+      `Expected paramCount in [1.2M, 2.5M], got ${cortex.paramCount}`,
     );
-    assert.ok(cortex.ramKb < 250, `Expected ramKb < 250 KB, got ${cortex.ramKb}`);
-    assert.match(formatCortexParamBadge(cortex.paramCount), /^\d+K params$/);
+    assert.equal(BUILTIN_EMBED_DIM, 256);
+    assert.equal(BUILTIN_GRU_DIM, 256);
+    assert.equal(BUILTIN_HOPFIELD_CAP, 512);
+    assert.equal(CORTEX_MOE_TRAITS.length, 12);
+    assert.equal(CORTEX_RIG_EMOTIONS.length, 36);
+    assert.equal(CORTEX_ACTION_POLICIES.length, 12);
+    assert.equal(CORTEX_DIALOGUE_STRATEGIES.length, 24);
+    assert.ok(cortex.ramKb > 4000 && cortex.ramKb < 10_000, `Expected ~5.7 MB RAM, got ${cortex.ramKb} KB`);
+    assert.match(formatCortexParamBadge(cortex.paramCount), /^\d+\.\d{2}M params$/);
+    assert.equal(formatCortexParamBadge(53_132), '53K params');
   });
 
-  it('produces L2-normalized 128-dim vectors with semantic separation and Slot 2 fusion', () => {
-    const vGreet1 = encodeBuiltInText128('hey mi, good morning!', new Float32Array(BUILTIN_EMBED_DIM));
+  it('produces L2-normalized 256-dim vectors with semantic separation and exact 3-to-1 Slot 2 fusion', () => {
+    const vGreet1 = encodeBuiltInText256('hey mi, good morning!', new Float32Array(BUILTIN_EMBED_DIM));
     const vGreet2 = encodeBuiltInText128('hi mi morning', new Float32Array(BUILTIN_EMBED_DIM));
-    const vSad = encodeBuiltInText128('i had a really rough sad lonely day', new Float32Array(BUILTIN_EMBED_DIM));
+    const vSad = encodeBuiltInText256('i had a really rough sad lonely day', new Float32Array(BUILTIN_EMBED_DIM));
 
     const norm = Math.sqrt(dot(vGreet1, vGreet1));
     assert.ok(Math.abs(norm - 1) < 1e-4, `Expected unit L2 norm, got ${norm}`);
@@ -59,9 +70,10 @@ describe('MiBuiltInCortex — Pure Float32Array Neural Cortex', () => {
     assert.ok(Math.abs(fusedNorm - 1) < 1e-4, `Expected unit norm after Slot 2 fusion, got ${fusedNorm}`);
   });
 
-  it('maintains 64-dim GRU temporal state inertia and runs forward pass in < 2ms', () => {
+  it('maintains 256-dim GRU temporal state inertia, 12-gate MoE probabilities, and responsive forward pass', () => {
     const cortex = new MiBuiltInCortex({ enablePersistence: false });
     const hBefore = Float32Array.from(cortex.getGruState());
+    assert.equal(hBefore.length, 256);
 
     const res = cortex.processEvent({
       text: 'i love watching the paper butterflies near the lantern',
@@ -73,7 +85,9 @@ describe('MiBuiltInCortex — Pure Float32Array Neural Cortex', () => {
     assert.ok(diff > 0.05, `Expected GRU state to evolve on event, delta=${diff}`);
     assert.ok(res.output.gruNorm > 0.05, 'GRU hidden norm should be positive');
 
-    // Verify head probability sums & finite outputs
+    // Verify all 12 MoE weights sum to 1 & all head dimensions match
+    const moeKeys = Object.keys(res.output.moeWeights);
+    assert.equal(moeKeys.length, 12);
     const moeSum = Object.values(res.output.moeWeights).reduce((a, b) => a + b, 0);
     assert.ok(Math.abs(moeSum - 1) < 1e-3, `MoE weights should sum to 1, got ${moeSum}`);
     assert.equal(res.output.rigScores.length, CORTEX_RIG_EMOTIONS.length);
@@ -81,19 +95,31 @@ describe('MiBuiltInCortex — Pure Float32Array Neural Cortex', () => {
     assert.equal(res.output.strategyScores.length, CORTEX_DIALOGUE_STRATEGIES.length);
     assert.ok(CORTEX_RIG_EMOTIONS.includes(res.output.topRigEmotion));
 
-    // Warm up JIT and benchmark 100 forward passes — must average well under 2ms
-    for (let i = 0; i < 8; i++) {
+    // Verify distinct semantic anchors activate distinct new MoE gates
+    const proudRes = cortex.processEvent({ text: 'i am so proud of you, you are a brilliant genius!' });
+    const stubbornRes = cortex.processEvent({ text: 'shut up you are so annoying and stupid' });
+    assert.ok(
+      proudRes.output.moeWeights.proud > stubbornRes.output.moeWeights.proud,
+      `Expected proud gate higher on praise (${proudRes.output.moeWeights.proud}) vs offense (${stubbornRes.output.moeWeights.proud})`,
+    );
+    assert.ok(
+      stubbornRes.output.moeWeights.stubborn > proudRes.output.moeWeights.stubborn,
+      `Expected stubborn gate higher on offense (${stubbornRes.output.moeWeights.stubborn}) vs praise (${proudRes.output.moeWeights.stubborn})`,
+    );
+
+    // Warm up JIT and benchmark 25 forward passes — must remain fast (< 25ms avg even at 1.47M params)
+    for (let i = 0; i < 4; i++) {
       cortex.stepAmbient({ curiosity: 0.6, energy: 0.7 }, true);
     }
     const t0 = performance.now();
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 25; i++) {
       cortex.stepAmbient({ curiosity: 0.6, energy: 0.7 }, true);
     }
-    const avgMs = (performance.now() - t0) / 100;
-    assert.ok(avgMs < 2.0, `Expected sub-2ms forward pass, got ${avgMs.toFixed(3)}ms`);
+    const avgMs = (performance.now() - t0) / 25;
+    assert.ok(avgMs < 25.0, `Expected < 25ms forward pass for 1.47M cortex, got ${avgMs.toFixed(3)}ms`);
   });
 
-  it('retrieves Modern Hopfield memories with softmax attention controlled by beta and caps at 256 slots', () => {
+  it('retrieves Modern Hopfield memories with softmax attention controlled by beta and caps at 512 slots', () => {
     const cortex = new MiBuiltInCortex({ enablePersistence: false });
     cortex.storeHopfieldMemory('we painted a silver crescent moon on the easel', {
       topic: 'silver crescent moon',
@@ -103,7 +129,7 @@ describe('MiBuiltInCortex — Pure Float32Array Neural Cortex', () => {
       rewardValence: 0.85,
     });
 
-    const query = encodeBuiltInText128('do you remember the silver moon we painted on the easel?', new Float32Array(BUILTIN_EMBED_DIM));
+    const query = encodeBuiltInText256('do you remember the silver moon we painted on the easel?', new Float32Array(BUILTIN_EMBED_DIM));
     const lowBeta = cortex.retrieveHopfield(query, 2.0, 4);
     const highBeta = cortex.retrieveHopfield(query, 14.0, 4);
 
@@ -113,8 +139,8 @@ describe('MiBuiltInCortex — Pure Float32Array Neural Cortex', () => {
       `Expected higher beta (${highBeta[0].attentionWeight.toFixed(3)}) to sharpen attention over low beta (${lowBeta[0].attentionWeight.toFixed(3)})`,
     );
 
-    // Capacity cap check (256 max)
-    for (let i = 0; i < 270; i++) {
+    // Capacity cap check (512 max)
+    for (let i = 0; i < 530; i++) {
       cortex.storeHopfieldMemory(`unique episodic note number ${i} lantern tree`, {
         topic: `note_${i}`,
         emotionTag: 'curious',

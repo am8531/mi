@@ -642,7 +642,7 @@ export function MiMindInspector() {
               </div>
             </div>
 
-            {/* 6 Specialist Expert Rows with Live Bars, Manual Blend Sliders, Solo & Mute */}
+            {/* 12 Specialist Expert Rows with Live Bars, Manual Blend Sliders, Solo & Mute */}
             <div data-testid="moe-expert-list" className="space-y-2">
               {EXPERT_META.map((exp) => {
                 const livePct = Math.round((snap.expertWeights[exp.index] ?? 0) * 100);

@@ -12,7 +12,7 @@ function pickRotating(key: string, lines: readonly string[]): string {
 }
 
 /**
- * Rich, quiet storybook murmurs spanning all 18 distinct emotions.
+ * Rich, quiet storybook murmurs spanning all 30 distinct emotions.
  * Every emotion carries its own unmistakable voice, pacing, and emotional attitude.
  */
 export const EMOTION_MURMURS: Record<MiEmotionId, readonly string[]> = {
@@ -195,6 +195,102 @@ export const EMOTION_MURMURS: Record<MiEmotionId, readonly string[]> = {
     '...almost ready to curl up.',
     '...head nodding a tiny bit.',
     '...quiet lullaby in the air.',
+  ],
+  proud: [
+    '...heh. did you see that.',
+    '...puffed up a tiny bit, honestly.',
+    '...clean work on my part.',
+    '...putting that one on the shelf.',
+    '...chin up. earned it.',
+    '...even my bow feels tall right now.',
+  ],
+  affectionate: [
+    '...stay near me a little longer.',
+    '...heart feels warm as a teacup.',
+    '...i really like having you right here.',
+    '...leaning closer without even thinking.',
+    '...my favorite person in this whole page.',
+    '...softest feeling when you look back.',
+  ],
+  relieved: [
+    '...whew. shoulders dropped right back down.',
+    '...okay. everything feels settled again.',
+    '...glad that passed.',
+    '...quiet exhale into the breeze.',
+    '...feels much lighter now.',
+    '...good. we are okay.',
+  ],
+  playful_cheeky: [
+    '...blep. caught you looking.',
+    '...too slow to catch that smirk.',
+    '...keeping one trick up my cloak.',
+    '...bet you thought i was behaving.',
+    '...tiny tongue poke. purely scientific.',
+    '...not sorry, not even a little.',
+  ],
+  giggling: [
+    '...hehe. stop, that was funny.',
+    '...eyes crinkled up all by themselves.',
+    '...can’t keep a straight face now.',
+    '...little laugh escaped before i caught it.',
+    '...okay, that genuinely got me.',
+    '...bright little giggle in my throat.',
+  ],
+  nostalgic: [
+    '...reminds me of earlier when the light slanted just like this.',
+    '...holding onto a soft old moment.',
+    '...funny how tiny memories stay warm.',
+    '...felt like we stood right here before.',
+    '...pages turning slowly in my head.',
+    '...gentle echo from a quiet hour ago.',
+  ],
+  melancholy: [
+    '...the paper feels awfully pale today.',
+    '...shadow stretching a little further than usual.',
+    '...heavy quiet behind my eyes.',
+    '...just standing small for a minute.',
+    '...wish the hush wasn’t quite so deep.',
+    '...tucking my hands inside my cloak.',
+  ],
+  skeptical: [
+    '...hm. narrowing my eyes at that.',
+    '...are you totally sure about that.',
+    '...something feels slightly suspicious.',
+    '...tilting my head and squinting.',
+    '...hmm. i’ll believe it when i see it.',
+    '...watching closely. very closely.',
+  ],
+  tsundere: [
+    '...h-hmph. i wasn’t waiting for you or anything.',
+    '...not looking at you. definitely not blushing either.',
+    '...fine, you can stay. only because the bench is big.',
+    '...don’t read too much into me staying close.',
+    '...still mildly grumpy. mostly.',
+    '...turning sideways so you don’t get smug.',
+  ],
+  vulnerable_teary: [
+    '...oh. why did my eyes get shiny.',
+    '...that was unexpectedly gentle.',
+    '...blinking fast so nothing spills.',
+    '...you always catch me off guard when you’re kind.',
+    '...heart feels a little too full right now.',
+    '...quietly grateful you stayed.',
+  ],
+  serene: [
+    '...everything still and clear.',
+    '...soft breath in, soft breath out.',
+    '...just listening to the paper grass settle.',
+    '...unhurried, steady, calm.',
+    '...light resting quietly across the page.',
+    '...nothing pulling at my sleeves right now.',
+  ],
+  starry_eyed: [
+    '...oh! look how bright that is.',
+    '...little stars behind my eyes right now.',
+    '...i want to stare at that all day.',
+    '...didn’t know anything could sparkle like that.',
+    '...holding my breath so it stays.',
+    '...pure tiny magic on plain paper.',
   ],
 };
 

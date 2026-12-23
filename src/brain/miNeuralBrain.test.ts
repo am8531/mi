@@ -41,16 +41,16 @@ function makeSensoryInput(overrides: Partial<Record<number, number>> = {}): Floa
   return arr;
 }
 
-test('6-expert MoE has ~41.8k Float32 params, 84 sensory inputs, 24 continuous channels, and runs < 2ms/tick', () => {
+test('12-expert MoE has ~66k Float32 params, 84 sensory inputs, 30 emotions, 24 continuous channels, and runs < 3ms/tick', () => {
   const brain = new MiNeuralBrain(42);
   assert.equal(SENSORY_DIM, 84);
-  assert.equal(EXPERT_COUNT, 6);
+  assert.equal(EXPERT_COUNT, 12);
   assert.equal(ACTION_COUNT, 24);
   assert.equal(RIG_CHANNEL_NAMES.length, 17);
   assert.equal(EXPR_CHANNEL_NAMES.length, 7);
-  assert.ok(TOTAL_PARAMS >= 35_000 && TOTAL_PARAMS <= 65_000, `params=${TOTAL_PARAMS}`);
+  assert.ok(TOTAL_PARAMS >= 55_000 && TOTAL_PARAMS <= 95_000, `params=${TOTAL_PARAMS}`);
   assert.equal(brain.weights.length, TOTAL_PARAMS);
-  assert.ok(NEURAL_LAYERS.length >= 20, `layers=${NEURAL_LAYERS.length}`);
+  assert.ok(NEURAL_LAYERS.length >= 32, `layers=${NEURAL_LAYERS.length}`);
 
   const input = makeSensoryInput();
   // Warm up JIT
@@ -61,8 +61,8 @@ test('6-expert MoE has ~41.8k Float32 params, 84 sensory inputs, 24 continuous c
   for (let i = 0; i < runs; i++) {
     const out = brain.forward(input, false, false);
     assert.equal(out.actionProbs.length, 24);
-    assert.equal(out.expertWeights.length, 6);
-    assert.equal(out.emotionLogits.length, 18);
+    assert.equal(out.expertWeights.length, 12);
+    assert.equal(out.emotionLogits.length, 30);
     // All 24 continuous channels must be finite (no NaNs)
     for (const k of RIG_CHANNEL_NAMES) {
       assert.ok(Number.isFinite(out.rig[k]), `rig.${k} is finite`);
@@ -72,7 +72,7 @@ test('6-expert MoE has ~41.8k Float32 params, 84 sensory inputs, 24 continuous c
     }
   }
   const avgMs = (performance.now() - t0) / runs;
-  assert.ok(avgMs < 2.0, `Expected < 2ms per tick, got ${avgMs.toFixed(3)}ms`);
+  assert.ok(avgMs < 3.0, `Expected < 3ms per tick, got ${avgMs.toFixed(3)}ms`);
 });
 
 test('6-channel Ornstein-Uhlenbeck smooth noise drifts organically and respects amplitude', () => {
@@ -105,9 +105,9 @@ test('6-channel Ornstein-Uhlenbeck smooth noise drifts organically and respects 
   }
 });
 
-test('newborn bootstrap teaches baseline instincts and distinct 6-expert MoE routing + rig signatures', () => {
+test('newborn bootstrap teaches baseline instincts and distinct 12-expert MoE routing + rig signatures', () => {
   const brain = new MiNeuralBrain(777);
-  brain.runNewbornBootstrap(3200, 12345);
+  brain.runNewbornBootstrap(4400, 12345);
   assert.equal(brain.bootstrapped, true);
 
   // 1. Dusk dark + lamp off -> prefers interact_lamp
@@ -291,13 +291,13 @@ test('online Actor-Critic RL updates policy & trust and v3 serialize/deserialize
   assert.ok(brain.drives.trust > trustBefore);
   assert.equal(brain.totalLearningUpdates, 6);
 
-  // Customize MoE config & freeze a layer before serializing v3 snapshot
+  // Customize MoE config & freeze a layer before serializing v4 snapshot
   brain.moeConfig.ouAmplitude = 1.35;
   brain.moeConfig.bodyExpressionScale = 1.4;
-  brain.toggleLayerFrozen('expert_5_w2');
+  brain.toggleLayerFrozen('expert_11_w2');
 
   const snapshot = brain.serializeMind();
-  assert.equal(snapshot.version, 3);
+  assert.equal(snapshot.version, 4);
 
   const restored = new MiNeuralBrain(1);
   assert.equal(restored.deserializeMind(snapshot), true);
@@ -306,5 +306,5 @@ test('online Actor-Critic RL updates policy & trust and v3 serialize/deserialize
   assert.ok(Math.abs(restored.weights[100] - brain.weights[100]) < 1e-6);
   assert.ok(Math.abs(restored.moeConfig.ouAmplitude - 1.35) < 1e-6);
   assert.ok(Math.abs(restored.moeConfig.bodyExpressionScale - 1.4) < 1e-6);
-  assert.equal(restored.frozenLayers.has('expert_5_w2'), true);
+  assert.equal(restored.frozenLayers.has('expert_11_w2'), true);
 });
