@@ -720,7 +720,7 @@ export function UserSubtitle() {
         </header>
       )}
 
-      {/* Top-Right Live Gaze / Focus Pill (Legacy HUD mode) */}
+      {/* Top-Left Live Gaze / Focus Pill (Legacy HUD mode) */}
       {!drawMode && openTopMenu === 'none' && activeDrawer === 'none' && !visionSnap.inspectorOpen && (
         <button
           type="button"
@@ -732,7 +732,7 @@ export function UserSubtitle() {
             miFirstPersonVision.setActiveTab('vision');
             miFirstPersonVision.setInspectorOpen(true);
           }}
-          className="fixed top-[60px] right-3 z-20 flex items-center gap-2 px-3 py-1.5 rounded-xl frosted-paper-btn max-w-[216px] text-[#27315A] cursor-pointer"
+          className="fixed top-[106px] left-3 z-20 flex items-center gap-2 px-3 py-1.5 rounded-xl frosted-paper-btn max-w-[216px] text-[#27315A] cursor-pointer"
         >
           <Eye className="w-3.5 h-3.5 shrink-0 text-[#3c4080]" />
           <div className="min-w-0 flex flex-col text-left leading-tight">
