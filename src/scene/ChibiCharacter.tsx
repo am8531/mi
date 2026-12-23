@@ -23,6 +23,7 @@ import { soundEngine } from '../audio/soundEngine';
 import { miBrainRuntime } from '../brain/miBrainRuntime';
 import { miCortexRuntime } from '../brain/miCortexRuntime';
 import { miEmotionState, type EffectiveEmotionResolution } from '../brain/miEmotionState';
+import { mapPresetToEmotionPair } from '../brain/emotionSync';
 import { miWorldModel } from '../brain/miWorldModel';
 import { onnxSenses } from '../brain/onnxSenses';
 import {
@@ -2036,6 +2037,19 @@ export function ChibiCharacter() {
     const liveEmotion = transition.emotion;
     anim.liveRigEmotion = liveEmotion;
 
+    // Publish 100% synced live nuanced emotion (Status Card = Brain Observatory = 3D Face!)
+    const affect4D = miBrainRuntime.getAffective4DRef();
+    const syncedMood = miEmotionState.publishLiveSyncedMood({
+      facePreset: liveEmotion,
+      brainDominant: domEmotion,
+      brainSecondary: miBrainRuntime.getSecondaryEmotion(),
+      attitude: miBrainRuntime.getAttitudeStance(),
+      rawLayer: exprPriority.tier === 'reaction' ? 'acute' : emoRes.layer,
+      arousal: affect4D.arousal,
+      valence: affect4D.valence,
+      nowMs: Date.now(),
+    });
+
     if (manualOverride && manualChanged) {
       miRig.triggerPop(0.05);
     }
@@ -2119,8 +2133,24 @@ export function ChibiCharacter() {
         : exprPriority.tier === 'reaction'
           ? exprPriority.emotion
           : null;
-    rIn.secondaryTint = anim.manualSecondaryEmotion;
-    rIn.secondaryWeight = anim.manualSecondaryEmotion ? 0.45 : 0;
+    // Resolve exact live secondary emotional undertone (manual override > emotional-continuity blend > preset pair)
+    const livePair = mapPresetToEmotionPair(
+      exprPriority.tier === 'reaction' ? exprPriority.emotion : (emoRes.layer === 'lingering' ? emoRes.preset : restingBase),
+      domEmotion,
+      miBrainRuntime.getSecondaryEmotion(),
+      miEmotionState.getGrudgeScore(),
+    );
+    const activeSecondaryTint = anim.manualSecondaryEmotion
+      ? anim.manualSecondaryEmotion
+      : emoRes.secondaryTint ?? livePair.secondaryPreset;
+    const activeSecondaryWeight = anim.manualSecondaryEmotion
+      ? 0.45
+      : emoRes.secondaryTint
+        ? emoRes.secondaryWeight
+        : livePair.secondaryWeight;
+
+    rIn.secondaryTint = activeSecondaryTint;
+    rIn.secondaryWeight = activeSecondaryTint ? activeSecondaryWeight : 0;
     rIn.moeWeights = miBrainRuntime.getExpertWeightsRef();
     rIn.gazeX = idleGlanceCurrentRef.current[0];
     rIn.gazeY = idleGlanceCurrentRef.current[1];
@@ -2261,6 +2291,8 @@ export function ChibiCharacter() {
         : mapHairColorToHex(storeState.settings.hairColor),
       outlineThickness: tune.world.inkOutlineThickness,
       carouselMode: carouselLiveRef.enabled,
+      secondaryEmotion: syncedMood.secondary,
+      secondaryWeight: syncedMood.secondaryWeight,
       isDizzy:
         carouselLiveRef.enabled &&
         (nowPerfMs < carouselLiveRef.yumiDizzyUntil || isBonkedNow),

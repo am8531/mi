@@ -62,7 +62,7 @@ import { actionRunner } from '../ai/actionRunner';
 import { soundEngine, type CustomMusicSlot } from '../audio/soundEngine';
 import { miFirstPersonVision } from '../brain/miFirstPersonVision';
 import { miCortexRuntime } from '../brain/miCortexRuntime';
-import { miEmotionState } from '../brain/miEmotionState';
+import { miEmotionState, useLiveSyncedMood } from '../brain/miEmotionState';
 import { miAutonomousLife } from '../brain/miAutonomousLife';
 import { miAgencyEngine, useAgencySnapshot } from '../brain/miAgencyEngine';
 import {
@@ -155,7 +155,7 @@ export function CarouselHud() {
   const isChatBusy = useWorldStore((s) => s.isChatBusy);
   const muted = useWorldStore((s) => s.settings.muted);
   const heldProp = useWorldStore((s) => s.heldProp);
-  const mood = useWorldStore((s) => s.mood);
+  const liveMood = useLiveSyncedMood();
   const portableLanternCarried = useWorldStore((s) => s.portableLanternCarried);
   const carouselActive = useWorldStore((s) => s.carouselSpinning || s.carouselWinding);
   const statusError = useWorldStore((s) => s.statusError);
@@ -382,25 +382,63 @@ export function CarouselHud() {
 
   return (
     <>
-      {/* 1. Optional Ep 1 Top-Right Minimalist `YUMI · Active` Status Card */}
+      {/* 1. Optional Ep 1 Top-Right Minimalist `YUMI · Active` Status Card (100% synced with 3D Face + Brain Observatory) */}
       {carousel.showEp1StatusCard && !anySystemModalOpen && !carousel.creatorDrawerOpen && (
-        <div
+        <button
+          type="button"
           data-testid="carousel-ep1-status"
-          className="fixed z-20 pointer-events-none select-none rounded-xl bg-white/92 border-[1.5px] border-[#1E1D20] px-3.5 py-2 shadow-[0_3px_12px_rgba(30,29,32,0.08)]"
+          title="Open Brain Observatory to inspect all 18 emotions & 4D affect"
+          onClick={() => {
+            soundEngine.unlock();
+            soundEngine.playPaperPop();
+            miFirstPersonVision.setInspectorOpen(true);
+          }}
+          className="fixed z-20 pointer-events-auto text-left select-none rounded-xl bg-white/94 hover:bg-white border-[1.5px] border-[#1E1D20] px-3.5 py-2 shadow-[0_3px_12px_rgba(30,29,32,0.08)] min-w-[144px] max-w-[196px] cursor-pointer transition-colors"
           style={{
             top: 'max(0.75rem, env(safe-area-inset-top))',
             right: 'calc(max(0.75rem, env(safe-area-inset-right)) + 100px)',
           }}
         >
-          <div className="flex items-center gap-2">
-            <span className="text-[12px] font-semibold tracking-[0.08em] text-[#1E1D20]">YUMI</span>
-            <span className="w-1.5 h-1.5 rounded-full bg-[#4a9b68]" />
-            <span className="text-[11px] font-sketch-mono text-[#525059]">Active</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-[12px] font-semibold tracking-[0.08em] text-[#1E1D20]">
+                YUMI
+              </span>
+              <span
+                className="w-2 h-2 rounded-full shrink-0 border border-[#1E1D20]/20 transition-colors duration-300"
+                style={{ backgroundColor: liveMood.color }}
+              />
+              <span className="text-[10.5px] font-sketch-mono text-[#525059]">
+                Active
+              </span>
+            </div>
+            {liveMood.layer !== 'calm' && (
+              <span className="text-[8.5px] font-sketch-mono uppercase tracking-[0.06em] px-1 py-px rounded border border-[#1E1D20]/20 text-[#525059]">
+                {liveMood.layer}
+              </span>
+            )}
           </div>
-          <p className="mt-0.5 text-[10px] font-sketch-mono text-[#6b6872] lowercase">
-            mood: {mood}
+          <p
+            data-testid="carousel-ep1-mood-label"
+            className="mt-0.5 text-[11px] font-sketch-mono font-medium text-[#1E1D20] lowercase truncate"
+          >
+            {liveMood.compoundLabel}
           </p>
-        </div>
+          <div className="mt-1 flex items-center gap-1.5">
+            <div className="flex-1 h-[3px] rounded-full bg-[#1E1D20]/12 overflow-hidden">
+              <div
+                className="h-full rounded-full transition-all duration-300"
+                style={{
+                  width: `${Math.max(10, Math.round(liveMood.intensity * 100))}%`,
+                  backgroundColor: liveMood.color,
+                }}
+              />
+            </div>
+            <span className="text-[9px] font-sketch-mono text-[#6b6872] tabular-nums shrink-0 lowercase">
+              {liveMood.dominant.replace('_drowsy', '').replace('bashful_', '').replace('joyful_', '').replace('awe_struck', 'awe')} · {Math.round(liveMood.intensity * 100)}%
+            </span>
+          </div>
+        </button>
       )}
 
       {/* 2. Discreet Top-Right Corner Controls: Cinema Mode Eye + Creator Drawer Menu */}

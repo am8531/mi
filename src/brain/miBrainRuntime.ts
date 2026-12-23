@@ -18,6 +18,7 @@ import {
 } from '../utils/circadian';
 import { soundEngine } from '../audio/soundEngine';
 import { miEmotionState } from './miEmotionState';
+import { mapPresetToEmotionPair } from './emotionSync';
 import { pickAmbientWhisperBundle } from './miDialogueBank';
 import {
   EMOTION_METADATA,
@@ -621,6 +622,18 @@ class MiBrainRuntime {
 
   public getEnergyLevel(): number {
     return this.brain.drives.energy;
+  }
+
+  public getSecondaryEmotion(): MiEmotionId {
+    return this.secondaryEmotion;
+  }
+
+  public getAttitudeStance(): MiAttitudeStance {
+    return this.attitudeStance;
+  }
+
+  public getAffective4DRef(): AffectiveCore4D {
+    return this.brain.affective4D;
   }
 
   public setManualEmotionOverride(
@@ -1643,34 +1656,63 @@ class MiBrainRuntime {
       ctx,
       out.emotionLogits,
     );
-    // Single-source-of-truth emotion sync: align Brain Observatory's dominantEmotion with
-    // active Project Carousel reactions, high grudge, or Ep 7 white_void solitude!
+    // Single-source-of-truth emotion sync: align Brain Observatory's dominant + secondary pair
+    // with the exact 39-preset expression, active grudge, or Ep 7 white_void solitude — AND keep
+    // worldStore.mood synced once any timed reaction ends so status cards never freeze on "surprised"!
     let syncedDominant: MiEmotionId = resolved.dominant;
+    let syncedSecondary: MiEmotionId = resolved.secondary;
     const nowPerfSync = typeof performance !== 'undefined' ? performance.now() : now;
-    if (carouselLiveRef.enabled) {
-      const liveGrudgeNow = miEmotionState.getGrudgeScore();
-      if (
-        worldStore.anim.reactionEmotion &&
-        nowPerfSync < worldStore.anim.reactionExpiresAt
-      ) {
-        const rx = worldStore.anim.reactionEmotion.toLowerCase();
-        if (rx.includes('lonely') || rx.includes('wistful') || rx === 'sad') syncedDominant = 'lonely';
-        else if (rx.includes('pout') || rx.includes('huffy') || rx.includes('sulky') || rx === 'annoyed') syncedDominant = 'pouty';
-        else if (rx.includes('smug') || rx.includes('schem') || rx === 'mischievous') syncedDominant = 'smug';
-        else if (rx.includes('sleepy')) syncedDominant = 'sleepy_drowsy';
-        else if (rx.includes('shy') || rx.includes('fluster')) syncedDominant = 'shy';
-        else if (rx.includes('startl') || rx.includes('gasp') || rx === 'surprised') syncedDominant = 'startled';
-        else if (rx.includes('happy') || rx.includes('beam') || rx.includes('gentle_smile') || rx.includes('joy')) syncedDominant = 'happy';
-        else if (rx.includes('curious') || rx.includes('ponder')) syncedDominant = 'curious';
-      } else if (liveGrudgeNow >= 0.45) {
-        syncedDominant = liveGrudgeNow >= 0.7 ? 'sulky' : 'pouty';
-      } else if (carouselLiveRef.era === 'white_void') {
-        syncedDominant = 'lonely';
-      }
+    const liveGrudgeNow = miEmotionState.getGrudgeScore();
+    const hasActiveReaction =
+      Boolean(worldStore.anim.reactionEmotion) &&
+      nowPerfSync < worldStore.anim.reactionExpiresAt;
+
+    if (this.manualEmotionOverride) {
+      const pair = mapPresetToEmotionPair(
+        this.manualEmotionOverride,
+        resolved.dominant,
+        resolved.secondary,
+        liveGrudgeNow,
+      );
+      syncedDominant = pair.dominant;
+      syncedSecondary = this.manualSecondaryEmotion
+        ? mapPresetToEmotionPair(this.manualSecondaryEmotion, pair.secondary, resolved.secondary, 0).dominant
+        : pair.secondary;
+    } else if (hasActiveReaction) {
+      const pair = mapPresetToEmotionPair(
+        worldStore.anim.reactionEmotion,
+        resolved.dominant,
+        resolved.secondary,
+        liveGrudgeNow,
+      );
+      syncedDominant = pair.dominant;
+      syncedSecondary = pair.secondary;
+    } else if (carouselLiveRef.enabled && liveGrudgeNow >= 0.35) {
+      syncedDominant = liveGrudgeNow >= 0.7 ? 'sulky' : 'pouty';
+      syncedSecondary = liveGrudgeNow >= 0.7 ? 'shy' : 'sulky';
+    } else if (carouselLiveRef.enabled && carouselLiveRef.era === 'white_void') {
+      syncedDominant = 'lonely';
+      syncedSecondary = 'wistful';
+    } else if (worldStore.anim.liveRigEmotion && worldStore.anim.liveRigEmotion !== 'neutral') {
+      const pair = mapPresetToEmotionPair(
+        worldStore.anim.liveRigEmotion,
+        resolved.dominant,
+        resolved.secondary,
+        liveGrudgeNow,
+      );
+      syncedDominant = pair.dominant;
+      syncedSecondary = pair.secondary;
     }
+
     this.dominantEmotion = syncedDominant;
-    this.secondaryEmotion = resolved.secondary;
+    this.secondaryEmotion = syncedSecondary;
     this.attitudeStance = resolved.attitude;
+
+    // Prevent stale worldStore.mood (e.g. stuck on "surprised" long after a timed reaction ended!)
+    const syncedLegacyMood = emotionToCompanionMood(syncedDominant);
+    if (!hasActiveReaction && st.mood !== syncedLegacyMood && !st.isThinking) {
+      worldStore.setMood(syncedLegacyMood);
+    }
 
     // Blend tiny bounded Tier-A micro-refinements gently into rig & expression channels
     const blendedRig: NeuralRigChannels = {

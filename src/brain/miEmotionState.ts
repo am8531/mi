@@ -22,6 +22,11 @@ import { useSyncExternalStore } from 'react';
 import type { MiEmoteGlyphKind } from '../components/MiCharacterModel';
 import type { MiExpressionPresetId, MiHandPoseId } from '../character/miExpressionRig';
 import { miConfigRef } from '../config/miTuneConfig';
+import {
+  buildLiveSyncedMood,
+  type LiveSyncedMoodSnapshot,
+} from './emotionSync';
+import type { MiAttitudeStance, MiEmotionId } from './miEmotions';
 
 export type PokeEscalationTier = 1 | 2 | 3 | 4;
 
@@ -143,7 +148,22 @@ export class MiEmotionStateEngine {
 
   // Snapshot / subscriber throttling (zero 60Hz setState!)
   private listeners = new Set<() => void>();
+  private liveMoodListeners = new Set<() => void>();
   private lastEmitMs = 0;
+  private lastLiveMoodEmitMs = 0;
+  private liveSyncedMood: LiveSyncedMoodSnapshot = {
+    facePreset: 'neutral',
+    dominant: 'curious',
+    secondary: 'cozy',
+    secondaryWeight: 0.16,
+    legacyMood: 'curious',
+    compoundLabel: 'calmly attentive',
+    layer: 'calm',
+    intensity: 0.32,
+    color: '#313466',
+    attitude: 'quiet_observant',
+    updatedAt: 0,
+  };
   private snapshot: EmotionStateSnapshot = {
     activeFace: 'neutral',
     activeLayer: 'resting',
@@ -182,6 +202,84 @@ export class MiEmotionStateEngine {
 
   public getSnapshot(): EmotionStateSnapshot {
     return this.snapshot;
+  }
+
+  public subscribeLiveMood(cb: () => void): () => void {
+    this.liveMoodListeners.add(cb);
+    return () => {
+      this.liveMoodListeners.delete(cb);
+    };
+  }
+
+  public getLiveSyncedMood(): LiveSyncedMoodSnapshot {
+    return this.liveSyncedMood;
+  }
+
+  /**
+   * Publishes the single-source-of-truth live synced emotion computed in ChibiCharacter
+   * (exact 3D face preset + blended 18-emotion pair + intensity + layer).
+   * Throttled so React UI updates smoothly (~4Hz or immediately on label/layer change)
+   * with zero wasted allocations inside useFrame.
+   */
+  public publishLiveSyncedMood(params: {
+    facePreset: string;
+    brainDominant: MiEmotionId;
+    brainSecondary: MiEmotionId;
+    attitude: MiAttitudeStance;
+    rawLayer: 'acute' | 'lingering' | 'resting';
+    arousal: number;
+    valence: number;
+    nowMs: number;
+  }): LiveSyncedMoodSnapshot {
+    const prev = this.liveSyncedMood;
+    const mappedLayer: 'spike' | 'lingering' | 'calm' =
+      params.rawLayer === 'acute'
+        ? 'spike'
+        : params.rawLayer === 'lingering'
+          ? 'lingering'
+          : 'calm';
+    const presetClean = params.facePreset || 'neutral';
+    const elapsed = params.nowMs - this.lastLiveMoodEmitMs;
+    const sameFaceAndLayer =
+      prev.facePreset === presetClean &&
+      prev.layer === mappedLayer &&
+      prev.attitude === params.attitude &&
+      (presetClean !== 'neutral' || prev.dominant === params.brainDominant);
+
+    if (sameFaceAndLayer && elapsed < 280) {
+      return prev;
+    }
+
+    const next = buildLiveSyncedMood({
+      facePreset: presetClean,
+      brainDominant: params.brainDominant,
+      brainSecondary: params.brainSecondary,
+      attitude: params.attitude,
+      rawLayer: params.rawLayer,
+      lingeringIntensity: this.lingeringIntensity,
+      grudgeScore: this.grudgeScore,
+      arousal: params.arousal,
+      valence: params.valence,
+      nowMs: params.nowMs,
+    });
+
+    const changed =
+      prev.facePreset !== next.facePreset ||
+      prev.dominant !== next.dominant ||
+      prev.secondary !== next.secondary ||
+      prev.compoundLabel !== next.compoundLabel ||
+      prev.layer !== next.layer ||
+      prev.attitude !== next.attitude ||
+      Math.abs(prev.intensity - next.intensity) >= 0.03;
+
+    if (!changed) {
+      return prev;
+    }
+
+    this.lastLiveMoodEmitMs = params.nowMs;
+    this.liveSyncedMood = next;
+    this.liveMoodListeners.forEach((cb) => cb());
+    return next;
   }
 
   private emit(nowMs: number, force = false): void {
@@ -910,8 +1008,48 @@ export class MiEmotionStateEngine {
     res.urgent = urgent;
     res.handPose = desiredLayer === this.displayedLayer ? desiredHandPose : null;
     res.emoteGlyph = desiredLayer === 'acute' ? desiredEmote : null;
-    res.secondaryTint = null;
-    res.secondaryWeight = 0;
+
+    // Blend genuine mixed emotional undertones (e.g. grudge + lingering warmth -> tsundere_avert,
+    // high warmth + shy -> shy_avert, calm resting + residual grudge -> skeptical_squint)
+    let secTint: MiExpressionPresetId | null = null;
+    let secWeight = 0;
+    if (this.displayedLayer === 'acute') {
+      if (this.grudgeScore >= 0.32 && this.displayedPreset !== 'tsundere_avert' && this.displayedPreset !== 'pouty_cheeks') {
+        secTint = 'pouty_cheeks';
+        secWeight = clamp(this.grudgeScore * 0.36, 0.14, 0.34);
+      } else if (this.warmAfterglow >= 0.34 && this.displayedPreset === 'startled_pinprick') {
+        secTint = 'shy_avert';
+        secWeight = 0.28;
+      } else if (this.warmAfterglow >= 0.38 && (this.displayedPreset === 'pouty_cheeks' || this.displayedPreset === 'tsundere_avert')) {
+        secTint = 'shy_avert';
+        secWeight = clamp(this.warmAfterglow * 0.32, 0.16, 0.30);
+      }
+    } else if (this.displayedLayer === 'lingering') {
+      if (this.lingeringCategory === 'grudge' && this.warmAfterglow >= 0.26) {
+        secTint = 'shy_avert';
+        secWeight = clamp(this.warmAfterglow * 0.34, 0.16, 0.32);
+      } else if (this.lingeringCategory === 'warm') {
+        if (this.displayedPreset !== 'soft_content') {
+          secTint = 'soft_content';
+          secWeight = clamp(this.lingeringIntensity * 0.28, 0.14, 0.26);
+        } else if (this.warmAfterglow >= 0.24) {
+          secTint = this.caressStreak >= 2 ? 'shy_avert' : 'gentle_smile';
+          secWeight = clamp(this.warmAfterglow * 0.36, 0.14, 0.28);
+        }
+      } else if (this.lingeringCategory === 'shy') {
+        secTint = this.warmAfterglow >= 0.24 ? 'soft_content' : 'lonely_wistful';
+        secWeight = 0.20;
+      }
+    } else if (this.grudgeScore >= 0.10) {
+      secTint = 'skeptical_squint';
+      secWeight = clamp(this.grudgeScore * 0.65, 0.12, 0.28);
+    } else if (this.warmAfterglow >= 0.16) {
+      secTint = 'soft_content';
+      secWeight = clamp(this.warmAfterglow * 0.35, 0.10, 0.22);
+    }
+
+    res.secondaryTint = secTint;
+    res.secondaryWeight = secWeight;
     res.allowMicroHabits = this.allowIdleMicroHabits();
     res.isSharpFlinch = isSharpFlinchPreset(this.displayedPreset);
 
@@ -1006,5 +1144,13 @@ export function useEmotionStateSnapshot(): EmotionStateSnapshot {
     (cb) => miEmotionState.subscribe(cb),
     () => miEmotionState.getSnapshot(),
     () => miEmotionState.getSnapshot(),
+  );
+}
+
+export function useLiveSyncedMood(): LiveSyncedMoodSnapshot {
+  return useSyncExternalStore(
+    (cb) => miEmotionState.subscribeLiveMood(cb),
+    () => miEmotionState.getLiveSyncedMood(),
+    () => miEmotionState.getLiveSyncedMood(),
   );
 }

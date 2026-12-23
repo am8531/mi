@@ -206,6 +206,10 @@ export interface MiRigInput {
   hasActiveTimedReaction?: boolean;
   /** Authentic @moopy33 Project Carousel face, hop-waddle physics, and dizzy-star rig. */
   carouselMode?: boolean;
+  /** Secondary nuanced emotion blended softly into Project Carousel micro-expressions. */
+  secondaryEmotion?: string;
+  /** Blend strength (0..0.42) of secondaryEmotion. */
+  secondaryWeight?: number;
   /** Shows 3 orbiting yellow 5-point cartoon stars + @ @ spiral eyes (Ep 6 / Ep 10 / Short "Cheater"). */
   isDizzy?: boolean;
   /** Shows closed-eye peeking blush (`— —`, Short "Cheater" "No peeking."). */
@@ -1166,6 +1170,8 @@ class MiFaceCanvas {
     blinkClosed: number;
     rigView?: ExpressionRigRenderView;
     carouselMode?: boolean;
+    secondaryEmotion?: string;
+    secondaryWeight?: number;
     isDizzy?: boolean;
     isPeeking?: boolean;
     isCheering?: boolean;
@@ -1620,27 +1626,43 @@ class MiFaceCanvas {
     blushIntensity: number;
     blinkClosed: number;
     rigView?: ExpressionRigRenderView;
+    secondaryEmotion?: string;
+    secondaryWeight?: number;
     isDizzy?: boolean;
     isPeeking?: boolean;
     isCheering?: boolean;
   }): void {
     const emo = (params.emotion || 'neutral').toLowerCase();
+    const secEmo = (params.secondaryEmotion || '').toLowerCase();
+    const secW = clamp(params.secondaryWeight ?? 0, 0, 0.45);
     const rigBlink = params.rigView ? params.rigView.blinkClosed : 0;
     const blinkAmt = Math.max(params.blinkClosed, rigBlink);
     const isDizzy = Boolean(params.isDizzy || emo === 'dizzy_overwhelmed');
     const isPeeking = Boolean(params.isPeeking);
     const isCheering = Boolean(params.isCheering);
+    const ch = params.rigView ? params.rigView.channels : null;
+    const sweatAmt = ch ? clamp(ch[CH_SWEAT_DROP], 0, 1) : 0;
+    const tearAmt = ch ? clamp(ch[CH_TEAR_GLINT], 0, 1) : 0;
+    const gloomAmt = ch ? clamp(ch[CH_GLOOM_SHADOW], 0, 1) : 0;
+    const puffAmt = ch ? clamp(ch[CH_CHEEK_PUFF], 0, 1) : 0;
 
     const blinkStage = blinkAmt > 0.70 ? 2 : blinkAmt > 0.26 ? 1 : 0;
     const key = [
-      'carousel_v9_weighted_micro',
+      'carousel_v10_nuanced_blend',
       emo,
+      secEmo,
+      Math.round(secW * 10),
       isDizzy ? 1 : 0,
       isPeeking ? 1 : 0,
       isCheering ? 1 : 0,
       Math.round(params.eyeDartX * 16),
       Math.round(params.eyeDartY * 16),
       Math.round(params.eyeSquintHappy * 10),
+      Math.round(params.blushIntensity * 12),
+      Math.round(sweatAmt * 8),
+      Math.round(tearAmt * 8),
+      Math.round(gloomAmt * 8),
+      Math.round(puffAmt * 8),
       blinkStage,
     ].join('|');
 
@@ -1653,9 +1675,6 @@ class MiFaceCanvas {
     ctx.clearRect(0, 0, W, H);
 
     const ink = '#1d1a2b';
-    const paleBlushCol = 'rgba(232, 152, 162, 0.30)';
-    const softBlushCol = 'rgba(238, 148, 158, 0.62)';
-    const strongBlushCol = 'rgba(238, 134, 148, 0.78)';
     const gx = clamp(params.eyeDartX, -1, 1) * 14;
     const gy = clamp(params.eyeDartY, -1, 1) * 9;
 
@@ -1737,21 +1756,62 @@ class MiFaceCanvas {
       emo === 'fascinated_sparkle' ||
       emo === 'eureka_aha';
 
-    const drawPinkOvalBlush = (mode: 'pale' | 'soft' | 'strong') => {
+    const isSkeptical = emo === 'skeptical_squint' || emo === 'detective_peer';
+    const isAwkward = emo === 'awkward_sweat';
+    const isTsundere = emo === 'tsundere_avert';
+    const isPoutCheeks = emo === 'pouty_cheeks';
+    const isTeary = emo === 'touched_teary';
+    const isGloomy = emo === 'gloomy_shadow';
+    const isDaydream = emo === 'daydreaming' || emo === 'spacing_out';
+    const isAweWonder =
+      emo === 'awe_struck' || emo === 'fascinated_sparkle' || emo === 'eureka_aha';
+
+    // Nuanced secondary emotion undertone tweaks (subtle, faithful to @moopy33!)
+    const secShy = secEmo === 'shy' || secEmo === 'bashful_flustered';
+    const secWistful = secEmo === 'wistful' || secEmo === 'lonely' || secEmo === 'sad';
+    const secSmug = secEmo === 'smug' || secEmo === 'mischievous';
+    const secCurious = secEmo === 'curious';
+
+    // Smooth continuous blush intensity blending (approved size 37x17.5 at eyeY+76!)
+    const blushBaseAlpha = isSad
+      ? 0.28
+      : isDizzy || isPeeking || isHappyJoy || isFlusteredChevron || isShyOpen || isWarmFond || isMad || isTeary
+        ? 0.76
+        : 0.56;
+    const secBlushBoost = secShy ? secW * 0.26 : secWistful ? -secW * 0.22 : 0;
+    const continuousBlush = clamp(
+      blushBaseAlpha * 0.78 + clamp(params.blushIntensity, 0, 1) * 0.26 + secBlushBoost,
+      0.24,
+      0.86,
+    );
+    const drawPinkOvalBlush = () => {
       ctx.save();
-      ctx.fillStyle = mode === 'pale' ? paleBlushCol : mode === 'strong' ? strongBlushCol : softBlushCol;
+      ctx.fillStyle = `rgba(238, 142, 154, ${continuousBlush.toFixed(3)})`;
       ctx.beginPath();
       ctx.ellipse(leftX - 28, eyeY + 76, 37, 17.5, 0, 0, Math.PI * 2);
       ctx.ellipse(rightX + 28, eyeY + 76, 37, 17.5, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     };
-    const blushMode: 'pale' | 'soft' | 'strong' = isSad
-      ? 'pale'
-      : isDizzy || isPeeking || isHappyJoy || isFlusteredChevron || isShyOpen || isWarmFond || isMad
-        ? 'strong'
-        : 'soft';
-    drawPinkOvalBlush(blushMode);
+    drawPinkOvalBlush();
+
+    // Subtle upper-forehead indigo vertical shade lines for gloomy_shadow / deep sulk
+    if (isGloomy || gloomAmt > 0.35) {
+      const gAlpha = isGloomy ? 0.34 : clamp(gloomAmt * 0.32, 0.12, 0.34);
+      ctx.save();
+      ctx.strokeStyle = `rgba(42, 46, 86, ${gAlpha.toFixed(3)})`;
+      ctx.lineWidth = 4.2;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 9; i++) {
+        const lx = 104 + i * 38;
+        const len = 34 + (i % 3) * 14;
+        ctx.beginPath();
+        ctx.moveTo(lx, 128);
+        ctx.lineTo(lx - 4, 128 + len);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
 
     ctx.strokeStyle = ink;
     ctx.fillStyle = ink;
@@ -1906,6 +1966,10 @@ class MiFaceCanvas {
         drawSolidOvalEye(s.x + shyShiftX, eyeY + 5, pillRx - 1, pillRy - 2);
         drawHuggedLash(s.x + shyShiftX, eyeY + 5, s.sign, 2);
       }
+    } else if (isSkeptical) {
+      // 8b. Skeptical Squint / Detective Peer: sharp asymmetric half-lid scrutiny, mouthless
+      drawSlicedPill(leftX, eyeY + 2, 1, 0.48, 0.08, 3);
+      drawSlicedPill(rightX, eyeY, -1, 0.30, -0.02, 6);
     } else if (isSmugSideGlance) {
       // 8. Smug Side-Glance (Short "Cheater"): crisp white sclera + side-shifted dark pupil + flat winged upper lid
       const lookDir = params.eyeDartX < -0.15 ? -1 : 1;
@@ -1948,11 +2012,13 @@ class MiFaceCanvas {
         ctx.stroke();
       }
     } else if (isMad) {
-      // 9. Grumpy / Pouty / Sulky (Ep 2–4): inward diagonal (\ /) top-sliced dark ovals; mouthless unless very sulky
-      const drop = isVeryMad ? 0.42 : 0.35;
-      const tilt = isVeryMad ? 0.33 : 0.26;
+      // 9. Grumpy / Pouty / Sulky / Tsundere Avert (Ep 2–4):
+      //    Tsundere shifts gaze sideways + rosy blush; Pouty adds subtle puff ticks; Very Mad adds steep tilt + tiny frown!
+      const drop = isVeryMad ? 0.42 : isTsundere ? 0.37 : 0.35;
+      const tilt = isVeryMad ? 0.33 : isTsundere ? 0.28 : 0.25;
+      const avertShiftX = isTsundere ? (gx < 0 ? -12 : 12) : secShy ? Math.round(secW * 10) : 0;
       for (const s of sides) {
-        drawSlicedPill(s.x, eyeY + 1, s.sign, drop, tilt, 4);
+        drawSlicedPill(s.x + avertShiftX, eyeY + 1, s.sign, drop, tilt, 4);
       }
       if (isVeryMad) {
         ctx.lineWidth = 5.8;
@@ -1960,17 +2026,44 @@ class MiFaceCanvas {
         ctx.moveTo(mouthX - 9, mouthY + 2);
         ctx.quadraticCurveTo(mouthX, mouthY - 6, mouthX + 9, mouthY + 2);
         ctx.stroke();
+      } else if (isPoutCheeks || puffAmt > 0.35) {
+        // Tiny delicate curved cheek-puff marks
+        ctx.lineWidth = 4.6;
+        ctx.beginPath();
+        ctx.arc(mouthX - 24, mouthY - 2, 7.5, Math.PI * 0.65, Math.PI * 1.35);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(mouthX + 24, mouthY - 2, 7.5, -Math.PI * 0.35, Math.PI * 0.35);
+        ctx.stroke();
       }
     } else if (isSad) {
-      // 10. Lonely / Sad / Wistful (Ep 7 & Ep 11): lowered eyes, outward-drooping (/ \) soft lids + subtle sad frown ︵
+      // 10. Lonely / Sad / Wistful / Touched Teary (Ep 7 & Ep 11): lowered eyes, outward-drooping (/ \) soft lids + subtle frown
       for (const s of sides) {
-        drawSlicedPill(s.x, eyeY + 6, s.sign, 0.34, -0.26, 1.5);
+        drawSlicedPill(s.x, eyeY + 6, s.sign, isTeary ? 0.26 : 0.34, isTeary ? -0.18 : -0.26, 1.5);
+        if (isTeary || tearAmt > 0.35) {
+          ctx.save();
+          ctx.fillStyle = 'rgba(210, 232, 255, 0.88)';
+          ctx.beginPath();
+          ctx.ellipse(s.x - s.sign * 14, eyeY + 42, 11, 5.5, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
       }
       ctx.lineWidth = 5.6;
       ctx.beginPath();
-      ctx.moveTo(mouthX - 9.5, mouthY + 4);
-      ctx.quadraticCurveTo(mouthX, mouthY - 5, mouthX + 9.5, mouthY + 4);
+      if (isTeary) {
+        ctx.moveTo(mouthX - 9, mouthY - 3);
+        ctx.quadraticCurveTo(mouthX, mouthY + 5.5, mouthX + 9, mouthY - 3);
+      } else {
+        ctx.moveTo(mouthX - 9.5, mouthY + 4);
+        ctx.quadraticCurveTo(mouthX, mouthY - 5, mouthX + 9.5, mouthY + 4);
+      }
       ctx.stroke();
+    } else if (isDaydream) {
+      // 10b. Daydreaming / Spacing Out: soft slightly raised dreamy gaze & relaxed lids (distinct from closed sleep!)
+      for (const s of sides) {
+        drawSlicedPill(s.x + 6, eyeY - 4, s.sign, 0.26, -0.05, 4);
+      }
     } else if (isQuizzical) {
       // 11. Confused / Quizzical (Ep 11 Mirror): one open matte oval + one flat half-lidded eye, mouthless
       drawSolidOvalEye(leftX, eyeY, pillRx, pillRy);
@@ -1982,31 +2075,74 @@ class MiFaceCanvas {
         drawSlicedPill(s.x, eyeY + 1, s.sign, 0.42, 0.02, 5);
       }
     } else if (isSurprised) {
-      // 13. Surprised / Startled: taller matte dark ovals + lifted hugged lash (+ tiny 'o' only on gasp/startled)
+      // 13. Surprised / Startled / Awe / Eureka:
+      //     Awe/Eureka/Fascinated get taller matte ovals + tiny warm sparkle glint inside;
+      //     Startled/Pinprick/Gasp add a tiny dark 'o' mouth!
+      const ry = emo === 'dramatic_gasp' ? 59 : 57;
       for (const s of sides) {
-        drawSolidOvalEye(s.x, eyeY - 2, 38.5, 57);
+        drawSolidOvalEye(s.x, eyeY - 2, 38.5, ry);
         drawHuggedLash(s.x, eyeY - 2, s.sign, -7);
+        if (isAweWonder) {
+          ctx.save();
+          ctx.fillStyle = '#fffdf8';
+          ctx.beginPath();
+          ctx.arc(s.x - 10, eyeY - 17, 6.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
       }
-      if (emo === 'dramatic_gasp' || emo === 'startled' || emo === 'startled_pinprick') {
+      if (emo === 'dramatic_gasp') {
         ctx.fillStyle = ink;
         ctx.beginPath();
-        ctx.arc(mouthX, mouthY - 2, 6.2, 0, Math.PI * 2);
+        ctx.arc(mouthX, mouthY - 2, 8.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (emo === 'startled' || emo === 'startled_pinprick') {
+        ctx.fillStyle = ink;
+        ctx.beginPath();
+        ctx.arc(mouthX, mouthY - 2, 5.8, 0, Math.PI * 2);
         ctx.fill();
       }
     } else if (isWarmFond) {
       // 14. Warm / Fond / Soft Content: authentic open matte Yumi ovals + rosy cheeks, mouthless!
-      //     (Real `@moopy33` Yumi stays mouthless & open-eyed even with floating pink hearts around her!)
+      const lashLift = secWistful ? 1.5 : -2;
       for (const s of sides) {
         drawSolidOvalEye(s.x, eyeY, pillRx, pillRy);
-        drawHuggedLash(s.x, eyeY, s.sign, -2);
+        drawHuggedLash(s.x, eyeY, s.sign, lashLift);
       }
     } else {
-      // 15. CANONICAL TARGET NEUTRAL FACE:
+      // 15. CANONICAL TARGET NEUTRAL FACE (with subtle secondary-undertone micro-blend!):
       //     Approved plump solid matte #1d1a2b vertical ovals + bold hugged upturned-wing lash + warm pink blushes, MOUTHLESS!
-      for (const s of sides) {
-        drawSolidOvalEye(s.x, eyeY, pillRx, pillRy);
-        drawHuggedLash(s.x, eyeY, s.sign, 0);
+      const shiftX = secShy ? Math.round(secW * 8) : 0;
+      const liftL = secCurious ? -2.5 * secW : secWistful ? 2.0 * secW : 0;
+      const liftR = secWistful ? 2.0 * secW : 0;
+      if (secSmug && secW >= 0.22) {
+        drawSolidOvalEye(leftX + shiftX, eyeY, pillRx, pillRy);
+        drawHuggedLash(leftX + shiftX, eyeY, 1, liftL);
+        drawSlicedPill(rightX + shiftX, eyeY, -1, 0.24 + secW * 0.22, 0.04, 5);
+      } else {
+        drawSolidOvalEye(leftX + shiftX, eyeY, pillRx, pillRy);
+        drawHuggedLash(leftX + shiftX, eyeY, 1, liftL);
+        drawSolidOvalEye(rightX + shiftX, eyeY, pillRx, pillRy);
+        drawHuggedLash(rightX + shiftX, eyeY, -1, liftR);
       }
+    }
+
+    // Subtle hand-drawn comic sweat drop on temple for awkward_sweat / high sweat channel
+    if (isAwkward || sweatAmt > 0.35) {
+      ctx.save();
+      const sx = rightX + 64;
+      const sy = eyeY - 46;
+      ctx.fillStyle = '#d7e9f8';
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 4.2;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy - 16);
+      ctx.quadraticCurveTo(sx + 13, sy + 4, sx, sy + 16);
+      ctx.quadraticCurveTo(sx - 13, sy + 4, sx, sy - 16);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
     }
 
     this.texture.needsUpdate = true;
@@ -4353,6 +4489,8 @@ export class MiCharacterRig {
       blinkClosed: effectiveBlink,
       rigView: input.expressionRig,
       carouselMode: isCarouselMode,
+      secondaryEmotion: input.secondaryEmotion,
+      secondaryWeight: input.secondaryWeight,
       isDizzy: showDizzyStars,
       isPeeking: Boolean(input.isPeeking),
       isCheering: Boolean(input.isCheering),
