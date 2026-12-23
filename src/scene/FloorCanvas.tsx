@@ -4,6 +4,12 @@ import * as THREE from 'three';
 import type { DrawOperation } from '../types';
 import { worldStore, useWorldStore, type CanvasBridge } from '../store/worldStore';
 import { worldEditStore, type BuiltInGroundPropId } from '../store/worldEditStore';
+import {
+  CAROUSEL_ANCHORS,
+  CAROUSEL_STATIC_COLLIDERS,
+  CAROUSEL_WALKABLE_RADIUS,
+  carouselLiveRef,
+} from '../store/carouselStore';
 import { miConfigRef } from '../config/miTuneConfig';
 import {
   buildOperationPaths,
@@ -56,6 +62,23 @@ interface PatchCanvasRuntime {
  */
 export function collectMeadowSketchObstacles(): MeadowObstacleFootprint[] {
   const obstacles: MeadowObstacleFootprint[] = [];
+  if (carouselLiveRef.enabled) {
+    for (const c of CAROUSEL_STATIC_COLLIDERS) {
+      const extraPad = c.id === 'shell_cups' ? 0.95 : 0.35;
+      obstacles.push({ x: c.x, z: c.z, radius: c.radius + extraPad });
+    }
+    // Keep ground sketches clear of the Ep 6 boiling-ink Tic-Tac-Toe grid as well
+    obstacles.push({
+      x: CAROUSEL_ANCHORS.ticTacToe[0],
+      z: CAROUSEL_ANCHORS.ticTacToe[2],
+      radius: 1.45,
+    });
+    const props = worldStore.getState().props;
+    for (const p of props) {
+      obstacles.push({ x: p.position[0], z: p.position[2], radius: 0.75 });
+    }
+    return obstacles;
+  }
   const builtInRadii: ReadonlyArray<readonly [BuiltInGroundPropId, number]> = [
     ['bench', 1.35],
     ['gazebo', 1.6],
@@ -255,6 +278,18 @@ export function FloorCanvas() {
       },
       clear: () => {
         const rt = getActiveRuntime();
+        const activeHasInk = hasActiveCanvasInk(
+          rt.recentUserStrokes.length,
+          rt.lastStamp !== null && rt.lastStamp !== 'blank',
+          rt.hasInkPixels,
+        );
+        if (!activeHasInk && groundPatchPoolStore.getInkedPatches().length > 0) {
+          // If the active patch is already empty, pressing Clear again wipes all scattered floor sketches cleanly!
+          groundPatchPoolStore.resetAll();
+          worldStore.markCanvasDirty('floor');
+          miCortexRuntime.onCanvasClearedOrStamped('floor', null);
+          return;
+        }
         pushUndo(rt);
         rt.ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
         rt.recentUserStrokes = [];
@@ -523,8 +558,11 @@ export function FloorCanvas() {
     if (!drawMode || activeCanvas !== 'floor') return;
     e.stopPropagation();
     soundEngine.unlock();
+    const liveRadius = carouselLiveRef.enabled
+      ? CAROUSEL_WALKABLE_RADIUS
+      : miConfigRef.current.world.clearingRadius;
     groundPatchPoolStore.spawnFreshMeadowPatch({
-      clearingRadius: miConfigRef.current.world.clearingRadius,
+      clearingRadius: liveRadius,
       obstacles: collectMeadowSketchObstacles(),
       owner: 'user',
       preferNear: [e.point.x, e.point.z],
@@ -534,6 +572,9 @@ export function FloorCanvas() {
 
   const isFloorDrawMode = drawMode && activeCanvas === 'floor';
   const activeSlot = poolSnap.slots[poolSnap.activeSlotIndex];
+  const catchRadius = carouselLiveRef.enabled
+    ? CAROUSEL_WALKABLE_RADIUS - 0.35
+    : Math.max(8, miConfigRef.current.world.clearingRadius - 1.5);
 
   return (
     <group>
@@ -544,7 +585,7 @@ export function FloorCanvas() {
           rotation={[-Math.PI / 2, 0, 0]}
           onPointerDown={handleMeadowDrawSpotClick}
         >
-          <circleGeometry args={[Math.max(8, miConfigRef.current.world.clearingRadius - 1.5), 48]} />
+          <circleGeometry args={[catchRadius, 48]} />
           <meshBasicMaterial transparent opacity={0} depthWrite={false} />
         </mesh>
       )}

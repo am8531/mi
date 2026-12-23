@@ -5,6 +5,12 @@ import {
   groundPatchPoolStore,
 } from '../world/miGroundCanvasPool';
 import { computeWalkableRadius } from '../scene/worldSpaceMath';
+import {
+  CAROUSEL_ANCHORS,
+  CAROUSEL_STATIC_COLLIDERS,
+  CAROUSEL_WALKABLE_RADIUS,
+  carouselLiveRef,
+} from '../store/carouselStore';
 
 export interface Vec2 {
   x: number;
@@ -68,6 +74,10 @@ function colliderIdToBuiltInId(colliderId: string): string | null {
 }
 
 export function getEffectiveStaticColliders(): CircleCollider[] {
+  if (carouselLiveRef.enabled) {
+    if (carouselLiveRef.era === 'white_void') return [];
+    return CAROUSEL_STATIC_COLLIDERS as CircleCollider[];
+  }
   const draggingId = dynamicDraggingIdGetter ? dynamicDraggingIdGetter() : null;
   const out: CircleCollider[] = [];
   for (const col of STATIC_COLLIDERS) {
@@ -158,6 +168,9 @@ export const STATIC_COLLIDERS: CircleCollider[] = [
 ];
 
 export function getLiveWalkableRadius(): number {
+  if (carouselLiveRef.enabled) {
+    return CAROUSEL_WALKABLE_RADIUS;
+  }
   return computeWalkableRadius(miConfigRef.current.world.clearingRadius);
 }
 
@@ -271,6 +284,112 @@ export function resolveMoveTarget(
   props: WorldProp[],
 ): { dest: Vec2; lookAt: [number, number, number] | null; sitOnBench: boolean } {
   const key = (target || '').toLowerCase().trim();
+
+  if (carouselLiveRef.enabled) {
+    if (key === 'bench' || key === 'gazebo') {
+      const [bx, , bz] = CAROUSEL_ANCHORS.benchSeat;
+      return {
+        dest: clampToIsland(bx + 0.35, bz + 0.55),
+        lookAt: [0, 0.85, 1.4],
+        sitOnBench: true,
+      };
+    }
+    if (key === 'carousel' || key === 'music_box_carousel') {
+      const [cx, , cz] = CAROUSEL_ANCHORS.carousel;
+      return {
+        dest: clampToIsland(cx + 0.72, cz + 0.62),
+        lookAt: [cx, 0.65, cz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'garden' || key === 'flowers' || key === 'flower_patch') {
+      const [gx, , gz] = CAROUSEL_ANCHORS.garden;
+      return {
+        dest: clampToIsland(gx + 1.55, gz - 0.15),
+        lookAt: [gx, 0.35, gz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'tictactoe' || key === 'tic_tac_toe') {
+      const [tx, , tz] = CAROUSEL_ANCHORS.ticTacToe;
+      return {
+        dest: clampToIsland(tx + 0.95, tz - 0.55),
+        lookAt: [tx, 0.08, tz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'easel' || key === 'easel_canvas') {
+      const [ex, , ez] = CAROUSEL_ANCHORS.easel;
+      return {
+        dest: clampToIsland(ex + 0.85, ez + 0.72),
+        lookAt: [ex, 1.32, ez],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'mailbox' || key === 'postbox' || key === 'letters') {
+      const [mx, , mz] = CAROUSEL_ANCHORS.mailbox;
+      return {
+        dest: clampToIsland(mx - 0.15, mz + 0.92),
+        lookAt: [mx, 1.05, mz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'tree' || key === 'pine' || key === 'pine_tree') {
+      const [px, , pz] = CAROUSEL_ANCHORS.pineTree;
+      return {
+        dest: clampToIsland(px - 1.15, pz + 1.05),
+        lookAt: [px, 1.55, pz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'lamp' || key === 'streetlamp' || key === 'lantern') {
+      const [lx, , lz] = CAROUSEL_ANCHORS.lantern;
+      return {
+        dest: clampToIsland(lx - 0.55, lz + 0.68),
+        lookAt: [lx, 0.35, lz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'mirror') {
+      const [mx, , mz] = CAROUSEL_ANCHORS.mirror;
+      return {
+        dest: clampToIsland(mx - 1.25, mz + 0.55),
+        lookAt: [mx, 1.05, mz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'cups' || key === 'shell_cups' || key === 'shell_game') {
+      const [sx, , sz] = CAROUSEL_ANCHORS.shellCups;
+      return {
+        dest: clampToIsland(sx - 0.78, sz - 0.65),
+        lookAt: [sx, 0.2, sz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'blocks' || key === 'blocks_pile' || key === 'toy_blocks' || key === 'wood_blocks') {
+      const [bx, , bz] = CAROUSEL_ANCHORS.blocks;
+      return {
+        dest: clampToIsland(bx - 0.75, bz + 0.55),
+        lookAt: [bx, 0.35, bz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'ball') {
+      const [bx, , bz] = CAROUSEL_ANCHORS.ball;
+      return {
+        dest: clampToIsland(bx - 0.72, bz - 0.45),
+        lookAt: [bx, 0.28, bz],
+        sitOnBench: false,
+      };
+    }
+    if (key === 'center' || key === 'home') {
+      return {
+        dest: { x: 0, z: -0.25 },
+        lookAt: null,
+        sitOnBench: false,
+      };
+    }
+  }
 
   if (key === 'floor' || key === 'floor_canvas') {
     return {
@@ -460,30 +579,74 @@ export function resolveMoveTarget(
 }
 
 /**
- * Picks a clean non-overlapping drop position for newly spawned props near the central sketchbook area.
+ * Checks whether a dynamic prop position `(x, z)` is safely clear of all static landmarks
+ * (especially the 3-cup shell game, tic-tac-toe grid, easel, gazebo, blocks, and mirror).
+ */
+export function isPropPositionClearOfStaticObstacles(x: number, z: number): boolean {
+  const activeStaticColliders = getEffectiveStaticColliders();
+  for (const col of activeStaticColliders) {
+    // 3-cup shell game spans 3 wide cups + shuffling arcs, so keep a generous clear radius!
+    const extraPad = col.id === 'shell_cups' ? 1.18 : 0.58;
+    if (Math.hypot(x - col.x, z - col.z) < col.radius + extraPad) {
+      return false;
+    }
+  }
+  if (carouselLiveRef.enabled) {
+    if (Math.hypot(x - CAROUSEL_ANCHORS.shellCups[0], z - CAROUSEL_ANCHORS.shellCups[2]) < 1.7) {
+      return false;
+    }
+    if (Math.hypot(x - CAROUSEL_ANCHORS.ticTacToe[0], z - CAROUSEL_ANCHORS.ticTacToe[2]) < 1.45) {
+      return false;
+    }
+    if (Math.hypot(x - CAROUSEL_ANCHORS.lantern[0], z - CAROUSEL_ANCHORS.lantern[2]) < 0.85) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Picks a clean non-overlapping drop position for newly spawned props near the central sketchbook area,
+ * strictly avoiding static props (3-cup shell game, tic-tac-toe, easel, gazebo, blocks, etc.).
  */
 export function pickPropDropPosition(
   props: WorldProp[],
   seedIndex?: number,
 ): [number, number, number] {
-  const candidates: [number, number][] = [
-    [2.3, 0.6],
-    [-2.4, 1.1],
-    [2.6, 2.5],
-    [-2.5, 3.2],
-    [1.8, -1.6],
-    [-1.9, -2.5],
-    [3.5, 1.4],
-    [-3.6, 2.2],
-    [0.8, -2.8],
-    [3.2, -0.8],
-    [-3.1, 0.1],
-    [1.4, 4.9],
-  ];
+  const candidates: [number, number][] = carouselLiveRef.enabled
+    ? [
+        [0.25, 3.35],
+        [-0.35, -2.25],
+        [4.55, 2.35],
+        [-3.65, 3.85],
+        [0.95, 4.65],
+        [-1.35, 4.35],
+        [4.85, -0.85],
+        [-4.95, -2.05],
+        [3.95, 4.25],
+        [-0.45, -4.45],
+        [2.95, -4.65],
+        [-4.55, -4.15],
+      ]
+    : [
+        [2.3, 0.6],
+        [-2.4, 1.1],
+        [2.6, 2.5],
+        [-2.5, 3.2],
+        [1.8, -1.6],
+        [-1.9, -2.5],
+        [3.5, 1.4],
+        [-3.6, 2.2],
+        [0.8, -2.8],
+        [3.2, -0.8],
+        [-3.1, 0.1],
+        [1.4, 4.9],
+      ];
 
   const start = (seedIndex ?? props.length) % candidates.length;
   for (let i = 0; i < candidates.length; i++) {
     const [cx, cz] = candidates[(start + i) % candidates.length];
+    if (!isPropPositionClearOfStaticObstacles(cx, cz)) continue;
     const occupied = props.some(
       (p) => Math.hypot(p.position[0] - cx, p.position[2] - cz) < 1.05,
     );
@@ -492,10 +655,48 @@ export function pickPropDropPosition(
     }
   }
 
-  const angle = ((props.length * 137.5) * Math.PI) / 180;
-  const radius = Math.min(getLiveWalkableRadius() - 0.8, 3.2 + (props.length % 3) * 0.9);
-  const clamped = clampToIsland(Math.cos(angle) * radius, Math.sin(angle) * radius);
+  const maxR = Math.max(2.6, getLiveWalkableRadius() - 0.9);
+  for (let i = 0; i < 36; i++) {
+    const angle = (((props.length + i) * 137.5) * Math.PI) / 180;
+    const radius = Math.min(maxR, 2.4 + ((props.length + i) % 5) * 0.95);
+    const clamped = clampToIsland(Math.cos(angle) * radius, Math.sin(angle) * radius);
+    if (!isPropPositionClearOfStaticObstacles(clamped.x, clamped.z)) continue;
+    const occupied = props.some(
+      (p) => Math.hypot(p.position[0] - clamped.x, p.position[2] - clamped.z) < 0.95,
+    );
+    if (!occupied) {
+      return [clamped.x, 0, clamped.z];
+    }
+  }
+
+  const clamped = clampToIsland(0.25, 3.35);
   return [clamped.x, 0, clamped.z];
+}
+
+/**
+ * Relocates any persisted dynamic props (e.g. a saved paper plane) that sit inside
+ * the 3-cup shell game or another static obstacle in the active world mode.
+ */
+export function relocatePropsAwayFromStaticObstacles(
+  props: WorldProp[],
+): { props: WorldProp[]; changed: boolean } {
+  let changed = false;
+  const placed: WorldProp[] = [];
+  for (const prop of props) {
+    // Keep the welcome ball untouched (in Carousel mode CarouselCanonicalProps renders the ball)
+    if (prop.id === 'ball_welcome') {
+      placed.push(prop);
+      continue;
+    }
+    if (isPropPositionClearOfStaticObstacles(prop.position[0], prop.position[2])) {
+      placed.push(prop);
+      continue;
+    }
+    const freshPos = pickPropDropPosition(placed, placed.length);
+    placed.push({ ...prop, position: freshPos });
+    changed = true;
+  }
+  return { props: changed ? placed : props, changed };
 }
 
 /**
@@ -513,6 +714,17 @@ export function canvasNormToWorld(
   if (canvas === 'floor') {
     const activePatch = groundPatchPoolStore.getActivePatch();
     return groundPatchNormToWorld(activePatch, u, v);
+  }
+
+  if (carouselLiveRef.enabled) {
+    const [easelX, easelY, easelZ] = CAROUSEL_ANCHORS.easel;
+    const rotY = 0.72;
+    const localX = (u - 0.5) * 1.15;
+    const localY = easelY + (1.35 - (v - 0.5) * 1.05);
+    const localZ = 0.14;
+    const cos = Math.cos(rotY);
+    const sin = Math.sin(rotY);
+    return [easelX + localX * cos + localZ * sin, localY, easelZ - localX * sin + localZ * cos];
   }
 
   // Easel uses live transform from worldEditStore so moved/rotated/30m easel strokes match 3D world coords

@@ -1,6 +1,48 @@
 import type { CompanionMood, VoicePitchOption } from '../types';
 import { miVoiceBlips } from './miVoiceBlips';
 import { miConfigRef } from '../config/miTuneConfig';
+import {
+  deleteCustomMusicTrack,
+  loadCustomMusicTrack,
+  saveCustomMusicTrack,
+  validateAudioArrayBuffer,
+  type CustomMusicSlot,
+  type CustomMusicStateSnapshot,
+  type CustomTrackInfo,
+} from './customMusicStorage';
+
+export type { CustomMusicSlot, CustomMusicStateSnapshot, CustomTrackInfo };
+
+const BUNDLED_AUDIO_CANDIDATES: Record<CustomMusicSlot, readonly string[]> = {
+  default_bgm: [
+    '/audio/default-bgm.mp3',
+    '/audio/default-bgm.wav',
+    '/audio/default-bgm.ogg',
+    '/audio/default-bgm.m4a',
+  ],
+  carousel_bgm: [
+    '/audio/carousel.mp3',
+    '/audio/carousel.wav',
+    '/audio/carousel.ogg',
+    '/audio/carousel.m4a',
+  ],
+};
+
+interface CustomTrackEntry {
+  name: string | null;
+  source: 'uploaded' | 'bundled' | 'synth';
+  bytes: ArrayBuffer | null;
+  buffer: AudioBuffer | null;
+  sizeBytes?: number;
+}
+
+/** Global HMR cleanup hook so hot-reloading NEVER leaves an old music interval colliding with the new one! */
+const GLOBAL_SOUND_CLEANUP_KEY = '__MI_SOUND_ENGINE_CLEANUP__';
+const GLOBAL_CLEAN_BOOT_KEY = '__MI_SOUND_ENGINE_CLEAN_BOOT__';
+type GlobalWithSoundCleanup = typeof globalThis & {
+  [GLOBAL_SOUND_CLEANUP_KEY]?: () => void;
+  [GLOBAL_CLEAN_BOOT_KEY]?: boolean;
+};
 
 /**
  * 100% Procedural Web Audio API Foley & Voice Synth Engine.
@@ -8,6 +50,9 @@ import { miConfigRef } from '../config/miTuneConfig';
  */
 class SoundEngine {
   private ctx: AudioContext | null = null;
+  private pianoBus: GainNode | null = null;
+  private pianoBarBus: GainNode | null = null;
+  private waltzBus: GainNode | null = null;
   private muted = false;
   private masterVolume = 0.85;
   private voicePitch: VoicePitchOption = 'warm';
@@ -17,18 +62,346 @@ class SoundEngine {
   private carouselWaltzActive = false;
   private ambientMusicEnabled = true;
   private pianoTimer: number | null = null;
+  private pianoResumeTimer: number | null = null;
   private pianoStep = 0;
+  private pianoSessionId = 0;
+  private waltzSessionId = 0;
   private lastScratchAt = 0;
   private noiseBuffer: AudioBuffer | null = null;
+
+  // Custom audio file playback (IndexedDB persisted uploads or optional public/audio/* drops)
+  private customHydrationPromise: Promise<void> | null = null;
+  private customSlotVersion: Record<CustomMusicSlot, number> = {
+    default_bgm: 0,
+    carousel_bgm: 0,
+  };
+  private customTracks: Record<CustomMusicSlot, CustomTrackEntry> = {
+    default_bgm: { name: null, source: 'synth', bytes: null, buffer: null },
+    carousel_bgm: { name: null, source: 'synth', bytes: null, buffer: null },
+  };
+  private customDefaultSource: AudioBufferSourceNode | null = null;
+  private customCarouselSource: AudioBufferSourceNode | null = null;
+  private customDefaultPlaying = false;
+  private customMusicListeners = new Set<() => void>();
+  private customMusicSnapshot: CustomMusicStateSnapshot = {
+    default_bgm: { slot: 'default_bgm', name: 'Built-in synth', source: 'synth' },
+    carousel_bgm: { slot: 'carousel_bgm', name: 'Built-in synth', source: 'synth' },
+  };
+
+  constructor() {
+    if (typeof window !== 'undefined') {
+      void this.ensureCustomMusicHydrated();
+    }
+  }
+
+  public getCustomMusicState(): CustomMusicStateSnapshot {
+    return this.customMusicSnapshot;
+  }
+
+  public subscribeCustomMusic(listener: () => void): () => void {
+    this.customMusicListeners.add(listener);
+    return () => {
+      this.customMusicListeners.delete(listener);
+    };
+  }
+
+  private notifyCustomMusicListeners(): void {
+    const buildInfo = (slot: CustomMusicSlot): CustomTrackInfo => {
+      const entry = this.customTracks[slot];
+      return {
+        slot,
+        name: entry.name ?? 'Built-in synth',
+        source: entry.source,
+        sizeBytes: entry.sizeBytes,
+      };
+    };
+    this.customMusicSnapshot = {
+      default_bgm: buildInfo('default_bgm'),
+      carousel_bgm: buildInfo('carousel_bgm'),
+    };
+    for (const listener of this.customMusicListeners) {
+      try {
+        listener();
+      } catch {
+        /* ignore subscriber errors */
+      }
+    }
+  }
+
+  private async probeBundledAudio(slot: CustomMusicSlot): Promise<{ name: string; bytes: ArrayBuffer } | null> {
+    if (typeof fetch !== 'function' || typeof window === 'undefined') return null;
+    for (const url of BUNDLED_AUDIO_CANDIDATES[slot]) {
+      try {
+        const res = await fetch(url, { cache: 'no-cache' });
+        if (!res.ok) continue;
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        // Reject Vite / SPA HTML fallbacks immediately without downloading HTML
+        if (
+          !ct ||
+          ct.includes('text/html') ||
+          (!ct.startsWith('audio/') && ct !== 'application/ogg' && ct !== 'video/mp4' && ct !== 'video/webm')
+        ) {
+          continue;
+        }
+        const bytes = await res.arrayBuffer();
+        if (!validateAudioArrayBuffer(bytes, ct)) continue;
+        const name = url.split('/').pop() || url;
+        return { name, bytes };
+      } catch {
+        /* ignore network errors for optional static audio */
+      }
+    }
+    return null;
+  }
+
+  public ensureCustomMusicHydrated(): Promise<void> {
+    if (typeof window === 'undefined') return Promise.resolve();
+    if (this.customHydrationPromise) return this.customHydrationPromise;
+
+    this.customHydrationPromise = (async () => {
+      const slots: CustomMusicSlot[] = ['default_bgm', 'carousel_bgm'];
+      let changed = false;
+
+      await Promise.all(
+        slots.map(async (slot) => {
+          const startVersion = this.customSlotVersion[slot];
+          const stored = await loadCustomMusicTrack(slot);
+          if (this.customSlotVersion[slot] !== startVersion) return;
+
+          if (stored && validateAudioArrayBuffer(stored.bytes, stored.mimeType)) {
+            this.customTracks[slot] = {
+              name: stored.name,
+              source: 'uploaded',
+              bytes: stored.bytes,
+              buffer: null,
+              sizeBytes: stored.bytes.byteLength,
+            };
+            changed = true;
+            return;
+          }
+
+          const bundled = await this.probeBundledAudio(slot);
+          if (this.customSlotVersion[slot] !== startVersion) return;
+          if (bundled) {
+            this.customTracks[slot] = {
+              name: bundled.name,
+              source: 'bundled',
+              bytes: bundled.bytes,
+              buffer: null,
+              sizeBytes: bundled.bytes.byteLength,
+            };
+            changed = true;
+          }
+        }),
+      );
+
+      if (changed) {
+        this.notifyCustomMusicListeners();
+        // If fallback procedural piano already started before IndexedDB resolved, swap seamlessly!
+        if (
+          this.customTracks.default_bgm.bytes &&
+          this.pianoTimer !== null &&
+          !this.customDefaultPlaying &&
+          !this.muted &&
+          this.ambientMusicEnabled &&
+          !this.carouselWaltzActive &&
+          this.musicBoxTimer === null &&
+          this.ctx?.state === 'running'
+        ) {
+          this.stopAmbientPiano();
+          this.startAmbientPiano();
+        }
+      }
+    })();
+
+    return this.customHydrationPromise;
+  }
+
+  private async decodeCustomSlot(slot: CustomMusicSlot, ctx: AudioContext): Promise<AudioBuffer | null> {
+    const entry = this.customTracks[slot];
+    if (!entry.bytes) return null;
+    if (entry.buffer && entry.buffer.sampleRate === ctx.sampleRate) {
+      return entry.buffer;
+    }
+    const version = this.customSlotVersion[slot];
+    try {
+      // Slice a fresh copy because decodeAudioData detaches the passed ArrayBuffer
+      const decoded = await ctx.decodeAudioData(entry.bytes.slice(0));
+      if (this.customSlotVersion[slot] === version) {
+        this.customTracks[slot].buffer = decoded;
+      }
+      return decoded;
+    } catch {
+      return null;
+    }
+  }
+
+  public async setCustomMusicFile(
+    slot: CustomMusicSlot,
+    file: File,
+  ): Promise<{ ok: boolean; error?: string; name?: string }> {
+    try {
+      const bytes = await file.arrayBuffer();
+      if (!validateAudioArrayBuffer(bytes, file.type)) {
+        return { ok: false, error: 'Unsupported or empty audio file.' };
+      }
+
+      this.unlock();
+      let decoded: AudioBuffer | null = null;
+      if (this.ctx) {
+        try {
+          decoded = await this.ctx.decodeAudioData(bytes.slice(0));
+        } catch {
+          return {
+            ok: false,
+            error: 'Browser could not decode this audio file. Try .mp3, .wav, .ogg, or .m4a.',
+          };
+        }
+      }
+
+      await saveCustomMusicTrack(slot, file.name, file.type || 'audio/mpeg', bytes);
+      this.customSlotVersion[slot]++;
+      this.customTracks[slot] = {
+        name: file.name,
+        source: 'uploaded',
+        bytes,
+        buffer: decoded,
+        sizeBytes: bytes.byteLength,
+      };
+      this.notifyCustomMusicListeners();
+
+      if (slot === 'default_bgm') {
+        this.stopAmbientPiano();
+        if (!this.muted && this.ambientMusicEnabled && !this.carouselWaltzActive && this.musicBoxTimer === null) {
+          if (this.ctx && this.ctx.state === 'suspended') {
+            this.ctx
+              .resume()
+              .then(() => {
+                if (!this.muted && this.ambientMusicEnabled && !this.carouselWaltzActive && this.musicBoxTimer === null) {
+                  this.startAmbientPiano();
+                }
+              })
+              .catch(() => {
+                /* ignore */
+              });
+          } else if (this.ctx?.state === 'running') {
+            this.startAmbientPiano();
+          }
+        }
+      } else if (slot === 'carousel_bgm' && this.carouselWaltzActive) {
+        this.stopCarouselWaltz(false);
+      }
+
+      return { ok: true, name: file.name };
+    } catch {
+      return { ok: false, error: 'Failed to read audio file.' };
+    }
+  }
+
+  public async clearCustomMusic(slot: CustomMusicSlot): Promise<void> {
+    this.customSlotVersion[slot]++;
+    const clearVersion = this.customSlotVersion[slot];
+    await deleteCustomMusicTrack(slot);
+    if (this.customSlotVersion[slot] !== clearVersion) return;
+
+    this.customTracks[slot] = { name: null, source: 'synth', bytes: null, buffer: null };
+    const bundled = await this.probeBundledAudio(slot);
+    if (this.customSlotVersion[slot] !== clearVersion) return;
+    if (bundled) {
+      this.customTracks[slot] = {
+        name: bundled.name,
+        source: 'bundled',
+        bytes: bundled.bytes,
+        buffer: null,
+        sizeBytes: bundled.bytes.byteLength,
+      };
+    }
+    this.notifyCustomMusicListeners();
+
+    if (slot === 'default_bgm') {
+      this.stopAmbientPiano();
+      if (
+        !this.muted &&
+        this.ambientMusicEnabled &&
+        !this.carouselWaltzActive &&
+        this.musicBoxTimer === null &&
+        this.ctx?.state === 'running'
+      ) {
+        this.startAmbientPiano();
+      }
+    } else if (slot === 'carousel_bgm' && this.carouselWaltzActive) {
+      this.stopCarouselWaltz(true);
+    }
+  }
+
+  private computeCustomDefaultGain(): number {
+    return Math.max(
+      0.0001,
+      this.gainScale() * Math.max(0.15, miConfigRef.current.bodyAudio.ambientDroneVolume) * 0.52,
+    );
+  }
+
+  private computeCustomCarouselGain(fadeTail = 1.0): number {
+    return Math.max(
+      0.0001,
+      this.gainScale() *
+        Math.max(0.15, miConfigRef.current.bodyAudio.carouselMusicVolume) *
+        0.65 *
+        fadeTail,
+    );
+  }
+
+  private syncActiveCustomGains(): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (this.customDefaultPlaying && this.customDefaultSource && this.pianoBus) {
+      try {
+        this.pianoBus.gain.setTargetAtTime(this.computeCustomDefaultGain(), now, 0.06);
+      } catch {
+        /* ignore */
+      }
+    }
+    if (this.carouselWaltzActive && this.customCarouselSource && this.waltzBus) {
+      try {
+        this.waltzBus.gain.setTargetAtTime(this.computeCustomCarouselGain(1.0), now, 0.06);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  /** Immediately stop every music timer, silence active gain buses, and close AudioContext. */
+  public disposeAllMusic(): void {
+    this.stopMusicBox();
+    this.stopCarouselWaltz(false);
+    this.stopAmbientPiano();
+    if (this.pianoResumeTimer !== null) {
+      clearTimeout(this.pianoResumeTimer);
+      this.pianoResumeTimer = null;
+    }
+    this.pianoBus = null;
+    this.pianoBarBus = null;
+    this.waltzBus = null;
+    this.customTracks.default_bgm.buffer = null;
+    this.customTracks.carousel_bgm.buffer = null;
+    if (this.ctx) {
+      try {
+        void this.ctx.close();
+      } catch {
+        /* ignore close errors */
+      }
+      this.ctx = null;
+    }
+  }
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
     miVoiceBlips.setMuted(muted);
     if (muted) {
       this.stopMusicBox();
-      this.stopCarouselWaltz();
+      this.stopCarouselWaltz(false);
       this.stopAmbientPiano();
-    } else if (this.ambientMusicEnabled && this.ctx?.state === 'running') {
+    } else if (this.ambientMusicEnabled && !this.carouselWaltzActive && this.ctx?.state === 'running') {
       this.startAmbientPiano();
     }
   }
@@ -41,7 +414,7 @@ class SoundEngine {
     this.ambientMusicEnabled = enabled;
     if (!enabled) {
       this.stopAmbientPiano();
-    } else if (!this.muted && this.ctx?.state === 'running') {
+    } else if (!this.muted && !this.carouselWaltzActive && this.ctx?.state === 'running') {
       this.startAmbientPiano();
     }
   }
@@ -49,6 +422,7 @@ class SoundEngine {
   public setMasterVolume(vol: number): void {
     this.masterVolume = Math.max(0, Math.min(1, vol));
     miVoiceBlips.setMasterVolume(this.masterVolume);
+    this.syncActiveCustomGains();
   }
 
   public setVoicePitch(pitch: VoicePitchOption): void {
@@ -74,6 +448,7 @@ class SoundEngine {
 
   public unlock(): void {
     if (typeof window === 'undefined') return;
+    void this.ensureCustomMusicHydrated();
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext })
@@ -87,14 +462,20 @@ class SoundEngine {
       this.ctx
         .resume()
         .then(() => {
-          if (this.ambientMusicEnabled && !this.muted) {
+          if (this.ambientMusicEnabled && !this.muted && !this.carouselWaltzActive && this.musicBoxTimer === null) {
             this.startAmbientPiano();
           }
         })
         .catch(() => {
           /* ignore autoplay rejection until next gesture */
         });
-    } else if (this.ctx.state === 'running' && this.ambientMusicEnabled && !this.muted) {
+    } else if (
+      this.ctx.state === 'running' &&
+      this.ambientMusicEnabled &&
+      !this.muted &&
+      !this.carouselWaltzActive &&
+      this.musicBoxTimer === null
+    ) {
       this.startAmbientPiano();
     }
   }
@@ -199,45 +580,70 @@ class SoundEngine {
     src.start(now, Math.random() * 0.25, 0.065);
   }
 
-  /** Tiny muted felt/paper footstep tap (60% quieter than legacy bounce) */
-  public playFootstep(): void {
+  /** Grounded felt/snow footstep tap scaled by carried weight (0 = light, 0.85 = heavy block) */
+  public playFootstep(weight = 0): void {
     const ctx = this.getContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const scale = this.gainScale() * miConfigRef.current.bodyAudio.footstepVolume;
+    const w = Math.max(0, Math.min(1, weight));
+    const scale = this.gainScale() * miConfigRef.current.bodyAudio.footstepVolume * (1 + w * 0.55);
     if (scale <= 0.001) return;
 
-    // Subtle muted felt thump
+    // Grounded body-mass low thump (deeper & slightly fuller when carrying heavy blocks/ball/lantern)
     const osc = ctx.createOscillator();
     const oscGain = ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(115 + Math.random() * 16, now);
-    osc.frequency.exponentialRampToValueAtTime(64, now + 0.036);
+    const startHz = 112 - w * 24 + Math.random() * 14;
+    osc.frequency.setValueAtTime(startHz, now);
+    osc.frequency.exponentialRampToValueAtTime(52 - w * 10, now + 0.044 + w * 0.015);
 
     oscGain.gain.setValueAtTime(0.0001, now);
-    oscGain.gain.linearRampToValueAtTime(0.02 * scale, now + 0.005);
-    oscGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.038);
+    oscGain.gain.linearRampToValueAtTime((0.026 + w * 0.018) * scale, now + 0.005);
+    oscGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.048 + w * 0.02);
 
     osc.connect(oscGain);
     oscGain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.042);
+    osc.stop(now + 0.075);
 
-    // Whisper-soft low-pass paper brush
+    // Whisper-soft low-pass snow/paper crunch
     const src = ctx.createBufferSource();
     src.buffer = this.getNoiseBuffer(ctx);
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(480, now);
+    lp.frequency.setValueAtTime(520 - w * 110, now);
     const noiseGain = ctx.createGain();
     noiseGain.gain.setValueAtTime(0.0001, now);
-    noiseGain.gain.linearRampToValueAtTime(0.011 * scale, now + 0.004);
-    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.034);
+    noiseGain.gain.linearRampToValueAtTime((0.014 + w * 0.008) * scale, now + 0.004);
+    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.04);
 
     src.connect(lp);
     lp.connect(noiseGain);
     noiseGain.connect(ctx.destination);
-    src.start(now, Math.random() * 0.25, 0.04);
+    src.start(now, Math.random() * 0.25, 0.048);
+  }
+
+  /** Tactile soft heave/thump when Yumi squats and lifts a heavy 3D block, ball, or lantern */
+  public playLiftHeave(weight = 0.6): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const w = Math.max(0.2, Math.min(1, weight));
+    const scale = this.gainScale();
+    if (scale <= 0.001) return;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(110 - w * 25, now);
+    osc.frequency.exponentialRampToValueAtTime(175 - w * 20, now + 0.09);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.055 * w * scale, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.15);
   }
 
   /** Crisp paper crinkle & pop when spawning a custom standee or folding paper plane */
@@ -686,45 +1092,245 @@ class SoundEngine {
   }
 
   /**
-   * Project Carousel Ep 6 — Nostalgic 3/4 wind-up carousel music-box waltz lullaby.
-   * Gentle bell-like sine + triangle arpeggio whose tempo & pitch gradually slow as the spring winds down!
+   * Project Carousel Ep 6 ("until it stops") & Short "My Little Music Machine" ("Playing a game with my ai") —
+   * Authentic `Carousel 01` crystalline antique wind-up miniature music-box carousel waltz (A Minor / C Major /
+   * Fmaj7 / E7). Plucked steel-comb music-box tines + delicate hollow wooden box resonance, strictly muting
+   * the default piano while playing, with the iconic "until it stops" mechanical spring slowdown & pitch droop!
    */
   public startCarouselWaltz(
     durationMs = 35000,
     onProgress?: (energy: number) => void,
     onComplete?: () => void,
   ): void {
-    this.stopCarouselWaltz();
+    this.stopCarouselWaltz(false);
     this.stopMusicBox();
+    // Strictly silence ambient piano while the carousel plays — zero track collision!
+    this.stopAmbientPiano();
 
-    // Nostalgic 3/4 music-box waltz arpeggio (C major / Am / Fmaj7 / G7)
-    const waltzMelody = [
-      // Bar 1 (C)
-      523.25, 659.25, 783.99, 1046.5, 783.99, 659.25,
-      // Bar 2 (Am)
-      440.0, 523.25, 659.25, 880.0, 659.25, 523.25,
-      // Bar 3 (Fmaj7)
-      349.23, 523.25, 659.25, 880.0, 659.25, 523.25,
-      // Bar 4 (G7 -> E)
-      392.0, 493.88, 587.33, 783.99, 659.25, 587.33,
-      // Bar 5 (C high)
-      523.25, 783.99, 1046.5, 987.77, 880.0, 783.99,
-      // Bar 6 (Dm7 -> G -> C)
-      587.33, 698.46, 880.0, 783.99, 659.25, 523.25,
+    // 16-bar (48-beat) bittersweet, hauntingly sweet miniature music-box waltz in A Minor / C Major
+    // Beat 1: delicate music-box bass tine + melody tine; Beats 2 & 3: soft inner music-box chime + melody
+    const waltzBeats: ReadonlyArray<{ mel: number; grace?: number; comb: readonly number[] }> = [
+      // Bar 1: Am (wistful opening chime)
+      { mel: 659.25, comb: [220.0] },                 // E5 / A3
+      { mel: 880.0, comb: [261.63, 329.63] },         // A5 / C4+E4
+      { mel: 830.61, comb: [261.63, 329.63] },        // G#5
+      // Bar 2: E7 / Am
+      { mel: 659.25, comb: [164.81] },                // E5 / E3
+      { mel: 987.77, comb: [246.94, 329.63] },        // B5 / B3+E4
+      { mel: 880.0, comb: [246.94, 329.63] },         // A5
+      // Bar 3: Am (soaring fragile peak)
+      { mel: 1046.5, comb: [220.0] },                 // C6 / A3
+      { mel: 987.77, comb: [261.63, 329.63] },        // B5
+      { mel: 880.0, comb: [261.63, 329.63] },         // A5
+      // Bar 4: Fmaj7 (sweet bittersweet sigh)
+      { mel: 880.0, comb: [174.61] },                 // A5 / F3
+      { mel: 783.99, comb: [261.63, 329.63] },        // G5 / C4+E4
+      { mel: 698.46, comb: [220.0, 261.63] },         // F5 / A3+C4
+      // Bar 5: C major (warm nostalgic carousel glow)
+      { mel: 783.99, comb: [261.63] },                // G5 / C4
+      { mel: 659.25, comb: [329.63, 392.0] },         // E5 / E4+G4
+      { mel: 523.25, comb: [329.63, 392.0] },         // C5
+      // Bar 6: G major
+      { mel: 587.33, comb: [196.0] },                 // D5 / G3
+      { mel: 783.99, comb: [246.94, 293.66] },        // G5 / B3+D4
+      { mel: 698.46, comb: [246.94, 293.66] },        // F5
+      // Bar 7: Dm7
+      { mel: 659.25, comb: [146.83] },                // E5 / D3
+      { mel: 587.33, comb: [220.0, 261.63] },         // D5 / A3+C4
+      { mel: 523.25, comb: [220.0, 261.63] },         // C5
+      // Bar 8: E7 (gentle music-box turnaround)
+      { mel: 493.88, comb: [164.81] },                // B4 / E3
+      { mel: 659.25, comb: [207.65, 246.94] },        // E5 / G#3+B3
+      { mel: 830.61, comb: [207.65, 246.94] },        // G#5
+      // Bar 9: Am (crystalline high chorus)
+      { mel: 880.0, comb: [220.0] },                  // A5 / A3
+      { mel: 1046.5, comb: [261.63, 329.63] },        // C6
+      { mel: 987.77, comb: [261.63, 329.63] },        // B5
+      // Bar 10: Fmaj7
+      { mel: 880.0, comb: [174.61] },                 // A5 / F3
+      { mel: 698.46, comb: [220.0, 329.63] },         // F5
+      { mel: 659.25, comb: [220.0, 329.63] },         // E5
+      // Bar 11: G -> G7
+      { mel: 587.33, comb: [196.0] },                 // D5 / G3
+      { mel: 783.99, comb: [246.94, 293.66] },        // G5
+      { mel: 987.77, comb: [246.94, 349.23] },        // B5
+      // Bar 12: Cmaj7 (delicate sparkle)
+      { mel: 1046.5, comb: [261.63] },                // C6 / C4
+      { mel: 0, comb: [329.63, 392.0] },              // (ring)
+      { mel: 783.99, comb: [329.63, 392.0] },         // G5
+      // Bar 13: Dm7
+      { mel: 698.46, comb: [146.83] },                // F5 / D3
+      { mel: 659.25, comb: [220.0, 261.63] },         // E5
+      { mel: 587.33, comb: [220.0, 261.63] },         // D5
+      // Bar 14: Am/C
+      { mel: 659.25, comb: [261.63] },                // E5 / C4
+      { mel: 523.25, comb: [220.0, 329.63] },         // C5
+      { mel: 440.0, comb: [220.0, 329.63] },          // A4
+      // Bar 15: E7 (wistful slowing tension)
+      { mel: 493.88, comb: [164.81] },                // B4 / E3
+      { mel: 587.33, comb: [207.65, 246.94] },        // D5
+      { mel: 830.61, comb: [207.65, 246.94] },        // G#5
+      // Bar 16: Am resolve
+      { mel: 880.0, comb: [220.0] },                  // A5 / A3
+      { mel: 0, comb: [261.63, 329.63] },             // (ring)
+      { mel: 659.25, comb: [261.63, 329.63] },        // E5
     ];
 
     this.carouselWaltzActive = true;
+    const mySession = ++this.waltzSessionId;
     const startAt = Date.now();
+
+    // If user uploaded or bundled a real Carousel audio file, play it through waltzBus
+    // with authentic Ep 6 ("until it stops") mechanical spring slowdown & pitch droop!
+    if (this.customTracks.carousel_bgm.bytes) {
+      const ctx = this.getContext();
+      if (ctx) {
+        void this.decodeCustomSlot('carousel_bgm', ctx).then((buffer) => {
+          if (
+            !buffer ||
+            !this.carouselWaltzActive ||
+            this.waltzSessionId !== mySession ||
+            this.muted ||
+            !this.ctx ||
+            this.ctx !== ctx
+          ) {
+            return;
+          }
+          const now = ctx.currentTime;
+          const bus = ctx.createGain();
+          bus.gain.setValueAtTime(0.0001, now);
+          bus.gain.linearRampToValueAtTime(this.computeCustomCarouselGain(1.0), now + 0.14);
+          bus.connect(ctx.destination);
+          this.waltzBus = bus;
+
+          const src = ctx.createBufferSource();
+          src.buffer = buffer;
+          src.loop = true;
+          src.playbackRate.setValueAtTime(1.0, now);
+          src.connect(bus);
+          src.start(now);
+          this.customCarouselSource = src;
+        });
+      }
+
+      const tickCustomCarousel = () => {
+        if (!this.carouselWaltzActive || this.waltzSessionId !== mySession) return;
+        const elapsed = Date.now() - startAt;
+        if (elapsed >= durationMs) {
+          this.stopCarouselWaltz(false);
+          onProgress?.(0);
+          onComplete?.();
+          this.scheduleAmbientPianoResume(1400);
+          return;
+        }
+
+        const progress = elapsed / durationMs; // 0 -> 1
+        const energy = Math.max(0, 1 - progress);
+        onProgress?.(energy);
+
+        // Authentic Ep 6 ("until it stops") mechanical spring wind-down in final 30%
+        const windDown = progress > 0.7 ? (progress - 0.7) / 0.3 : 0; // 0 -> 1
+        const targetRate = Math.max(0.68, 1.0 - windDown * windDown * 0.30);
+        const fadeTail =
+          progress > 0.86
+            ? Math.max(0.02, 1.0 - ((progress - 0.86) / 0.14) * 0.94)
+            : 1.0 - windDown * 0.22;
+
+        if (this.ctx) {
+          const now = this.ctx.currentTime;
+          if (this.customCarouselSource) {
+            try {
+              this.customCarouselSource.playbackRate.setTargetAtTime(targetRate, now, 0.08);
+            } catch {
+              /* ignore */
+            }
+          }
+          if (this.waltzBus) {
+            try {
+              this.waltzBus.gain.setTargetAtTime(this.computeCustomCarouselGain(fadeTail), now, 0.06);
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+
+        this.carouselWaltzTimer = window.setTimeout(tickCustomCarousel, 60);
+      };
+
+      tickCustomCarousel();
+      return;
+    }
+
     let stepIdx = 0;
 
+    const playMusicBoxTine = (
+      ctx: AudioContext,
+      freq: number,
+      amp: number,
+      dur: number,
+      isMelody: boolean,
+    ) => {
+      if (!this.waltzBus || this.waltzBus.context !== ctx) {
+        this.waltzBus = ctx.createGain();
+        this.waltzBus.gain.setValueAtTime(1.0, ctx.currentTime);
+        this.waltzBus.connect(ctx.destination);
+      }
+      const now = ctx.currentTime;
+
+      // Pure plucked steel-comb music-box tine + subtle glassy bell harmonic
+      const fundamental = ctx.createOscillator();
+      fundamental.type = 'sine';
+      fundamental.frequency.setValueAtTime(freq, now);
+
+      const octave = ctx.createOscillator();
+      octave.type = 'sine';
+      octave.frequency.setValueAtTime(freq * 2.0, now);
+
+      const chime = ctx.createOscillator();
+      chime.type = 'sine';
+      chime.frequency.setValueAtTime(freq * 3.003, now);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(Math.max(0.0001, amp), now + 0.004);
+      env.gain.exponentialRampToValueAtTime(Math.max(0.0001, amp * 0.34), now + dur * 0.32);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      const octGain = ctx.createGain();
+      octGain.gain.setValueAtTime(0.0001, now);
+      octGain.gain.linearRampToValueAtTime(Math.max(0.0001, amp * (isMelody ? 0.24 : 0.14)), now + 0.003);
+      octGain.gain.exponentialRampToValueAtTime(0.0001, now + Math.min(0.45, dur * 0.45));
+
+      const chimeGain = ctx.createGain();
+      chimeGain.gain.setValueAtTime(0.0001, now);
+      chimeGain.gain.linearRampToValueAtTime(Math.max(0.0001, amp * (isMelody ? 0.16 : 0.06)), now + 0.002);
+      chimeGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+
+      fundamental.connect(env);
+      octave.connect(octGain);
+      chime.connect(chimeGain);
+
+      env.connect(this.waltzBus);
+      octGain.connect(this.waltzBus);
+      chimeGain.connect(this.waltzBus);
+
+      fundamental.start(now);
+      octave.start(now);
+      chime.start(now);
+      fundamental.stop(now + dur + 0.05);
+      octave.stop(now + Math.min(0.5, dur * 0.5 + 0.04));
+      chime.stop(now + 0.16);
+    };
+
     const scheduleNext = () => {
-      if (!this.carouselWaltzActive) return;
+      if (!this.carouselWaltzActive || this.waltzSessionId !== mySession) return;
       const elapsed = Date.now() - startAt;
       if (elapsed >= durationMs) {
         this.carouselWaltzActive = false;
         this.carouselWaltzTimer = null;
         onProgress?.(0);
         onComplete?.();
+        this.scheduleAmbientPianoResume(1400);
         return;
       }
 
@@ -732,80 +1338,102 @@ class SoundEngine {
       const energy = Math.max(0, 1 - progress);
       onProgress?.(energy);
 
-      // Gentle mechanical spring slowdown in the final 30% of the waltz
+      // Authentic Ep 6 ("until it stops") mechanical wind-down in final 30%
       const windDown = progress > 0.7 ? (progress - 0.7) / 0.3 : 0; // 0 -> 1
-      const pitchBend = 1.0 - windDown * windDown * 0.11; // subtle wistful flattening
-      const noteIntervalMs = Math.round(330 + windDown * windDown * 340);
+      const pitchBend = 1.0 - windDown * windDown * 0.135; // haunting wistful spring droop
+      const beatMs = Math.round(385 + windDown * windDown * 560);
 
       const ctx = this.getContext();
       if (ctx) {
-        const baseFreq = waltzMelody[stepIdx % waltzMelody.length] * pitchBend;
-        const isDownbeat = stepIdx % 6 === 0;
-        const now = ctx.currentTime;
+        const beat = waltzBeats[stepIdx % waltzBeats.length];
+        const fadeTail = 1.0 - windDown * 0.32;
+        const waltzGain = this.gainScale() * miConfigRef.current.bodyAudio.carouselMusicVolume * fadeTail;
 
-        const sineOsc = ctx.createOscillator();
-        const triOsc = ctx.createOscillator();
-        const chimeOsc = ctx.createOscillator();
-        const masterGain = ctx.createGain();
-        const triGain = ctx.createGain();
-        const chimeGain = ctx.createGain();
-
-        sineOsc.type = 'sine';
-        sineOsc.frequency.setValueAtTime(baseFreq, now);
-
-        triOsc.type = 'triangle';
-        triOsc.frequency.setValueAtTime(baseFreq * 2.0, now);
-
-        chimeOsc.type = 'sine';
-        chimeOsc.frequency.setValueAtTime(baseFreq * 3.004, now);
-
-        const volBoost = isDownbeat ? 1.18 : 0.88;
-        const fadeTail = 1.0 - windDown * 0.25;
-        const waltzGain = this.gainScale() * miConfigRef.current.bodyAudio.carouselMusicVolume;
-        masterGain.gain.setValueAtTime(0.0001, now);
-        masterGain.gain.linearRampToValueAtTime(
-          Math.max(0.0001, 0.048 * volBoost * fadeTail * waltzGain),
-          now + 0.008,
-        );
-        masterGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.05);
-
-        triGain.gain.setValueAtTime(0.22, now);
-        chimeGain.gain.setValueAtTime(0.0001, now);
-        chimeGain.gain.linearRampToValueAtTime(
-          Math.max(0.0001, 0.012 * fadeTail * waltzGain),
-          now + 0.005,
-        );
-        chimeGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
-
-        sineOsc.connect(masterGain);
-        triOsc.connect(triGain);
-        triGain.connect(masterGain);
-        chimeOsc.connect(chimeGain);
-
-        masterGain.connect(ctx.destination);
-        chimeGain.connect(ctx.destination);
-
-        sineOsc.start(now);
-        triOsc.start(now);
-        chimeOsc.start(now);
-        sineOsc.stop(now + 1.1);
-        triOsc.stop(now + 0.65);
-        chimeOsc.stop(now + 0.24);
+        if (waltzGain > 0.001) {
+          const isDownbeat = stepIdx % 3 === 0;
+          for (const cf of beat.comb) {
+            playMusicBoxTine(
+              ctx,
+              cf * pitchBend,
+              (isDownbeat ? 0.030 : 0.019) * waltzGain,
+              isDownbeat ? 1.35 : 0.88,
+              false,
+            );
+          }
+          if (beat.mel > 0) {
+            playMusicBoxTine(
+              ctx,
+              beat.mel * pitchBend,
+              (isDownbeat ? 0.052 : 0.041) * waltzGain,
+              isDownbeat ? 1.55 : 1.12,
+              true,
+            );
+          }
+        }
       }
 
       stepIdx++;
-      this.carouselWaltzTimer = window.setTimeout(scheduleNext, noteIntervalMs);
+      this.carouselWaltzTimer = window.setTimeout(scheduleNext, beatMs);
     };
 
     scheduleNext();
   }
 
-  public stopCarouselWaltz(): void {
+  public stopCarouselWaltz(resumeAmbient = true): void {
+    const wasActive = this.carouselWaltzActive;
     this.carouselWaltzActive = false;
+    this.waltzSessionId++;
     if (this.carouselWaltzTimer !== null) {
       clearTimeout(this.carouselWaltzTimer);
       this.carouselWaltzTimer = null;
     }
+    // Smoothly mute any still-ringing carousel tines or custom audio buffer so there is zero overlap
+    const customSrc = this.customCarouselSource;
+    this.customCarouselSource = null;
+    if (this.waltzBus && this.ctx) {
+      const bus = this.waltzBus;
+      this.waltzBus = null;
+      try {
+        const now = this.ctx.currentTime;
+        bus.gain.cancelScheduledValues(now);
+        bus.gain.setValueAtTime(Math.max(0.0001, bus.gain.value), now);
+        bus.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+        if (customSrc) {
+          customSrc.stop(now + 0.105);
+        }
+      } catch {
+        if (customSrc) {
+          try {
+            customSrc.stop();
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    } else if (customSrc) {
+      try {
+        customSrc.stop();
+      } catch {
+        /* ignore */
+      }
+    }
+    if (resumeAmbient && wasActive) {
+      this.scheduleAmbientPianoResume(1200);
+    }
+  }
+
+  private scheduleAmbientPianoResume(delayMs: number): void {
+    if (this.pianoResumeTimer !== null) {
+      clearTimeout(this.pianoResumeTimer);
+      this.pianoResumeTimer = null;
+    }
+    if (this.muted || !this.ambientMusicEnabled) return;
+    this.pianoResumeTimer = window.setTimeout(() => {
+      this.pianoResumeTimer = null;
+      if (!this.muted && this.ambientMusicEnabled && !this.carouselWaltzActive && this.musicBoxTimer === null) {
+        this.startAmbientPiano();
+      }
+    }, delayMs);
   }
 
   /** Gentle soft key-click while typing in the chat bar */
@@ -835,92 +1463,325 @@ class SoundEngine {
   }
 
   /**
-   * Sparse, melancholic yet gently bittersweet solo felt-piano soundtrack (A minor / Fmaj7 / Dm9 / Cmaj7).
+   * Project Carousel Ep 5 ("Untitled(you and me)") Default Ambient BGM —
+   * Inspired by "A Home For Flowers (Empty)" — OMORI (G Major / E Minor, flowing 4/4 solo felt piano):
+   * tender broken-chord left-hand arpeggios (`G -> Cmaj7 -> D -> Em7 -> Cmaj7 -> Bm7 -> Em7 -> D`)
+   * beneath the wistful, fragile singing right-hand motif (`B–D–G–F#–E–D`, `E–G–B–A–G`, `E–G–B–D–C`, `B–A–G–E`)
+   * with warm sustain wash and quiet empty-room breaths. Strictly mutually exclusive with Carousel 01!
    */
   public startAmbientPiano(): void {
-    if (this.pianoTimer !== null || this.muted || !this.ambientMusicEnabled) return;
+    if (
+      this.pianoTimer !== null ||
+      this.customDefaultPlaying ||
+      this.muted ||
+      !this.ambientMusicEnabled ||
+      this.carouselWaltzActive ||
+      this.musicBoxTimer !== null
+    ) {
+      return;
+    }
+    if (this.pianoResumeTimer !== null) {
+      clearTimeout(this.pianoResumeTimer);
+      this.pianoResumeTimer = null;
+    }
 
-    const sequence: Array<{ notes: number[]; amp: number }> = [
-      { notes: [110.0, 261.63, 329.63], amp: 0.024 }, // Am
-      { notes: [493.88], amp: 0.016 },                // B4 (wistful add9)
-      { notes: [523.25], amp: 0.018 },                // C5
-      { notes: [329.63], amp: 0.015 },                // E4
-      { notes: [174.61, 261.63, 329.63], amp: 0.023 }, // Fmaj7 (bittersweet warmth)
-      { notes: [440.0], amp: 0.017 },                 // A4
-      { notes: [392.0], amp: 0.016 },                 // G4
-      { notes: [329.63], amp: 0.014 },                // E4
-      { notes: [146.83, 261.63, 349.23], amp: 0.022 }, // Dm7
-      { notes: [440.0], amp: 0.016 },                 // A4
-      { notes: [329.63, 493.88], amp: 0.018 },        // E4+B4
-      { notes: [523.25], amp: 0.015 },                // C5
-      { notes: [164.81, 246.94, 329.63], amp: 0.021 }, // Em / E7sus
-      { notes: [440.0], amp: 0.016 },                 // A4
-      { notes: [261.63, 392.0], amp: 0.019 },         // Cmaj warm glimpse
-      { notes: [329.63], amp: 0.014 },                // E4
+    // If user uploaded or bundled a custom Default Music track, play it seamlessly on pianoBus!
+    if (this.customTracks.default_bgm.bytes) {
+      const ctx = this.getContext();
+      if (!ctx) return;
+      this.customDefaultPlaying = true;
+      const mySession = ++this.pianoSessionId;
+
+      void this.decodeCustomSlot('default_bgm', ctx).then((buffer) => {
+        if (
+          this.pianoSessionId !== mySession ||
+          this.muted ||
+          !this.ambientMusicEnabled ||
+          this.carouselWaltzActive ||
+          this.musicBoxTimer !== null ||
+          !this.ctx ||
+          this.ctx !== ctx
+        ) {
+          if (this.pianoSessionId === mySession) {
+            this.customDefaultPlaying = false;
+          }
+          return;
+        }
+        if (!buffer) {
+          this.customDefaultPlaying = false;
+          return;
+        }
+
+        const now = ctx.currentTime;
+        const bus = ctx.createGain();
+        bus.gain.setValueAtTime(0.0001, now);
+        bus.gain.linearRampToValueAtTime(this.computeCustomDefaultGain(), now + 0.35);
+        bus.connect(ctx.destination);
+        this.pianoBus = bus;
+        this.pianoBarBus = null;
+
+        const src = ctx.createBufferSource();
+        src.buffer = buffer;
+        src.loop = true;
+        src.connect(bus);
+        src.start(now);
+        this.customDefaultSource = src;
+      });
+      return;
+    }
+
+    // 16-bar (64 quarter-note beats @ 545ms/beat ≈ 110 BPM) sparse, clean solo felt piano
+    // Every 4 beats (`stepIdx % 4 === 0`) lifts the sustain pedal cleanly (damping the prior chord in 220ms)
+    // so chords NEVER bleed muddily into each other!
+    const steps: ReadonlyArray<{ lh?: number; rh?: number; amp: number; newChord?: boolean }> = [
+      // Bar 1: G major — opening motif (B4 -> D5)
+      { lh: 98.0, rh: 493.88, amp: 0.026, newChord: true }, // G2 + B4
+      { lh: 146.83, amp: 0.015 },                           // D3
+      { lh: 196.0, rh: 587.33, amp: 0.024 },                // G3 + D5
+      { lh: 246.94, amp: 0.014 },                           // B3
+      // Bar 2: Cmaj7 — (G5 -> F#5 -> E5 -> D5)
+      { lh: 130.81, rh: 783.99, amp: 0.026, newChord: true }, // C3 + G5
+      { lh: 196.0, rh: 739.99, amp: 0.021 },                  // G3 + F#5
+      { lh: 246.94, rh: 659.25, amp: 0.022 },                 // B3 + E5
+      { lh: 329.63, rh: 587.33, amp: 0.020 },                 // E4 + D5
+      // Bar 3: D6 -> Em7 — (E5 -> G5 -> B5 -> A5)
+      { lh: 146.83, rh: 659.25, amp: 0.025, newChord: true }, // D3 + E5
+      { lh: 220.0, rh: 783.99, amp: 0.021 },                  // A3 + G5
+      { lh: 293.66, rh: 987.77, amp: 0.024 },                 // D4 + B5
+      { lh: 369.99, rh: 880.0, amp: 0.020 },                  // F#4 + A5
+      // Bar 4: Em7 — open gentle settling on G5
+      { lh: 82.41, rh: 783.99, amp: 0.025, newChord: true },  // E2 + G5
+      { lh: 164.81, amp: 0.014 },                             // E3
+      { lh: 196.0, amp: 0.013 },                              // G3
+      { amp: 0 },                                             // quiet breath
+      // Bar 5: Cmaj7 — second lyrical phrase (E5 -> G5 -> B5)
+      { lh: 130.81, rh: 659.25, amp: 0.025, newChord: true }, // C3 + E5
+      { lh: 196.0, amp: 0.014 },                              // G3
+      { lh: 246.94, rh: 783.99, amp: 0.023 },                 // B3 + G5
+      { lh: 329.63, rh: 987.77, amp: 0.024 },                 // E4 + B5
+      // Bar 6: Bm7 — wistful reach (D5 -> C5 -> B4)
+      { lh: 123.47, rh: 587.33, amp: 0.024, newChord: true }, // B2 + D5
+      { lh: 185.0, amp: 0.014 },                              // F#3
+      { lh: 246.94, rh: 523.25, amp: 0.022 },                 // B3 + C5
+      { lh: 293.66, rh: 493.88, amp: 0.021 },                 // D4 + B4
+      // Bar 7: Em7 — tender descent (A4 -> G4 -> E4)
+      { lh: 82.41, rh: 440.0, amp: 0.024, newChord: true },   // E2 + A4
+      { lh: 164.81, rh: 392.0, amp: 0.021 },                  // E3 + G4
+      { lh: 196.0, rh: 329.63, amp: 0.022 },                  // G3 + E4
+      { lh: 246.94, amp: 0.013 },                             // B3
+      // Bar 8: quiet empty-room sustain breath
+      { lh: 146.83, amp: 0.018, newChord: true },             // D3
+      { lh: 220.0, amp: 0.012 },                              // A3
+      { amp: 0 },                                             // silence
+      { amp: 0 },                                             // silence
+      // Bar 9: G/B — soft intimate return (D5 -> G5 -> A5)
+      { lh: 123.47, rh: 587.33, amp: 0.024, newChord: true }, // B2 + D5
+      { lh: 196.0, amp: 0.014 },                              // G3
+      { lh: 246.94, rh: 783.99, amp: 0.023 },                 // B3 + G5
+      { lh: 293.66, rh: 880.0, amp: 0.022 },                  // D4 + A5
+      // Bar 10: Cmaj7 — floating stillness (B5 -> A5 -> G5)
+      { lh: 130.81, rh: 987.77, amp: 0.025, newChord: true }, // C3 + B5
+      { lh: 196.0, amp: 0.014 },                              // G3
+      { lh: 246.94, rh: 880.0, amp: 0.022 },                  // B3 + A5
+      { lh: 329.63, rh: 783.99, amp: 0.022 },                 // E4 + G5
+      // Bar 11: Em7 — warm echo (F#5 -> E5 -> D5 -> B4)
+      { lh: 82.41, rh: 739.99, amp: 0.024, newChord: true },  // E2 + F#5
+      { lh: 164.81, rh: 659.25, amp: 0.022 },                 // E3 + E5
+      { lh: 246.94, rh: 587.33, amp: 0.022 },                 // B3 + D5
+      { lh: 293.66, rh: 493.88, amp: 0.020 },                 // D4 + B4
+      // Bar 12: Am7 — gentle sigh (C5 -> B4 -> A4)
+      { lh: 110.0, rh: 523.25, amp: 0.024, newChord: true },  // A2 + C5
+      { lh: 164.81, amp: 0.014 },                             // E3
+      { lh: 220.0, rh: 493.88, amp: 0.021 },                  // A3 + B4
+      { lh: 261.63, rh: 440.0, amp: 0.020 },                  // C4 + A4
+      // Bar 13: Cmaj7 — heartfelt resolution (G4 -> B4 -> D5 -> E5)
+      { lh: 130.81, rh: 392.0, amp: 0.024, newChord: true },  // C3 + G4
+      { lh: 196.0, rh: 493.88, amp: 0.020 },                  // G3 + B4
+      { lh: 246.94, rh: 587.33, amp: 0.022 },                 // B3 + D5
+      { lh: 329.63, rh: 659.25, amp: 0.023 },                 // E4 + E5
+      // Bar 14: Dsus4 -> D — tender pause (D5 -> A4)
+      { lh: 146.83, rh: 587.33, amp: 0.024, newChord: true }, // D3 + D5
+      { lh: 220.0, amp: 0.014 },                              // A3
+      { lh: 293.66, rh: 440.0, amp: 0.020 },                  // D4 + A4
+      { lh: 369.99, amp: 0.013 },                             // F#4
+      // Bar 15: Gmaj7 — home warmth (B4 -> G4)
+      { lh: 98.0, rh: 493.88, amp: 0.024, newChord: true },   // G2 + B4
+      { lh: 146.83, amp: 0.014 },                             // D3
+      { lh: 196.0, rh: 392.0, amp: 0.021 },                   // G3 + G4
+      { lh: 246.94, amp: 0.013 },                             // B3
+      // Bar 16: quiet empty-room breath before cycling
+      { lh: 98.0, amp: 0.017, newChord: true },               // G2
+      { amp: 0 },                                             // silence
+      { amp: 0 },                                             // silence
+      { amp: 0 },                                             // silence
     ];
 
-    const playFeltNote = (freq: number, amp: number, delaySec: number) => {
-      const ctx = this.getContext();
-      if (!ctx || this.musicBoxTimer !== null || this.carouselWaltzActive) return;
-      const now = ctx.currentTime + delaySec;
+    const mySession = ++this.pianoSessionId;
 
-      const osc = ctx.createOscillator();
-      const body = ctx.createOscillator();
-      const filter = ctx.createBiquadFilter();
-      const gain = ctx.createGain();
-      const bodyGain = ctx.createGain();
+    const ensurePianoBarBus = (ctx: AudioContext, liftPedal: boolean): GainNode => {
+      if (!this.pianoBus || this.pianoBus.context !== ctx) {
+        this.pianoBus = ctx.createGain();
+        this.pianoBus.gain.setValueAtTime(1.0, ctx.currentTime);
+        this.pianoBus.connect(ctx.destination);
+        this.pianoBarBus = null;
+      }
+      if (liftPedal || !this.pianoBarBus || this.pianoBarBus.context !== ctx) {
+        if (this.pianoBarBus && this.pianoBarBus.context === ctx) {
+          const oldBar = this.pianoBarBus;
+          const now = ctx.currentTime;
+          try {
+            oldBar.gain.cancelScheduledValues(now);
+            oldBar.gain.setValueAtTime(Math.max(0.0001, oldBar.gain.value), now);
+            oldBar.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+          } catch {
+            /* ignore */
+          }
+        }
+        const nextBar = ctx.createGain();
+        nextBar.gain.setValueAtTime(1.0, ctx.currentTime);
+        nextBar.connect(this.pianoBus);
+        this.pianoBarBus = nextBar;
+      }
+      return this.pianoBarBus;
+    };
 
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now);
-      body.type = 'triangle';
-      body.frequency.setValueAtTime(freq * 2.0, now);
-
-      // Soft muted felt-piano lowpass decay
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(760, now);
-      filter.frequency.exponentialRampToValueAtTime(260, now + 2.6);
-
+    const playFeltPianoVoice = (
+      ctx: AudioContext,
+      targetBus: GainNode,
+      freq: number,
+      amp: number,
+      isMelody: boolean,
+      delaySec = 0,
+    ) => {
+      if (
+        this.pianoSessionId !== mySession ||
+        this.musicBoxTimer !== null ||
+        this.carouselWaltzActive
+      ) {
+        return;
+      }
       const peak = amp * this.gainScale() * miConfigRef.current.bodyAudio.ambientDroneVolume;
       if (peak <= 0.0001) return;
+
+      const now = ctx.currentTime + delaySec;
+      const dur = isMelody ? 1.55 : 1.95;
+
+      const oscMain = ctx.createOscillator();
+      const oscDetune = ctx.createOscillator();
+      const oscHarm = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+      const detuneGain = ctx.createGain();
+      const harmGain = ctx.createGain();
+
+      oscMain.type = 'sine';
+      oscMain.frequency.setValueAtTime(freq, now);
+      oscDetune.type = 'sine';
+      oscDetune.frequency.setValueAtTime(freq * 1.0011, now);
+      oscHarm.type = 'triangle';
+      oscHarm.frequency.setValueAtTime(freq * 2.0, now);
+
+      // Soft warm felt-piano lowpass bloom
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(isMelody ? 1360 : 720, now);
+      filter.frequency.exponentialRampToValueAtTime(isMelody ? 360 : 210, now + dur * 0.85);
+
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(peak, now + 0.055);
-      gain.gain.exponentialRampToValueAtTime(peak * 0.34, now + 1.1);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 3.2);
+      gain.gain.linearRampToValueAtTime(peak, now + (isMelody ? 0.018 : 0.028));
+      gain.gain.exponentialRampToValueAtTime(peak * 0.36, now + dur * 0.44);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
 
-      bodyGain.gain.value = 0.11;
+      detuneGain.gain.value = 0.42;
+      harmGain.gain.value = isMelody ? 0.15 : 0.09;
 
-      osc.connect(filter);
-      body.connect(bodyGain);
-      bodyGain.connect(filter);
+      oscMain.connect(filter);
+      oscDetune.connect(detuneGain);
+      detuneGain.connect(filter);
+      oscHarm.connect(harmGain);
+      harmGain.connect(filter);
       filter.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(targetBus);
 
-      osc.start(now);
-      body.start(now);
-      osc.stop(now + 3.3);
-      body.stop(now + 3.3);
+      oscMain.start(now);
+      oscDetune.start(now);
+      oscHarm.start(now);
+      oscMain.stop(now + dur + 0.06);
+      oscDetune.stop(now + dur + 0.06);
+      oscHarm.stop(now + dur + 0.06);
     };
 
     const tick = () => {
-      if (this.muted || !this.ambientMusicEnabled) {
+      if (
+        this.muted ||
+        !this.ambientMusicEnabled ||
+        this.pianoSessionId !== mySession ||
+        this.carouselWaltzActive ||
+        this.musicBoxTimer !== null
+      ) {
         this.stopAmbientPiano();
         return;
       }
-      const step = sequence[this.pianoStep % sequence.length];
+      const step = steps[this.pianoStep % steps.length];
       this.pianoStep++;
-      step.notes.forEach((f, idx) => {
-        playFeltNote(f, step.amp, idx * 0.065);
-      });
+      if (step.amp <= 0) return;
+
+      const ctx = this.getContext();
+      if (!ctx) return;
+      const barBus = ensurePianoBarBus(ctx, Boolean(step.newChord));
+
+      if (step.lh) {
+        playFeltPianoVoice(ctx, barBus, step.lh, step.amp * 0.82, false, 0);
+      }
+      if (step.rh) {
+        playFeltPianoVoice(ctx, barBus, step.rh, step.amp * 1.18, true, 0.010);
+      }
     };
 
     tick();
-    this.pianoTimer = window.setInterval(tick, 1820);
+    this.pianoTimer = window.setInterval(tick, 545);
   }
 
   public stopAmbientPiano(): void {
+    this.pianoSessionId++;
+    this.customDefaultPlaying = false;
     if (this.pianoTimer !== null) {
       clearInterval(this.pianoTimer);
       this.pianoTimer = null;
+    }
+    if (this.pianoResumeTimer !== null) {
+      clearTimeout(this.pianoResumeTimer);
+      this.pianoResumeTimer = null;
+    }
+    // Immediately damp any ringing piano notes or custom audio buffer so ambient & carousel NEVER collide!
+    const customSrc = this.customDefaultSource;
+    this.customDefaultSource = null;
+    if (this.pianoBus && this.ctx) {
+      const bus = this.pianoBus;
+      this.pianoBus = null;
+      this.pianoBarBus = null;
+      try {
+        const now = this.ctx.currentTime;
+        bus.gain.cancelScheduledValues(now);
+        bus.gain.setValueAtTime(Math.max(0.0001, bus.gain.value), now);
+        bus.gain.exponentialRampToValueAtTime(0.0001, now + 0.08);
+        if (customSrc) {
+          customSrc.stop(now + 0.095);
+        }
+      } catch {
+        if (customSrc) {
+          try {
+            customSrc.stop();
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    } else if (customSrc) {
+      try {
+        customSrc.stop();
+      } catch {
+        /* ignore */
+      }
     }
   }
 
@@ -1021,4 +1882,33 @@ class SoundEngine {
   }
 }
 
+// Immediately terminate any previous HMR instance's timers so two tracks can NEVER collide!
+const _gSound = globalThis as GlobalWithSoundCleanup;
+if (typeof _gSound[GLOBAL_SOUND_CLEANUP_KEY] === 'function') {
+  try {
+    _gSound[GLOBAL_SOUND_CLEANUP_KEY]!();
+  } catch {
+    /* ignore cleanup errors */
+  }
+}
+
+// If this browser tab was opened BEFORE the HMR cleanup guard existed (so old un-tracked timers
+// from earlier Vite hot reloads are still playing underneath), flush the tab cleanly ONCE!
+if (typeof window !== 'undefined' && typeof performance !== 'undefined') {
+  if (!_gSound[GLOBAL_CLEAN_BOOT_KEY]) {
+    if (performance.now() > 8000) {
+      window.location.reload();
+    } else {
+      _gSound[GLOBAL_CLEAN_BOOT_KEY] = true;
+    }
+  }
+}
+
 export const soundEngine = new SoundEngine();
+_gSound[GLOBAL_SOUND_CLEANUP_KEY] = () => soundEngine.disposeAllMusic();
+
+if (typeof import.meta !== 'undefined' && (import.meta as unknown as { hot?: { dispose: (fn: () => void) => void } }).hot) {
+  (import.meta as unknown as { hot: { dispose: (fn: () => void) => void } }).hot.dispose(() => {
+    soundEngine.disposeAllMusic();
+  });
+}

@@ -11,6 +11,14 @@ import {
 import { sampleCircadianVisuals } from '../utils/circadian';
 import { LANDMARKS } from '../utils/navigation';
 import { useWorldStore, worldStore } from '../store/worldStore';
+import {
+  CAROUSEL_ANCHORS,
+  CAROUSEL_DISC_RADIUS,
+  carouselLiveRef,
+  carouselStore,
+  useCarouselStore,
+} from '../store/carouselStore';
+import { createCarouselHalftoneMaterial } from './carouselMaterials';
 import { worldEditStore } from '../store/worldEditStore';
 import { miConfigRef, useMiTuneConfig } from '../config/miTuneConfig';
 import { soundEngine } from '../audio/soundEngine';
@@ -112,7 +120,7 @@ export function WindUpCarouselMusicBox() {
     if (worldStore.getState().drawMode || e.delta > 6) return;
     e.stopPropagation();
     soundEngine.unlock();
-    worldStore.windCarousel('user');
+    worldStore.toggleCarousel('user');
   };
 
   return (
@@ -124,7 +132,9 @@ export function WindUpCarouselMusicBox() {
         e.stopPropagation();
         setPropHover(
           true,
-          carouselSpinning ? 'carousel music box · spinning' : 'wind-up carousel · tap to wind',
+          carouselSpinning || carouselWinding
+            ? 'carousel music box · tap to stop'
+            : 'wind-up carousel · tap to wind',
         );
       }}
       onPointerOut={() => setPropHover(false)}
@@ -472,7 +482,7 @@ interface ButterflyState {
   perchKind: 'world' | 'hat' | 'hand';
 }
 
-const BUTTERFLY_PALETTE = ['#e05263', '#4f86d6', '#f4c542', '#eb7a53', '#62b388'];
+const BUTTERFLY_PALETTE = ['#d94343', '#4a7fc1', '#ecc340', '#eb7a53', '#62b388'];
 const STATIC_PERCHES: [number, number, number][] = [
   [4.75, 1.12, -3.9], // bench backrest
   [-3.85, 2.02, -2.55], // easel top
@@ -482,15 +492,30 @@ const STATIC_PERCHES: [number, number, number][] = [
   [-2.4, 1.85, -4.6], // tree branch edge
   [0.6, 1.15, -2.4], // open air hover
 ];
+const CAROUSEL_PERCHES: [number, number, number][] = [
+  [CAROUSEL_ANCHORS.gazebo[0], 3.74, CAROUSEL_ANCHORS.gazebo[2]],
+  [CAROUSEL_ANCHORS.pineTree[0] - 0.35, 2.15, CAROUSEL_ANCHORS.pineTree[2] + 0.35],
+  [CAROUSEL_ANCHORS.garden[0], 1.12, CAROUSEL_ANCHORS.garden[2]],
+  [CAROUSEL_ANCHORS.easel[0], 1.88, CAROUSEL_ANCHORS.easel[2]],
+  [CAROUSEL_ANCHORS.mailbox[0], 1.32, CAROUSEL_ANCHORS.mailbox[2]],
+  [CAROUSEL_ANCHORS.mirror[0], 2.12, CAROUSEL_ANCHORS.mirror[2]],
+  [CAROUSEL_ANCHORS.carousel[0], 1.42, CAROUSEL_ANCHORS.carousel[2]],
+  [CAROUSEL_ANCHORS.blocks[0], 0.82, CAROUSEL_ANCHORS.blocks[2]],
+];
 
 /**
  * Crisp Red, Blue, and Yellow Ink-Outlined Perching Origami Butterflies + Caught Grey Butterfly.
  * Smoothly flies between perch points including Mi's live head/hand anchors and feeds Mi's head-first look.
  */
 export function PerchingOrigamiButterflies() {
+  const carousel = useCarouselStore();
   const ambientLife = useWorldStore((s) => s.settings.ambientLife);
   const tuneButterflyCount = useMiTuneConfig().world.butterflyCount;
-  const effectiveCount = getEffectiveButterflyCount(tuneButterflyCount, ambientLife);
+  const effectiveCount = carousel.enabled
+    ? carousel.era === 'white_void'
+      ? 0
+      : 3
+    : getEffectiveButterflyCount(tuneButterflyCount, ambientLife);
   const butterflyBurstSeq = useWorldStore((s) => s.butterflyBurstSeq);
   const caughtButterfly = useWorldStore((s) => s.caughtButterfly);
 
@@ -537,9 +562,10 @@ export function PerchingOrigamiButterflies() {
   const statesRef = useRef<ButterflyState[]>([]);
   // Ensure pool matches up to 12 butterflies without recreating existing ones
   if (statesRef.current.length < 12) {
+    const initialPerches = carouselLiveRef.enabled ? CAROUSEL_PERCHES : STATIC_PERCHES;
     for (let i = statesRef.current.length; i < 12; i++) {
-      const start = STATIC_PERCHES[i % STATIC_PERCHES.length];
-      const next = STATIC_PERCHES[(i + 3) % STATIC_PERCHES.length];
+      const start = initialPerches[i % initialPerches.length];
+      const next = initialPerches[(i + 3) % initialPerches.length];
       statesRef.current.push({
         id: i,
         color: BUTTERFLY_PALETTE[i % BUTTERFLY_PALETTE.length],
@@ -572,40 +598,59 @@ export function PerchingOrigamiButterflies() {
       bf.to.set(anchor[0], anchor[1] + 0.03, anchor[2]);
     } else {
       bf.perchKind = 'world';
-      const clearingR = Math.max(6.0, miConfigRef.current.world.clearingRadius);
-      // 45% chance to drift freely through the wider meadow air, 55% chance to perch on a live landmark
-      if (Math.random() < 0.45) {
-        const angle = Math.random() * Math.PI * 2;
-        const dist = 1.8 + Math.random() * Math.max(2.0, clearingR * 0.72 - 1.8);
-        bf.to.set(
-          Math.cos(angle) * dist,
-          0.95 + Math.random() * 1.35,
-          Math.sin(angle) * dist,
-        );
-      } else {
-        const liveLandmarks: { id: 'bench' | 'easel' | 'mailbox' | 'blocks' | 'carousel' | 'tree'; y: number }[] = [
-          { id: 'bench', y: 1.12 },
-          { id: 'easel', y: 2.02 },
-          { id: 'mailbox', y: 1.38 },
-          { id: 'blocks', y: 0.62 },
-          { id: 'carousel', y: 1.35 },
-          { id: 'tree', y: 1.85 },
-        ];
-        const visibleLandmarks = liveLandmarks.filter(
-          (lm) => !worldEditStore.getEffectiveLandmarkXZ(lm.id).hidden,
-        );
-        if (visibleLandmarks.length === 0) {
+      if (carouselLiveRef.enabled) {
+        if (Math.random() < 0.42) {
           const angle = Math.random() * Math.PI * 2;
-          const dist = 1.8 + Math.random() * Math.max(2.0, clearingR * 0.65 - 1.8);
-          bf.to.set(Math.cos(angle) * dist, 1.1 + Math.random() * 1.1, Math.sin(angle) * dist);
-        } else {
-          const pick = visibleLandmarks[Math.floor(Math.random() * visibleLandmarks.length)];
-          const pos = worldEditStore.getEffectiveLandmarkXZ(pick.id);
+          const dist = 1.4 + Math.random() * (CAROUSEL_DISC_RADIUS * 0.62 - 1.4);
           bf.to.set(
-            pos.x + (Math.random() - 0.5) * 0.45,
-            pick.y + Math.random() * 0.25,
-            pos.z + (Math.random() - 0.5) * 0.45,
+            Math.cos(angle) * dist,
+            0.95 + Math.random() * 1.45,
+            Math.sin(angle) * dist,
           );
+        } else {
+          const pick = CAROUSEL_PERCHES[Math.floor(Math.random() * CAROUSEL_PERCHES.length)];
+          bf.to.set(
+            pick[0] + (Math.random() - 0.5) * 0.35,
+            pick[1] + Math.random() * 0.18,
+            pick[2] + (Math.random() - 0.5) * 0.35,
+          );
+        }
+      } else {
+        const clearingR = Math.max(6.0, miConfigRef.current.world.clearingRadius);
+        // 45% chance to drift freely through the wider meadow air, 55% chance to perch on a live landmark
+        if (Math.random() < 0.45) {
+          const angle = Math.random() * Math.PI * 2;
+          const dist = 1.8 + Math.random() * Math.max(2.0, clearingR * 0.72 - 1.8);
+          bf.to.set(
+            Math.cos(angle) * dist,
+            0.95 + Math.random() * 1.35,
+            Math.sin(angle) * dist,
+          );
+        } else {
+          const liveLandmarks: { id: 'bench' | 'easel' | 'mailbox' | 'blocks' | 'carousel' | 'tree'; y: number }[] = [
+            { id: 'bench', y: 1.12 },
+            { id: 'easel', y: 2.02 },
+            { id: 'mailbox', y: 1.38 },
+            { id: 'blocks', y: 0.62 },
+            { id: 'carousel', y: 1.35 },
+            { id: 'tree', y: 1.85 },
+          ];
+          const visibleLandmarks = liveLandmarks.filter(
+            (lm) => !worldEditStore.getEffectiveLandmarkXZ(lm.id).hidden,
+          );
+          if (visibleLandmarks.length === 0) {
+            const angle = Math.random() * Math.PI * 2;
+            const dist = 1.8 + Math.random() * Math.max(2.0, clearingR * 0.65 - 1.8);
+            bf.to.set(Math.cos(angle) * dist, 1.1 + Math.random() * 1.1, Math.sin(angle) * dist);
+          } else {
+            const pick = visibleLandmarks[Math.floor(Math.random() * visibleLandmarks.length)];
+            const pos = worldEditStore.getEffectiveLandmarkXZ(pick.id);
+            bf.to.set(
+              pos.x + (Math.random() - 0.5) * 0.45,
+              pick.y + Math.random() * 0.25,
+              pos.z + (Math.random() - 0.5) * 0.45,
+            );
+          }
         }
       }
     }
@@ -617,10 +662,14 @@ export function PerchingOrigamiButterflies() {
     const anim = worldStore.anim;
     const tuneWorld = miConfigRef.current.world;
     const speedScale = tuneWorld.butterflySpeed;
-    const activeCount = getEffectiveButterflyCount(
-      tuneWorld.butterflyCount,
-      worldStore.getState().settings.ambientLife,
-    );
+    const activeCount = carouselLiveRef.enabled
+      ? carouselLiveRef.era === 'white_void'
+        ? 0
+        : 3
+      : getEffectiveButterflyCount(
+          tuneWorld.butterflyCount,
+          worldStore.getState().settings.ambientLife,
+        );
 
     if (activeCount <= 0) {
       anim.butterflyFocusPos = null;
@@ -766,6 +815,7 @@ export function PerchingOrigamiButterflies() {
     if (worldStore.getState().drawMode || e.delta > 6) return;
     const st = worldStore.getState();
     if (
+      !carouselLiveRef.enabled &&
       getEffectiveButterflyCount(
         miConfigRef.current.world.butterflyCount,
         st.settings.ambientLife,
@@ -1048,11 +1098,12 @@ export function FlowerGardenPatch() {
  */
 export function StackablePhysicsBlocks() {
   const count = useWorldStore((s) => s.physicsBlockCount);
+  const carouselEnabled = useCarouselStore().enabled;
   const meshRefs = useRef<(THREE.Group | null)[]>([]);
   const eventsRef = useRef<BlockStepEvents>({ bonkedMi: false, startledMi: false, landedCount: 0 });
-  const blockGeo = useMemo(() => new THREE.BoxGeometry(0.42, 0.42, 0.42), []);
+  const blockGeo = useMemo(() => new THREE.BoxGeometry(0.4, 0.4, 0.4), []);
   const edgeGeo = useMemo(() => new THREE.EdgesGeometry(blockGeo), [blockGeo]);
-  const blockMat = useMemo(
+  const legacyBlockMat = useMemo(
     () =>
       new THREE.MeshToonMaterial({
         color: '#c9c6be',
@@ -1060,6 +1111,17 @@ export function StackablePhysicsBlocks() {
       }),
     [],
   );
+  const carouselBlockMat = useMemo(
+    () =>
+      createCarouselHalftoneMaterial({
+        color: '#dfe2df',
+        shadeFactor: 0.76,
+        halftoneStrength: 0.74,
+        dotScale: 3.8,
+      }),
+    [],
+  );
+  const blockMat = carouselEnabled ? carouselBlockMat : legacyBlockMat;
   const outlineMat = useMemo(() => getInkOutlineMaterial(), []);
   const edgeMat = useMemo(
     () => new THREE.LineBasicMaterial({ color: ESPRESSO_INK, toneMapped: false }),
@@ -1070,10 +1132,11 @@ export function StackablePhysicsBlocks() {
     () => () => {
       blockGeo.dispose();
       edgeGeo.dispose();
-      blockMat.dispose();
+      legacyBlockMat.dispose();
+      carouselBlockMat.dispose();
       edgeMat.dispose();
     },
-    [blockGeo, edgeGeo, blockMat, edgeMat],
+    [blockGeo, edgeGeo, legacyBlockMat, carouselBlockMat, edgeMat],
   );
 
   useFrame((_, rawDelta) => {
@@ -1092,6 +1155,15 @@ export function StackablePhysicsBlocks() {
     const ev = stepPhysicsBlocks(blocks, miX, miZ, miHeadY, dt, eventsRef.current);
 
     if (ev.bonkedMi) {
+      if (carouselLiveRef.enabled) {
+        carouselStore.triggerYumiDizzy(3600);
+        worldStore.speakReaction({
+          text: 'the blocks are mean.',
+          mood: 'annoyed',
+          gesture: 'hop',
+          durationMs: 4200,
+        });
+      }
       worldStore.triggerMiBonk();
     } else if (ev.startledMi) {
       const b0 = blocks[blocks.length - 1];
@@ -1112,6 +1184,10 @@ export function StackablePhysicsBlocks() {
       g.visible = true;
       g.position.set(b.x, b.y, b.z);
       g.rotation.y = b.rotY;
+      // Subtle airborne tumble rotation settling smoothly to upright on landing
+      const airTilt = b.grounded ? 0 : Math.sin(b.y * 2.8 + i) * 0.24;
+      g.rotation.x += (airTilt - g.rotation.x) * Math.min(1, dt * 12);
+      g.rotation.z += (airTilt * 0.7 - g.rotation.z) * Math.min(1, dt * 12);
     }
   });
 

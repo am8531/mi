@@ -11,6 +11,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { miBrainRuntime, useBrainSnapshot } from '../brain/miBrainRuntime';
+import { useLiveSyncedMood } from '../brain/miEmotionState';
 import {
   miCortexRuntime,
   UNIFIED_LAYER_GROUPS,
@@ -196,6 +197,7 @@ export function MiMindInspector() {
 
   const domMeta = EMOTION_METADATA[snap.dominantEmotion];
   const secMeta = EMOTION_METADATA[snap.secondaryEmotion];
+  const liveSynced = useLiveSyncedMood();
   const attMeta = ATTITUDE_LABELS[snap.attitudeStance];
   const isLayerFrozen = miCortexRuntime.isLayerFrozen(layerDesc.id);
   const activeUndoDepth = miCortexRuntime.getUndoDepthForLayer(layerDesc.id);
@@ -367,16 +369,16 @@ export function MiMindInspector() {
           <div className="flex items-center gap-1.5 min-w-0">
             <span
               className="w-2.5 h-2.5 rounded-full shrink-0 border border-[#242329]/25"
-              style={{ backgroundColor: domMeta.color }}
+              style={{ backgroundColor: liveSynced.color || domMeta.color }}
             />
             <span
               data-testid="mi-dominant-emotion"
-              className="text-xs font-semibold text-[#242329] truncate"
+              className="text-xs font-semibold text-[#242329] truncate capitalize"
             >
-              {domMeta.label}
+              {liveSynced.compoundLabel}
             </span>
             <span className="font-sketch-mono text-[10px] text-[#6c6a74] truncate">
-              + {secMeta.shortLabel}
+              ({domMeta.shortLabel} + {secMeta.shortLabel} · {Math.round(liveSynced.intensity * 100)}%)
             </span>
           </div>
           <span

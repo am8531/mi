@@ -23,6 +23,7 @@ import {
   Smile,
   Sparkles,
   UserPlus,
+  UserX,
   Users,
   X,
 } from 'lucide-react';
@@ -56,6 +57,7 @@ import {
   type AvatarHairStyle,
 } from '../config/miTuneConfig';
 import { notifyAvatarLookChanged } from '../character/userAvatarState';
+import { setAvatarWalkModeEnabled } from '../ui/settings/AvatarCoPlayTab';
 import { soundEngine } from '../audio/soundEngine';
 
 export type AvatarPanelTab = 'actions' | 'shortcuts';
@@ -238,6 +240,48 @@ export function AvatarActionsPanel({
       <div className="p-3 overflow-y-auto space-y-3">
         {activeTab === 'actions' ? (
           <>
+            {/* Clear Bring / Remove My Character Control */}
+            <div className="rounded-xl bg-[#FAF6EE] border border-[#1E2442]/18 px-2.5 py-2 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-sketch-mono text-[10.5px] font-semibold text-[#1E2442]">
+                  My Character
+                </div>
+                <div className="font-sketch-mono text-[9.5px] text-[#555463] truncate">
+                  {av.avatarEnabled ? 'Visible in the world' : 'Hidden (camera-only)'}
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="avatar-panel-toggle-character-btn"
+                onClick={() => {
+                  soundEngine.unlock();
+                  const next = !av.avatarEnabled;
+                  setAvatarWalkModeEnabled(next);
+                  if (!next) {
+                    miTuneStore.updateParam('camera', 'showCameraJoystick', false);
+                  }
+                  soundEngine.playPaperPop();
+                }}
+                className={`px-2.5 py-1.5 rounded-lg font-sketch-mono text-[10.5px] font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer ${
+                  av.avatarEnabled
+                    ? 'bg-[#7D426C] text-[#fffdf8] hover:bg-[#6a365b]'
+                    : 'bg-[#1E2442] text-[#FAF8F3] hover:bg-[#2a325c]'
+                }`}
+              >
+                {av.avatarEnabled ? (
+                  <>
+                    <UserX className="w-3.5 h-3.5 shrink-0" />
+                    <span>Remove Character</span>
+                  </>
+                ) : (
+                  <>
+                    <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                    <span>Bring Character</span>
+                  </>
+                )}
+              </button>
+            </div>
+
             {/* All 17 Mi Interaction Actions Grid */}
             <div
               data-testid="avatar-panel-actions-grid"

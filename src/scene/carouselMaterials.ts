@@ -1,0 +1,727 @@
+import * as THREE from 'three';
+
+/**
+ * Project Carousel Faithful Shader & Procedural Texture Library
+ * -------------------------------------------------------------
+ * Matches moopy33's Godot + Blender visual pipeline across Ep 1–12:
+ *  - True-sRGB screen-space Ben-Day comic halftone dot shading in shadow regions
+ *  - Crisp #1E1D20 charcoal-black outlines
+ *  - Real-time warm amber lantern point-light illumination across snow & props (Ep 10–12)
+ *  - Ep 12 snow-patched winter disc, black-outlined hollow-circle snowflakes, tiny snow footprints
+ *  - Ep 9 mixed-media 2D black-ink + messy colorful crayon-scribble flowers
+ *  - Ep 5 persistent abstract black-ink easel drawing
+ * Zero per-frame allocations!
+ */
+
+export const CAROUSEL_INK = '#1E1D20';
+export const CAROUSEL_DAYLIGHT_VOID = '#F6F5F0';
+export const CAROUSEL_WINTER_SKY = '#D6D8D4';
+export const CAROUSEL_TWILIGHT_SKY = '#272A3E';
+export const CAROUSEL_LANTERN_AMBER = '#FFA238';
+
+const COLOR_SPACE_INCLUDE = (THREE.ShaderChunk as Record<string, string>)
+  .colorspace_fragment
+  ? '#include <colorspace_fragment>'
+  : '#include <encodings_fragment>';
+
+/** Shared live uniform references updated ONCE per frame by CarouselAtmosphere (zero GC!). */
+export const sharedCarouselUniforms = {
+  // Upper-left-side directional sun matching @moopy33's crisp 2-tone + Ben-Day halftone shading across Ep 1–12
+  uLightDir: { value: new THREE.Vector3(-0.62, 0.72, 0.34).normalize() },
+  uAmbientTint: { value: new THREE.Color('#ffffff') },
+  uAmbientMix: { value: 0.0 },
+  uLanternPos: { value: new THREE.Vector3(1.55, 0.25, -1.15) },
+  uLanternColor: { value: new THREE.Color('#ffa238') },
+  uLanternIntensity: { value: 0.0 },
+};
+
+export interface CarouselHalftoneOptions {
+  color: string;
+  shadeFactor?: number;
+  halftoneStrength?: number;
+  dotScale?: number;
+  side?: THREE.Side;
+  map?: THREE.Texture | null;
+}
+
+let _whitePixelTex: THREE.DataTexture | null = null;
+function getWhitePixelTex(): THREE.DataTexture {
+  if (_whitePixelTex) return _whitePixelTex;
+  _whitePixelTex = new THREE.DataTexture(
+    new Uint8Array([255, 255, 255, 255]),
+    1,
+    1,
+    THREE.RGBAFormat,
+  );
+  _whitePixelTex.needsUpdate = true;
+  return _whitePixelTex;
+}
+
+/**
+ * Screen-space 30°-rotated Ben-Day comic halftone cel shader with real-time
+ * warm amber lantern glow and zero muddy PBR darkening.
+ */
+export function createCarouselHalftoneMaterial(
+  options: CarouselHalftoneOptions,
+): THREE.ShaderMaterial {
+  const {
+    color,
+    shadeFactor = 0.80,
+    halftoneStrength = 0.62,
+    dotScale = 4.2,
+    side = THREE.FrontSide,
+    map = null,
+  } = options;
+
+  return new THREE.ShaderMaterial({
+    side,
+    toneMapped: false,
+    uniforms: {
+      uBaseColor: { value: new THREE.Color(color) },
+      uShadeFactor: { value: shadeFactor },
+      uHalftoneStrength: { value: halftoneStrength },
+      uDotScale: { value: dotScale },
+      uHasMap: { value: map ? 1.0 : 0.0 },
+      uMap: { value: map ?? getWhitePixelTex() },
+      // Shared live scene uniforms (mutated in-place once per frame)
+      uLightDir: sharedCarouselUniforms.uLightDir,
+      uAmbientTint: sharedCarouselUniforms.uAmbientTint,
+      uAmbientMix: sharedCarouselUniforms.uAmbientMix,
+      uLanternPos: sharedCarouselUniforms.uLanternPos,
+      uLanternColor: sharedCarouselUniforms.uLanternColor,
+      uLanternIntensity: sharedCarouselUniforms.uLanternIntensity,
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vWorldNormal;
+      varying vec3 vWorldPos;
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+        vWorldPos = worldPos.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * worldPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uBaseColor;
+      uniform float uShadeFactor;
+      uniform float uHalftoneStrength;
+      uniform float uDotScale;
+      uniform float uHasMap;
+      uniform sampler2D uMap;
+      uniform vec3 uLightDir;
+      uniform vec3 uAmbientTint;
+      uniform float uAmbientMix;
+      uniform vec3 uLanternPos;
+      uniform vec3 uLanternColor;
+      uniform float uLanternIntensity;
+
+      varying vec3 vWorldNormal;
+      varying vec3 vWorldPos;
+      varying vec2 vUv;
+
+      void main() {
+        vec3 n = normalize(vWorldNormal);
+        float ndl = dot(n, normalize(uLightDir));
+
+        vec3 albedo = uBaseColor;
+        if (uHasMap > 0.5) {
+          albedo *= texture2D(uMap, vUv).rgb;
+        }
+
+        // Crisp 2-band cel step (angled side-top light so every prop shows distinct lit + shaded halves)
+        float lit = smoothstep(0.18, 0.34, ndl);
+        vec3 shadowCol = albedo * uShadeFactor;
+        vec3 col = mix(shadowCol, albedo, lit);
+
+        // Signature rotated 30° Ben-Day comic halftone dot grid across shaded & mid-tone facets (Ep 1–12)
+        float shadowBand = 1.0 - smoothstep(-0.14, 0.48, ndl);
+        if (shadowBand > 0.01 && uHalftoneStrength > 0.01) {
+          float angle = 0.52359877;
+          float c = cos(angle);
+          float s = sin(angle);
+          vec2 rotCoord = vec2(
+            gl_FragCoord.x * c - gl_FragCoord.y * s,
+            gl_FragCoord.x * s + gl_FragCoord.y * c
+          ) / max(2.4, uDotScale);
+          vec2 cell = fract(rotCoord) - 0.5;
+          float dotDist = length(cell);
+          float dotRadius = 0.17 + shadowBand * 0.27;
+          float dotMask = 1.0 - smoothstep(dotRadius - 0.06, dotRadius + 0.04, dotDist);
+          col = mix(col, col * (1.0 - uHalftoneStrength * 0.54), dotMask * shadowBand);
+        }
+
+        // Atmosphere tint (overcast winter / twilight)
+        col = mix(col, col * uAmbientTint, uAmbientMix);
+
+        // Real-time warm amber lantern point-light illumination (Ep 10–12)
+        if (uLanternIntensity > 0.01) {
+          vec3 toLantern = uLanternPos - vWorldPos;
+          float dist = length(toLantern);
+          float atten = 1.0 / (1.0 + dist * dist * 0.36);
+          float warmFace = max(0.30, dot(n, normalize(toLantern)) * 0.70 + 0.30);
+          col += uLanternColor * (atten * warmFace * uLanternIntensity * 0.44);
+        }
+
+        gl_FragColor = vec4(col, 1.0);
+        ${COLOR_SPACE_INCLUDE}
+      }
+    `,
+  });
+}
+
+let cachedCarouselOutlineMat: THREE.MeshBasicMaterial | null = null;
+export function getCarouselOutlineMaterial(): THREE.MeshBasicMaterial {
+  if (cachedCarouselOutlineMat) return cachedCarouselOutlineMat;
+  cachedCarouselOutlineMat = new THREE.MeshBasicMaterial({
+    color: CAROUSEL_INK,
+    side: THREE.BackSide,
+    toneMapped: false,
+  });
+  return cachedCarouselOutlineMat;
+}
+
+function createRng(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+let cachedWinterGroundTex: THREE.CanvasTexture | null = null;
+/**
+ * Ep 12 Winter ground texture: crisp pale white disc surface with organic soft
+ * pale blue-gray snow drift patches (`#D8E1EC` / `#E3EAF2`), zero green meadow washes.
+ */
+export function getWinterSnowGroundTexture(): THREE.CanvasTexture {
+  if (cachedWinterGroundTex) return cachedWinterGroundTex;
+  const size = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // Cool crisp off-white snow base matching Ep 12 "Tomorrow"
+    ctx.fillStyle = '#edf0f4';
+    ctx.fillRect(0, 0, size, size);
+
+    const rng = createRng(12026);
+    // Painterly irregular cool blue-grey snow drift blotches (#C8D3E3 / #D6DFEC)
+    for (let i = 0; i < 46; i++) {
+      const ang = rng() * Math.PI * 2;
+      const dist = Math.sqrt(rng()) * (size * 0.42);
+      const cx = size * 0.5 + Math.cos(ang) * dist;
+      const cy = size * 0.5 + Math.sin(ang) * dist;
+      const rx = 42 + rng() * 124;
+      const ry = 26 + rng() * 88;
+      const rot = rng() * Math.PI;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(rot);
+      const grad = ctx.createRadialGradient(0, 0, Math.min(rx, ry) * 0.18, 0, 0, Math.max(rx, ry));
+      grad.addColorStop(0, i % 2 === 0 ? 'rgba(182, 198, 220, 0.54)' : 'rgba(198, 210, 228, 0.42)');
+      grad.addColorStop(0.64, 'rgba(204, 215, 232, 0.22)');
+      grad.addColorStop(1, 'rgba(237, 240, 244, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Signature Ep 12 pale grey outer circular snow bevel border right inside the black rim
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(size * 0.5, size * 0.5, size * 0.475, 0, Math.PI * 2);
+    ctx.lineWidth = 34;
+    ctx.strokeStyle = 'rgba(194, 200, 208, 0.55)';
+    ctx.stroke();
+    ctx.restore();
+
+    // Subtle crisp frost stipple
+    for (let i = 0; i < 800; i++) {
+      const x = rng() * size;
+      const y = rng() * size;
+      ctx.fillStyle =
+        rng() > 0.5
+          ? 'rgba(154, 170, 192, 0.14)'
+          : 'rgba(255, 255, 255, 0.28)';
+      ctx.fillRect(x, y, 2, 2);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  cachedWinterGroundTex = tex;
+  return tex;
+}
+
+let cachedDaylightGroundTex: THREE.CanvasTexture | null = null;
+/**
+ * Ep 1–10 Daylight ground texture: stark, clean warm off-white paper disc (`#FAF9F4`).
+ */
+export function getDaylightDiscTexture(): THREE.CanvasTexture {
+  if (cachedDaylightGroundTex) return cachedDaylightGroundTex;
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#faf9f4';
+    ctx.fillRect(0, 0, size, size);
+    const rng = createRng(3301);
+    for (let i = 0; i < 420; i++) {
+      ctx.fillStyle =
+        rng() > 0.5 ? 'rgba(180, 176, 166, 0.05)' : 'rgba(255, 255, 252, 0.12)';
+      ctx.fillRect(rng() * size, rng() * size, 2, 2);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedDaylightGroundTex = tex;
+  return tex;
+}
+
+let cachedSnowflakeTex: THREE.CanvasTexture | null = null;
+/**
+ * Iconic Ep 11–12 Project Carousel snowflake: crisp white circle with bold black ink ring!
+ */
+export function getHollowSnowflakeTexture(): THREE.CanvasTexture {
+  if (cachedSnowflakeTex) return cachedSnowflakeTex;
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    ctx.beginPath();
+    ctx.arc(size * 0.5, size * 0.5, size * 0.34, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.fill();
+    ctx.lineWidth = 4.6;
+    ctx.strokeStyle = CAROUSEL_INK;
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedSnowflakeTex = tex;
+  return tex;
+}
+
+let cachedFootprintTex: THREE.CanvasTexture | null = null;
+/**
+ * Ep 11–12 tiny pale blue-gray oval snow footprint left behind Yumi as she walks.
+ */
+export function getFootprintDecalTexture(): THREE.CanvasTexture {
+  if (cachedFootprintTex) return cachedFootprintTex;
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    ctx.beginPath();
+    ctx.ellipse(size * 0.5, size * 0.5, size * 0.24, size * 0.34, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(166, 178, 198, 0.52)';
+    ctx.fill();
+    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = 'rgba(84, 92, 112, 0.55)';
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedFootprintTex = tex;
+  return tex;
+}
+
+let cachedCarouselSunTex: THREE.CanvasTexture | null = null;
+let cachedCarouselSunBoilFrames: THREE.CanvasTexture[] | null = null;
+
+function buildSketchSunFrame(frameIdx: number): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const rng = createRng(9103 + frameIdx * 7919);
+    ctx.clearRect(0, 0, size, size);
+    ctx.strokeStyle = CAROUSEL_INK;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const cx = size * 0.5 + (rng() - 0.5) * 2.2;
+    const cy = size * 0.5 + (rng() - 0.5) * 2.2;
+    const r = 42;
+
+    // Hand-drawn wobbly open ink circle (authentic 5 FPS boil matching Ep 4–10)
+    ctx.lineWidth = 4.3;
+    ctx.beginPath();
+    const segs = 28;
+    for (let i = 0; i <= segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      const wob = Math.sin(a * 3 + frameIdx * 2.1) * 1.6 + (rng() - 0.5) * 1.4;
+      const px = cx + Math.cos(a) * (r + wob);
+      const py = cy + Math.sin(a) * (r + wob);
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.stroke();
+
+    // 10 crisp uneven short ink dash rays with frame-to-frame micro-boil
+    const rayAngles = [0.08, 0.72, 1.32, 1.94, 2.55, 3.22, 3.85, 4.46, 5.06, 5.66];
+    for (let i = 0; i < rayAngles.length; i++) {
+      const a = rayAngles[i] + (rng() - 0.5) * 0.05;
+      const r0 = r + 14 + (i % 2) * 4 + (rng() - 0.5) * 2.4;
+      const r1 = r0 + 22 + ((i * 7) % 10) + (rng() - 0.5) * 3.2;
+      const mx = cx + Math.cos(a) * ((r0 + r1) * 0.5) + (rng() - 0.5) * 2.6;
+      const my = cy + Math.sin(a) * ((r0 + r1) * 0.5) + (rng() - 0.5) * 2.6;
+      ctx.lineWidth = i % 2 === 0 ? 3.9 : 3.3;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+      ctx.quadraticCurveTo(mx, my, cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+      ctx.stroke();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Minimalist Ep 4–10 hand-drawn black-ink sun (open circle + short sketchy radiating rays).
+ */
+export function getCarouselSketchSunTexture(): THREE.CanvasTexture {
+  if (cachedCarouselSunTex) return cachedCarouselSunTex;
+  cachedCarouselSunTex = getCarouselSketchSunBoilFrames()[0];
+  return cachedCarouselSunTex;
+}
+
+/**
+ * 3-frame hand-drawn line-boil sequence for the Ep 4–10 sketchy ink sun (5 FPS).
+ */
+export function getCarouselSketchSunBoilFrames(): THREE.CanvasTexture[] {
+  if (cachedCarouselSunBoilFrames) return cachedCarouselSunBoilFrames;
+  cachedCarouselSunBoilFrames = [
+    buildSketchSunFrame(0),
+    buildSketchSunFrame(1),
+    buildSketchSunFrame(2),
+  ];
+  return cachedCarouselSunBoilFrames;
+}
+
+let cachedMailboxEnvelopeTex: THREE.CanvasTexture | null = null;
+/**
+ * Hand-drawn pinkish-red floating envelope outline icon hovering above the mailbox
+ * (exact match to `@moopy33` Short mailbox notification icon).
+ */
+export function getMailboxEnvelopeIconTexture(): THREE.CanvasTexture {
+  if (cachedMailboxEnvelopeTex) return cachedMailboxEnvelopeTex;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // Soft translucent paper fill inside envelope
+    ctx.fillStyle = 'rgba(255, 251, 252, 0.92)';
+    ctx.beginPath();
+    ctx.roundRect(18, 34, 92, 62, 7);
+    ctx.fill();
+
+    // Iconic pinkish-red hand-drawn outline + V flap
+    ctx.strokeStyle = '#df6f87';
+    ctx.lineWidth = 6.2;
+    ctx.beginPath();
+    ctx.roundRect(18, 34, 92, 62, 7);
+    ctx.stroke();
+
+    ctx.lineWidth = 5.4;
+    ctx.beginPath();
+    ctx.moveTo(22, 39);
+    ctx.quadraticCurveTo(64, 72, 106, 39);
+    ctx.stroke();
+
+    // Subtle bottom inner fold lines
+    ctx.lineWidth = 3.6;
+    ctx.strokeStyle = 'rgba(223, 111, 135, 0.52)';
+    ctx.beginPath();
+    ctx.moveTo(23, 91);
+    ctx.lineTo(48, 68);
+    ctx.moveTo(105, 91);
+    ctx.lineTo(80, 68);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedMailboxEnvelopeTex = tex;
+  return tex;
+}
+
+let cachedCupMotionArcTex: THREE.CanvasTexture | null = null;
+/**
+ * Crisp white hand-drawn curved motion-arc slash trail displayed when a shell cup flips upright
+ * (exact match to `@moopy33` Short "Cheater").
+ */
+export function getCupMotionArcTexture(): THREE.CanvasTexture {
+  if (cachedCupMotionArcTex) return cachedCupMotionArcTex;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    ctx.lineCap = 'round';
+
+    // Bold tapering white crescent sweep with crisp thin dark edge so it pops against both snow & daylight
+    ctx.strokeStyle = 'rgba(30, 29, 32, 0.58)';
+    ctx.lineWidth = 13;
+    ctx.beginPath();
+    ctx.arc(64, 76, 44, Math.PI * 1.12, Math.PI * 1.84);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 8.5;
+    ctx.beginPath();
+    ctx.arc(64, 76, 44, Math.PI * 1.1, Math.PI * 1.86);
+    ctx.stroke();
+
+    // Secondary thin inner motion streak
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(64, 76, 31, Math.PI * 1.24, Math.PI * 1.72);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedCupMotionArcTex = tex;
+  return tex;
+}
+
+const crayonFlowerTexCache = new Map<string, THREE.CanvasTexture>();
+/**
+ * Ep 9 Mixed-Media Crayon-Scribble Flower Texture:
+ * Crisp hand-drawn black ink stem + leaves + bold white circle center + wild
+ * colorful marker/crayon scribble petals (matching `Garden` & `at some point.`).
+ */
+export function getCrayonFlowerTexture(
+  style: 'daisy' | 'sunflower' | 'cluster' | 'tulip',
+  colorHex: string,
+): THREE.CanvasTexture {
+  const key = `${style}:${colorHex}`;
+  const existing = crayonFlowerTexCache.get(key);
+  if (existing) return existing;
+
+  const w = 256;
+  const h = 320;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    ctx.clearRect(0, 0, w, h);
+    let seed = 77;
+    for (let i = 0; i < key.length; i++) seed = (seed * 31 + key.charCodeAt(i)) >>> 0;
+    const rng = createRng(seed);
+
+    const drawCrayonLoop = (cx: number, cy: number, rx: number, ry: number, rot: number) => {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(rot);
+      // Messy zig-zag crayon fill strokes inside petal
+      ctx.strokeStyle = colorHex;
+      ctx.lineWidth = 4.4;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      const steps = 11;
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        const y = -ry * 0.78 + u * ry * 1.56;
+        const halfSpan = Math.sqrt(Math.max(0.05, 1 - Math.pow((u - 0.5) * 2, 2))) * rx * 0.84;
+        const x = (i % 2 === 0 ? -1 : 1) * halfSpan + (rng() - 0.5) * 4;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+
+      // Hand-drawn crayon outline loop
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    // 1. Hand-drawn black ink stem + two sketchy leaves
+    ctx.strokeStyle = CAROUSEL_INK;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 6.2;
+    ctx.beginPath();
+    ctx.moveTo(128, 310);
+    ctx.quadraticCurveTo(124 + (rng() - 0.5) * 14, 215, 128, 124);
+    ctx.stroke();
+
+    // Left & right outlined leaves
+    ctx.lineWidth = 4.5;
+    ctx.fillStyle = '#faf9f4';
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(128, 268 - (side > 0 ? 18 : 0));
+      ctx.quadraticCurveTo(
+        128 + side * 46,
+        244 - (side > 0 ? 18 : 0),
+        128 + side * 66,
+        220 - (side > 0 ? 18 : 0),
+      );
+      ctx.quadraticCurveTo(
+        128 + side * 38,
+        282 - (side > 0 ? 18 : 0),
+        128,
+        268 - (side > 0 ? 18 : 0),
+      );
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // 2. Crayon-scribble blossom head
+    const hx = 128;
+    const hy = 114;
+    if (style === 'daisy') {
+      const petals = 6;
+      for (let i = 0; i < petals; i++) {
+        const a = (i / petals) * Math.PI * 2 + 0.15;
+        drawCrayonLoop(hx + Math.cos(a) * 44, hy + Math.sin(a) * 44, 22, 34, a + Math.PI / 2);
+      }
+    } else if (style === 'sunflower') {
+      const petals = 9;
+      for (let i = 0; i < petals; i++) {
+        const a = (i / petals) * Math.PI * 2;
+        drawCrayonLoop(hx + Math.cos(a) * 46, hy + Math.sin(a) * 46, 17, 36, a + Math.PI / 2);
+      }
+    } else if (style === 'cluster') {
+      const spots = [
+        [0, -34],
+        [-34, -8],
+        [34, -10],
+        [-22, 26],
+        [24, 24],
+      ];
+      for (let i = 0; i < spots.length; i++) {
+        drawCrayonLoop(hx + spots[i][0], hy + spots[i][1], 24, 22, rng() * 1.4);
+      }
+    } else {
+      drawCrayonLoop(hx - 24, hy - 8, 22, 42, -0.35);
+      drawCrayonLoop(hx + 24, hy - 8, 22, 42, 0.35);
+      drawCrayonLoop(hx, hy - 14, 24, 46, 0);
+    }
+
+    // 3. Bold black-outlined pure white center circle (signature Ep 9 look!)
+    ctx.beginPath();
+    ctx.arc(hx, hy, style === 'cluster' ? 18 : 26, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.lineWidth = 5.5;
+    ctx.strokeStyle = CAROUSEL_INK;
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  crayonFlowerTexCache.set(key, tex);
+  return tex;
+}
+
+let cachedYumiEaselPaintingTex: THREE.CanvasTexture | null = null;
+/**
+ * Yumi's iconic Ep 5 persistent abstract black-ink easel painting (circular flower/eye/spiral
+ * with cross-hatched shading, preserved on the easel through Ep 6–12!).
+ */
+export function getYumiAbstractPaintingTexture(): THREE.CanvasTexture {
+  if (cachedYumiEaselPaintingTex) return cachedYumiEaselPaintingTex;
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#faf9f5';
+    ctx.fillRect(0, 0, size, size);
+    ctx.strokeStyle = CAROUSEL_INK;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // Outer irregular sketched circle
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.arc(256, 258, 148, 0.15, Math.PI * 1.92);
+    ctx.stroke();
+
+    // Inner spiral flower bud / eye
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    for (let i = 0; i < 60; i++) {
+      const a = i * 0.24;
+      const r = 6 + i * 1.05;
+      const x = 258 + Math.cos(a) * r;
+      const y = 248 + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // Stem stroke below spiral
+    ctx.lineWidth = 9;
+    ctx.beginPath();
+    ctx.moveTo(256, 308);
+    ctx.lineTo(254, 422);
+    ctx.stroke();
+
+    // Cross-hatched ink corner shadow (matching Ep 5–11 easel canvas)
+    ctx.lineWidth = 5;
+    for (let i = 0; i < 8; i++) {
+      ctx.beginPath();
+      ctx.moveTo(118 + i * 14, 340 + i * 7);
+      ctx.lineTo(192 + i * 11, 290 + i * 12);
+      ctx.stroke();
+    }
+
+    // Little curving accent marks around top
+    ctx.lineWidth = 6.5;
+    ctx.beginPath();
+    ctx.arc(256, 258, 178, -2.2, -1.5);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(256, 258, 178, -0.5, 0.35);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedYumiEaselPaintingTex = tex;
+  return tex;
+}

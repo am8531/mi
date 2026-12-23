@@ -7,6 +7,16 @@ import type {
   RoutingTier,
 } from '../types';
 import { worldStore } from '../store/worldStore';
+import {
+  CAROUSEL_ANCHORS,
+  CAROUSEL_WALKABLE_RADIUS,
+  carouselLiveRef,
+  carouselStore,
+} from '../store/carouselStore';
+import {
+  computeGroundPatchStandPoint,
+  groundPatchPoolStore,
+} from '../world/miGroundCanvasPool';
 import { miConfigRef } from '../config/miTuneConfig';
 import {
   canvasNormToWorld,
@@ -50,7 +60,11 @@ import {
 } from '../brain/miBuiltInResponder';
 import { miAutonomousLife } from '../brain/miAutonomousLife';
 import { miReflectionEngine } from '../brain/miReflectionEngine';
-import { miAutoSketcher } from '../character/miAutoSketcher';
+import {
+  collectLiveSketchObstacles,
+  miAutoSketcher,
+  USER_DRAW_PROTECTION_MS,
+} from '../character/miAutoSketcher';
 import { LLM_CHAT_EXPRESSION_TTL_MS } from '../scene/miExpressionPriority';
 import { getEffectiveButterflyCount } from '../scene/raycastVisibility';
 import {
@@ -126,6 +140,53 @@ function resolveLookTarget(
 ): [number, number, number] | null {
   const key = target.trim().toLowerCase();
   if (key === 'user' || key === 'camera' || key === 'me') return null;
+
+  if (carouselLiveRef.enabled) {
+    if (key === 'mirror') return [CAROUSEL_ANCHORS.mirror[0], 1.05, CAROUSEL_ANCHORS.mirror[2]];
+    if (key === 'lantern' || key === 'lamp' || key === 'streetlamp') {
+      return [CAROUSEL_ANCHORS.lantern[0], 0.35, CAROUSEL_ANCHORS.lantern[2]];
+    }
+    if (key === 'shell_cups' || key === 'cups' || key === 'shell_game') {
+      return [CAROUSEL_ANCHORS.shellCups[0], 0.22, CAROUSEL_ANCHORS.shellCups[2]];
+    }
+    if (key === 'tictactoe' || key === 'tic_tac_toe') {
+      return [CAROUSEL_ANCHORS.ticTacToe[0], 0.08, CAROUSEL_ANCHORS.ticTacToe[2]];
+    }
+    if (key === 'pine_tree' || key === 'pine' || key === 'tree') {
+      return [CAROUSEL_ANCHORS.pineTree[0], 1.65, CAROUSEL_ANCHORS.pineTree[2]];
+    }
+    if (key === 'blocks' || key === 'blocks_pile') {
+      return [CAROUSEL_ANCHORS.blocks[0], 0.32, CAROUSEL_ANCHORS.blocks[2]];
+    }
+    if (key === 'carousel' || key === 'music_box') {
+      return [CAROUSEL_ANCHORS.carousel[0], 0.65, CAROUSEL_ANCHORS.carousel[2]];
+    }
+    if (key === 'easel' || key === 'easel_canvas') {
+      return [CAROUSEL_ANCHORS.easel[0], 1.32, CAROUSEL_ANCHORS.easel[2]];
+    }
+    if (key === 'bench' || key === 'gazebo') {
+      return [CAROUSEL_ANCHORS.benchSeat[0], 0.85, CAROUSEL_ANCHORS.benchSeat[2]];
+    }
+    if (key === 'mailbox' || key === 'letters') {
+      return [CAROUSEL_ANCHORS.mailbox[0], 1.05, CAROUSEL_ANCHORS.mailbox[2]];
+    }
+    if (key === 'garden' || key === 'flowers') {
+      return [CAROUSEL_ANCHORS.garden[0], 0.35, CAROUSEL_ANCHORS.garden[2]];
+    }
+    if (key === 'ball') {
+      return worldStore.anim.ballWorldPos
+        ? [
+            worldStore.anim.ballWorldPos[0],
+            worldStore.anim.ballWorldPos[1],
+            worldStore.anim.ballWorldPos[2],
+          ]
+        : [CAROUSEL_ANCHORS.ball[0], 0.28, CAROUSEL_ANCHORS.ball[2]];
+    }
+    if (key === 'sky' || key === 'clouds' || key === 'butterflies') {
+      return [0.4, 2.3, -0.4];
+    }
+  }
+
   if (key === 'sun') return [-1.85, 2.95, -7.2];
   if (key === 'sky' || key === 'clouds') return [0, 3.4, -7.6];
   if (key === 'floor' || key === 'floor_canvas') {
@@ -1305,20 +1366,127 @@ class ActionRunner {
     });
 
     const tok = estimateTokenCount(built.reply);
-    onnxSenses.logVoiceReply('Built-In Cortex', tok, built.strategy);
+    onnxSenses.logVoiceReply(
+      carouselLiveRef.enabled ? 'Carousel Yumi Net' : 'Built-In Cortex',
+      tok,
+      built.strategy,
+    );
+
+    const builtSteps: ActionStep[] = [
+      { type: 'emote', emotion: built.mood, gesture: built.gesture },
+      { type: 'speak', text: built.reply, emotion: built.mood },
+    ];
+    const ca = built.carouselAction;
+    if (carouselLiveRef.enabled && ca) {
+      if (ca.triggerDizzy) {
+        carouselStore.triggerYumiDizzy(3600);
+      }
+      if (ca.bumpMirror) {
+        carouselStore.bumpMirrorInspect();
+      }
+      if (ca.windCarousel) {
+        worldStore.windCarousel('companion');
+      }
+      if (ca.shuffleCups) {
+        carouselStore.startShellGame();
+      }
+      if (ca.openLatestMail) {
+        carouselStore.openLatestMail();
+      }
+      if (ca.dropCarried) {
+        if (worldStore.getState().portableLanternCarried) {
+          worldStore.togglePortableLantern('toggle_carry');
+        }
+        const dropped = carouselStore.dropOrThrowCarriedObject('drop');
+        if (dropped !== 'none') {
+          worldStore.recordPhysicalEvent(`[Yumi gently set down the ${dropped.replace(/_/g, ' ')}]`);
+        }
+      } else if (ca.toppleBlocks) {
+        carouselStore.triggerBlocksTopple();
+        worldStore.recordPhysicalEvent('[Yumi knocked over the halftone blocks]');
+      } else if (ca.restackBlocks) {
+        carouselStore.triggerBlocksRestack();
+        worldStore.recordPhysicalEvent('[Yumi stacked the halftone blocks back up]');
+      } else if (ca.throwCarried) {
+        const alreadyKind = carouselLiveRef.carriedObject;
+        if (alreadyKind === 'ball' || alreadyKind === 'block') {
+          const ang = worldStore.anim.facingAngle;
+          carouselStore.dropOrThrowCarriedObject('throw', Math.sin(ang), Math.cos(ang), 5.6);
+          worldStore.recordPhysicalEvent(`[Yumi threw the ${alreadyKind} across the disc]`);
+        } else if (ca.pickUpObject === 'ball' || ca.pickUpObject === 'block') {
+          const objKind = ca.pickUpObject;
+          const objPos =
+            objKind === 'ball'
+              ? (worldStore.anim.ballWorldPos ?? CAROUSEL_ANCHORS.ball)
+              : carouselLiveRef.blockWorldPositions[2];
+          worldStore.commandWalkTo(objPos[0], objPos[2], false);
+          window.setTimeout(() => {
+            if (!carouselLiveRef.enabled) return;
+            carouselStore.pickUpWorldObject(objKind, 2);
+            soundEngine.playLiftHeave(objKind === 'block' ? 0.85 : 0.45);
+            window.setTimeout(() => {
+              if (carouselLiveRef.carriedObject === objKind) {
+                const ang = worldStore.anim.facingAngle + (Math.random() - 0.5) * 0.4;
+                carouselStore.dropOrThrowCarriedObject('throw', Math.sin(ang), Math.cos(ang), 5.4);
+                worldStore.recordPhysicalEvent(`[Yumi picked up and threw the ${objKind}]`);
+              }
+            }, 680);
+          }, 900);
+        }
+      } else if (ca.pickUpObject) {
+        const objKind = ca.pickUpObject;
+        if (objKind === 'lantern') {
+          if (!worldStore.getState().portableLanternCarried) {
+            worldStore.togglePortableLantern('toggle_carry');
+          }
+          carouselStore.pickUpWorldObject('lantern');
+          soundEngine.playLiftHeave(0.65);
+          worldStore.recordPhysicalEvent('[Yumi lifted the warm amber lantern]');
+        } else if (objKind === 'watering_can') {
+          builtSteps.push({ type: 'move_to', target: 'garden' });
+          window.setTimeout(() => {
+            if (carouselLiveRef.enabled) {
+              carouselStore.triggerWaterFlowers();
+              worldStore.recordPhysicalEvent('[Yumi picked up the watering can and watered the crayon flowers]');
+            }
+          }, 950);
+        } else {
+          const objPos =
+            objKind === 'ball'
+              ? (worldStore.anim.ballWorldPos ?? CAROUSEL_ANCHORS.ball)
+              : carouselLiveRef.blockWorldPositions[2];
+          worldStore.commandWalkTo(objPos[0], objPos[2], false);
+          window.setTimeout(() => {
+            if (!carouselLiveRef.enabled) return;
+            carouselStore.pickUpWorldObject(objKind, 2);
+            soundEngine.playLiftHeave(objKind === 'block' ? 0.85 : 0.45);
+            worldStore.recordPhysicalEvent(`[Yumi lifted and carried the ${objKind}]`);
+          }, 900);
+        }
+      } else if (ca.kickBall) {
+        const existingBall = st.props.find((p) => p.kind === 'ball');
+        if (existingBall) {
+          builtSteps.push({ type: 'interact_prop', propId: existingBall.id, interaction: 'kick' });
+        } else {
+          builtSteps.push({ type: 'move_to', target: 'ball' });
+        }
+      } else if (ca.walkTo) {
+        builtSteps.push({ type: 'move_to', target: ca.walkTo });
+      }
+      if (ca.lookAt) {
+        builtSteps.push({ type: 'look_at', target: ca.lookAt, ms: 950 });
+      }
+    }
 
     return {
       summary: built.actionSummary,
-      voiceLabel: 'Built-In Cortex',
-      sourceLabel: 'Built-In Cortex',
+      voiceLabel: carouselLiveRef.enabled ? 'Carousel Yumi Net' : 'Built-In Cortex',
+      sourceLabel: carouselLiveRef.enabled ? 'Carousel Yumi Net' : 'Built-In Cortex',
       latencyMs: Math.max(1, Math.round(built.cortexOutput.forwardMs)),
       tokenCount: tok,
       response: {
         mood: built.mood,
-        steps: [
-          { type: 'emote', emotion: built.mood, gesture: built.gesture },
-          { type: 'speak', text: built.reply, emotion: built.mood },
-        ],
+        steps: builtSteps,
       },
     };
   }
@@ -1775,7 +1943,16 @@ class ActionRunner {
         }
 
         // Priority 3: Spatial Queries & Semantic 3D World Actions (Look-Before-You-Speak!)
-        const spatialIntent = parseSpatialQueryIntent(cleanInput);
+        // In Project Carousel built-in mode (when Native Slot 1 LLM is not loaded), let CarouselYumiNet
+        // handle Project Carousel topics (mirror, cups, snow, ball, pine tree, blocks, lantern, flowers)
+        // directly so Yumi responds in her authentic lowercase Project Carousel voice + actions!
+        const isCarouselTopicQuery =
+          carouselLiveRef.enabled &&
+          !miNativeLlm.isReady() &&
+          /\b(mirror|reflection|cups?|shell|cheat|cheater|snow|winter|pine|blocks?|lantern|crayon|flowers?|mail|postcard|carousel|tic\s*tac\s*toe|hat|void)\b/i.test(
+            cleanInput,
+          );
+        const spatialIntent = isCarouselTopicQuery ? null : parseSpatialQueryIntent(cleanInput);
         if (spatialIntent) {
           if (spatialIntent.kind === 'inspect_drawing') {
             this.running = false;
@@ -2176,9 +2353,15 @@ class ActionRunner {
       // Native LLM First: when Slot 1 Native LLM is running, route ALL normal conversation
       // ("hi mi!", "do you like night or day", opinions, memories, roleplay) straight to Native LLM
       // instead of letting the loose offline intent matcher hijack chat!
+      const isCarouselSpecificTopic =
+        carouselLiveRef.enabled &&
+        /\b(mirror|reflection|cups?|shell|cheat|cheater|snow|winter|pine|blocks?|lantern|crayon|flowers?|mail|postcard|carousel|tic\s*tac\s*toe|hat|void|hug|who\s+are\s+you|how\s+are\s+you|joke|story|secret)\b/i.test(
+          cleanInput,
+        );
       const useOfflineRouter =
         !forceCloudGemini &&
         !nativeLlmReady &&
+        !isCarouselSpecificTopic &&
         Boolean(cleanInput) &&
         (st.settings.offlineFirstRouting || st.settings.localFastActions || isOffline);
 
@@ -2496,12 +2679,19 @@ class ActionRunner {
           break;
         }
         if (key === 'survey_world') {
-          const pts: [number, number, number][] = [
-            [LANDMARKS.tree.x, 1.8, LANDMARKS.tree.z],
-            [LANDMARKS.puddle.x, 0.2, LANDMARKS.puddle.z],
-            [LANDMARKS.benchSeat.x, 0.8, LANDMARKS.benchSeat.z],
-            [LANDMARKS.books.x, 0.4, LANDMARKS.books.z],
-          ];
+          const pts: [number, number, number][] = carouselLiveRef.enabled
+            ? [
+                [CAROUSEL_ANCHORS.pineTree[0], 1.65, CAROUSEL_ANCHORS.pineTree[2]],
+                [CAROUSEL_ANCHORS.mirror[0], 1.05, CAROUSEL_ANCHORS.mirror[2]],
+                [CAROUSEL_ANCHORS.benchSeat[0], 0.85, CAROUSEL_ANCHORS.benchSeat[2]],
+                [CAROUSEL_ANCHORS.lantern[0], 0.35, CAROUSEL_ANCHORS.lantern[2]],
+              ]
+            : [
+                [LANDMARKS.tree.x, 1.8, LANDMARKS.tree.z],
+                [LANDMARKS.puddle.x, 0.2, LANDMARKS.puddle.z],
+                [LANDMARKS.benchSeat.x, 0.8, LANDMARKS.benchSeat.z],
+                [LANDMARKS.books.x, 0.4, LANDMARKS.books.z],
+              ];
           worldStore.anim.gazeQueue = buildWorldSurveySequence(pts);
           await sleep(step.ms ?? 1600, signal);
           break;
@@ -2552,7 +2742,11 @@ class ActionRunner {
           );
         if (isApologyUser && miEmotionState.getGrudgeScore() >= 0.16) {
           miEmotionState.recordApology(Date.now());
-        } else if (speechPriority === 'user' && meta?.sourceLabel !== 'Built-In Cortex') {
+        } else if (
+          speechPriority === 'user' &&
+          meta?.sourceLabel !== 'Built-In Cortex' &&
+          meta?.sourceLabel !== 'Carousel Yumi Net'
+        ) {
           const cat: LingeringCategory =
             emotion === 'annoyed'
               ? 'grudge'
@@ -2607,11 +2801,59 @@ class ActionRunner {
         const bridge = worldStore.canvases[step.canvas];
         if (!bridge) break;
 
-        const edge = resolveMoveTarget(step.canvas, undefined, undefined, []);
+        const nowDrawMs = Date.now();
+        const hasExplicitClearOrErase = step.operations.some(
+          (op) => op.op === 'clear' || op.op === 'erase_region',
+        );
+        const existingStamp = bridge.getLastStamp?.() ?? null;
+        const isActiveGameStamp = existingStamp !== null && existingStamp !== 'blank';
+        const lastUserDrawAt = bridge.getLastUserDrawAt?.() ?? 0;
+        const userRecentlyDrew =
+          lastUserDrawAt > 0 && nowDrawMs - lastUserDrawAt < USER_DRAW_PROTECTION_MS;
+
+        // Give every standalone new drawing its own clean non-overlapping space!
+        let floorPatchStand: { standX: number; standZ: number; lookAt: [number, number, number] } | null = null;
+        if (
+          step.canvas === 'floor' &&
+          !hasExplicitClearOrErase &&
+          !isActiveGameStamp &&
+          !userRecentlyDrew &&
+          bridge.hasInk()
+        ) {
+          const liveRadius = carouselLiveRef.enabled
+            ? CAROUSEL_WALKABLE_RADIUS
+            : miConfigRef.current.world.clearingRadius;
+          const allocated = groundPatchPoolStore.spawnFreshMeadowPatch({
+            clearingRadius: liveRadius,
+            obstacles: collectLiveSketchObstacles(worldStore.getState().props),
+            owner: 'mi',
+            forceFresh: true,
+          });
+          floorPatchStand = computeGroundPatchStandPoint(
+            allocated.slot,
+            worldStore.anim.position[0],
+            worldStore.anim.position[2],
+          );
+          bridge.beginAutoSketch?.(true);
+        } else if (
+          step.canvas === 'easel' &&
+          !hasExplicitClearOrErase &&
+          !isActiveGameStamp &&
+          !userRecentlyDrew &&
+          bridge.hasInk()
+        ) {
+          bridge.beginAutoSketch?.(true);
+        }
+
+        const edge = floorPatchStand
+          ? { dest: { x: floorPatchStand.standX, z: floorPatchStand.standZ } }
+          : resolveMoveTarget(step.canvas, undefined, undefined, []);
         const [cx, , cz] = worldStore.anim.position;
         if (Math.hypot(edge.dest.x - cx, edge.dest.z - cz) > 0.9) {
           await this.runStep(
-            { type: 'move_to', target: step.canvas },
+            floorPatchStand
+              ? { type: 'move_to', target: 'point', x: floorPatchStand.standX, z: floorPatchStand.standZ }
+              : { type: 'move_to', target: step.canvas },
             defaultMood,
             signal,
           );
@@ -2623,8 +2865,13 @@ class ActionRunner {
         worldStore.setMood('focused');
 
         if (worldStore.getState().cameraFocus === 'auto') {
+          const activePatch = groundPatchPoolStore.getActivePatch();
           worldStore.setAutoCameraTarget(
-            step.canvas === 'floor' ? [0, 0.1, 2.2] : [-3.85, 1.5, -2.1],
+            step.canvas === 'floor'
+              ? [activePatch.x, 0.1, activePatch.z]
+              : carouselLiveRef.enabled
+                ? [CAROUSEL_ANCHORS.easel[0], 1.35, CAROUSEL_ANCHORS.easel[2]]
+                : [-3.85, 1.5, -2.1],
           );
         }
 

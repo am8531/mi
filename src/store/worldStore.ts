@@ -36,7 +36,12 @@ import { getCachedPropBounds } from '../scene/propBoundsRegistry';
 import { sanitizeSpokenText } from '../ai/actionSchema';
 import { resolveBallIdentityReaction } from '../ai/slashCommands';
 import { timeOfDayPresetToHour } from '../utils/circadian';
-import { clampToIsland, LANDMARKS, pickPropDropPosition } from '../utils/navigation';
+import {
+  clampToIsland,
+  LANDMARKS,
+  pickPropDropPosition,
+  relocatePropsAwayFromStaticObstacles,
+} from '../utils/navigation';
 import {
   buildPropDoubleTakeSequence,
   buildWorldSurveySequence,
@@ -377,6 +382,8 @@ class WorldStore {
     reactionEmoteGlyph: null,
     reactionHandPose: null,
     chatExpressionLockUntil: 0,
+    chatFocused: false,
+    userTypingAt: 0,
     lastActionIntent: null,
     lastActionLabel: null,
     lastActionStatus: 'idle',
@@ -843,6 +850,15 @@ class WorldStore {
     } else if (mood !== 'curious' && mood !== 'focused') {
       this.triggerTimedReaction(mood, durationMs);
     }
+  }
+
+  /**
+   * Quietly aligns legacy `state.mood` with the live resting emotion without
+   * firing an acute timed reaction or spamming localStorage persistence.
+   */
+  public syncRestingMoodSilently(mood: CompanionMood): void {
+    if (this.state.mood === mood) return;
+    this.setState({ mood }, false);
   }
 
   public setThinking(isThinking: boolean): void {
@@ -2021,6 +2037,13 @@ class WorldStore {
     );
   }
 
+  public relocateConflictingProps(): void {
+    const res = relocatePropsAwayFromStaticObstacles(this.state.props);
+    if (res.changed) {
+      this.setState({ props: res.props }, true);
+    }
+  }
+
   public removeProp(propId: string): void {
     const removed = this.state.props.find((p) => p.id === propId);
     const nextProps = this.state.props.filter((p) => p.id !== propId);
@@ -2048,10 +2071,53 @@ class WorldStore {
     this.carouselCrankTimers = [];
   }
 
+  public stopCarousel(actor: 'user' | 'companion' = 'user'): void {
+    const wasActive = this.state.carouselSpinning || this.state.carouselWinding;
+    this.clearCarouselTimers();
+    this.anim.isWindingCarousel = false;
+    this.anim.isSittingOnGround = false;
+    soundEngine.stopCarouselWaltz(true);
+    if (!wasActive) return;
+
+    soundEngine.playCrankClick();
+    this.setState({
+      carouselWinding: false,
+      carouselSpinning: false,
+      carouselEnergy: 0,
+      lastActivityAt: Date.now(),
+    });
+
+    if (actor === 'user') {
+      this.recordPhysicalEvent('[user stopped the red-and-white carousel music box]');
+      this.triggerTimedReaction('curious', 2600);
+      this.speakReaction(
+        {
+          text: '...oh. quiet again.',
+          mood: 'curious',
+          gesture: 'tilt',
+          durationMs: 3000,
+        },
+        'user',
+      );
+    }
+    this.onWorldEvent?.(
+      `${actor === 'user' ? 'User' : 'Mi'} stopped the red-and-white carousel music box`,
+      'world',
+    );
+  }
+
+  public toggleCarousel(actor: 'user' | 'companion' = 'user'): void {
+    if (this.state.carouselSpinning || this.state.carouselWinding) {
+      this.stopCarousel(actor);
+    } else {
+      this.windCarousel(actor);
+    }
+  }
+
   public windCarousel(actor: 'user' | 'companion' = 'user'): void {
     soundEngine.unlock();
     this.clearCarouselTimers();
-    soundEngine.stopCarouselWaltz();
+    soundEngine.stopCarouselWaltz(false);
 
     this.anim.isSitting = false;
     this.anim.isNapping = false;
@@ -2164,6 +2230,21 @@ class WorldStore {
       `Octagonal lantern gazebo was turned ${nextEnabled ? 'on' : 'off'} over the bench`,
       'world',
     );
+  }
+
+  /** Silently stows the active hand-held prop (optionally only if it matches `onlyIf`), with no chatter. */
+  public clearHeldPropSilently(onlyIf?: MiHeldProp): void {
+    if (onlyIf && this.anim.heldProp !== onlyIf && this.state.heldProp !== onlyIf) {
+      return;
+    }
+    if (this.anim.heldProp === 'none' && this.state.heldProp === 'none') {
+      return;
+    }
+    this.anim.heldProp = 'none';
+    this.anim.isCarrying = false;
+    if (this.state.heldProp !== 'none') {
+      this.setState({ heldProp: 'none' });
+    }
   }
 
   public equipHeldProp(

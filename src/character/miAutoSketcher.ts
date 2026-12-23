@@ -9,8 +9,14 @@
  * `buildDoodleStrokes`) are 100% deterministic and unit-tested without DOM/WebGL.
  */
 
-import type { CanvasTarget, GardenWeather, TimeOfDay } from '../types';
+import type { CanvasTarget, GardenWeather, TimeOfDay, WorldProp } from '../types';
 import { worldStore } from '../store/worldStore';
+import {
+  CAROUSEL_ANCHORS,
+  CAROUSEL_STATIC_COLLIDERS,
+  CAROUSEL_WALKABLE_RADIUS,
+  carouselLiveRef,
+} from '../store/carouselStore';
 import { worldEditStore, type BuiltInGroundPropId } from '../store/worldEditStore';
 import { miConfigRef } from '../config/miTuneConfig';
 import {
@@ -706,6 +712,12 @@ export function resolveAutoSketchPlacement(
     canvas = 'floor';
   }
 
+  // When sketching autonomously (no explicit preferredCanvas) and the easel already has a drawing,
+  // switch to a fresh non-overlapping floor patch instead of piling doodles on top of the easel!
+  if (!input.preferredCanvas && canvas === 'easel' && input.easelHasInk) {
+    canvas = 'floor';
+  }
+
   // Respect fresh user artwork (< 90s): switch to the other free canvas when possible
   if (canvas === 'easel' && easelRecentUser && !floorRecentUser) {
     canvas = 'floor';
@@ -779,6 +791,47 @@ const FINISH_REMARKS_GRUMPY = [
   '...just a grumpy cloud on the {canvas}.',
   'needed to scribble {doodle} out of my head.',
 ];
+
+export function collectLiveSketchObstacles(props: readonly WorldProp[]): MeadowObstacleFootprint[] {
+  const obstacles: MeadowObstacleFootprint[] = [];
+  if (carouselLiveRef.enabled) {
+    for (const c of CAROUSEL_STATIC_COLLIDERS) {
+      const extraPad = c.id === 'shell_cups' ? 0.95 : 0.35;
+      obstacles.push({ x: c.x, z: c.z, radius: c.radius + extraPad });
+    }
+    obstacles.push({
+      x: CAROUSEL_ANCHORS.ticTacToe[0],
+      z: CAROUSEL_ANCHORS.ticTacToe[2],
+      radius: 1.45,
+    });
+    for (const p of props) {
+      obstacles.push({ x: p.position[0], z: p.position[2], radius: 0.75 });
+    }
+    return obstacles;
+  }
+  const builtIns: ReadonlyArray<readonly [BuiltInGroundPropId, number]> = [
+    ['bench', 1.35],
+    ['gazebo', 1.6],
+    ['tree', 1.45],
+    ['puddle', 1.35],
+    ['easel', 1.15],
+    ['carousel', 1.1],
+    ['garden', 1.15],
+    ['picnic', 1.45],
+    ['chimes', 0.95],
+    ['pinwheel', 0.85],
+    ['telescope', 0.95],
+    ['blocks_pile', 0.9],
+  ];
+  for (const [id, radius] of builtIns) {
+    const tr = worldEditStore.getBuiltInTransform(id);
+    if (!tr.hidden) obstacles.push({ x: tr.x, z: tr.z, radius });
+  }
+  for (const p of props) {
+    obstacles.push({ x: p.position[0], z: p.position[2], radius: 0.75 });
+  }
+  return obstacles;
+}
 
 class MiAutoSketcher {
   private activeController: AbortController | null = null;
@@ -854,14 +907,23 @@ class MiAutoSketcher {
     const floorBridge = worldStore.canvases.floor;
     const easelHidden = worldEditStore.getBuiltInTransform('easel').hidden;
 
+    const easelHasInk = Boolean(easelBridge?.hasInk?.());
+    const easelLastUserDrawAt = easelBridge?.getLastUserDrawAt?.() ?? 0;
+    const floorLastUserDrawAt = floorBridge?.getLastUserDrawAt?.() ?? 0;
+    // Always allow Yumi to cleanly clear her OWN old easel sketch (when user hasn't drawn on the easel)
+    // so consecutive easel drawings never overlap into a tangled pile!
+    const canClearOldCanvas =
+      miConfigRef.current.brain.allowMiClearOldSketches ||
+      (easelHasInk && easelLastUserDrawAt === 0);
+
     const placement = resolveAutoSketchPlacement({
       preferredCanvas: options?.preferredCanvas,
       easelHidden,
-      easelHasInk: Boolean(easelBridge?.hasInk?.()),
+      easelHasInk,
       floorHasInk: Boolean(floorBridge?.hasInk?.()),
-      easelLastUserDrawAt: easelBridge?.getLastUserDrawAt?.() ?? 0,
-      floorLastUserDrawAt: floorBridge?.getLastUserDrawAt?.() ?? 0,
-      allowMiClearOldSketches: miConfigRef.current.brain.allowMiClearOldSketches,
+      easelLastUserDrawAt,
+      floorLastUserDrawAt,
+      allowMiClearOldSketches: canClearOldCanvas,
       quadrantCursor: this.quadrantCursor,
       nowMs: Date.now(),
     });
@@ -896,30 +958,12 @@ class MiAutoSketcher {
     let moveLookAt: [number, number, number] | null = null;
 
     if (canvas === 'floor') {
-      const obstacles: MeadowObstacleFootprint[] = [];
-      const builtIns: ReadonlyArray<readonly [BuiltInGroundPropId, number]> = [
-        ['bench', 1.35],
-        ['gazebo', 1.6],
-        ['tree', 1.45],
-        ['puddle', 1.35],
-        ['easel', 1.15],
-        ['carousel', 1.1],
-        ['garden', 1.15],
-        ['picnic', 1.45],
-        ['chimes', 0.95],
-        ['pinwheel', 0.85],
-        ['telescope', 0.95],
-        ['blocks_pile', 0.9],
-      ];
-      for (const [id, radius] of builtIns) {
-        const tr = worldEditStore.getBuiltInTransform(id);
-        if (!tr.hidden) obstacles.push({ x: tr.x, z: tr.z, radius });
-      }
-      for (const p of st.props) {
-        obstacles.push({ x: p.position[0], z: p.position[2], radius: 0.75 });
-      }
+      const obstacles = collectLiveSketchObstacles(st.props);
+      const liveClearingRadius = carouselLiveRef.enabled
+        ? CAROUSEL_WALKABLE_RADIUS
+        : miConfigRef.current.world.clearingRadius;
       const allocated = groundPatchPoolStore.spawnFreshMeadowPatch({
-        clearingRadius: miConfigRef.current.world.clearingRadius,
+        clearingRadius: liveClearingRadius,
         obstacles,
         owner: 'mi',
         preferNear: options?.preferNear ?? null,
@@ -1007,7 +1051,8 @@ class MiAutoSketcher {
         this.seedCounter++,
       );
 
-      bridge.beginAutoSketch?.(canvas === 'floor' ? false : placement.clearFirst);
+      // Always clear the freshly allocated floor patch slot so zero prior strokes can ever bleed in!
+      bridge.beginAutoSketch?.(canvas === 'floor' ? true : placement.clearFirst);
 
       // Distribute strokes smoothly across ~4.6s–7.6s
       let totalSegments = 0;

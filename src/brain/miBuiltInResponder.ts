@@ -32,6 +32,14 @@ import {
   miEmotionState,
   type LingeringCategory,
 } from './miEmotionState';
+import { carouselLiveRef } from '../store/carouselStore';
+import {
+  formatCarouselYumiContextTag,
+  resetCarouselDialogueHistory,
+  synthesizeCarouselYumiReply,
+  type CarouselExpertId,
+  type CarouselReplyActionDirective,
+} from './carouselYumiNet';
 import {
   pickApologyForgiveBundle,
   pickFreshFromPool,
@@ -86,6 +94,8 @@ export interface BuiltInReplyResult {
   actionSummary: string;
   cortexOutput: CortexForwardOutput;
   hopfieldHits: HopfieldRetrievalHit[];
+  dominantExpert?: CarouselExpertId;
+  carouselAction?: CarouselReplyActionDirective;
 }
 
 function pickFresh(candidates: readonly string[], seedHint = 0): string {
@@ -94,6 +104,7 @@ function pickFresh(candidates: readonly string[], seedHint = 0): string {
 
 export function resetBuiltInResponderHistory(): void {
   resetDialogueHistory();
+  resetCarouselDialogueHistory();
 }
 
 function toCompanionMood(rig: MiEmotionName, strategy: CortexDialogueStrategy): CompanionMood {
@@ -253,6 +264,10 @@ export function composeBuiltInReply(
   ctx: BuiltInSceneContext,
   cortex: MiBuiltInCortex = miBuiltInCortex,
 ): BuiltInReplyResult {
+  // Route directly through the rebuilt Project Carousel Yumi neural network when active
+  if (carouselLiveRef.enabled) {
+    return synthesizeCarouselYumiReply(ctx, cortex);
+  }
   const clean = ctx.userText.trim();
   const lower = clean.toLowerCase();
   const inlineName = extractNameInline(clean);
@@ -1054,6 +1069,9 @@ export function formatBuiltInCortexContextForLlm(
   output: CortexForwardOutput,
   hopfieldHits: HopfieldRetrievalHit[],
 ): string {
+  if (carouselLiveRef.enabled) {
+    return formatCarouselYumiContextTag(output, hopfieldHits);
+  }
   const sortedTraits = (Object.entries(output.moeWeights) as Array<[CortexMoeTrait, number]>)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 2)

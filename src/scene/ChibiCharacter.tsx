@@ -5,6 +5,7 @@ import type { WalkSpeedOption } from '../types';
 import type { MiEmotionId } from '../brain/miEmotions';
 import { MiCharacterRig } from '../components/MiCharacterModel';
 import { worldStore, useWorldStore } from '../store/worldStore';
+import { carouselLiveRef } from '../store/carouselStore';
 import { userAvatarState } from '../character/userAvatarState';
 import { avatarHugState } from '../character/avatarHugController';
 import { miAgencyEngine } from '../brain/miAgencyEngine';
@@ -22,6 +23,7 @@ import { soundEngine } from '../audio/soundEngine';
 import { miBrainRuntime } from '../brain/miBrainRuntime';
 import { miCortexRuntime } from '../brain/miCortexRuntime';
 import { miEmotionState, type EffectiveEmotionResolution } from '../brain/miEmotionState';
+import { mapPresetToEmotionPair } from '../brain/emotionSync';
 import { miWorldModel } from '../brain/miWorldModel';
 import { onnxSenses } from '../brain/onnxSenses';
 import {
@@ -83,6 +85,7 @@ import {
 import {
   MiExpressionRigEngine,
   type ExpressionRigUpdateInput,
+  type MiExpressionPresetId,
   type MiHandPoseId,
 } from '../character/miExpressionRig';
 import {
@@ -377,6 +380,10 @@ export function ChibiCharacter() {
 
   const headingRef = useRef(0);
   const prevHeadingRef = useRef(0);
+  const prevHorizSpeedRef = useRef(0);
+  const prevBodyRecoilSeqRef = useRef(0);
+  const chatTiltSignRef = useRef(1);
+  const prevChatEngagedRef = useRef(false);
   const prevHugPhaseRef = useRef(avatarHugState.phase);
   const walkSpeedRampRef = useRef({ value: 0, vel: { value: 0 } });
   const bankRollSpringRef = useRef({ value: 0, vel: { value: 0 } });
@@ -898,11 +905,13 @@ export function ChibiCharacter() {
     const hesitationMult =
       hesitation > 0.48 && hesWave > 0.78 ? Math.max(0.28, 1 - hesitation * 0.72) : 1;
     const agencyBoost = miAgencyEngine.getSnapshot().speedBoostMultiplier;
+    const carryWeightNow = carouselLiveRef.enabled ? carouselLiveRef.carryWeight : 0;
     const walkSpeed =
       baseWalkSpeed *
       strideCadence *
       hesitationMult *
       agencyBoost *
+      (1.0 - carryWeightNow * 0.24) *
       (anim.isNapping ? 0.6 : 1);
 
     // 1a. Direct WASD / Arrow-Key strolling
@@ -1024,7 +1033,7 @@ export function ChibiCharacter() {
       const beat = Math.floor(walkCycleRef.current / Math.PI);
       if (beat !== lastStepBeatRef.current) {
         lastStepBeatRef.current = beat;
-        soundEngine.playFootstep();
+        soundEngine.playFootstep(carryWeightNow);
         if (activeStepSpeed > 0.5) {
           footstepPuffBus.emit(anim.position[0], anim.position[2], (dx / len) * activeStepSpeed, (dz / len) * activeStepSpeed, 0.9);
         }
@@ -1077,7 +1086,7 @@ export function ChibiCharacter() {
         const beat = Math.floor(walkCycleRef.current / Math.PI);
         if (beat !== lastStepBeatRef.current) {
           lastStepBeatRef.current = beat;
-          soundEngine.playFootstep();
+          soundEngine.playFootstep(carryWeightNow);
           if (activeStepSpeed > 0.55) {
             footstepPuffBus.emit(
               anim.position[0],
@@ -1099,6 +1108,25 @@ export function ChibiCharacter() {
     anim.velocity[0] = (anim.position[0] - prevX) / safeDt;
     anim.velocity[1] = (anim.position[2] - prevZ) / safeDt;
     const horizSpeed = Math.hypot(anim.velocity[0], anim.velocity[1]);
+    // Real acceleration/deceleration inertia pitch (lean forward on start, carry momentum & settle on stop!)
+    const rawAccelFwd = (horizSpeed - prevHorizSpeedRef.current) / safeDt;
+    prevHorizSpeedRef.current = horizSpeed;
+    const bodyAccelPitch = THREE.MathUtils.clamp(rawAccelFwd * 0.032, -0.12, 0.14);
+
+    // Expire transient lift/throw effort phase cleanly & trigger body recoil impulses (bumps, bonks, heaves)
+    const nowPhysMs = performance.now();
+    if (
+      carouselLiveRef.carryEffortPhase !== 'none' &&
+      carouselLiveRef.carryEffortPhase !== 'holding' &&
+      nowPhysMs >= carouselLiveRef.carryEffortUntil
+    ) {
+      carouselLiveRef.carryEffortPhase =
+        carouselLiveRef.carriedObject !== 'none' ? 'holding' : 'none';
+    }
+    if (carouselLiveRef.bodyRecoilSeq !== prevBodyRecoilSeqRef.current) {
+      prevBodyRecoilSeqRef.current = carouselLiveRef.bodyRecoilSeq;
+      miRig.triggerPop(carouselLiveRef.bodyRecoilSquash || -0.09);
+    }
 
     // Compute subtle velocity-driven forward lean (±4°) and turn banking (±4°)
     let dHeading = headingRef.current - prevHeadingRef.current;
@@ -1226,6 +1254,17 @@ export function ChibiCharacter() {
     let rawWaypointTilt = 0;
     let immediateGaze = false;
 
+    const isUserEngagedInChat =
+      Boolean(anim.chatFocused) ||
+      (anim.userTypingAt ? Date.now() - anim.userTypingAt < 14_000 : false) ||
+      anim.isTypingSpeech ||
+      storeState.isThinking ||
+      storeState.speechVisible;
+
+    if (isUserEngagedInChat && idleGazeQueueRef.current.length > 0) {
+      idleGazeQueueRef.current = [];
+    }
+
     let miGazeIsOnAvatar = false;
     if (
       tune.avatar.avatarEnabled &&
@@ -1246,7 +1285,7 @@ export function ChibiCharacter() {
       _walkLookTuple[2] = anim.targetPosition[2];
       rawLookPoint = _walkLookTuple;
       immediateGaze = true;
-    } else if (anim.gazeQueue.length > 0) {
+    } else if (anim.gazeQueue.length > 0 && !isUserEngagedInChat) {
       const res = advanceGazeQueue(anim.gazeQueue, animGazeElapsedRef.current, dt);
       animGazeElapsedRef.current = res.nextElapsed;
       if (res.active) {
@@ -1254,7 +1293,7 @@ export function ChibiCharacter() {
         rawWaypointTilt = res.active.tilt ?? 0;
         immediateGaze = true;
       }
-    } else if (anim.lookTarget) {
+    } else if (anim.lookTarget && !anim.chatFocused) {
       rawLookPoint = anim.lookTarget;
       immediateGaze = true;
       if (
@@ -1267,15 +1306,15 @@ export function ChibiCharacter() {
       ) {
         miGazeIsOnAvatar = true;
       }
-    } else if (!walkingNow && anim.butterflyFocusPos && anim.butterflyPerchOnMi) {
+    } else if (!walkingNow && anim.butterflyFocusPos && anim.butterflyPerchOnMi && !isUserEngagedInChat) {
       rawLookPoint = anim.butterflyFocusPos;
     } else if (
       tune.senses.lookAtUserWhileChatting &&
-      (anim.isTypingSpeech || storeState.isThinking) &&
-      !anim.isDrawing
+      isUserEngagedInChat &&
+      !anim.isDrawing &&
+      !anim.isNapping
     ) {
-      // Pinpoint 3D world eye contact: look directly at the playable User Avatar's head when active,
-      // otherwise look directly into the user's camera.
+      // Pinpoint 3D world eye contact while user is typing or conversing: calmly face you with zero fidgeting
       if (tune.avatar.avatarEnabled && userAvatarState.active) {
         _gazeWorldTuple[0] = userAvatarState.headPos[0];
         _gazeWorldTuple[1] = userAvatarState.headPos[1];
@@ -1334,7 +1373,9 @@ export function ChibiCharacter() {
       } else {
         idleGlanceTimerRef.current -= dt;
         if (idleGlanceTimerRef.current <= 0) {
-          idleGlanceTimerRef.current = 2.6 + Math.random() * 3.8;
+          idleGlanceTimerRef.current = carouselLiveRef.enabled
+            ? 9.5 + Math.random() * 7.0
+            : 2.6 + Math.random() * 3.8;
           const floorBridge = worldStore.canvases.floor;
           const floorHasInk = floorBridge ? floorBridge.hasInk() : false;
           const floorCentroid = floorHasInk ? floorBridge?.getInkCentroidWorld() ?? null : null;
@@ -1417,7 +1458,7 @@ export function ChibiCharacter() {
         !walkingNow &&
         !benchSeatedNow &&
         (Math.abs(_localLookOut.rawYaw) > bodyFollowRad ||
-          anim.isTypingSpeech ||
+          isUserEngagedInChat ||
           anim.isDrawing ||
           anim.isWindingCarousel)
       ) {
@@ -1485,19 +1526,20 @@ export function ChibiCharacter() {
     const gazeAvoid = safeNum(rig.gazeAvoidance, 0, 0, 1);
 
     // Only apply ambient MoE head/eye wander when NOT locked onto an exact 3D focus point
-    if (!anim.isDrawing && !activeLookPoint) {
+    const wanderScale = isUserEngagedInChat ? 0.0 : carouselLiveRef.enabled ? 0.28 : 0.85;
+    if (!anim.isDrawing && !activeLookPoint && wanderScale > 0.01) {
       targetHeadYaw = THREE.MathUtils.clamp(
-        targetHeadYaw + rigHeadYaw * 0.85,
+        targetHeadYaw + rigHeadYaw * wanderScale,
         -HEAD_YAW_CLAMP_RAD,
         HEAD_YAW_CLAMP_RAD,
       );
       targetHeadPitch = THREE.MathUtils.clamp(
-        targetHeadPitch + rigHeadPitch * 0.85,
+        targetHeadPitch + rigHeadPitch * wanderScale,
         HEAD_PITCH_MIN_RAD,
         HEAD_PITCH_MAX_RAD,
       );
-      computedGazeX = THREE.MathUtils.clamp(computedGazeX + rigEyeDartX * 0.74, -0.96, 0.96);
-      computedGazeY = THREE.MathUtils.clamp(computedGazeY + rigEyeDartY * 0.68, -0.8, 0.88);
+      computedGazeX = THREE.MathUtils.clamp(computedGazeX + rigEyeDartX * wanderScale * 0.86, -0.96, 0.96);
+      computedGazeY = THREE.MathUtils.clamp(computedGazeY + rigEyeDartY * wanderScale * 0.8, -0.8, 0.88);
     }
 
     if (gazeAvoid > 0.32 && !anim.isDrawing && !activeLookPoint) {
@@ -1516,16 +1558,86 @@ export function ChibiCharacter() {
       computedGazeY = THREE.MathUtils.clamp(computedGazeY + shyStrength * 0.36, -0.8, 0.88);
     }
 
-    const moodTilt =
-      mood === 'confused'
-        ? 0.19
-        : mood === 'smug'
-          ? -0.08
-          : mood === 'curious'
-            ? 0.1
-            : musicPlayingNow
-              ? sampleAperiodicWave(t, 6.2) * 0.12
-              : 0;
+    // Context-Unique Weighted Head Tilts & Attentive Torso Leans (unique tilt & lean for every situation!)
+    if (isUserEngagedInChat && !prevChatEngagedRef.current) {
+      // Fresh gentle tilt direction each time a conversation starts so listening feels personal!
+      chatTiltSignRef.current = Math.random() < 0.5 ? 1 : -1;
+    }
+    prevChatEngagedRef.current = isUserEngagedInChat;
+
+    const focusId = anim.focusTarget?.id?.toLowerCase() ?? '';
+    const isMirrorFocus = focusId.includes('mirror');
+    const isFloorPropFocus =
+      focusId.includes('ball') ||
+      focusId.includes('block') ||
+      focusId.includes('cup') ||
+      focusId.includes('shell') ||
+      focusId.includes('tic') ||
+      focusId.includes('garden') ||
+      focusId.includes('flower') ||
+      focusId.includes('carousel');
+    const isTallFocus =
+      focusId.includes('tree') ||
+      focusId.includes('pine') ||
+      focusId.includes('butterfl') ||
+      focusId.includes('mailbox') ||
+      focusId.includes('sky');
+
+    let contextTiltRad = 0;
+    let contextLeanFwd = 0;
+    let contextLeanSide = 0;
+
+    if (isMirrorFocus && !walkingNow) {
+      // Ep 11 Mirror Test: deep alternating quizzical tilt (slowly switches side every ~3.6s as if testing reflection!)
+      const mirrorSide = Math.sin(t * 0.85) >= 0 ? 1 : -1;
+      contextTiltRad = mirrorSide * 0.22;
+      contextLeanFwd = 0.075;
+      contextLeanSide = -mirrorSide * 0.032;
+    } else if (isUserEngagedInChat && !anim.isDrawing && !anim.isNapping) {
+      // Warm attentive listening lean + steady personal head tilt while talking/typing
+      contextTiltRad = chatTiltSignRef.current * 0.095;
+      contextLeanFwd = 0.052;
+      contextLeanSide = -chatTiltSignRef.current * 0.022;
+    } else if (isFloorPropFocus && !walkingNow) {
+      // Peering down curiously at a small prop on the disc
+      contextTiltRad = 0.155;
+      contextLeanFwd = 0.088;
+      contextLeanSide = -0.025;
+    } else if (isTallFocus && !walkingNow) {
+      // Wonder tilt looking up at pine tree / butterflies / mailbox
+      contextTiltRad = -0.135;
+      contextLeanFwd = -0.042;
+      contextLeanSide = 0.028;
+    } else if (musicPlayingNow && !walkingNow) {
+      // Dreamy slow weighted sway-tilt listening to Carousel 01
+      const waltzPulse = Math.sin(t * 1.65);
+      contextTiltRad = waltzPulse * 0.145;
+      contextLeanSide = -waltzPulse * 0.038;
+      contextLeanFwd = 0.022;
+    }
+
+    // Emotion-weighted head tilt & torso lean overlays (synced 1:1 with live Brain Observatory mood!)
+    let moodTilt = contextTiltRad;
+    if (mood === 'confused' || domEmotion === 'curious') {
+      moodTilt += contextTiltRad === 0 ? 0.165 : 0.04;
+      contextLeanFwd += 0.038;
+    } else if (mood === 'smug' || domEmotion === 'smug' || domEmotion === 'mischievous') {
+      moodTilt = -0.115;
+      contextLeanSide += 0.052;
+      contextLeanFwd -= 0.03;
+    } else if (mood === 'annoyed' || domEmotion === 'pouty' || domEmotion === 'sulky') {
+      moodTilt = -0.135;
+      contextLeanSide -= 0.042;
+      contextLeanFwd += 0.032;
+    } else if (mood === 'sad' || domEmotion === 'lonely' || domEmotion === 'wistful') {
+      moodTilt = 0.125;
+      contextLeanFwd += 0.068;
+      contextLeanSide -= 0.024;
+    } else if (mood === 'surprised' || domEmotion === 'startled') {
+      moodTilt = 0.11;
+      contextLeanFwd -= 0.078;
+    }
+
     const moodPitch =
       anim.isDrawing && anim.drawingCanvas === 'floor'
         ? 0.34
@@ -1533,11 +1645,15 @@ export function ChibiCharacter() {
           ? 0.08
           : anim.isNapping
             ? 0.26 + sampleAperiodicWave(t, 3.2) * 0.03
-            : mood === 'sad'
-              ? 0.11
-              : mood === 'sleepy'
-                ? 0.18 + sampleAperiodicWave(t, 4.4) * 0.045
-                : 0;
+            : mood === 'sad' || domEmotion === 'lonely' || domEmotion === 'wistful'
+              ? 0.135
+              : mood === 'annoyed' || domEmotion === 'pouty' || domEmotion === 'sulky'
+                ? 0.095
+                : mood === 'smug' || domEmotion === 'smug'
+                  ? -0.065
+                  : mood === 'sleepy' || domEmotion === 'sleepy_drowsy'
+                    ? 0.18 + sampleAperiodicWave(t, 4.4) * 0.045
+                    : 0;
 
     const nowPerfMs = performance.now();
     const nowWallMs = Date.now();
@@ -1576,9 +1692,7 @@ export function ChibiCharacter() {
       avatarHugState.phase === 'none';
 
     const hasActiveChatOrReactionNow =
-      storeState.isThinking ||
-      anim.isTypingSpeech ||
-      storeState.speechVisible ||
+      isUserEngagedInChat ||
       nowPerfMs < anim.bonkedUntil ||
       nowPerfMs < anim.pokeReactionUntil ||
       nowPerfMs < anim.caressEmotionUntil ||
@@ -1674,7 +1788,8 @@ export function ChibiCharacter() {
       caressLeanRemMs > 0
         ? anim.caressLeanDir * 0.16 * Math.min(1, caressLeanRemMs / 280)
         : 0;
-    const microLean = sampleMicroShift(t, 1.4);
+    const fidgetCalmScale = isUserEngagedInChat ? 0.0 : carouselLiveRef.enabled ? 0.25 : 1.0;
+    const microLean = sampleMicroShift(t, 1.4) * fidgetCalmScale;
     const targetHeadRoll = THREE.MathUtils.clamp(
       moodTilt +
         thinkingOut.headRollRad +
@@ -1682,7 +1797,7 @@ export function ChibiCharacter() {
         waypointTilt +
         caressLeanRoll +
         microLean * 0.035 +
-        rigHeadRoll,
+        rigHeadRoll * fidgetCalmScale,
       -0.45,
       0.45,
     );
@@ -1731,8 +1846,7 @@ export function ChibiCharacter() {
       const idleRollOverlay =
         (walkingNow ? bankRollSpringRef.current.value : bankRollSpringRef.current.value * 0.25) +
         thinkingOut.torsoShiftRollRad +
-        idleFidget.weightShiftRollRad +
-        idleFidget.toeSwayPhase * 0.022;
+        (idleFidget.weightShiftRollRad + idleFidget.toeSwayPhase * 0.022) * fidgetCalmScale;
       rootRef.current.rotation.z = idleRollOverlay;
     }
 
@@ -1768,11 +1882,22 @@ export function ChibiCharacter() {
     prevManualOverrideRef.current = manualOverride;
 
     // 5. Strict 2-Tier Expression Priority Stack (zero allocations, zero setState)
+    const isCarryingCarouselObjNow =
+      carouselLiveRef.enabled &&
+      (carouselLiveRef.carriedObject !== 'none' || storeState.portableLanternCarried);
     const activeHeldProp = anim.isDrawing
       ? 'brush'
-      : storeState.mailboxOpen && anim.heldProp === 'none'
-        ? 'letter'
-        : anim.heldProp;
+      : isCarryingCarouselObjNow
+        ? 'none'
+        : (storeState.mailboxOpen || (carouselLiveRef.enabled && carouselLiveRef.hasActiveMail)) &&
+            anim.heldProp === 'none'
+          ? 'letter'
+          : anim.heldProp === 'letter' &&
+              carouselLiveRef.enabled &&
+              !carouselLiveRef.hasActiveMail &&
+              !storeState.mailboxOpen
+            ? 'none'
+            : anim.heldProp;
     const isBonkedNow = nowPerfMs < anim.bonkedUntil;
     const isPokeReactionNow = nowPerfMs < anim.pokeReactionUntil;
     const isCaressReactionNow = !isPokeReactionNow && nowPerfMs < anim.caressEmotionUntil;
@@ -1790,19 +1915,47 @@ export function ChibiCharacter() {
       anim.isCrouching ||
       Boolean(anim.focusTarget && !walkingNow && anim.focusTarget.id !== 'sky') ||
       Boolean(anim.lookTarget && !walkingNow && (mood === 'curious' || storeState.mailboxOpen));
-    const isLateNightLowEnergy =
-      (anim.circadianHour >= 22.0 || anim.circadianHour < 5.5) && anim.ambientLightLevel < 0.35;
+    const energyLive = miBrainRuntime.getEnergyLevel();
+    const dreamyLive = moeWeightsLive[4] ?? 0.15;
+    // Never force sleep expression solely from real-world wall clock when she isn't genuinely dreamy/low-energy!
+    const isLateNightLowEnergy = carouselLiveRef.enabled
+      ? carouselLiveRef.era === 'twilight' && (energyLive < 0.28 || dreamyLive >= 0.38)
+      : (anim.circadianHour >= 22.0 || anim.circadianHour < 5.5) &&
+        anim.ambientLightLevel < 0.35 &&
+        energyLive < 0.42;
     const isHurryingNow = walkingNow && walkSpeed > 2.35;
 
-    const restingBase = anim.isNapping
+    // 1:1 Single-Source-of-Truth Emotion Sync between Brain Observatory (`domEmotion`) and 3D Face!
+    // Prevents Brain Observatory showing "lonely" / "pouty" while her face smiles, AND never forces
+    // closed sleeping eyes unless she is genuinely napping or very dreamy/low-energy!
+    const brainMoodSyncPreset: MiExpressionPresetId | null =
+      carouselLiveRef.enabled && carouselLiveRef.era === 'white_void'
+        ? 'lonely_wistful'
+        : domEmotion === 'lonely' || domEmotion === 'wistful' || domEmotion === 'sad'
+          ? 'lonely_wistful'
+          : domEmotion === 'sulky'
+            ? 'huffy_glare'
+            : domEmotion === 'pouty'
+              ? 'pouty_cheeks'
+              : domEmotion === 'sleepy_drowsy' && (anim.isNapping || energyLive < 0.30 || dreamyLive >= 0.38)
+                ? anim.isNapping
+                  ? 'sleepy_heavy'
+                  : 'daydreaming'
+                : domEmotion === 'shy' || domEmotion === 'bashful_flustered'
+                  ? 'shy_avert'
+                  : domEmotion === 'smug' || domEmotion === 'mischievous'
+                    ? 'smug_cat'
+                    : null;
+
+    const restingBase: MiExpressionPresetId = anim.isNapping
       ? 'sleepy_heavy'
       : anim.isDrawing || storeState.isThinking
         ? 'listening_intently'
         : isWatchingButterflyNow || isInspectingNow || anim.isSwingingNet || anim.isWindingCarousel
           ? 'curious_headtilt'
           : isLateNightLowEnergy
-            ? 'sleepy_heavy'
-            : 'neutral';
+            ? 'daydreaming'
+            : brainMoodSyncPreset ?? 'neutral';
 
     // Tick two-tier emotional continuity engine (Layer A acute + Layer B lingering grudge/afterglow + anti-jitter dwell)
     const emoRes = miEmotionState.tick(
@@ -1812,6 +1965,24 @@ export function ChibiCharacter() {
       isLateNightLowEnergy,
       emotionResRef.current,
     );
+
+    const rawLingering =
+      emoRes.layer === 'lingering' || emoRes.layer === 'acute' ? emoRes.preset : null;
+    const isBrainLowOrNegative =
+      brainMoodSyncPreset === 'lonely_wistful' ||
+      brainMoodSyncPreset === 'pouty_cheeks' ||
+      brainMoodSyncPreset === 'huffy_glare' ||
+      brainMoodSyncPreset === 'sleepy_heavy';
+    const isStaleWarmLingering =
+      rawLingering === 'gentle_smile' ||
+      rawLingering === 'soft_content' ||
+      rawLingering === 'beaming_joy' ||
+      rawLingering === 'adore_brief' ||
+      rawLingering === 'cozy_warm';
+    const syncedLingering =
+      isBrainLowOrNegative && (!rawLingering || isStaleWarmLingering)
+        ? brainMoodSyncPreset
+        : rawLingering ?? brainMoodSyncPreset;
 
     const epIn = exprPriorityInRef.current;
     epIn.nowMs = nowPerfMs;
@@ -1830,8 +2001,7 @@ export function ChibiCharacter() {
     epIn.reactionEmoteGlyph = anim.reactionEmoteGlyph;
     epIn.isQuestionEmoteNow = isQuestionEmoteNow;
     epIn.showEmoteGlyphs = storeState.settings.showEmoteGlyphs;
-    epIn.lingeringEmotion =
-      emoRes.layer === 'lingering' || emoRes.layer === 'acute' ? emoRes.preset : null;
+    epIn.lingeringEmotion = syncedLingering;
     epIn.microExpression =
       shyOut.requestShyMicroExpression || postDrawOut.requestShyMicroExpression ? 'shy' : null;
     epIn.isNapping = anim.isNapping;
@@ -1866,6 +2036,19 @@ export function ChibiCharacter() {
     );
     const liveEmotion = transition.emotion;
     anim.liveRigEmotion = liveEmotion;
+
+    // Publish 100% synced live nuanced emotion (Status Card = Brain Observatory = 3D Face!)
+    const affect4D = miBrainRuntime.getAffective4DRef();
+    const syncedMood = miEmotionState.publishLiveSyncedMood({
+      facePreset: liveEmotion,
+      brainDominant: domEmotion,
+      brainSecondary: miBrainRuntime.getSecondaryEmotion(),
+      attitude: miBrainRuntime.getAttitudeStance(),
+      rawLayer: exprPriority.tier === 'reaction' ? 'acute' : emoRes.layer,
+      arousal: affect4D.arousal,
+      valence: affect4D.valence,
+      nowMs: Date.now(),
+    });
 
     if (manualOverride && manualChanged) {
       miRig.triggerPop(0.05);
@@ -1950,8 +2133,24 @@ export function ChibiCharacter() {
         : exprPriority.tier === 'reaction'
           ? exprPriority.emotion
           : null;
-    rIn.secondaryTint = anim.manualSecondaryEmotion;
-    rIn.secondaryWeight = anim.manualSecondaryEmotion ? 0.45 : 0;
+    // Resolve exact live secondary emotional undertone (manual override > emotional-continuity blend > preset pair)
+    const livePair = mapPresetToEmotionPair(
+      exprPriority.tier === 'reaction' ? exprPriority.emotion : (emoRes.layer === 'lingering' ? emoRes.preset : restingBase),
+      domEmotion,
+      miBrainRuntime.getSecondaryEmotion(),
+      miEmotionState.getGrudgeScore(),
+    );
+    const activeSecondaryTint = anim.manualSecondaryEmotion
+      ? anim.manualSecondaryEmotion
+      : emoRes.secondaryTint ?? livePair.secondaryPreset;
+    const activeSecondaryWeight = anim.manualSecondaryEmotion
+      ? 0.45
+      : emoRes.secondaryTint
+        ? emoRes.secondaryWeight
+        : livePair.secondaryWeight;
+
+    rIn.secondaryTint = activeSecondaryTint;
+    rIn.secondaryWeight = activeSecondaryTint ? activeSecondaryWeight : 0;
     rIn.moeWeights = miBrainRuntime.getExpertWeightsRef();
     rIn.gazeX = idleGlanceCurrentRef.current[0];
     rIn.gazeY = idleGlanceCurrentRef.current[1];
@@ -2015,6 +2214,35 @@ export function ChibiCharacter() {
       postDrawOut.shoulderTuck,
     );
 
+    const effectiveWearHat = carouselLiveRef.enabled
+      ? carouselLiveRef.yumiWearHat
+      : storeState.settings.wearHat;
+
+    // Sync portable lantern carry weight cleanly with carouselLiveRef
+    const effectiveCarriedWorldObj =
+      carouselLiveRef.enabled && carouselLiveRef.carriedObject !== 'none'
+        ? carouselLiveRef.carriedObject
+        : carouselLiveRef.enabled && storeState.portableLanternCarried
+          ? 'lantern'
+          : 'none';
+
+    // Never let a paper letter stay stuck in Yumi's hands once she grabs something else or closes the mail!
+    if (
+      (anim.heldProp === 'letter' || storeState.heldProp === 'letter') &&
+      (effectiveCarriedWorldObj !== 'none' ||
+        anim.isDrawing ||
+        anim.isWindingCarousel ||
+        anim.isSwingingNet ||
+        (carouselLiveRef.enabled && !carouselLiveRef.hasActiveMail && !storeState.mailboxOpen))
+    ) {
+      worldStore.clearHeldPropSilently('letter');
+    }
+
+    const effectiveCarryWeight =
+      effectiveCarriedWorldObj === 'lantern' && carouselLiveRef.carriedObject === 'none'
+        ? 0.65
+        : carouselLiveRef.carryWeight;
+
     miRig.update(dt, {
       emotion: liveEmotion,
       isWalking: walkingNow,
@@ -2025,25 +2253,60 @@ export function ChibiCharacter() {
       isCarouselSwaying: musicPlayingNow && !walkingNow,
       isInspecting: isInspectingNow,
       isDrawing: anim.isDrawing,
-      isCarrying: anim.isCarrying,
+      isCarrying: anim.isCarrying || effectiveCarriedWorldObj !== 'none',
       isWindingCarousel: anim.isWindingCarousel,
       isSwingingNet: anim.isSwingingNet,
-      heldProp: activeHeldProp,
-      emoteGlyphOverride: emoteOverride,
+      heldProp:
+        effectiveCarriedWorldObj !== 'none'
+          ? 'none'
+          : anim.heldProp === 'none' && carouselLiveRef.enabled && carouselLiveRef.hasActiveMail
+            ? 'letter'
+            : activeHeldProp === 'letter' &&
+                carouselLiveRef.enabled &&
+                !carouselLiveRef.hasActiveMail &&
+                !storeState.mailboxOpen
+              ? 'none'
+              : activeHeldProp,
+      carriedWorldObject: effectiveCarriedWorldObj,
+      carryWeight: effectiveCarryWeight,
+      carryEffortPhase: carouselLiveRef.carryEffortPhase,
+      bodyAccelPitch,
+      contextLeanFwd,
+      contextLeanSide,
+      emoteGlyphOverride:
+        carouselLiveRef.enabled && storeState.isThinking ? 'none' : emoteOverride,
       emoteTriggerSeq,
       isThinking: storeState.isThinking,
       isSpeaking: anim.isTypingSpeech,
       speakOpen,
 
-      cloakStyle: storeState.settings.cloakStyle,
-      wearHat: storeState.settings.wearHat,
-      hatStyle: storeState.settings.hatStyle,
-      halftoneEnabled: storeState.settings.halftoneEnabled,
+      cloakStyle: carouselLiveRef.enabled ? 'split' : storeState.settings.cloakStyle,
+      wearHat: effectiveWearHat,
+      hatStyle: carouselLiveRef.enabled ? 'sunhat' : storeState.settings.hatStyle,
+      halftoneEnabled: carouselLiveRef.enabled ? true : storeState.settings.halftoneEnabled,
       showEmoteGlyphs: storeState.settings.showEmoteGlyphs,
-      outfitTheme: storeState.settings.outfitTheme,
-      hairColorHex: mapHairColorToHex(storeState.settings.hairColor),
+      outfitTheme: carouselLiveRef.enabled ? 'plum' : storeState.settings.outfitTheme,
+      hairColorHex: carouselLiveRef.enabled
+        ? '#35356d'
+        : mapHairColorToHex(storeState.settings.hairColor),
       outlineThickness: tune.world.inkOutlineThickness,
-      nightFactor: computeNightFactor(anim.ambientLightLevel),
+      carouselMode: carouselLiveRef.enabled,
+      secondaryEmotion: syncedMood.secondary,
+      secondaryWeight: syncedMood.secondaryWeight,
+      isDizzy:
+        carouselLiveRef.enabled &&
+        (nowPerfMs < carouselLiveRef.yumiDizzyUntil || isBonkedNow),
+      isPeeking:
+        carouselLiveRef.enabled && nowPerfMs < carouselLiveRef.yumiPeekingUntil,
+      isCheering:
+        carouselLiveRef.enabled && nowPerfMs < carouselLiveRef.yumiCheeringUntil,
+      nightFactor: carouselLiveRef.enabled
+        ? carouselLiveRef.era === 'twilight'
+          ? 0.48
+          : carouselLiveRef.era === 'ep12_winter'
+            ? 0.08
+            : 0.0
+        : computeNightFactor(anim.ambientLightLevel),
 
       headYawOffset: eyesFirstOut.headYaw,
       headPitchOffset: eyesFirstOut.headPitch,
@@ -2284,6 +2547,13 @@ export function ChibiCharacter() {
       anim.handPerchWorldPos[1] = _vecA.y;
       anim.handPerchWorldPos[2] = _vecA.z;
 
+      // Exact live midpoint between Yumi's left & right white sphere hands for physical 3D object carrying!
+      miRig.leftHand.getWorldPosition(_vecA);
+      miRig.rightHand.getWorldPosition(_headWorldPos);
+      carouselLiveRef.carryAnchorWorldPos[0] = (_vecA.x + _headWorldPos.x) * 0.5;
+      carouselLiveRef.carryAnchorWorldPos[1] = (_vecA.y + _headWorldPos.y) * 0.5;
+      carouselLiveRef.carryAnchorWorldPos[2] = (_vecA.z + _headWorldPos.z) * 0.5;
+
       // Exact live eye/head gaze origin matching Mi's 3D headPivot orientation
       miRig.headPivot.getWorldPosition(_headWorldPos);
       miRig.headPivot.getWorldQuaternion(_headWorldQuat);
@@ -2403,7 +2673,7 @@ export function ChibiCharacter() {
       const cs = moodCloudScaleRef.current;
       moodCloudRef.current.visible = !singleEmoteSlotBusy && cs > 0.025;
       if (cs > 0.025) {
-        const cloudBaseY = storeState.settings.wearHat ? 2.02 : 1.84;
+        const cloudBaseY = effectiveWearHat ? 2.02 : 1.84;
         moodCloudRef.current.position.set(
           Math.sin(t * 1.1) * 0.03,
           cloudBaseY + Math.sin(t * 1.8) * 0.025,
@@ -2444,7 +2714,7 @@ export function ChibiCharacter() {
     const cloudLift = moodCloudScaleRef.current > 0.15 ? 0.44 * moodCloudScaleRef.current : 0;
     _proj.set(
       anim.position[0],
-      sitLift + (storeState.settings.wearHat ? 2.52 : 2.32) + cloudLift,
+      sitLift + (effectiveWearHat ? 2.52 : 2.32) + cloudLift,
       anim.position[2],
     );
     _proj.project(camera);

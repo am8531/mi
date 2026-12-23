@@ -27,6 +27,14 @@ import { soundEngine } from './audio/soundEngine';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { useWorldStore, worldStore } from './store/worldStore';
 import { useWorldEditStore, worldEditStore } from './store/worldEditStore';
+import { carouselStore, useCarouselStore } from './store/carouselStore';
+import { carouselYumiNet } from './brain/carouselYumiNet';
+import { CarouselHud } from './ui/CarouselHud';
+import {
+  CAROUSEL_DAYLIGHT_VOID,
+  CAROUSEL_TWILIGHT_SKY,
+  CAROUSEL_WINTER_SKY,
+} from './scene/carouselMaterials';
 
 interface CapacitorAppPluginLike {
   addListener?: (
@@ -38,7 +46,10 @@ interface CapacitorAppPluginLike {
 
 function hasAnyOpenOverlay(): boolean {
   const st = worldStore.getState();
+  const cs = carouselStore.getSnapshot();
   return (
+    Boolean(cs.activeMailCard) ||
+    cs.creatorDrawerOpen ||
     st.zenMode ||
     st.activeDrawer !== 'none' ||
     st.drawMode ||
@@ -48,6 +59,15 @@ function hasAnyOpenOverlay(): boolean {
 }
 
 function closeTopOpenOverlay(): boolean {
+  const cs = carouselStore.getSnapshot();
+  if (cs.activeMailCard) {
+    carouselStore.openMailCard(null);
+    return true;
+  }
+  if (cs.creatorDrawerOpen) {
+    carouselStore.setCreatorDrawerOpen(false);
+    return true;
+  }
   const st = worldStore.getState();
   if (st.zenMode) {
     worldStore.setZenMode(false);
@@ -91,10 +111,26 @@ export default function App() {
   const avatarEnabled = useMiTuneConfig().avatar.avatarEnabled;
   const editMode = useWorldEditStore().editMode;
   const inspectorOpen = useFirstPersonVision().inspectorOpen;
+  const carousel = useCarouselStore();
   const isOnline = useOnlineStatus();
   const hasOverlayGuardRef = useRef(false);
 
-  const anyOverlayOpen = zenMode || activeDrawer !== 'none' || drawMode || editMode || inspectorOpen;
+  const isCarouselHud = carousel.enabled && !carousel.showLegacyHud;
+  const anyOverlayOpen =
+    Boolean(carousel.activeMailCard) ||
+    carousel.creatorDrawerOpen ||
+    zenMode ||
+    activeDrawer !== 'none' ||
+    drawMode ||
+    editMode ||
+    inspectorOpen;
+  const mainBgHex = carousel.enabled
+    ? carousel.era === 'ep12_winter'
+      ? CAROUSEL_WINTER_SKY
+      : carousel.era === 'twilight'
+        ? CAROUSEL_TWILIGHT_SKY
+        : CAROUSEL_DAYLIGHT_VOID
+    : '#f8f7f3';
 
   // Push a lightweight history guard state whenever an overlay opens so Android Back / browser Back
   // closes Settings, Draw, Notes, Pocket, or Inside Mi's Head before exiting the APK.
@@ -141,6 +177,12 @@ export default function App() {
       (
         window as unknown as { __miBrainWorker?: typeof miBrainWorker }
       ).__miBrainWorker = miBrainWorker;
+      (
+        window as unknown as { __carouselStore?: typeof carouselStore }
+      ).__carouselStore = carouselStore;
+      (
+        window as unknown as { __carouselYumiNet?: typeof carouselYumiNet }
+      ).__carouselYumiNet = carouselYumiNet;
     }
     const unlockAudio = () => soundEngine.unlock();
     const onKeyDown = (e: KeyboardEvent) => {
@@ -230,7 +272,9 @@ export default function App() {
 
   return (
     <main
-      className="relative w-full h-full overflow-hidden bg-[#f8f7f3]"
+      className="relative w-full h-full overflow-hidden"
+      style={{ backgroundColor: mainBgHex }}
+      data-carousel-mode={carousel.enabled ? carousel.era : 'legacy'}
       data-mood={mood}
       data-draw-mode={drawMode ? 'on' : 'off'}
       data-prop-count={propCount}
@@ -252,8 +296,8 @@ export default function App() {
       {/* Full-viewport 3D floating sketchbook world */}
       <SketchbookWorld />
 
-      {/* Subtle animated paper-grain texture overlay */}
-      {paperGrainEnabled && (
+      {/* Subtle animated paper-grain texture overlay (Legacy Meadow only) */}
+      {paperGrainEnabled && !carousel.enabled && (
         <div className="paper-grain-overlay" aria-hidden="true" />
       )}
 
@@ -273,19 +317,47 @@ export default function App() {
 
       {/* Minimalist tactile editorial UI overlays (hidden cleanly in Zen / Photo Mode) */}
       {!zenMode ? (
-        <>
-          {!editMode && <SpeechBubble />}
-          <UserSubtitle />
-          <WorldEditOverlay />
-          {!drawMode && !editMode && <MiBrainObservatory />}
-          {!editMode && <DrawToolbar />}
-          {!editMode && <GiftDrawer />}
-          {!editMode && <NotebookModal />}
-          <SettingsModal />
-          <CameraJoystickOverlay />
-          <AvatarActionOverlay />
-          {!editMode && <InputDock />}
-        </>
+        isCarouselHud ? (
+          <>
+            {!editMode && <SpeechBubble />}
+            <WorldEditOverlay />
+            {!editMode && <CarouselHud />}
+            {!drawMode && !editMode && <MiBrainObservatory />}
+            {!editMode && <DrawToolbar />}
+            {!editMode && <GiftDrawer />}
+            {!editMode && <NotebookModal />}
+            <SettingsModal />
+            <CameraJoystickOverlay />
+            <AvatarActionOverlay />
+          </>
+        ) : (
+          <>
+            {!editMode && <SpeechBubble />}
+            <UserSubtitle />
+            <WorldEditOverlay />
+            {!drawMode && !editMode && <MiBrainObservatory />}
+            {!editMode && <DrawToolbar />}
+            {!editMode && <GiftDrawer />}
+            {!editMode && <NotebookModal />}
+            <SettingsModal />
+            <CameraJoystickOverlay />
+            <AvatarActionOverlay />
+            {!editMode && <InputDock />}
+            {(!carousel.enabled || carousel.showLegacyHud) && !editMode && !drawMode && (
+              <button
+                type="button"
+                data-testid="return-to-carousel-btn"
+                onClick={() => {
+                  carouselStore.setEnabled(true);
+                  carouselStore.setShowLegacyHud(false);
+                }}
+                className="fixed top-3 right-3 z-50 min-h-[40px] px-3.5 py-2 rounded-xl bg-[#FAF8F2] text-[#1E1D20] hover:bg-white text-[12px] font-sketch-mono font-semibold border-[1.5px] border-[#1E1D20] shadow-[0_4px_14px_rgba(0,0,0,0.22)] cursor-pointer transition-all"
+              >
+                ← Project Carousel
+              </button>
+            )}
+          </>
+        )
       ) : (
         <button
           type="button"

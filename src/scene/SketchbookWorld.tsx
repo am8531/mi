@@ -90,6 +90,24 @@ import {
   isObjectActuallyVisible,
   pickSkyTapWhisper,
 } from './raycastVisibility';
+import {
+  CAROUSEL_DISC_RADIUS,
+  carouselLiveRef,
+  useCarouselStore,
+} from '../store/carouselStore';
+import {
+  CAROUSEL_DAYLIGHT_VOID,
+  CAROUSEL_TWILIGHT_SKY,
+  CAROUSEL_WINTER_SKY,
+} from './carouselMaterials';
+import {
+  CarouselAtmosphere,
+  CarouselFloatingDisc,
+  CarouselMonochromeRocksAndSpikes,
+  CarouselSketchySun,
+  CarouselSnowAndFootprints,
+} from './CarouselWorldEnvironment';
+import { CarouselCanonicalProps } from './CarouselCanonicalProps';
 
 const NOOP_RAYCAST: THREE.Object3D['raycast'] = () => {};
 
@@ -2630,7 +2648,9 @@ function TripleTapInspectController() {
         // Skip sprites / sky / Mi's body radius
         if (h.object.type === 'Sprite') continue;
         const p = h.point;
-        const liveRadius = miConfigRef.current.world.clearingRadius;
+        const liveRadius = carouselLiveRef.enabled
+          ? CAROUSEL_DISC_RADIUS
+          : miConfigRef.current.world.clearingRadius;
         if (p.y > 4.0 || p.y < -0.3) continue;
         if (Math.hypot(p.x, p.z) > liveRadius + 0.4) continue;
         if (p.y > 0.12 && Math.hypot(p.x - miX, p.z - miZ) < 0.55) continue;
@@ -2765,6 +2785,8 @@ export function SketchbookWorld() {
   const [isPageHidden, setIsPageHidden] = useState(
     () => typeof document !== 'undefined' && document.hidden,
   );
+  const carousel = useCarouselStore();
+  const drawMode = useWorldStore((s) => s.drawMode);
   const timeOfDay = useWorldStore((s) => s.settings.timeOfDay);
   const weather = useWorldStore((s) => s.settings.weather);
   const ambientLife = useWorldStore((s) => s.settings.ambientLife);
@@ -2786,9 +2808,16 @@ export function SketchbookWorld() {
   const { focusLineEnabled } = useFirstPersonVision();
   const baseVignette = resolveFocusVignetteOpacity(cameraFocus);
   const focusBoost = Math.min(0.55, baseVignette * (focusVignettePct / 18));
-  const vignetteOpacity = editMode
+  const vignetteOpacity = carousel.enabled || editMode
     ? 0
     : Math.min(0.62, (warmPaperVignette ? 0.16 : 0) + focusBoost);
+  const canvasBgHex = carousel.enabled
+    ? carousel.era === 'ep12_winter'
+      ? CAROUSEL_WINTER_SKY
+      : carousel.era === 'twilight'
+        ? CAROUSEL_TWILIGHT_SKY
+        : CAROUSEL_DAYLIGHT_VOID
+    : '#f8f7f3';
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -2813,8 +2842,10 @@ export function SketchbookWorld() {
 
   return (
     <div
-      className="fixed inset-0 h-[100dvh] w-full z-0 select-none bg-[#f8f7f3]"
+      className="fixed inset-0 h-[100dvh] w-full z-0 select-none"
+      style={{ backgroundColor: canvasBgHex }}
       data-testid="world-canvas"
+      data-carousel-mode={carousel.enabled ? carousel.era : 'legacy'}
       data-paused={isWorldPaused ? 'true' : 'false'}
       data-throttled="false"
       data-camera-focus={cameraFocus}
@@ -2906,91 +2937,119 @@ export function SketchbookWorld() {
         <SoftwareWebGLPacer enabled={useDemandPacer} intervalMs={90} />
         <LiveRendererControls />
         <CameraSensoryBridge />
-        <WorldEditSceneController />
         <TripleTapInspectController />
-        <AtmosphereLighting shadowsEnabled={shadowsEnabled && !swWebGL} />
-        <SketchyInkSunAndMoon />
-        <SketchyPaperClouds />
 
-        <FloatingPaperIsland />
-        <DistantHorizonSilhouettes />
-        <LivingMeadowFoliage />
-        <FootstepDustPuffs />
-        <AmbientSunMotes />
-        <DynamicPerimeterFence />
-        <WalkRippleIndicator />
-        <Sketchbook3DFocusIndicator />
-        <TripleRingInspectRipple />
+        {carousel.enabled ? (
+          <>
+            <WorldEditSceneController />
+            <CarouselAtmosphere shadowsEnabled={shadowsEnabled && !swWebGL} />
+            <CarouselFloatingDisc />
+            <CarouselMonochromeRocksAndSpikes />
+            <CarouselSnowAndFootprints />
+            <CarouselSketchySun />
+            <CarouselCanonicalProps />
+            {carousel.era !== 'white_void' && <FootstepDustPuffs />}
+            <WalkRippleIndicator />
+            <Sketchbook3DFocusIndicator />
+            <TripleRingInspectRipple />
+            {carousel.era !== 'white_void' && (effectiveButterflyCount > 0 || hasCaughtButterfly) && (
+              <PerchingOrigamiButterflies />
+            )}
+            <StackablePhysicsBlocks />
+            {carousel.era !== 'white_void' && <FloorCanvas />}
+            {carousel.era !== 'white_void' && <InteractiveProps />}
+            <ChibiCharacter />
+            <UserAvatar />
+            <CameraRig />
+          </>
+        ) : (
+          <>
+            <WorldEditSceneController />
+            <AtmosphereLighting shadowsEnabled={shadowsEnabled && !swWebGL} />
+            <SketchyInkSunAndMoon />
+            <SketchyPaperClouds />
 
-        <EditableWorldProp id="bench" boundsIds={['bench']}>
-          <MinimalistInkBench />
-        </EditableWorldProp>
-        <EditableWorldProp id="mailbox" boundsIds={['mailbox']}>
-          <MinimalistInkMailbox />
-        </EditableWorldProp>
-        <EditableWorldProp id="blocks" boundsIds={['blocks']}>
-          <StackedGrayBlocks />
-        </EditableWorldProp>
-        <MinimalistStonesAndGrass />
-        <EditableWorldProp id="tree" boundsIds={['tree']}>
-          <SketchyInkTree />
-        </EditableWorldProp>
-        <EditableWorldProp id="streetlamp" boundsIds={['streetlamp', 'lamp']}>
-          <InkStreetLamp />
-        </EditableWorldProp>
-        <EditableWorldProp id="puddle" boundsIds={['puddle']}>
-          <RainPuddleAndPaperBoat />
-        </EditableWorldProp>
-        <EditableWorldProp id="sprout" boundsIds={['sprout']}>
-          <TinyPottedSprout />
-        </EditableWorldProp>
-        <EditableWorldProp id="books" boundsIds={['books']}>
-          <StackedStorybooksAndPencil />
-        </EditableWorldProp>
-        <EditableWorldProp id="carousel" boundsIds={['carousel']}>
-          <WindUpCarouselMusicBox />
-        </EditableWorldProp>
-        <EditableWorldProp id="gazebo" boundsIds={['gazebo']}>
-          <OctagonalLanternGazebo />
-        </EditableWorldProp>
-        <EditableWorldProp id="garden" boundsIds={['garden']}>
-          <FlowerGardenPatch />
-        </EditableWorldProp>
-        {(effectiveButterflyCount > 0 || hasCaughtButterfly) && <PerchingOrigamiButterflies />}
-        <StackablePhysicsBlocks />
-        <EditableWorldProp id="lantern" boundsIds={['lantern', 'portable_lantern']}>
-          <PortableWarmLantern />
-        </EditableWorldProp>
-        <EditableWorldProp id="chimes" boundsIds={['chimes']} ringRadius={0.82}>
-          <MeadowChimesStand />
-        </EditableWorldProp>
-        <EditableWorldProp id="pinwheel" boundsIds={['pinwheel']} ringRadius={0.74}>
-          <PaperPinwheelPatch />
-        </EditableWorldProp>
-        <EditableWorldProp id="telescope" boundsIds={['telescope']} ringRadius={0.76}>
-          <StargazingTelescope />
-        </EditableWorldProp>
-        <EditableWorldProp id="picnic" boundsIds={['picnic']} ringRadius={1.22}>
-          <CozyPicnicBlanket />
-        </EditableWorldProp>
-        <EditableWorldProp id="blocks_pile" boundsIds={['blocks_pile']} ringRadius={0.68}>
-          <ToyBlocksCluster />
-        </EditableWorldProp>
+            <FloatingPaperIsland />
+            <DistantHorizonSilhouettes />
+            <LivingMeadowFoliage />
+            <FootstepDustPuffs />
+            <AmbientSunMotes />
+            <DynamicPerimeterFence />
+            <WalkRippleIndicator />
+            <Sketchbook3DFocusIndicator />
+            <TripleRingInspectRipple />
 
-        <QuietAtmosphericParticles
-          timeOfDay={timeOfDay}
-          weather={weather}
-          ambientLife={ambientLife}
-        />
+            <EditableWorldProp id="bench" boundsIds={['bench']}>
+              <MinimalistInkBench />
+            </EditableWorldProp>
+            <EditableWorldProp id="mailbox" boundsIds={['mailbox']}>
+              <MinimalistInkMailbox />
+            </EditableWorldProp>
+            <EditableWorldProp id="blocks" boundsIds={['blocks']}>
+              <StackedGrayBlocks />
+            </EditableWorldProp>
+            <MinimalistStonesAndGrass />
+            <EditableWorldProp id="tree" boundsIds={['tree']}>
+              <SketchyInkTree />
+            </EditableWorldProp>
+            <EditableWorldProp id="streetlamp" boundsIds={['streetlamp', 'lamp']}>
+              <InkStreetLamp />
+            </EditableWorldProp>
+            <EditableWorldProp id="puddle" boundsIds={['puddle']}>
+              <RainPuddleAndPaperBoat />
+            </EditableWorldProp>
+            <EditableWorldProp id="sprout" boundsIds={['sprout']}>
+              <TinyPottedSprout />
+            </EditableWorldProp>
+            <EditableWorldProp id="books" boundsIds={['books']}>
+              <StackedStorybooksAndPencil />
+            </EditableWorldProp>
+            <EditableWorldProp id="carousel" boundsIds={['carousel']}>
+              <WindUpCarouselMusicBox />
+            </EditableWorldProp>
+            <EditableWorldProp id="gazebo" boundsIds={['gazebo']}>
+              <OctagonalLanternGazebo />
+            </EditableWorldProp>
+            <EditableWorldProp id="garden" boundsIds={['garden']}>
+              <FlowerGardenPatch />
+            </EditableWorldProp>
+            {(effectiveButterflyCount > 0 || hasCaughtButterfly) && <PerchingOrigamiButterflies />}
+            <StackablePhysicsBlocks />
+            <EditableWorldProp id="lantern" boundsIds={['lantern', 'portable_lantern']}>
+              <PortableWarmLantern />
+            </EditableWorldProp>
+            <EditableWorldProp id="chimes" boundsIds={['chimes']} ringRadius={0.82}>
+              <MeadowChimesStand />
+            </EditableWorldProp>
+            <EditableWorldProp id="pinwheel" boundsIds={['pinwheel']} ringRadius={0.74}>
+              <PaperPinwheelPatch />
+            </EditableWorldProp>
+            <EditableWorldProp id="telescope" boundsIds={['telescope']} ringRadius={0.76}>
+              <StargazingTelescope />
+            </EditableWorldProp>
+            <EditableWorldProp id="picnic" boundsIds={['picnic']} ringRadius={1.22}>
+              <CozyPicnicBlanket />
+            </EditableWorldProp>
+            <EditableWorldProp id="blocks_pile" boundsIds={['blocks_pile']} ringRadius={0.68}>
+              <ToyBlocksCluster />
+            </EditableWorldProp>
 
-        <FloorCanvas />
-        <EditableWorldProp id="easel" boundsIds={['easel']}>
-          <EaselProp />
-        </EditableWorldProp>
-        <InteractiveProps />
-        <ChibiCharacter />
-        <UserAvatar />
-        <CameraRig />
+            <QuietAtmosphericParticles
+              timeOfDay={timeOfDay}
+              weather={weather}
+              ambientLife={ambientLife}
+            />
+
+            <FloorCanvas />
+            <EditableWorldProp id="easel" boundsIds={['easel']}>
+              <EaselProp />
+            </EditableWorldProp>
+            <InteractiveProps />
+            <ChibiCharacter />
+            <UserAvatar />
+            <CameraRig />
+          </>
+        )}
       </Canvas>
 
       {/* Subtle warm paper & focus vignette overlay framing the sketchbook meadow */}

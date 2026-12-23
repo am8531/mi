@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Check, MoreHorizontal, Move, X } from 'lucide-react';
+import { Check, MoreHorizontal, Move, UserPlus, UserX, X } from 'lucide-react';
 import {
   AVATAR_COAT_PALETTES,
   AVATAR_HAIR_PALETTES,
@@ -36,6 +36,7 @@ import {
 } from '../character/avatarHugController';
 import { useWorldStore, worldStore } from '../store/worldStore';
 import { useWorldEditStore, worldEditStore } from '../store/worldEditStore';
+import { CAROUSEL_ANCHORS, carouselLiveRef, useCarouselStore } from '../store/carouselStore';
 import {
   setAvatarWalkModeEnabled,
   setFirstPersonPovEnabled,
@@ -182,6 +183,12 @@ function resolveBenchAndPicnicCoords(): {
   bench: [number, number, number] | null;
   picnic: [number, number, number] | null;
 } {
+  if (carouselLiveRef.enabled) {
+    return {
+      bench: [CAROUSEL_ANCHORS.benchSeat[0], 0, CAROUSEL_ANCHORS.benchSeat[2]],
+      picnic: null,
+    };
+  }
   const benchTr = worldEditStore.getBuiltInTransform('bench');
   const picnicTr = worldEditStore.getBuiltInTransform('picnic');
   const benchPos: [number, number, number] | null = benchTr.hidden
@@ -227,6 +234,8 @@ export function AvatarActionOverlay() {
   });
 
   const tuneCfg = useMiTuneConfig();
+  const carousel = useCarouselStore();
+  const isCarouselHud = carousel.enabled && !carousel.showLegacyHud;
   const avatarCfg = tuneCfg.avatar;
   const showJoystick = tuneCfg.camera.showCameraJoystick;
   const drawMode = useWorldStore((s) => s.drawMode);
@@ -309,10 +318,13 @@ export function AvatarActionOverlay() {
   }, [drawMode, editMode, activeDrawer]);
 
   const showBar =
-    (avatarCfg.avatarEnabled || avatarCfg.showInteractionBarWhenAvatarOff || panelOpen) &&
+    (avatarCfg.avatarEnabled ||
+      avatarCfg.showInteractionBarWhenAvatarOff ||
+      panelOpen) &&
     !editMode &&
     !drawMode &&
-    activeDrawer === 'none';
+    activeDrawer === 'none' &&
+    !(isCarouselHud && (carousel.creatorDrawerOpen || Boolean(carousel.activeMailCard)));
 
   if (!showBar) return null;
 
@@ -801,6 +813,55 @@ export function AvatarActionOverlay() {
           </button>
         );
       })}
+
+      {/* Direct 1-tap Bring / Remove My Character toggle so you can always spawn or delete your 3D avatar */}
+      <button
+        type="button"
+        data-testid="avatar-toggle-character-btn"
+        aria-label={avatarCfg.avatarEnabled ? 'Remove my character' : 'Bring my character'}
+        aria-pressed={avatarCfg.avatarEnabled}
+        title={
+          avatarCfg.avatarEnabled
+            ? 'Remove your 3D character from the world'
+            : 'Bring your 3D character into the world to walk with Yumi'
+        }
+        onClick={() => {
+          if (isDraggingLayout) return;
+          soundEngine.unlock();
+          const next = !avatarCfg.avatarEnabled;
+          setAvatarWalkModeEnabled(next);
+          if (!next) {
+            miTuneStore.updateParam('camera', 'showCameraJoystick', false);
+            setLookOpen(false);
+          }
+          soundEngine.playPaperPop();
+        }}
+        className={`${buttonHeightCls} rounded-full backdrop-blur-md border-[1.25px] shadow-[0_4px_14px_rgba(30,36,66,0.14)] inline-flex items-center gap-1.5 font-sketch-mono font-medium whitespace-nowrap transition-colors ${
+          isDraggingLayout ? 'pointer-events-none' : 'cursor-pointer'
+        } ${
+          avatarCfg.avatarEnabled
+            ? 'bg-[#7D426C] text-[#fffdf8] border-[#5a2d4d] hover:bg-[#6a365b]'
+            : 'bg-[#fffdf8]/88 hover:bg-[#fffdf8] text-[#1E2442] border-[#1E2442]/65'
+        }`}
+      >
+        {style !== 'text_pills' &&
+          (avatarCfg.avatarEnabled ? (
+            <UserX className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <UserPlus className="w-3.5 h-3.5 shrink-0" />
+          ))}
+        {style !== 'icon_only' && (
+          <span>
+            {avatarCfg.avatarEnabled
+              ? style === 'text_pills'
+                ? 'Remove Me'
+                : 'Remove Me'
+              : style === 'text_pills'
+                ? 'My Avatar'
+                : 'My Avatar'}
+          </span>
+        )}
+      </button>
 
       {/* Permanent More (⋯) Button opening Mi Interactions & Layout Customizer */}
       <button

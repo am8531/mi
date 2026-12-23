@@ -20,6 +20,11 @@ import {
 import { miConfigRef, useMiTuneConfig } from '../config/miTuneConfig';
 import { worldStore } from '../store/worldStore';
 import { worldEditStore } from '../store/worldEditStore';
+import {
+  CAROUSEL_STATIC_COLLIDERS,
+  CAROUSEL_WALKABLE_RADIUS,
+  carouselLiveRef,
+} from '../store/carouselStore';
 import { cameraJoystickState, computeCameraXZBasis } from './cameraNavMath';
 import { getEffectiveStaticColliders } from '../utils/navigation';
 import { soundEngine } from '../audio/soundEngine';
@@ -81,11 +86,14 @@ export function UserAvatar() {
   useEffect(() => {
     if (avatarCfg.avatarEnabled && !userAvatarState.active) {
       const miPos = worldStore.anim.position;
+      const spawnRadius = carouselLiveRef.enabled
+        ? CAROUSEL_WALKABLE_RADIUS
+        : miConfigRef.current.world.clearingRadius;
       activateUserAvatar(
         miPos[0],
         miPos[2],
         worldStore.anim.facingAngle,
-        miConfigRef.current.world.clearingRadius,
+        spawnRadius,
         avatarCfg.avatarScale,
       );
     }
@@ -126,7 +134,9 @@ export function UserAvatar() {
     const joyMag = Math.hypot(joyX, joyY);
 
     const miPos = worldStore.anim.position;
-    const clearingRadius = miConfigRef.current.world.clearingRadius;
+    const clearingRadius = carouselLiveRef.enabled
+      ? CAROUSEL_WALKABLE_RADIUS
+      : miConfigRef.current.world.clearingRadius;
     const moveSpeedScale = miConfigRef.current.camera.joystickMoveSpeed;
 
     // ─── Step Full 3-Phase Physical Hug Choreography (3P & 1P) ───────────────
@@ -232,7 +242,9 @@ export function UserAvatar() {
               : 'Shared a warm hug in the meadow',
           );
           miBuiltInCortex.processEvent({
-            text: 'shared a warm hug in the meadow together close affectionate comfort',
+            text: carouselLiveRef.enabled
+              ? 'shared a warm hug on the disc together close affectionate comfort'
+              : 'shared a warm hug in the meadow together close affectionate comfort',
             eventLabel: 'avatar_hug',
             drives: {
               affection: 0.92,
@@ -241,10 +253,12 @@ export function UserAvatar() {
             },
             storeInHopfield: true,
             hopfieldMeta: {
-              topic: 'meadow hug',
+              topic: carouselLiveRef.enabled ? 'disc hug' : 'meadow hug',
               emotionTag: avatarHugState.isGrudgeResist ? 'tsundere_soften' : 'warm_affection',
-              landmark: 'meadow',
-              snippet: 'shared a warm hug in the meadow',
+              landmark: carouselLiveRef.enabled ? 'disc' : 'meadow',
+              snippet: carouselLiveRef.enabled
+                ? 'shared a warm hug together'
+                : 'shared a warm hug in the meadow',
               rewardValence: 0.9,
             },
             emitUi: true,
@@ -339,7 +353,9 @@ export function UserAvatar() {
       clearingRadius,
       miX: miPos[0],
       miZ: miPos[2],
-      colliders: getEffectiveStaticColliders(),
+      colliders: carouselLiveRef.enabled
+        ? CAROUSEL_STATIC_COLLIDERS
+        : getEffectiveStaticColliders(),
       moveSpeedScale,
       avatarScale: cfg.avatarScale,
       nowMs,

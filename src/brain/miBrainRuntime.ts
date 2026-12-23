@@ -18,6 +18,11 @@ import {
 } from '../utils/circadian';
 import { soundEngine } from '../audio/soundEngine';
 import { miEmotionState } from './miEmotionState';
+import {
+  createRestingEmotionStabilizer,
+  mapPresetToEmotionPair,
+  stepRestingEmotionStabilizer,
+} from './emotionSync';
 import { pickAmbientWhisperBundle } from './miDialogueBank';
 import {
   EMOTION_METADATA,
@@ -61,6 +66,20 @@ import {
 import { miActiveInference } from './miActiveInference';
 import { miConfigRef, miTuneStore } from '../config/miTuneConfig';
 import { miBuiltInCortex, type CortexLiveDrives } from './miBuiltInCortex';
+import {
+  CAROUSEL_ANCHORS,
+  CAROUSEL_DISC_RADIUS,
+  carouselLiveRef,
+  carouselStore,
+} from '../store/carouselStore';
+import {
+  carouselYumiNet,
+  type CarouselActionId,
+} from './carouselYumiNet';
+import {
+  pickCarouselActivityBundle,
+  type CarouselDialogueActivity,
+} from './carouselDialogueBank';
 import { miMindStream } from './miMindStream';
 import { miFirstPersonVision } from './miFirstPersonVision';
 import { miWorkingMemory } from './miWorkingMemory';
@@ -120,6 +139,9 @@ interface TouchEventRecord {
 }
 
 function getLiveClearingRadius(): number {
+  if (carouselLiveRef.enabled) {
+    return CAROUSEL_DISC_RADIUS;
+  }
   return Math.max(6.0, miConfigRef.current.world.clearingRadius);
 }
 
@@ -174,6 +196,7 @@ class MiBrainRuntime {
   // Live 18-emotion + attitude state
   private dominantEmotion: MiEmotionId = 'curious';
   private secondaryEmotion: MiEmotionId = 'cozy';
+  private readonly restingEmotionStabilizer = createRestingEmotionStabilizer('curious', 'cozy');
   private manualEmotionOverride: string | null = null;
   private manualSecondaryEmotion: string | null = null;
   private manualEmotionExpiresAtMs = 0;
@@ -600,6 +623,22 @@ class MiBrainRuntime {
 
   public getExpertWeightsRef(): Float32Array {
     return this.lastExpertWeights;
+  }
+
+  public getEnergyLevel(): number {
+    return this.brain.drives.energy;
+  }
+
+  public getSecondaryEmotion(): MiEmotionId {
+    return this.secondaryEmotion;
+  }
+
+  public getAttitudeStance(): MiAttitudeStance {
+    return this.attitudeStance;
+  }
+
+  public getAffective4DRef(): AffectiveCore4D {
+    return this.brain.affective4D;
   }
 
   public setManualEmotionOverride(
@@ -1095,6 +1134,9 @@ class MiBrainRuntime {
   ): void {
     this.brain.applyReward(reward, targetAction);
     this.motorMicro.reinforceOnline(reward);
+    if (carouselLiveRef.enabled) {
+      carouselYumiNet.learnFromReward(reward, note);
+    }
     this.lastRewardNote = note;
     this.updatesSinceSave += 1;
     if (this.updatesSinceSave >= 3) {
@@ -1124,7 +1166,9 @@ class MiBrainRuntime {
       bodyHold: this.touchSignals.body_hold,
       rapidPoke: this.touchSignals.rapid_poke,
       isNapping: anim.isNapping,
-      isLateNight: hour >= 22.0 || hour < 5.5,
+      isLateNight: carouselLiveRef.enabled
+        ? carouselLiveRef.era === 'twilight'
+        : hour >= 22.0 || hour < 5.5,
       isUserDrawing: anim.isUserDrawingNow,
       sulkyTimerSec: this.sulkyTimerSec,
       startledTimerSec: this.startledTimerSec,
@@ -1155,26 +1199,42 @@ class MiBrainRuntime {
     s[6] = Math.cos(facing);
     s[7] = anim.isSitting ? 1 : 0;
 
-    const lmCoords: [number, number][] = [
-      [LANDMARKS.lamp.x, LANDMARKS.lamp.z],
-      [LANDMARKS.tree.x, LANDMARKS.tree.z],
-      [LANDMARKS.puddle.x, LANDMARKS.puddle.z],
-      [LANDMARKS.sprout.x, LANDMARKS.sprout.z],
-      [LANDMARKS.books.x, LANDMARKS.books.z],
-      [-1.85, -7.2],
-      [LANDMARKS.mailbox.x, LANDMARKS.mailbox.z],
-    ];
+    const lmCoords: [number, number][] = carouselLiveRef.enabled
+      ? [
+          [CAROUSEL_ANCHORS.lantern[0], CAROUSEL_ANCHORS.lantern[2]],
+          [CAROUSEL_ANCHORS.pineTree[0], CAROUSEL_ANCHORS.pineTree[2]],
+          [CAROUSEL_ANCHORS.mirror[0], CAROUSEL_ANCHORS.mirror[2]],
+          [CAROUSEL_ANCHORS.garden[0], CAROUSEL_ANCHORS.garden[2]],
+          [CAROUSEL_ANCHORS.blocks[0], CAROUSEL_ANCHORS.blocks[2]],
+          [CAROUSEL_ANCHORS.shellCups[0], CAROUSEL_ANCHORS.shellCups[2]],
+          [CAROUSEL_ANCHORS.mailbox[0], CAROUSEL_ANCHORS.mailbox[2]],
+        ]
+      : [
+          [LANDMARKS.lamp.x, LANDMARKS.lamp.z],
+          [LANDMARKS.tree.x, LANDMARKS.tree.z],
+          [LANDMARKS.puddle.x, LANDMARKS.puddle.z],
+          [LANDMARKS.sprout.x, LANDMARKS.sprout.z],
+          [LANDMARKS.books.x, LANDMARKS.books.z],
+          [-1.85, -7.2],
+          [LANDMARKS.mailbox.x, LANDMARKS.mailbox.z],
+        ];
     for (let i = 0; i < lmCoords.length; i++) {
       const [d, c] = normAngleCos(miX, miZ, facing, lmCoords[i][0], lmCoords[i][1]);
       s[8 + i * 2] = d;
       s[9 + i * 2] = c;
     }
 
-    const extraCoords: [number, number][] = [
-      [LANDMARKS.benchSeat.x, LANDMARKS.benchSeat.z],
-      [LANDMARKS.easelCenter.x, LANDMARKS.easelCenter.z],
-      [LANDMARKS.floorCenter.x, LANDMARKS.floorCenter.z],
-    ];
+    const extraCoords: [number, number][] = carouselLiveRef.enabled
+      ? [
+          [CAROUSEL_ANCHORS.benchSeat[0], CAROUSEL_ANCHORS.benchSeat[2]],
+          [CAROUSEL_ANCHORS.easel[0], CAROUSEL_ANCHORS.easel[2]],
+          [CAROUSEL_ANCHORS.ticTacToe[0], CAROUSEL_ANCHORS.ticTacToe[2]],
+        ]
+      : [
+          [LANDMARKS.benchSeat.x, LANDMARKS.benchSeat.z],
+          [LANDMARKS.easelCenter.x, LANDMARKS.easelCenter.z],
+          [LANDMARKS.floorCenter.x, LANDMARKS.floorCenter.z],
+        ];
     for (let i = 0; i < extraCoords.length; i++) {
       const [d, c] = normAngleCos(miX, miZ, facing, extraCoords[i][0], extraCoords[i][1]);
       s[22 + i * 2] = d;
@@ -1418,7 +1478,9 @@ class MiBrainRuntime {
     const brainTune = miConfigRef.current.brain;
     const driftDt = brainTune.moodBaselineLock ? 0 : dtSec * brainTune.moodDriftSpeed;
     const d = this.brain.drives;
-    const isLateNight = hour >= 22.0 || hour < 5.5;
+    const isLateNight = carouselLiveRef.enabled
+      ? carouselLiveRef.era === 'twilight'
+      : hour >= 22.0 || hour < 5.5;
     if (driftDt > 0) {
       if (worldStore.anim.isNapping) {
         d.energy = clamp(d.energy + driftDt * 0.018, 0.05, 0.96);
@@ -1426,7 +1488,7 @@ class MiBrainRuntime {
           worldStore.anim.isNapping = false;
         }
       } else {
-        const energyDrift = isLateNight ? -0.0085 : 0.0016;
+        const energyDrift = isLateNight ? -0.0045 : 0.0032;
         d.energy = clamp(d.energy + driftDt * energyDrift, 0.08, 0.96);
       }
 
@@ -1496,6 +1558,32 @@ class MiBrainRuntime {
       this.touchSignals.rapid_poke > 0.1 ||
       worldStore.anim.isUserDrawingNow ||
       now - this.lastAffectiveNudgeAtMs < 3_500;
+    if (shouldStepGru && carouselLiveRef.enabled) {
+      const cs = carouselStore.getSnapshot();
+      const [mx, , mz] = worldStore.anim.position;
+      const spd = Math.hypot(worldStore.anim.velocity[0], worldStore.anim.velocity[1]);
+      carouselYumiNet.step(
+        {
+          x: mx,
+          z: mz,
+          speed: spd,
+          facingAngle: worldStore.anim.facingAngle,
+          era: cs.era,
+          lanternLit: carouselLiveRef.lanternIntensity > 0.15,
+          carouselSpinning: st.carouselSpinning,
+          creatorRecentChat: clamp(1 - (now - this.lastUserInteractionMs) / 90_000, 0, 1),
+          hasActiveMail: Boolean(cs.activeMailCard),
+          mirrorInspectCount: cs.mirrorInspectSeq,
+          butterfliesVisible: cs.era !== 'white_void',
+          wearingHat: cs.yumiWearHat,
+          grudgeScore: miEmotionState.getGrudgeScore(),
+          ballPos: worldStore.anim.ballWorldPos,
+        },
+        0.48,
+        true,
+      );
+    }
+
     if (shouldStepGru && cortexInfluence > 0.01) {
       const cortexOut = miBuiltInCortex.stepAmbient(this.buildBuiltInCortexDrives(), true);
       // Only let ambient cortex gently nudge affect during active events (never continuously pump valence at idle!)
@@ -1573,9 +1661,93 @@ class MiBrainRuntime {
       ctx,
       out.emotionLogits,
     );
-    this.dominantEmotion = resolved.dominant;
-    this.secondaryEmotion = resolved.secondary;
+    // Single-source-of-truth emotion sync: align Brain Observatory's dominant + secondary pair
+    // cleanly across manual override > genuine timed reaction > grudge/white_void/nap > lingering >
+    // hysteresis-stabilized resting mood — with ZERO circular liveRigEmotion feedback and ZERO
+    // self-triggering worldStore.setMood() reaction loops!
+    const nowPerfSync = typeof performance !== 'undefined' ? performance.now() : now;
+    const liveGrudgeNow = miEmotionState.getGrudgeScore();
+    const lingSnap = miEmotionState.getSnapshot();
+    const hasActiveReaction =
+      Boolean(worldStore.anim.reactionEmotion) &&
+      nowPerfSync < worldStore.anim.reactionExpiresAt;
+    const dreamyWeight = this.lastExpertWeights[4] ?? 0.15;
+    const allowRestingSleepy =
+      worldStore.anim.isNapping ||
+      d.energy < 0.30 ||
+      (isLateNight && dreamyWeight >= 0.38);
+    const allowRestingDeepSad =
+      this.brain.affective4D.valence <= -0.42 && d.loneliness >= 0.68;
+
+    const stabilizedResting = stepRestingEmotionStabilizer(this.restingEmotionStabilizer, {
+      scores: resolved.scores,
+      nowMs: now,
+      allowSleepy: allowRestingSleepy,
+      allowDeepSad: allowRestingDeepSad,
+      allowStartled: this.startledTimerSec > 0,
+    });
+
+    let syncedDominant: MiEmotionId = stabilizedResting.dominant;
+    let syncedSecondary: MiEmotionId = stabilizedResting.secondary;
+
+    if (this.manualEmotionOverride) {
+      const pair = mapPresetToEmotionPair(
+        this.manualEmotionOverride,
+        stabilizedResting.dominant,
+        stabilizedResting.secondary,
+        liveGrudgeNow,
+      );
+      syncedDominant = pair.dominant;
+      syncedSecondary = this.manualSecondaryEmotion
+        ? mapPresetToEmotionPair(
+            this.manualSecondaryEmotion,
+            pair.secondary,
+            stabilizedResting.secondary,
+            0,
+          ).dominant
+        : pair.secondary;
+    } else if (hasActiveReaction) {
+      const pair = mapPresetToEmotionPair(
+        worldStore.anim.reactionEmotion,
+        stabilizedResting.dominant,
+        stabilizedResting.secondary,
+        liveGrudgeNow,
+      );
+      syncedDominant = pair.dominant;
+      syncedSecondary = pair.secondary;
+    } else if (carouselLiveRef.enabled && liveGrudgeNow >= 0.35) {
+      syncedDominant = liveGrudgeNow >= 0.7 ? 'sulky' : 'pouty';
+      syncedSecondary = liveGrudgeNow >= 0.7 ? 'shy' : 'sulky';
+    } else if (carouselLiveRef.enabled && carouselLiveRef.era === 'white_void') {
+      syncedDominant = 'lonely';
+      syncedSecondary = 'wistful';
+    } else if (worldStore.anim.isNapping) {
+      syncedDominant = 'sleepy_drowsy';
+      syncedSecondary = 'cozy';
+    } else if (
+      lingSnap.lingeringIntensity >= 0.22 &&
+      lingSnap.lingeringMood &&
+      lingSnap.lingeringMood !== 'neutral'
+    ) {
+      const pair = mapPresetToEmotionPair(
+        lingSnap.lingeringMood,
+        stabilizedResting.dominant,
+        stabilizedResting.secondary,
+        liveGrudgeNow,
+      );
+      syncedDominant = pair.dominant;
+      syncedSecondary = pair.secondary;
+    }
+
+    this.dominantEmotion = syncedDominant;
+    this.secondaryEmotion = syncedSecondary;
     this.attitudeStance = resolved.attitude;
+
+    // Quietly keep legacy worldStore.mood aligned WITHOUT triggering fake timed reactions!
+    const syncedLegacyMood = emotionToCompanionMood(syncedDominant);
+    if (!hasActiveReaction && st.mood !== syncedLegacyMood && !st.isThinking) {
+      worldStore.syncRestingMoodSilently(syncedLegacyMood);
+    }
 
     // Blend tiny bounded Tier-A micro-refinements gently into rig & expression channels
     const blendedRig: NeuralRigChannels = {
@@ -1622,15 +1794,26 @@ class MiBrainRuntime {
     }
 
     // 7. Free-Will Autonomous Activity Scheduler + Legacy Neural Policy Fallback
+    // Never fire TWO competing autonomous walk schedulers at once (fixes constant pacing/fidgeting!),
+    // and never trigger random walks while the user is typing or chatting with Yumi.
     const runnerBusy = Boolean(this.isRunnerBusy?.());
     const handledByFreeWill = brainTune.freeWillActivitiesEnabled
       ? miAutonomousLife.tick(now, runnerBusy)
       : false;
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : now;
+    const userTalkingOrTyping =
+      Boolean(anim.chatFocused) ||
+      (anim.userTypingAt ? nowPerf - anim.userTypingAt < 20_000 : false) ||
+      st.speechVisible ||
+      anim.isTypingSpeech ||
+      now - this.lastUserInteractionMs < 16_000;
 
     if (
+      !brainTune.freeWillActivitiesEnabled &&
       !handledByFreeWill &&
       !miAutonomousLife.isRunning() &&
       st.settings.neuralAutonomyEnabled &&
+      !userTalkingOrTyping &&
       now >= this.nextActionAtMs &&
       !st.isThinking &&
       !runnerBusy
@@ -1648,6 +1831,19 @@ class MiBrainRuntime {
 
   private triggerNeuralAction(probs: Float32Array): void {
     if (!this.executeBeat) return;
+
+    // Project Carousel mode: sample strictly from rebuilt CarouselYumiNet (never spawn legacy meadow toys!)
+    if (carouselLiveRef.enabled) {
+      const cs = carouselStore.getSnapshot();
+      const sampled = carouselYumiNet.sampleAction({ era: cs.era });
+      const response = this.buildCarouselEmbodiedResponse(sampled.action);
+      if (response) {
+        void this.executeBeat(response);
+      }
+      this.emitUiSnapshot();
+      return;
+    }
+
     const st = worldStore.getState();
     const anim = worldStore.anim;
     const d = this.brain.drives;
@@ -1759,6 +1955,208 @@ class MiBrainRuntime {
       void this.executeBeat(response);
     }
     this.emitUiSnapshot();
+  }
+
+  private buildCarouselEmbodiedResponse(action: CarouselActionId): CompanionResponse | null {
+    const bTune = miConfigRef.current.brain;
+    const now = Date.now();
+    const canWhisper =
+      bTune.unpromptedWhispersEnabled &&
+      now - this.lastAutonomousWhisperAtMs >= Math.max(18_000, bTune.whisperCooldownSec * 1000);
+
+    const actionToDialogueKey: Record<CarouselActionId, CarouselDialogueActivity> = {
+      inspect_mirror: 'mirror',
+      roll_ball: 'ball',
+      wind_carousel: 'carousel',
+      sit_gazebo_bench: 'gazebo_bench',
+      warm_by_lantern: 'lantern',
+      admire_crayon_garden: 'garden',
+      check_mailbox: 'mailbox',
+      study_easel_sketch: 'easel_sketch',
+      play_tictactoe_ponder: 'tictactoe',
+      play_shell_cups: 'shell_cups',
+      read_pine_notes: 'pine_tree',
+      count_blocks: 'blocks',
+      watch_butterflies: 'butterflies',
+      gaze_disc_edge: 'snow_and_edge',
+    };
+
+    const maybeWhisper = (mood: CompanionMood): CompanionResponse['steps'] => {
+      if (!canWhisper) return [];
+      this.lastAutonomousWhisperAtMs = now;
+      const cs = carouselStore.getSnapshot();
+      const yumiSnap = carouselYumiNet.getSnapshot();
+      const grudge = miEmotionState.getGrudgeScore();
+      const bundle = pickCarouselActivityBundle(
+        actionToDialogueKey[action],
+        grudge >= 0.45 ? 'annoyed' : yumiSnap.topEmotion || mood,
+        {
+          grudgeScore: grudge,
+          era: cs.era,
+          butterfliesPresent:
+            cs.era !== 'white_void' &&
+            getEffectiveButterflyCount(
+              miConfigRef.current.world.butterflyCount,
+              worldStore.getState().settings.ambientLife,
+            ) > 0,
+          flowerCount: cs.viewerFlowers.length,
+          noteCount: cs.treeNotes.length,
+          mailCount: cs.mailArchive.length,
+          wearingHat: cs.yumiWearHat,
+        },
+      );
+      worldStore.triggerTimedReaction(bundle.expression, 3200, bundle.emoteCue, bundle.posture);
+      return [{ type: 'speak', text: bundle.text, emotion: bundle.mood }];
+    };
+
+    switch (action) {
+      case 'inspect_mirror':
+        carouselStore.bumpMirrorInspect();
+        return {
+          mood: 'curious',
+          steps: [
+            { type: 'move_to', target: 'mirror' },
+            { type: 'look_at', target: 'mirror', ms: 1600 },
+            { type: 'emote', emotion: 'curious', gesture: 'tilt' },
+            ...maybeWhisper('curious'),
+          ],
+        };
+      case 'roll_ball': {
+        const ball = worldStore.getState().props.find((p) => p.kind === 'ball');
+        return {
+          mood: 'happy',
+          steps: ball
+            ? [
+                { type: 'interact_prop', propId: ball.id, interaction: 'kick' },
+                ...maybeWhisper('happy'),
+              ]
+            : [
+                { type: 'move_to', target: 'ball' },
+                { type: 'look_at', target: 'ball', ms: 1000 },
+                ...maybeWhisper('curious'),
+              ],
+        };
+      }
+      case 'wind_carousel':
+        worldStore.windCarousel('companion');
+        return {
+          mood: 'happy',
+          steps: [
+            { type: 'move_to', target: 'carousel' },
+            { type: 'look_at', target: 'carousel', ms: 1400 },
+            ...maybeWhisper('happy'),
+          ],
+        };
+      case 'sit_gazebo_bench':
+        return {
+          mood: 'neutral',
+          steps: [
+            { type: 'move_to', target: 'bench' },
+            { type: 'emote', emotion: 'neutral', gesture: 'sit' },
+            ...maybeWhisper('neutral'),
+          ],
+        };
+      case 'warm_by_lantern':
+        return {
+          mood: 'happy',
+          steps: [
+            { type: 'move_to', target: 'lantern' },
+            { type: 'look_at', target: 'lantern', ms: 1300 },
+            ...maybeWhisper('happy'),
+          ],
+        };
+      case 'admire_crayon_garden':
+        return {
+          mood: 'happy',
+          steps: [
+            { type: 'move_to', target: 'garden' },
+            { type: 'look_at', target: 'garden', ms: 1300 },
+            ...maybeWhisper('happy'),
+          ],
+        };
+      case 'check_mailbox':
+        return {
+          mood: 'curious',
+          steps: [
+            { type: 'move_to', target: 'mailbox' },
+            { type: 'look_at', target: 'mailbox', ms: 1100 },
+            ...maybeWhisper('curious'),
+          ],
+        };
+      case 'study_easel_sketch':
+        return {
+          mood: 'focused',
+          steps: [
+            { type: 'move_to', target: 'easel' },
+            { type: 'look_at', target: 'easel', ms: 1400 },
+            ...maybeWhisper('curious'),
+          ],
+        };
+      case 'play_tictactoe_ponder':
+        return {
+          mood: 'curious',
+          steps: [
+            { type: 'move_to', target: 'tictactoe' },
+            { type: 'look_at', target: 'tictactoe', ms: 1200 },
+            ...maybeWhisper('curious'),
+          ],
+        };
+      case 'play_shell_cups':
+        return {
+          mood: 'smug',
+          steps: [
+            { type: 'move_to', target: 'shell_cups' },
+            { type: 'look_at', target: 'shell_cups', ms: 1200 },
+            { type: 'emote', emotion: 'smug', gesture: 'tilt' },
+            ...maybeWhisper('smug'),
+          ],
+        };
+      case 'read_pine_notes':
+        return {
+          mood: 'happy',
+          steps: [
+            { type: 'move_to', target: 'pine_tree' },
+            { type: 'look_at', target: 'pine_tree', ms: 1400 },
+            ...maybeWhisper('happy'),
+          ],
+        };
+      case 'count_blocks':
+        return {
+          mood: 'curious',
+          steps: [
+            { type: 'move_to', target: 'blocks' },
+            { type: 'look_at', target: 'blocks', ms: 1200 },
+            ...maybeWhisper('curious'),
+          ],
+        };
+      case 'watch_butterflies':
+        return {
+          mood: 'curious',
+          steps: [
+            { type: 'look_at', target: 'sky', ms: 1500 },
+            { type: 'emote', emotion: 'curious', gesture: 'tilt' },
+            ...maybeWhisper('curious'),
+          ],
+        };
+      case 'gaze_disc_edge':
+      default: {
+        const angle = Math.random() * Math.PI * 2;
+        const r = 6.2;
+        return {
+          mood: 'curious',
+          steps: [
+            {
+              type: 'move_to',
+              target: 'point',
+              x: Number((Math.cos(angle) * r).toFixed(2)),
+              z: Number((Math.sin(angle) * r).toFixed(2)),
+            },
+            { type: 'emote', emotion: 'curious', gesture: 'tilt' },
+            ...maybeWhisper('curious'),
+          ],
+        };
+      }
+    }
   }
 
   private buildEmbodiedResponse(action: EmbodiedActionId): CompanionResponse | null {
@@ -2139,6 +2537,7 @@ class MiBrainRuntime {
     await clearMiMindStorage();
     this.brain.resetToNewborn();
     this.motorMicro.resetToNewborn();
+    carouselYumiNet.resetWeights();
     this.bootstrapping = false;
     this.weightRevision += 1;
     this.lastActionId = null;
