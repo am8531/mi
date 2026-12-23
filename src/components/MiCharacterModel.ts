@@ -309,7 +309,7 @@ const BASE_PALETTE: MiPalette = {
   bow: '#663653',
   hat: '#6e4665',
   hatRibbon: '#f5f1e9',
-  outline: '#1e1a2b',
+  outline: '#1e1d20',
 };
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -362,7 +362,8 @@ function createHalftoneCelMaterial(options: {
       uBaseColor: { value: baseCol },
       uShadeFactor: { value: options.shadeFactor ?? 0.82 },
       uHalftoneStrength: { value: options.halftoneStrength ?? 0.45 },
-      uDotScale: { value: options.dotScale ?? 4.4 },
+      uDotScale: { value: options.dotScale ?? 4.2 },
+      uPixelRatio: sharedCarouselUniforms.uPixelRatio,
       uLightDir: sharedCarouselUniforms.uLightDir,
       uNightTint: { value: new THREE.Color('#cfd5f0') },
       uNightMix: { value: 0.0 },
@@ -392,6 +393,7 @@ function createHalftoneCelMaterial(options: {
       uniform float uShadeFactor;
       uniform float uHalftoneStrength;
       uniform float uDotScale;
+      uniform float uPixelRatio;
       uniform vec3 uLightDir;
       uniform vec3 uNightTint;
       uniform float uNightMix;
@@ -410,22 +412,23 @@ function createHalftoneCelMaterial(options: {
         vec3 col = mix(uBaseColor, uBaseColor * uNightTint, uNightMix);
         float ndl = dot(normalize(vWorldNormal), normalize(uLightDir));
 
-        // 2-band cel shading
-        float shadeMask = 1.0 - smoothstep(0.08, 0.22, ndl);
+        // 2-band cel shading aligned identically with Carousel prop halftone cel threshold
+        float shadeMask = 1.0 - smoothstep(0.14, 0.28, ndl);
         vec3 shadedCol = col * uShadeFactor;
 
-        // Rotated 30-degree Ben-Day comic halftone dots on shaded side
+        // Rotated 30-degree Ben-Day comic halftone dots on shaded side (DPR-normalized to match props)
         if (uHalftoneStrength > 0.01 && shadeMask > 0.02) {
           float angle = 0.5236;
           float s = sin(angle);
           float c = cos(angle);
+          float effectiveDotScale = max(2.4, uDotScale * max(1.0, uPixelRatio));
           vec2 rotCoord = vec2(
             gl_FragCoord.x * c - gl_FragCoord.y * s,
             gl_FragCoord.x * s + gl_FragCoord.y * c
           );
-          vec2 cell = fract(rotCoord / uDotScale) - 0.5;
+          vec2 cell = fract(rotCoord / effectiveDotScale) - 0.5;
           float dist = length(cell);
-          float dotRadius = mix(0.26, 0.40, clamp(-ndl * 0.5 + 0.5, 0.0, 1.0));
+          float dotRadius = mix(0.24, 0.39, clamp(-ndl * 0.5 + 0.5, 0.0, 1.0));
           float dotHit = 1.0 - smoothstep(dotRadius - 0.06, dotRadius + 0.06, dist);
           shadedCol = mix(shadedCol, col * (uShadeFactor * 0.66), dotHit * uHalftoneStrength);
         }
@@ -475,7 +478,11 @@ function createOutlineMaterial(
     vertexShader: /* glsl */ `
       uniform float uThickness;
       void main() {
-        vec3 displaced = position + normalize(normal) * uThickness;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        float viewDist = max(0.5, length(mvPos.xyz));
+        // Gentle zoom-distance pen compensation so ink weight reads consistently close-up & wide
+        float penScale = clamp(pow(viewDist / 5.6, 0.40), 0.76, 1.46);
+        vec3 displaced = position + normalize(normal) * (uThickness * penScale);
         gl_Position = projectionMatrix * modelViewMatrix * vec4(displaced, 1.0);
       }
     `,
@@ -3432,12 +3439,12 @@ export class MiCharacterRig {
       dotScale: 6.0,
       faceMap: this.faceCanvas.texture,
     });
-    this.hairMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.hair, shadeFactor: 0.78, halftoneStrength: 0.56, dotScale: 4.3 });
-    this.cloakMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.cloak, shadeFactor: 0.76, halftoneStrength: 0.62, dotScale: 4.3 });
-    this.dressMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.dress, shadeFactor: 0.78, halftoneStrength: 0.54, dotScale: 4.3 });
-    this.collarMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.collar, shadeFactor: 0.86, halftoneStrength: 0.36, dotScale: 4.5 });
-    this.handMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.hand, shadeFactor: 0.86, halftoneStrength: 0.44, dotScale: 4.4 });
-    this.bowMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.bow, shadeFactor: 0.78, halftoneStrength: 0.42, dotScale: 4.5 });
+    this.hairMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.hair, shadeFactor: 0.78, halftoneStrength: 0.56, dotScale: 4.2 });
+    this.cloakMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.cloak, shadeFactor: 0.76, halftoneStrength: 0.62, dotScale: 4.2 });
+    this.dressMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.dress, shadeFactor: 0.78, halftoneStrength: 0.54, dotScale: 4.2 });
+    this.collarMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.collar, shadeFactor: 0.86, halftoneStrength: 0.36, dotScale: 4.2 });
+    this.handMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.hand, shadeFactor: 0.86, halftoneStrength: 0.44, dotScale: 4.2 });
+    this.bowMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.bow, shadeFactor: 0.78, halftoneStrength: 0.42, dotScale: 4.2 });
     this.hatMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.hat, shadeFactor: 0.76, halftoneStrength: 0.64, dotScale: 4.2 });
     this.hatRibbonMat = createHalftoneCelMaterial({ hex: BASE_PALETTE.hatRibbon, shadeFactor: 0.84, halftoneStrength: 0.52, dotScale: 4.2 });
 

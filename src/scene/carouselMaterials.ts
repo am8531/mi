@@ -18,6 +18,8 @@ export const CAROUSEL_DAYLIGHT_VOID = '#F6F5F0';
 export const CAROUSEL_WINTER_SKY = '#D6D8D4';
 export const CAROUSEL_TWILIGHT_SKY = '#272A3E';
 export const CAROUSEL_LANTERN_AMBER = '#FFA238';
+/** Unified physical CSS-pixel Ben-Day dot pitch shared across Yumi & all Carousel props. */
+export const UNIFIED_HALFTONE_DOT_SCALE = 4.2;
 
 const COLOR_SPACE_INCLUDE = (THREE.ShaderChunk as Record<string, string>)
   .colorspace_fragment
@@ -33,7 +35,34 @@ export const sharedCarouselUniforms = {
   uLanternPos: { value: new THREE.Vector3(1.55, 0.25, -1.15) },
   uLanternColor: { value: new THREE.Color('#ffa238') },
   uLanternIntensity: { value: 0.0 },
+  /** Live renderer DPR so screen-space Ben-Day dots keep identical physical pitch on 1x–3x screens. */
+  uPixelRatio: { value: 1.0 },
 };
+
+export interface DynamicContactShadowOut {
+  scale: number;
+  opacity: number;
+  visible: boolean;
+}
+
+/**
+ * Pure, zero-allocation height-coupled contact shadow attenuation for grounded & lifted 3D props
+ * (ball, blocks, cups, lantern). Softens opacity and tightens radius smoothly as lift rises.
+ */
+export function computeDynamicContactShadow(
+  liftHeightM: number,
+  baseOpacity: number,
+  out: DynamicContactShadowOut = { scale: 1, opacity: baseOpacity, visible: true },
+): DynamicContactShadowOut {
+  const lift = Math.max(0, Number.isFinite(liftHeightM) ? liftHeightM : 0);
+  const clampedBase = Math.max(0, Math.min(1, baseOpacity));
+  const scale = Math.max(0.42, 1.0 - lift * 0.28);
+  const opacity = clampedBase * Math.exp(-lift * 1.18);
+  out.scale = scale;
+  out.opacity = opacity < 0.015 ? 0 : opacity;
+  out.visible = out.opacity > 0.015;
+  return out;
+}
 
 export interface CarouselHalftoneOptions {
   color: string;
@@ -68,7 +97,7 @@ export function createCarouselHalftoneMaterial(
     color,
     shadeFactor = 0.80,
     halftoneStrength = 0.62,
-    dotScale = 4.2,
+    dotScale = UNIFIED_HALFTONE_DOT_SCALE,
     side = THREE.FrontSide,
     map = null,
   } = options;
@@ -81,6 +110,7 @@ export function createCarouselHalftoneMaterial(
       uShadeFactor: { value: shadeFactor },
       uHalftoneStrength: { value: halftoneStrength },
       uDotScale: { value: dotScale },
+      uPixelRatio: sharedCarouselUniforms.uPixelRatio,
       uHasMap: { value: map ? 1.0 : 0.0 },
       uMap: { value: map ?? getWhitePixelTex() },
       // Shared live scene uniforms (mutated in-place once per frame)
@@ -108,6 +138,7 @@ export function createCarouselHalftoneMaterial(
       uniform float uShadeFactor;
       uniform float uHalftoneStrength;
       uniform float uDotScale;
+      uniform float uPixelRatio;
       uniform float uHasMap;
       uniform sampler2D uMap;
       uniform vec3 uLightDir;
@@ -130,24 +161,25 @@ export function createCarouselHalftoneMaterial(
           albedo *= texture2D(uMap, vUv).rgb;
         }
 
-        // Crisp 2-band cel step (angled side-top light so every prop shows distinct lit + shaded halves)
-        float lit = smoothstep(0.18, 0.34, ndl);
+        // Crisp 2-band cel step unified with Yumi's cel threshold for seamless ink-and-paper cohesion
+        float lit = smoothstep(0.14, 0.28, ndl);
         vec3 shadowCol = albedo * uShadeFactor;
         vec3 col = mix(shadowCol, albedo, lit);
 
-        // Signature rotated 30° Ben-Day comic halftone dot grid across shaded & mid-tone facets (Ep 1–12)
-        float shadowBand = 1.0 - smoothstep(-0.14, 0.48, ndl);
+        // Signature rotated 30° Ben-Day comic halftone dot grid (DPR-normalized for identical pitch on all screens)
+        float shadowBand = 1.0 - smoothstep(-0.14, 0.44, ndl);
         if (shadowBand > 0.01 && uHalftoneStrength > 0.01) {
           float angle = 0.52359877;
           float c = cos(angle);
           float s = sin(angle);
+          float effectiveDotScale = max(2.4, uDotScale * max(1.0, uPixelRatio));
           vec2 rotCoord = vec2(
             gl_FragCoord.x * c - gl_FragCoord.y * s,
             gl_FragCoord.x * s + gl_FragCoord.y * c
-          ) / max(2.4, uDotScale);
+          ) / effectiveDotScale;
           vec2 cell = fract(rotCoord) - 0.5;
           float dotDist = length(cell);
-          float dotRadius = 0.17 + shadowBand * 0.27;
+          float dotRadius = 0.17 + shadowBand * 0.26;
           float dotMask = 1.0 - smoothstep(dotRadius - 0.06, dotRadius + 0.04, dotDist);
           col = mix(col, col * (1.0 - uHalftoneStrength * 0.54), dotMask * shadowBand);
         }

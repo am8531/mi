@@ -541,3 +541,76 @@ export function nextUserCameraFocusMode(
   if (idx < 0) return order[0];
   return order[(idx + 1) % order.length];
 }
+
+export interface DynamicUiFramingInput {
+  isPortrait: boolean;
+  zenMode: boolean;
+  drawMode: boolean;
+  cameraFocus: CameraFocusMode;
+  avatarControlsOpen: boolean;
+  chatFocused: boolean;
+  /** Fraction of viewport height occluded by a mobile virtual keyboard (0..0.6). */
+  keyboardInsetRatio: number;
+  creatorDrawerOpen: boolean;
+  mailCardOpen: boolean;
+}
+
+export interface DynamicUiFramingOutput {
+  /** Vertical target.y offset (negative shifts Yumi gently upward into clear upper-middle space). */
+  targetYOffset: number;
+  /** Horizontal screen-right target offset (positive shifts Yumi gently left away from right drawers). */
+  targetScreenRightOffset: number;
+}
+
+/**
+ * Pure, zero-allocation framing offsets keeping Yumi comfortably unobstructed when mobile keyboards,
+ * Avatar joystick/action controls, Creator Tools drawers, or !mail postcards are open.
+ */
+export function computeDynamicUiFramingOffsets(
+  input: DynamicUiFramingInput,
+  out: DynamicUiFramingOutput = { targetYOffset: 0, targetScreenRightOffset: 0 },
+): DynamicUiFramingOutput {
+  if (input.zenMode || input.drawMode || input.cameraFocus === 'first_person') {
+    out.targetYOffset = 0;
+    out.targetScreenRightOffset = 0;
+    return out;
+  }
+
+  const kbRatio = Math.max(0, Math.min(0.55, Number.isFinite(input.keyboardInsetRatio) ? input.keyboardInsetRatio : 0));
+  let yOff = 0;
+  if (input.chatFocused || kbRatio > 0.14) {
+    yOff = (input.isPortrait ? -0.22 : -0.11) - kbRatio * (input.isPortrait ? 0.55 : 0.25);
+  } else if (input.avatarControlsOpen) {
+    yOff = input.isPortrait ? -0.17 : -0.10;
+  }
+
+  let rightOff = 0;
+  if (!input.isPortrait) {
+    if (input.creatorDrawerOpen) {
+      rightOff = 0.36;
+    } else if (input.mailCardOpen) {
+      rightOff = 0.22;
+    }
+  }
+
+  out.targetYOffset = Math.max(-0.48, Math.min(0.25, yOff));
+  out.targetScreenRightOffset = Math.max(-0.45, Math.min(0.45, rightOff));
+  return out;
+}
+
+/**
+ * Smooth ease-out spring stiffness boost right after switching camera modes so transitions
+ * between Default, Close-Up, Focus, Wide, Avatar, and First-Person glide decisively without overshoot.
+ */
+export function computeModeTransitionSpringBoost(
+  elapsedSinceSwitchSec: number,
+  baseStiffness: number,
+): number {
+  const safeBase = Math.max(6, Number.isFinite(baseStiffness) ? baseStiffness : 20);
+  if (elapsedSinceSwitchSec < 0 || elapsedSinceSwitchSec >= 0.65) {
+    return safeBase;
+  }
+  const u = elapsedSinceSwitchSec / 0.65;
+  const boost = 1.0 + 0.34 * (1 - u) * (1 - u);
+  return safeBase * boost;
+}

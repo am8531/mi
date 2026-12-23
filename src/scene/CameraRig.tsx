@@ -12,13 +12,17 @@ import {
   clampCameraGroundClearance,
   computeAutoTwoShotFrame,
   computeAvatarThirdPersonFrame,
+  computeDynamicUiFramingOffsets,
   computeMiPortraitFrame,
+  computeModeTransitionSpringBoost,
   computePropFocusFrame,
   computeTogetherFrame,
   computeWideClearingFrame,
   FOCUS_LANDMARK_SPECS,
   stepDampedSpring1D,
   stepDampedSpring3D,
+  type DynamicUiFramingInput,
+  type DynamicUiFramingOutput,
 } from './cameraFocusMath';
 import {
   applyFirstPersonLookDelta,
@@ -62,6 +66,10 @@ const _camScreenRight = new THREE.Vector3(1, 0, 0);
 const _camScreenUp = new THREE.Vector3(0, 1, 0);
 const _camToTarget = new THREE.Vector3();
 const _toMi = new THREE.Vector3();
+const _fpStartPos = new THREE.Vector3();
+const _fpStartTarget = new THREE.Vector3();
+const _fpGoalPos = new THREE.Vector3();
+const _fpGoalTarget = new THREE.Vector3();
 const _activeTargetTuple: [number, number, number] = [0, 0, 0];
 const _avatarPosTuple: [number, number, number] = [0, 0, 0];
 const _focusTargetScratch: FocusTargetInfo = {
@@ -116,6 +124,43 @@ export function CameraRig() {
     value: settingsCameraFov || 46,
     velocity: 0,
   });
+  const modeSwitchAtSecRef = useRef<number>(-10);
+  const fpEntryElapsedRef = useRef<number>(1.0);
+  const keyboardInsetRatioRef = useRef<number>(0);
+  const uiOffsetYSpringRef = useRef<{ value: number; velocity: number }>({ value: 0, velocity: 0 });
+  const uiOffsetRightSpringRef = useRef<{ value: number; velocity: number }>({ value: 0, velocity: 0 });
+  const uiFramingInRef = useRef<DynamicUiFramingInput>({
+    isPortrait: false,
+    zenMode: false,
+    drawMode: false,
+    cameraFocus: 'auto',
+    avatarControlsOpen: false,
+    chatFocused: false,
+    keyboardInsetRatio: 0,
+    creatorDrawerOpen: false,
+    mailCardOpen: false,
+  });
+  const uiFramingOutRef = useRef<DynamicUiFramingOutput>({
+    targetYOffset: 0,
+    targetScreenRightOffset: 0,
+  });
+
+  // Track mobile virtual keyboard occlusion cleanly via visualViewport (zero React re-renders!)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.visualViewport) return;
+    const vv = window.visualViewport;
+    const updateKbInset = () => {
+      const fullH = Math.max(window.innerHeight || 1, vv.height || 1);
+      const occluded = Math.max(0, fullH - vv.height);
+      const ratio = occluded > 110 ? Math.min(0.55, occluded / fullH) : 0;
+      keyboardInsetRatioRef.current = ratio;
+    };
+    updateKbInset();
+    vv.addEventListener('resize', updateKbInset);
+    return () => {
+      vv.removeEventListener('resize', updateKbInset);
+    };
+  }, []);
 
   // Apply configured default camera mode once on mount if non-default
   useEffect(() => {
@@ -135,6 +180,7 @@ export function CameraRig() {
   // when entering `'first_person'`, initialize fpYaw/fpPitch directly from live camera direction.
   useEffect(() => {
     userOverrideUntil.current = 0;
+    modeSwitchAtSecRef.current = performance.now() / 1000;
     if (cameraFocus === 'free' && controlsRef.current) {
       _freeTarget.copy(controlsRef.current.target);
     }
@@ -151,8 +197,17 @@ export function CameraRig() {
         userAvatarState.speed,
         miConfigRef.current.avatar.firstPersonHeadBob,
       );
+      _fpStartPos.copy(camera.position);
+      if (controlsRef.current) {
+        _fpStartTarget.copy(controlsRef.current.target);
+      } else {
+        _fpStartTarget.copy(camera.position).addScaledVector(_camForward, 2.5);
+      }
+      fpEntryElapsedRef.current = 0;
       _posVel.set(0, 0, 0);
       _targetVel.set(0, 0, 0);
+    } else {
+      fpEntryElapsedRef.current = 1.0;
     }
     if (cameraFocus === 'avatar') {
       // Brief initial smooth glide behind the avatar, then switch to orbit-friendly carry-follow
@@ -711,12 +766,24 @@ export function CameraRig() {
       const lookY = Math.sin(userAvatarState.fpPitch);
       const lookZ = Math.cos(userAvatarState.fpYaw) * cosPitch;
 
-      camera.position.set(userAvatarState.x, eyeY, userAvatarState.z);
-      controls.target.set(
+      _fpGoalPos.set(userAvatarState.x, eyeY, userAvatarState.z);
+      _fpGoalTarget.set(
         userAvatarState.x + lookX * 2.5,
         eyeY + lookY * 2.5,
         userAvatarState.z + lookZ * 2.5,
       );
+
+      // Smooth damped 0.42s glide into eye-level First-Person POV (eliminates abrupt 1-frame snap!)
+      if (fpEntryElapsedRef.current < 0.42) {
+        fpEntryElapsedRef.current = Math.min(0.42, fpEntryElapsedRef.current + dt);
+        const u = fpEntryElapsedRef.current / 0.42;
+        const ease = 1 - Math.pow(1 - u, 3);
+        camera.position.lerpVectors(_fpStartPos, _fpGoalPos, ease);
+        controls.target.lerpVectors(_fpStartTarget, _fpGoalTarget, ease);
+      } else {
+        camera.position.copy(_fpGoalPos);
+        controls.target.copy(_fpGoalTarget);
+      }
       camera.lookAt(controls.target);
       _posVel.set(0, 0, 0);
       _targetVel.set(0, 0, 0);
@@ -997,8 +1064,45 @@ export function CameraRig() {
       if (Math.abs(extraVertOffset) > 0.001) {
         _desiredTarget.y += extraVertOffset;
       }
-      // Critically-damped second-order springs driven by live tuning parameters
-      const stiffnessBase = camCfg.springStiffness;
+
+      // Smoothly shift vertical/horizontal framing when mobile keyboard, Avatar HUD, Creator Drawer, or !mail is open
+      const stLive = worldStore.getState();
+      const ufIn = uiFramingInRef.current;
+      ufIn.isPortrait = isPortrait;
+      ufIn.zenMode = stLive.zenMode;
+      ufIn.drawMode = drawMode;
+      ufIn.cameraFocus = cameraFocus;
+      ufIn.avatarControlsOpen = avatarActive;
+      ufIn.chatFocused = Boolean(anim.chatFocused);
+      ufIn.keyboardInsetRatio = keyboardInsetRatioRef.current;
+      ufIn.creatorDrawerOpen = carouselLiveRef.enabled && carouselLiveRef.creatorDrawerOpen;
+      ufIn.mailCardOpen =
+        stLive.mailboxOpen || (carouselLiveRef.enabled && carouselLiveRef.hasActiveMail);
+      const ufOut = computeDynamicUiFramingOffsets(ufIn, uiFramingOutRef.current);
+
+      const smoothUiY = stepDampedSpring1D(uiOffsetYSpringRef.current, ufOut.targetYOffset, 28, 1.0, dt);
+      const smoothUiRight = stepDampedSpring1D(
+        uiOffsetRightSpringRef.current,
+        ufOut.targetScreenRightOffset,
+        28,
+        1.0,
+        dt,
+      );
+      if (Math.abs(smoothUiY) > 0.001) {
+        _desiredTarget.y += smoothUiY;
+      }
+      if (Math.abs(smoothUiRight) > 0.001) {
+        camera.updateMatrixWorld();
+        _camScreenRight.setFromMatrixColumn(camera.matrixWorld, 0).normalize();
+        _desiredTarget.addScaledVector(_camScreenRight, smoothUiRight);
+      }
+
+      // Critically-damped second-order springs with smooth ease-out mode-switch responsiveness
+      const elapsedSinceSwitch = nowPerfSec - modeSwitchAtSecRef.current;
+      const stiffnessBase = computeModeTransitionSpringBoost(
+        elapsedSinceSwitch,
+        camCfg.springStiffness,
+      );
       const dampingRatio = camCfg.springDamping;
       const posStiffness = drawMode ? Math.max(34, stiffnessBase) : cameraFocus === 'mi' ? stiffnessBase * 1.1 : stiffnessBase;
       const targetStiffness = drawMode ? Math.max(40, stiffnessBase * 1.4) : stiffnessBase * 1.35;

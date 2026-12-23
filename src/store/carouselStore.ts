@@ -297,6 +297,8 @@ export const carouselLiveRef = {
   ] as [[number, number, number], [number, number, number], [number, number, number]],
   /** True while user is directly grabbing/dragging the ball or a block with pointer. */
   userDraggingProp: false,
+  /** Live Creator Tools drawer open flag for smooth horizontal camera framing. */
+  creatorDrawerOpen: false,
   /** Incremented to trigger Yumi picking up & pouring the real 3D watering can. */
   waterFlowersSeq: 0,
 };
@@ -375,6 +377,7 @@ class CarouselStore {
     carouselLiveRef.era = this.state.era;
     carouselLiveRef.yumiWearHat = this.state.yumiWearHat;
     carouselLiveRef.hasActiveMail = Boolean(this.state.activeMailCard);
+    carouselLiveRef.creatorDrawerOpen = this.state.creatorDrawerOpen;
   }
 
   public getSnapshot = (): CarouselWorldState => this.state;
@@ -392,6 +395,7 @@ class CarouselStore {
     carouselLiveRef.era = this.state.era;
     carouselLiveRef.yumiWearHat = this.state.yumiWearHat;
     carouselLiveRef.hasActiveMail = Boolean(this.state.activeMailCard);
+    carouselLiveRef.creatorDrawerOpen = this.state.creatorDrawerOpen;
     if (persist && typeof window !== 'undefined' && window.localStorage) {
       try {
         window.localStorage.setItem(

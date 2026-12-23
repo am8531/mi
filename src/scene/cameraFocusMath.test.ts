@@ -6,7 +6,9 @@ import {
   CAMERA_PROP_FOCUS_FOV,
   CAMERA_UI_SAFE_Y_OFFSET,
   computeAutoTwoShotFrame,
+  computeDynamicUiFramingOffsets,
   computeMiPortraitFrame,
+  computeModeTransitionSpringBoost,
   computePropFocusFrame,
   computeWideClearingFrame,
   createFocusTargetFromLandmark,
@@ -16,6 +18,10 @@ import {
   stepDampedSpring1D,
   stepDampedSpring3D,
 } from './cameraFocusMath.ts';
+import {
+  UNIFIED_HALFTONE_DOT_SCALE,
+  computeDynamicContactShadow,
+} from './carouselMaterials.ts';
 
 test('stepDampedSpring1D converges smoothly without overshoot when critically damped and clamps huge dt', () => {
   const state = { value: 48, velocity: 0 };
@@ -110,4 +116,75 @@ test('camera mode cycle, vignette opacity, and fog density helpers match spec', 
   assert.equal(resolveFocusVignetteOpacity('focus'), 0.26);
 
   assert.ok(resolveFogExp2Density({ isNight: true }) > resolveFogExp2Density({ isNight: false }));
+});
+
+test('computeDynamicUiFramingOffsets frames Yumi cleanly above mobile keyboard/avatar HUD and away from drawers', () => {
+  // Zen / Cinema mode zeroes all framing offsets cleanly
+  const zen = computeDynamicUiFramingOffsets({
+    isPortrait: true,
+    zenMode: true,
+    drawMode: false,
+    cameraFocus: 'auto',
+    avatarControlsOpen: true,
+    chatFocused: true,
+    keyboardInsetRatio: 0.4,
+    creatorDrawerOpen: true,
+    mailCardOpen: true,
+  });
+  assert.equal(zen.targetYOffset, 0);
+  assert.equal(zen.targetScreenRightOffset, 0);
+
+  // Mobile portrait with chat keyboard shifts targetY negative (moves Yumi into upper clear area)
+  const kb = computeDynamicUiFramingOffsets({
+    isPortrait: true,
+    zenMode: false,
+    drawMode: false,
+    cameraFocus: 'auto',
+    avatarControlsOpen: false,
+    chatFocused: true,
+    keyboardInsetRatio: 0.35,
+    creatorDrawerOpen: false,
+    mailCardOpen: false,
+  });
+  assert.ok(kb.targetYOffset < -0.35, `expected strong portrait keyboard offset, got ${kb.targetYOffset}`);
+  assert.equal(kb.targetScreenRightOffset, 0);
+
+  // Desktop landscape with Creator Drawer shifts targetScreenRight positive (moves Yumi left out from drawer)
+  const drawer = computeDynamicUiFramingOffsets({
+    isPortrait: false,
+    zenMode: false,
+    drawMode: false,
+    cameraFocus: 'auto',
+    avatarControlsOpen: true,
+    chatFocused: false,
+    keyboardInsetRatio: 0,
+    creatorDrawerOpen: true,
+    mailCardOpen: false,
+  });
+  assert.ok(drawer.targetYOffset < 0);
+  assert.ok(drawer.targetScreenRightOffset > 0.3);
+
+  // Mode transition spring boost eases cleanly back to base stiffness after 0.65s
+  const startBoost = computeModeTransitionSpringBoost(0.0, 20);
+  const midBoost = computeModeTransitionSpringBoost(0.3, 20);
+  const settled = computeModeTransitionSpringBoost(0.7, 20);
+  assert.ok(startBoost > midBoost && midBoost > settled);
+  assert.equal(settled, 20);
+});
+
+test('computeDynamicContactShadow softens opacity and tightens scale smoothly with lift height', () => {
+  assert.ok(UNIFIED_HALFTONE_DOT_SCALE >= 4.0);
+  const grounded = computeDynamicContactShadow(0, 0.36);
+  assert.equal(grounded.scale, 1.0);
+  assert.ok(Math.abs(grounded.opacity - 0.36) < 1e-6);
+  assert.equal(grounded.visible, true);
+
+  const lifted = computeDynamicContactShadow(0.65, 0.36);
+  assert.ok(lifted.scale < grounded.scale && lifted.scale >= 0.42);
+  assert.ok(lifted.opacity < grounded.opacity * 0.55 && lifted.opacity > 0.05);
+  assert.equal(lifted.visible, true);
+
+  const veryHigh = computeDynamicContactShadow(4.0, 0.36);
+  assert.equal(veryHigh.visible, false);
+  assert.equal(veryHigh.opacity, 0);
 });

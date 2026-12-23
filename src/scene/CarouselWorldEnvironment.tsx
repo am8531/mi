@@ -45,7 +45,7 @@ const _dummy = new THREE.Object3D();
  *  - `twilight`: Moody quiet indigo twilight `#272A3E` with bright warm amber lantern
  */
 export function CarouselAtmosphere({ shadowsEnabled }: { shadowsEnabled: boolean }) {
-  const { scene } = useThree();
+  const { scene, gl } = useThree();
   const sunRef = useRef<THREE.DirectionalLight>(null);
   const hemiRef = useRef<THREE.HemisphereLight>(null);
   const bgCol = useMemo(() => new THREE.Color(CAROUSEL_WINTER_SKY), []);
@@ -62,6 +62,7 @@ export function CarouselAtmosphere({ shadowsEnabled }: { shadowsEnabled: boolean
     const dt = Math.min(rawDelta, 0.08);
     const alpha = 1 - Math.exp(-5.5 * dt);
     const era = carouselLiveRef.era;
+    sharedCarouselUniforms.uPixelRatio.value = Math.max(1.0, Math.min(3.0, gl.getPixelRatio()));
 
     let targetSunInt = 1.45;
     let targetHemiInt = 1.2;

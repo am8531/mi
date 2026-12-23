@@ -5,6 +5,8 @@ import type { DrawOperation } from '../types';
 import {
   CAROUSEL_INK,
   CAROUSEL_LANTERN_AMBER,
+  UNIFIED_HALFTONE_DOT_SCALE,
+  computeDynamicContactShadow,
   createCarouselHalftoneMaterial,
   getCarouselOutlineMaterial,
   getCrayonFlowerTexture,
@@ -55,6 +57,7 @@ import {
 import { registerPropObjectBounds, unregisterPropObjectBounds } from './propBoundsRegistry';
 
 const CAROUSEL_EASEL_CANVAS_SIZE = 512;
+const _propShadowOut = { scale: 1, opacity: 0.34, visible: true };
 
 function mapCarouselEaselNormToWorld(nx: number, ny: number): [number, number, number] {
   const [ex, ey, ez] = CAROUSEL_ANCHORS.easel;
@@ -152,37 +155,37 @@ function CarouselGazeboBenchAndMusicBox() {
       color: '#eceee9',
       shadeFactor: 0.78,
       halftoneStrength: 0.72,
-      dotScale: 4.0,
+      dotScale: UNIFIED_HALFTONE_DOT_SCALE,
     });
     const benchHalf = createCarouselHalftoneMaterial({
       color: '#dfe2df',
       shadeFactor: 0.76,
       halftoneStrength: 0.74,
-      dotScale: 3.9,
+      dotScale: UNIFIED_HALFTONE_DOT_SCALE,
     });
     const redStripe = createCarouselHalftoneMaterial({
       color: '#cc3b34',
       shadeFactor: 0.80,
       halftoneStrength: 0.42,
-      dotScale: 4.4,
+      dotScale: UNIFIED_HALFTONE_DOT_SCALE,
     });
     const creamStripe = createCarouselHalftoneMaterial({
       color: '#f5f3ec',
       shadeFactor: 0.82,
       halftoneStrength: 0.48,
-      dotScale: 4.4,
+      dotScale: UNIFIED_HALFTONE_DOT_SCALE,
     });
     const woodBase = createCarouselHalftoneMaterial({
       color: '#9e7048',
       shadeFactor: 0.78,
       halftoneStrength: 0.44,
-      dotScale: 4.4,
+      dotScale: UNIFIED_HALFTONE_DOT_SCALE,
     });
     const brass = createCarouselHalftoneMaterial({
       color: '#deb854',
       shadeFactor: 0.82,
       halftoneStrength: 0.36,
-      dotScale: 4.6,
+      dotScale: UNIFIED_HALFTONE_DOT_SCALE,
     });
     return { whiteHalf, benchHalf, redStripe, creamStripe, woodBase, brass };
   }, []);
@@ -613,7 +616,7 @@ function CarouselCrayonGarden() {
         color: '#e2e4e1',
         shadeFactor: 0.78,
         halftoneStrength: 0.68,
-        dotScale: 4.0,
+        dotScale: UNIFIED_HALFTONE_DOT_SCALE,
       }),
       dropMat: new THREE.MeshBasicMaterial({
         color: '#5b8cc4',
@@ -890,7 +893,7 @@ function CarouselEaselAndTicTacToe() {
         color: '#dfe1dd',
         shadeFactor: 0.76,
         halftoneStrength: 0.72,
-        dotScale: 4.0,
+        dotScale: UNIFIED_HALFTONE_DOT_SCALE,
       }),
     [],
   );
@@ -1661,13 +1664,13 @@ function CarouselHalftonePineTree() {
       color: '#ebedea',
       shadeFactor: 0.78,
       halftoneStrength: 0.76,
-      dotScale: 4.0,
+      dotScale: UNIFIED_HALFTONE_DOT_SCALE,
     });
     const tMat = createCarouselHalftoneMaterial({
       color: '#cfd2cf',
       shadeFactor: 0.74,
       halftoneStrength: 0.72,
-      dotScale: 3.8,
+      dotScale: UNIFIED_HALFTONE_DOT_SCALE,
     });
     // Taller, sleeker evergreen proportions matching ep12_winter_world.png & ep12_07_t3_55.png
     const tiers = [
@@ -1798,7 +1801,7 @@ function CarouselStandingMirror() {
         color: '#e6e8e6',
         shadeFactor: 0.78,
         halftoneStrength: 0.68,
-        dotScale: 4.0,
+        dotScale: UNIFIED_HALFTONE_DOT_SCALE,
       }),
     [],
   );
@@ -2077,6 +2080,8 @@ function CarouselAmberLantern() {
   const lit = useWorldStore((s) => s.portableLanternLit);
   const carried = useWorldStore((s) => s.portableLanternCarried);
   const groupRef = useRef<THREE.Group>(null);
+  const shadowRef = useRef<THREE.Mesh>(null);
+  const shadowMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const lightRef = useRef<THREE.PointLight>(null);
   const glassMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const outlineMat = useMemo(() => getCarouselOutlineMaterial(), []);
@@ -2088,7 +2093,7 @@ function CarouselAmberLantern() {
         color: '#4f443d',
         shadeFactor: 0.72,
         halftoneStrength: 0.35,
-        dotScale: 4.5,
+        dotScale: UNIFIED_HALFTONE_DOT_SCALE,
       }),
     [],
   );
@@ -2096,6 +2101,7 @@ function CarouselAmberLantern() {
   useEffect(() => () => metalMat.dispose(), [metalMat]);
 
   const pendStateRef = useRef({ ax: 0, vx: 0, az: 0, vz: 0, prevVx: 0, prevVz: 0 });
+  const lanternShadowOutRef = useRef({ scale: 1, opacity: 0.34, visible: true });
   const lanternPosRef = useRef<[number, number, number]>([
     CAROUSEL_ANCHORS.lantern[0],
     0,
@@ -2153,6 +2159,15 @@ function CarouselAmberLantern() {
       groupRef.current.rotation.z = ps.az;
     }
 
+    // Keep lantern ground contact shadow smoothly grounded on the disc & softly fading as Yumi lifts it
+    if (shadowRef.current && shadowMatRef.current) {
+      const shOut = computeDynamicContactShadow(ly, 0.34, lanternShadowOutRef.current);
+      shadowRef.current.position.set(lx, 0.011, lz);
+      shadowRef.current.scale.setScalar(shOut.scale);
+      shadowRef.current.visible = shOut.visible;
+      shadowMatRef.current.opacity = shOut.opacity;
+    }
+
     const flicker = lit ? 0.94 + Math.sin(t * 5.2) * 0.06 + Math.cos(t * 8.4) * 0.03 : 0;
     carouselLiveRef.lanternPos[0] = lx;
     carouselLiveRef.lanternPos[1] = ly + 0.24;
@@ -2169,28 +2184,38 @@ function CarouselAmberLantern() {
   });
 
   return (
-    <group
-      ref={groupRef}
-      name="carousel_amber_lantern"
-      position={CAROUSEL_ANCHORS.lantern}
-      onPointerOver={(e) => {
-        e.stopPropagation();
-        setHover(true, carried ? 'warm lantern · tap to set down' : 'warm lantern · tap to carry');
-      }}
-      onPointerOut={() => setHover(false)}
-      onClick={(e) => {
-        if (worldStore.getState().drawMode || e.delta > 6) return;
-        e.stopPropagation();
-        soundEngine.unlock();
-        worldStore.togglePortableLantern('toggle_carry');
-      }}
-    >
-      {!carried && (
-        <mesh position={[0, 0.011, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
-          <circleGeometry args={[0.36, 18]} />
-          <meshBasicMaterial map={shadowTex} transparent opacity={0.34} depthWrite={false} />
-        </mesh>
-      )}
+    <group name="carousel_amber_lantern_wrap">
+      <mesh
+        ref={shadowRef}
+        position={[CAROUSEL_ANCHORS.lantern[0], 0.011, CAROUSEL_ANCHORS.lantern[2]]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        raycast={NOOP_RAYCAST}
+      >
+        <circleGeometry args={[0.36, 18]} />
+        <meshBasicMaterial
+          ref={shadowMatRef}
+          map={shadowTex}
+          transparent
+          opacity={0.34}
+          depthWrite={false}
+        />
+      </mesh>
+      <group
+        ref={groupRef}
+        name="carousel_amber_lantern"
+        position={CAROUSEL_ANCHORS.lantern}
+        onPointerOver={(e) => {
+          e.stopPropagation();
+          setHover(true, carried ? 'warm lantern · tap to set down' : 'warm lantern · tap to carry');
+        }}
+        onPointerOut={() => setHover(false)}
+        onClick={(e) => {
+          if (worldStore.getState().drawMode || e.delta > 6) return;
+          e.stopPropagation();
+          soundEngine.unlock();
+          worldStore.togglePortableLantern('toggle_carry');
+        }}
+      >
       <mesh position={[0, 0.045, 0]} material={metalMat} castShadow>
         <boxGeometry args={[0.26, 0.07, 0.26]} />
       </mesh>
@@ -2233,6 +2258,7 @@ function CarouselAmberLantern() {
         distance={6.8}
         decay={1.8}
       />
+      </group>
     </group>
   );
 }
@@ -2256,7 +2282,7 @@ function CarouselMailbox() {
         color: '#e6e8e5',
         shadeFactor: 0.78,
         halftoneStrength: 0.72,
-        dotScale: 4.0,
+        dotScale: UNIFIED_HALFTONE_DOT_SCALE,
       }),
     [],
   );
@@ -2266,7 +2292,7 @@ function CarouselMailbox() {
         color: '#c94343',
         shadeFactor: 0.82,
         halftoneStrength: 0.32,
-        dotScale: 4.5,
+        dotScale: UNIFIED_HALFTONE_DOT_SCALE,
       }),
     [],
   );
@@ -2644,7 +2670,7 @@ function CarouselShellCupsBallAndBlocks() {
       color: '#e8eae7',
       shadeFactor: 0.78,
       halftoneStrength: 0.72,
-      dotScale: 4.0,
+      dotScale: UNIFIED_HALFTONE_DOT_SCALE,
     });
     const ciMat = new THREE.MeshBasicMaterial({
       color: '#faf9f5',
@@ -2659,13 +2685,13 @@ function CarouselShellCupsBallAndBlocks() {
       color: '#eef0ed',
       shadeFactor: 0.80,
       halftoneStrength: 0.68,
-      dotScale: 4.0,
+      dotScale: UNIFIED_HALFTONE_DOT_SCALE,
     });
     const kMat = createCarouselHalftoneMaterial({
       color: '#dfe2df',
       shadeFactor: 0.76,
       halftoneStrength: 0.74,
-      dotScale: 3.8,
+      dotScale: UNIFIED_HALFTONE_DOT_SCALE,
     });
     const kGeo = new THREE.BoxGeometry(0.36, 0.36, 0.36);
     const kEdges = new THREE.EdgesGeometry(kGeo);
@@ -2828,8 +2854,10 @@ function CarouselShellCupsBallAndBlocks() {
         const sh = cupShadowRefs.current[i];
         if (sh) {
           sh.position.set(g.position.x, 0.011, g.position.z);
-          const sScale = Math.max(0.55, 1 - g.position.y * 0.38);
-          sh.scale.setScalar(sScale);
+          const shOut = computeDynamicContactShadow(g.position.y, 0.34, _propShadowOut);
+          sh.scale.setScalar(shOut.scale);
+          sh.visible = shOut.visible;
+          (sh.material as THREE.MeshBasicMaterial).opacity = shOut.opacity;
         }
       }
     }
@@ -3026,8 +3054,10 @@ function CarouselShellCupsBallAndBlocks() {
     }
     if (ballShadowRef.current) {
       const lift = Math.max(0, bp.y - ballR);
-      const sc = Math.max(0.42, 1.0 - lift * 0.28);
-      ballShadowRef.current.scale.setScalar(sc);
+      const shOut = computeDynamicContactShadow(lift, 0.36, _propShadowOut);
+      ballShadowRef.current.scale.setScalar(shOut.scale);
+      ballShadowRef.current.visible = shOut.visible;
+      (ballShadowRef.current.material as THREE.MeshBasicMaterial).opacity = shOut.opacity;
     }
     if (!anim.ballWorldPos) {
       anim.ballWorldPos = [bp.x, bp.y, bp.z];
@@ -3238,7 +3268,10 @@ function CarouselShellCupsBallAndBlocks() {
       if (bSh) {
         bSh.position.set(b.px, 0.011, b.pz);
         const lift = Math.max(0, b.py - 0.18);
-        bSh.scale.setScalar(Math.max(0.45, 1.0 - lift * 0.28));
+        const shOut = computeDynamicContactShadow(lift, 0.34, _propShadowOut);
+        bSh.scale.setScalar(shOut.scale);
+        bSh.visible = shOut.visible;
+        (bSh.material as THREE.MeshBasicMaterial).opacity = shOut.opacity;
       }
       carouselLiveRef.blockWorldPositions[i][0] = b.px;
       carouselLiveRef.blockWorldPositions[i][1] = b.py;
