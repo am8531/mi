@@ -1748,6 +1748,7 @@ class MiBrainRuntime {
     if (!hasActiveReaction && st.mood !== syncedLegacyMood && !st.isThinking) {
       worldStore.syncRestingMoodSilently(syncedLegacyMood);
     }
+    soundEngine.setEmotionDuck(syncedDominant);
 
     // Blend tiny bounded Tier-A micro-refinements gently into rig & expression channels
     const blendedRig: NeuralRigChannels = {

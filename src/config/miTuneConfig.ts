@@ -212,6 +212,7 @@ export interface AvatarTuneSection {
 export interface MiTuneConfig {
   version: 1;
   vastMeadowMigrated?: boolean;
+  voicePitchUpgradedV2?: boolean;
   world: WorldTuneSection;
   camera: CameraTuneSection;
   brain: BrainTuneSection;
@@ -221,13 +222,17 @@ export interface MiTuneConfig {
   avatar: AvatarTuneSection;
 }
 
-export type MiTuneCategoryKey = Exclude<keyof MiTuneConfig, 'version' | 'vastMeadowMigrated'>;
+export type MiTuneCategoryKey = Exclude<
+  keyof MiTuneConfig,
+  'version' | 'vastMeadowMigrated' | 'voicePitchUpgradedV2'
+>;
 
 export const MI_TUNE_STORAGE_KEY = 'mi_tune_config_v1';
 
 export const DEFAULT_MI_TUNE_CONFIG: MiTuneConfig = {
   version: 1,
   vastMeadowMigrated: true,
+  voicePitchUpgradedV2: true,
   world: {
     clearingRadius: 30.0,
     propSpread: 1.65,
@@ -333,9 +338,9 @@ export const DEFAULT_MI_TUNE_CONFIG: MiTuneConfig = {
     masterVolume: 0.72,
     muted: false,
     voiceBlipsVolume: 0.85,
-    baseVoicePitchHz: 470,
-    pitchVarianceHz: 28,
-    lowPassWarmthHz: 980,
+    baseVoicePitchHz: 610,
+    pitchVarianceHz: 42,
+    lowPassWarmthHz: 1320,
     footstepVolume: 0.65,
     carouselMusicVolume: 0.78,
     ambientDroneVolume: 0.5,
@@ -600,9 +605,9 @@ export function sanitizeMiTuneConfig(raw: unknown): MiTuneConfig {
     masterVolume: clampNum(ba.masterVolume, base.bodyAudio.masterVolume, 0.0, 1.0),
     muted: asBool(ba.muted, base.bodyAudio.muted),
     voiceBlipsVolume: clampNum(ba.voiceBlipsVolume, base.bodyAudio.voiceBlipsVolume, 0.0, 1.0),
-    baseVoicePitchHz: clampInt(ba.baseVoicePitchHz, base.bodyAudio.baseVoicePitchHz, 340, 640),
+    baseVoicePitchHz: clampInt(ba.baseVoicePitchHz, base.bodyAudio.baseVoicePitchHz, 340, 820),
     pitchVarianceHz: clampInt(ba.pitchVarianceHz, base.bodyAudio.pitchVarianceHz, 0, 80),
-    lowPassWarmthHz: clampInt(ba.lowPassWarmthHz, base.bodyAudio.lowPassWarmthHz, 450, 1600),
+    lowPassWarmthHz: clampInt(ba.lowPassWarmthHz, base.bodyAudio.lowPassWarmthHz, 450, 2200),
     footstepVolume: clampNum(ba.footstepVolume, base.bodyAudio.footstepVolume, 0.0, 1.0),
     carouselMusicVolume: clampNum(ba.carouselMusicVolume, base.bodyAudio.carouselMusicVolume, 0.0, 1.0),
     ambientDroneVolume: clampNum(ba.ambientDroneVolume, base.bodyAudio.ambientDroneVolume, 0.0, 1.0),
@@ -721,7 +726,21 @@ function loadInitialConfig(): MiTuneConfig {
     if (!raw) return cloneConfig(DEFAULT_MI_TUNE_CONFIG);
     const parsed = JSON.parse(raw);
     const { config, migrated } = migrateLegacyVastMeadowConfig(parsed);
-    if (migrated || (parsed && typeof parsed === 'object' && parsed.vastMeadowMigrated !== true)) {
+    let pitchMigrated = false;
+    if (parsed && typeof parsed === 'object' && parsed.voicePitchUpgradedV2 !== true) {
+      if (config.bodyAudio.baseVoicePitchHz === 470) {
+        config.bodyAudio.baseVoicePitchHz = 610;
+      }
+      if (config.bodyAudio.lowPassWarmthHz === 980) {
+        config.bodyAudio.lowPassWarmthHz = 1320;
+      }
+      if (config.bodyAudio.pitchVarianceHz === 28) {
+        config.bodyAudio.pitchVarianceHz = 42;
+      }
+      config.voicePitchUpgradedV2 = true;
+      pitchMigrated = true;
+    }
+    if (migrated || pitchMigrated || (parsed && typeof parsed === 'object' && parsed.vastMeadowMigrated !== true)) {
       try {
         window.localStorage.setItem(MI_TUNE_STORAGE_KEY, JSON.stringify(config));
       } catch {

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { soundEngine } from '../audio/soundEngine';
 
 export type CarouselEra = 'ep12_winter' | 'daylight_void' | 'white_void' | 'twilight';
 export type CarouselCarriedObject = 'none' | 'ball' | 'block' | 'lantern' | 'watering_can';
@@ -378,6 +379,7 @@ class CarouselStore {
     carouselLiveRef.yumiWearHat = this.state.yumiWearHat;
     carouselLiveRef.hasActiveMail = Boolean(this.state.activeMailCard);
     carouselLiveRef.creatorDrawerOpen = this.state.creatorDrawerOpen;
+    soundEngine.setEraAudioProfile(this.state.era);
   }
 
   public getSnapshot = (): CarouselWorldState => this.state;
@@ -421,6 +423,7 @@ class CarouselStore {
 
   public setEra(era: CarouselEra): void {
     this.commit({ era }, true);
+    soundEngine.setEraAudioProfile(era);
   }
 
   public setShowEp1StatusCard(showEp1StatusCard: boolean): void {
@@ -441,6 +444,7 @@ class CarouselStore {
 
   public openMailCard(card: CarouselMailCard | null): void {
     this.commit({ activeMailCard: card });
+    soundEngine.setMailDuck(Boolean(card));
   }
 
   public openLatestMail(): CarouselMailCard {

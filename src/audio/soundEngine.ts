@@ -2,6 +2,12 @@ import type { CompanionMood, VoicePitchOption } from '../types';
 import { miVoiceBlips } from './miVoiceBlips';
 import { miConfigRef } from '../config/miTuneConfig';
 import {
+  computeBgmDuckTarget,
+  computeEraAudioProfile,
+  computeFoleyVariation,
+  isQuietBgmEmotion,
+} from './audioPolishMath';
+import {
   deleteCustomMusicTrack,
   loadCustomMusicTrack,
   saveCustomMusicTrack,
@@ -53,6 +59,18 @@ class SoundEngine {
   private pianoBus: GainNode | null = null;
   private pianoBarBus: GainNode | null = null;
   private waltzBus: GainNode | null = null;
+  // Shared downstream ducking & era crossfade bus (pianoBus & waltzBus remain isolated upstream!)
+  private bgmDuckBus: GainNode | null = null;
+  private bgmEraFilter: BiquadFilterNode | null = null;
+  private duckSpeaking = false;
+  private duckMailOpen = false;
+  private duckQuietEmotion = false;
+  private activeEra: string = 'ep12_winter';
+  private footstepIdx = 0;
+  private paperPopIdx = 0;
+  private penScratchIdx = 0;
+  private crankClickIdx = 0;
+  private latchIdx = 0;
   private muted = false;
   private masterVolume = 0.85;
   private voicePitch: VoicePitchOption = 'warm';
@@ -382,6 +400,8 @@ class SoundEngine {
     this.pianoBus = null;
     this.pianoBarBus = null;
     this.waltzBus = null;
+    this.bgmDuckBus = null;
+    this.bgmEraFilter = null;
     this.customTracks.default_bgm.buffer = null;
     this.customTracks.carousel_bgm.buffer = null;
     if (this.ctx) {
@@ -551,7 +571,75 @@ class SoundEngine {
     osc.stop(now + 0.23);
   }
 
-  /** Gentle felt-tip pen scratching noise while user or AI draws */
+  /** Ensures the shared downstream ducking + era low-pass bus exists for both BGM buses. */
+  private ensureBgmOutputBus(ctx: AudioContext): GainNode {
+    if (!this.bgmDuckBus || this.bgmDuckBus.context !== ctx || !this.bgmEraFilter || this.bgmEraFilter.context !== ctx) {
+      const duck = ctx.createGain();
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.Q.setValueAtTime(0.45, ctx.currentTime);
+      const target = computeBgmDuckTarget({
+        isSpeaking: this.duckSpeaking,
+        mailOpen: this.duckMailOpen,
+        quietEmotion: this.duckQuietEmotion,
+        era: this.activeEra,
+      });
+      duck.gain.setValueAtTime(target.gainScale, ctx.currentTime);
+      filter.frequency.setValueAtTime(target.lowpassHz, ctx.currentTime);
+      duck.connect(filter);
+      filter.connect(ctx.destination);
+      this.bgmDuckBus = duck;
+      this.bgmEraFilter = filter;
+    }
+    return this.bgmDuckBus;
+  }
+
+  private applyBgmDuckSmoothly(overrideTimeConstSec?: number): void {
+    if (!this.ctx || !this.bgmDuckBus || !this.bgmEraFilter) return;
+    if (this.bgmDuckBus.context !== this.ctx) return;
+    const target = computeBgmDuckTarget({
+      isSpeaking: this.duckSpeaking,
+      mailOpen: this.duckMailOpen,
+      quietEmotion: this.duckQuietEmotion,
+      era: this.activeEra,
+    });
+    const tc = overrideTimeConstSec ?? target.timeConstantSec;
+    const now = this.ctx.currentTime;
+    try {
+      this.bgmDuckBus.gain.setTargetAtTime(target.gainScale, now, tc);
+      this.bgmEraFilter.frequency.setTargetAtTime(target.lowpassHz, now, tc);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  public setSpeakingDuck(speaking: boolean): void {
+    if (this.duckSpeaking === speaking) return;
+    this.duckSpeaking = speaking;
+    this.applyBgmDuckSmoothly();
+  }
+
+  public setMailDuck(open: boolean): void {
+    if (this.duckMailOpen === open) return;
+    this.duckMailOpen = open;
+    this.applyBgmDuckSmoothly();
+  }
+
+  public setEmotionDuck(emotion: string | null | undefined): void {
+    const quiet = isQuietBgmEmotion(emotion);
+    if (this.duckQuietEmotion === quiet) return;
+    this.duckQuietEmotion = quiet;
+    this.applyBgmDuckSmoothly();
+  }
+
+  public setEraAudioProfile(era: string): void {
+    if (this.activeEra === era) return;
+    this.activeEra = era;
+    // Smooth 0.75s atmospheric crossfade across eras
+    this.applyBgmDuckSmoothly(0.75);
+  }
+
+  /** Gentle felt-tip pen scratching noise while user or AI draws (varied per stroke) */
   public playPenScratch(): void {
     const ctx = this.getContext();
     if (!ctx) return;
@@ -559,68 +647,73 @@ class SoundEngine {
     if (nowMs - this.lastScratchAt < 48) return;
     this.lastScratchAt = nowMs;
 
+    const v = computeFoleyVariation('pen', this.penScratchIdx++, Math.random());
     const now = ctx.currentTime;
     const src = ctx.createBufferSource();
     src.buffer = this.getNoiseBuffer(ctx);
 
     const bandpass = ctx.createBiquadFilter();
     bandpass.type = 'bandpass';
-    bandpass.frequency.setValueAtTime(2100 + Math.random() * 900, now);
-    bandpass.Q.setValueAtTime(2.6, now);
+    bandpass.frequency.setValueAtTime(2250 * v.filterMul, now);
+    bandpass.Q.setValueAtTime(2.0 + Math.random() * 1.4, now);
 
+    const dur = 0.06 * v.durationMul;
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.032 * this.gainScale(), now + 0.01);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
+    gain.gain.linearRampToValueAtTime(0.032 * v.gainMul * this.gainScale(), now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
 
     src.connect(bandpass);
     bandpass.connect(gain);
     gain.connect(ctx.destination);
 
-    src.start(now, Math.random() * 0.25, 0.065);
+    src.start(now, Math.random() * 0.25, dur + 0.008);
   }
 
-  /** Grounded felt/snow footstep tap scaled by carried weight (0 = light, 0.85 = heavy block) */
+  /** Grounded felt/snow footstep tap scaled by carried weight, era surface & alternating foot variation */
   public playFootstep(weight = 0): void {
     const ctx = this.getContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     const w = Math.max(0, Math.min(1, weight));
-    const scale = this.gainScale() * miConfigRef.current.bodyAudio.footstepVolume * (1 + w * 0.55);
+    const v = computeFoleyVariation('footstep', this.footstepIdx++, Math.random());
+    const eraProf = computeEraAudioProfile(this.activeEra);
+    const scale = this.gainScale() * miConfigRef.current.bodyAudio.footstepVolume * (1 + w * 0.55) * v.gainMul;
     if (scale <= 0.001) return;
 
-    // Grounded body-mass low thump (deeper & slightly fuller when carrying heavy blocks/ball/lantern)
+    // Grounded body-mass low thump (alternating left/right foot pitch + carried mass)
     const osc = ctx.createOscillator();
     const oscGain = ctx.createGain();
     osc.type = 'sine';
-    const startHz = 112 - w * 24 + Math.random() * 14;
+    const startHz = (114 - w * 24) * v.pitchMul;
+    const dur = (0.044 + w * 0.015) * v.durationMul;
     osc.frequency.setValueAtTime(startHz, now);
-    osc.frequency.exponentialRampToValueAtTime(52 - w * 10, now + 0.044 + w * 0.015);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(36, 52 * v.pitchMul - w * 10), now + dur);
 
     oscGain.gain.setValueAtTime(0.0001, now);
     oscGain.gain.linearRampToValueAtTime((0.026 + w * 0.018) * scale, now + 0.005);
-    oscGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.048 + w * 0.02);
+    oscGain.gain.exponentialRampToValueAtTime(0.0001, now + dur + 0.006);
 
     osc.connect(oscGain);
     oscGain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.075);
+    osc.stop(now + dur + 0.018);
 
-    // Whisper-soft low-pass snow/paper crunch
+    // Whisper-soft era-colored snow/paper crunch
     const src = ctx.createBufferSource();
     src.buffer = this.getNoiseBuffer(ctx);
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(520 - w * 110, now);
+    lp.frequency.setValueAtTime(Math.max(260, (eraProf.footstepFilterHz - w * 110) * v.filterMul), now);
     const noiseGain = ctx.createGain();
     noiseGain.gain.setValueAtTime(0.0001, now);
-    noiseGain.gain.linearRampToValueAtTime((0.014 + w * 0.008) * scale, now + 0.004);
-    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.04);
+    noiseGain.gain.linearRampToValueAtTime((0.014 + w * 0.008) * scale * eraProf.footstepNoiseGainMul, now + 0.004);
+    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.04 * v.durationMul);
 
     src.connect(lp);
     lp.connect(noiseGain);
     noiseGain.connect(ctx.destination);
-    src.start(now, Math.random() * 0.25, 0.048);
+    src.start(now, Math.random() * 0.25, 0.048 * v.durationMul + 0.008);
   }
 
   /** Tactile soft heave/thump when Yumi squats and lifts a heavy 3D block, ball, or lantern */
@@ -646,43 +739,46 @@ class SoundEngine {
     osc.stop(now + 0.15);
   }
 
-  /** Crisp paper crinkle & pop when spawning a custom standee or folding paper plane */
+  /** Crisp paper crinkle & pop with subtle pitch/velocity variation */
   public playPaperPop(): void {
     const ctx = this.getContext();
     if (!ctx) return;
     const now = ctx.currentTime;
+    const v = computeFoleyVariation('paper', this.paperPopIdx++, Math.random());
 
     const src = ctx.createBufferSource();
     src.buffer = this.getNoiseBuffer(ctx);
     const hp = ctx.createBiquadFilter();
     hp.type = 'bandpass';
-    hp.frequency.setValueAtTime(3200, now);
-    hp.Q.setValueAtTime(1.2, now);
+    hp.frequency.setValueAtTime(3200 * v.filterMul, now);
+    hp.Q.setValueAtTime(1.0 + Math.random() * 0.45, now);
 
+    const nDur = 0.11 * v.durationMul;
     const noiseGain = ctx.createGain();
     noiseGain.gain.setValueAtTime(0.0001, now);
-    noiseGain.gain.linearRampToValueAtTime(0.085 * this.gainScale(), now + 0.012);
-    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+    noiseGain.gain.linearRampToValueAtTime(0.085 * v.gainMul * this.gainScale(), now + 0.012);
+    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + nDur);
 
     src.connect(hp);
     hp.connect(noiseGain);
     noiseGain.connect(ctx.destination);
-    src.start(now, 0, 0.12);
+    src.start(now, Math.random() * 0.18, nDur + 0.015);
 
     // Subtle tonal pop
     const osc = ctx.createOscillator();
     const popGain = ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(290, now);
-    osc.frequency.exponentialRampToValueAtTime(620, now + 0.055);
+    const startPop = 290 * v.pitchMul;
+    osc.frequency.setValueAtTime(startPop, now);
+    osc.frequency.exponentialRampToValueAtTime(startPop * 2.12, now + 0.055 * v.durationMul);
     popGain.gain.setValueAtTime(0.0001, now);
-    popGain.gain.linearRampToValueAtTime(0.06 * this.gainScale(), now + 0.008);
-    popGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.08);
+    popGain.gain.linearRampToValueAtTime(0.06 * v.gainMul * this.gainScale(), now + 0.008);
+    popGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.08 * v.durationMul);
 
     osc.connect(popGain);
     popGain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.09);
+    osc.stop(now + 0.095 * v.durationMul);
   }
 
   /** Wooden clatter sequence for rolling the ink dice */
@@ -1048,24 +1144,26 @@ class SoundEngine {
     }
   }
 
-  /** Soft ratchet click while Mi winds the carousel music box crank */
+  /** Soft tactile ratchet click while Mi winds the carousel music box crank */
   public playCrankClick(): void {
     const ctx = this.getContext();
     if (!ctx) return;
     const now = ctx.currentTime;
+    const v = computeFoleyVariation('crank', this.crankClickIdx++, Math.random());
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'triangle';
-    const base = 980 + Math.random() * 160;
+    const base = 980 * v.pitchMul;
+    const dur = 0.028 * v.durationMul;
     osc.frequency.setValueAtTime(base, now);
-    osc.frequency.exponentialRampToValueAtTime(base * 0.45, now + 0.028);
+    osc.frequency.exponentialRampToValueAtTime(base * 0.45, now + dur);
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.042 * this.gainScale(), now + 0.003);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.032);
+    gain.gain.linearRampToValueAtTime(0.042 * v.gainMul * this.gainScale(), now + 0.003);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur + 0.005);
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.036);
+    osc.stop(now + dur + 0.01);
   }
 
   /** Airy whoosh when Mi swings her butterfly net */
@@ -1199,8 +1297,8 @@ class SoundEngine {
           const now = ctx.currentTime;
           const bus = ctx.createGain();
           bus.gain.setValueAtTime(0.0001, now);
-          bus.gain.linearRampToValueAtTime(this.computeCustomCarouselGain(1.0), now + 0.14);
-          bus.connect(ctx.destination);
+          bus.gain.linearRampToValueAtTime(this.computeCustomCarouselGain(1.0), now + 0.24);
+          bus.connect(this.ensureBgmOutputBus(ctx));
           this.waltzBus = bus;
 
           const src = ctx.createBufferSource();
@@ -1273,7 +1371,7 @@ class SoundEngine {
       if (!this.waltzBus || this.waltzBus.context !== ctx) {
         this.waltzBus = ctx.createGain();
         this.waltzBus.gain.setValueAtTime(1.0, ctx.currentTime);
-        this.waltzBus.connect(ctx.destination);
+        this.waltzBus.connect(this.ensureBgmOutputBus(ctx));
       }
       const now = ctx.currentTime;
 
@@ -1441,24 +1539,25 @@ class SoundEngine {
     miVoiceBlips.playKeyClick(charCode);
   }
 
-  /** Gentle tin-latch click & paper rustle when opening the garden mailbox */
+  /** Gentle tin-latch click & paper rustle when opening the garden mailbox (varied per open) */
   public playMailboxLatch(): void {
     const ctx = this.getContext();
     if (!ctx) return;
     const now = ctx.currentTime;
+    const v = computeFoleyVariation('latch', this.latchIdx++, Math.random());
 
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(420, now);
-    osc.frequency.exponentialRampToValueAtTime(640, now + 0.06);
+    osc.frequency.setValueAtTime(420 * v.pitchMul, now);
+    osc.frequency.exponentialRampToValueAtTime(640 * v.pitchMul, now + 0.06 * v.durationMul);
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.045 * this.gainScale(), now + 0.008);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+    gain.gain.linearRampToValueAtTime(0.045 * v.gainMul * this.gainScale(), now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14 * v.durationMul);
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.16);
+    osc.stop(now + 0.16 * v.durationMul);
     this.playPaperPop();
   }
 
@@ -1515,8 +1614,8 @@ class SoundEngine {
         const now = ctx.currentTime;
         const bus = ctx.createGain();
         bus.gain.setValueAtTime(0.0001, now);
-        bus.gain.linearRampToValueAtTime(this.computeCustomDefaultGain(), now + 0.35);
-        bus.connect(ctx.destination);
+        bus.gain.linearRampToValueAtTime(this.computeCustomDefaultGain(), now + 0.45);
+        bus.connect(this.ensureBgmOutputBus(ctx));
         this.pianoBus = bus;
         this.pianoBarBus = null;
 
@@ -1622,7 +1721,7 @@ class SoundEngine {
       if (!this.pianoBus || this.pianoBus.context !== ctx) {
         this.pianoBus = ctx.createGain();
         this.pianoBus.gain.setValueAtTime(1.0, ctx.currentTime);
-        this.pianoBus.connect(ctx.destination);
+        this.pianoBus.connect(this.ensureBgmOutputBus(ctx));
         this.pianoBarBus = null;
       }
       if (liftPedal || !this.pianoBarBus || this.pianoBarBus.context !== ctx) {

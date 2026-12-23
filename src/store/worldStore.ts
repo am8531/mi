@@ -929,6 +929,7 @@ class WorldStore {
     this.anim.isTypingSpeech = isTyping;
     this.anim.speechChar = isTyping ? safePartial.charAt(safePartial.length - 1) : '';
     this.anim.speechCharIndex = shown.length;
+    soundEngine.setSpeakingDuck(true);
 
     if (isFreshLine) {
       markSpeechStarted(this.speechQueue, priority, now);
@@ -952,6 +953,7 @@ class WorldStore {
         this.speechHideTimer = null;
         this.anim.isTypingSpeech = false;
         this.anim.speechChar = '';
+        soundEngine.setSpeakingDuck(false);
         this.setState({ speechVisible: false });
       }, fadeMs);
     }
@@ -1045,6 +1047,7 @@ class WorldStore {
 
     const voiceHint = this.anim.liveRigEmotion || miEmotionState.getActiveFace();
     this.anim.isTypingSpeech = true;
+    soundEngine.setSpeakingDuck(true);
     this.anim.speechChar = full.charAt(0);
     this.anim.speechCharIndex = 1;
     if (/[a-z0-9]/i.test(full.charAt(0))) {
@@ -1088,6 +1091,7 @@ class WorldStore {
           this.speechHideTimer = null;
           this.anim.isTypingSpeech = false;
           this.anim.speechChar = '';
+          soundEngine.setSpeakingDuck(false);
           this.setState({ speechVisible: false });
         }, effectiveHideDelay);
         return;
