@@ -1290,6 +1290,7 @@ export function ChibiCharacter() {
     }
 
     let miGazeIsOnAvatar = false;
+    let rawGazeSource: typeof anim.liveGazeSource = 'idle';
     if (
       tune.avatar.avatarEnabled &&
       userAvatarState.active &&
@@ -1302,6 +1303,7 @@ export function ChibiCharacter() {
       rawLookPoint = _gazeWorldTuple;
       immediateGaze = true;
       miGazeIsOnAvatar = true;
+      rawGazeSource = 'hug';
     } else if (walkPolish.holdStride && anim.isMoving) {
       // Eyes-first pre-walk anticipation: snap eyes immediately toward walk destination
       _walkLookTuple[0] = anim.targetPosition[0];
@@ -1309,6 +1311,7 @@ export function ChibiCharacter() {
       _walkLookTuple[2] = anim.targetPosition[2];
       rawLookPoint = _walkLookTuple;
       immediateGaze = true;
+      rawGazeSource = 'walk_dest';
     } else if (anim.gazeQueue.length > 0 && !isUserEngagedInChat) {
       const res = advanceGazeQueue(anim.gazeQueue, animGazeElapsedRef.current, dt);
       animGazeElapsedRef.current = res.nextElapsed;
@@ -1316,10 +1319,12 @@ export function ChibiCharacter() {
         rawLookPoint = res.active.target;
         rawWaypointTilt = res.active.tilt ?? 0;
         immediateGaze = true;
+        rawGazeSource = 'look_target';
       }
     } else if (anim.lookTarget && !anim.chatFocused) {
       rawLookPoint = anim.lookTarget;
       immediateGaze = true;
+      rawGazeSource = 'look_target';
       if (
         tune.avatar.avatarEnabled &&
         userAvatarState.active &&
@@ -1329,9 +1334,11 @@ export function ChibiCharacter() {
         ) < 0.75
       ) {
         miGazeIsOnAvatar = true;
+        rawGazeSource = 'user_avatar';
       }
     } else if (!walkingNow && anim.butterflyFocusPos && anim.butterflyPerchOnMi && !isUserEngagedInChat) {
       rawLookPoint = anim.butterflyFocusPos;
+      rawGazeSource = 'butterfly_perch';
     } else if (
       tune.senses.lookAtUserWhileChatting &&
       isUserEngagedInChat &&
@@ -1344,10 +1351,12 @@ export function ChibiCharacter() {
         _gazeWorldTuple[1] = userAvatarState.headPos[1];
         _gazeWorldTuple[2] = userAvatarState.headPos[2];
         miGazeIsOnAvatar = true;
+        rawGazeSource = 'user_avatar';
       } else {
         _gazeWorldTuple[0] = camera.position.x;
         _gazeWorldTuple[1] = Math.max(0.85, camera.position.y);
         _gazeWorldTuple[2] = camera.position.z;
+        rawGazeSource = 'user_camera';
       }
       rawLookPoint = _gazeWorldTuple;
       immediateGaze = true;
@@ -1362,6 +1371,7 @@ export function ChibiCharacter() {
       rawWaypointTilt = 0.07;
       immediateGaze = true;
       shouldLingerGaze = true;
+      rawGazeSource = 'mail';
     } else if (
       anim.focusTarget &&
       (storeState.cameraFocus === 'focus' || performance.now() - anim.focusUpdatedAt < 14_000)
@@ -1380,6 +1390,7 @@ export function ChibiCharacter() {
       rawLookPoint = _gazeWorldTuple;
       immediateGaze = true;
       shouldLingerGaze = true;
+      rawGazeSource = 'focus_target';
     } else if (
       tune.avatar.avatarEnabled &&
       userAvatarState.active &&
@@ -1396,8 +1407,10 @@ export function ChibiCharacter() {
       _gazeWorldTuple[2] = userAvatarState.headPos[2];
       rawLookPoint = _gazeWorldTuple;
       miGazeIsOnAvatar = true;
+      rawGazeSource = 'user_avatar';
     } else if (!walkingNow && anim.butterflyFocusPos) {
       rawLookPoint = anim.butterflyFocusPos;
+      rawGazeSource = 'butterfly';
     } else if (!walkingNow) {
       if (idleGazeQueueRef.current.length > 0) {
         const res = advanceGazeQueue(idleGazeQueueRef.current, idleGazeElapsedRef.current, dt);
@@ -1405,6 +1418,7 @@ export function ChibiCharacter() {
         if (res.active) {
           rawLookPoint = res.active.target;
           rawWaypointTilt = res.active.tilt ?? 0;
+          rawGazeSource = 'survey';
         }
       } else {
         idleGlanceTimerRef.current -= dt;
@@ -1572,6 +1586,41 @@ export function ChibiCharacter() {
     }
 
     anim.facingAngle = headingRef.current;
+    // Publish zero-GC live gaze telemetry for top-right Focus/Gaze HUD
+    anim.liveGazeHeadYaw = headingRef.current + targetHeadYaw;
+    if (anim.isNapping) {
+      anim.liveGazeSource = 'nap';
+    } else if (poutSample.active) {
+      anim.liveGazeSource = 'pout_away';
+    } else if (anim.isDrawing) {
+      anim.liveGazeSource = 'drawing';
+    } else if (anim.isWindingCarousel) {
+      anim.liveGazeSource = 'carousel';
+    } else if (anim.isSwingingNet) {
+      anim.liveGazeSource = 'butterfly';
+    } else if (gazeCont.isNoticingCamera) {
+      anim.liveGazeSource = 'user_camera';
+    } else if (rawGazeSource !== 'idle') {
+      anim.liveGazeSource = rawGazeSource;
+    } else if (cursorTrackOn && (Math.abs(pNdcX) > 0.04 || Math.abs(pNdcY) > 0.04)) {
+      anim.liveGazeSource = 'cursor';
+    } else {
+      anim.liveGazeSource = 'idle';
+    }
+    if (activeLookPoint) {
+      anim.liveGazeWorldX = activeLookPoint[0];
+      anim.liveGazeWorldY = activeLookPoint[1];
+      anim.liveGazeWorldZ = activeLookPoint[2];
+    } else if (walkingNow) {
+      anim.liveGazeWorldX = anim.targetPosition[0];
+      anim.liveGazeWorldY = 0.72;
+      anim.liveGazeWorldZ = anim.targetPosition[2];
+    } else {
+      const lookYaw = headingRef.current + targetHeadYaw;
+      anim.liveGazeWorldX = anim.position[0] + Math.sin(lookYaw) * 2.4;
+      anim.liveGazeWorldY = 0.92;
+      anim.liveGazeWorldZ = anim.position[2] + Math.cos(lookYaw) * 2.4;
+    }
     if (rootRef.current) {
       rootRef.current.position.set(
         anim.position[0],

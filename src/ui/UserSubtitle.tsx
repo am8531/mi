@@ -6,6 +6,7 @@ import {
   Clock,
   CloudFog,
   CloudRain,
+  Eye,
   EyeOff,
   Gamepad2,
   Mail,
@@ -53,6 +54,7 @@ import {
   userAvatarPresence,
   useUserAvatarPresence,
 } from '../character/userAvatarPresence';
+import { useLiveGazeFocus } from '../character/miGazeFocusHud';
 import { miEmotionState } from '../brain/miEmotionState';
 import { miBuiltInCortex } from '../brain/miBuiltInCortex';
 import { miAgencyEngine } from '../brain/miAgencyEngine';
@@ -135,6 +137,9 @@ export function UserSubtitle() {
   const avatarEnabled = tuneCfg.avatar.avatarEnabled;
   const skyPreset = tuneCfg.world.skyPreset;
   const avatarPresence = useUserAvatarPresence();
+  const liveGaze = useLiveGazeFocus(
+    !drawMode && !editMode && activeDrawer === 'none' && !visionSnap.inspectorOpen,
+  );
 
   // Close open top HUD popovers on outside click, Escape, or when entering draw/drawer mode
   useEffect(() => {
@@ -713,6 +718,35 @@ export function UserSubtitle() {
             )}
           </div>
         </header>
+      )}
+
+      {/* Top-Right Live Gaze / Focus Pill (Legacy HUD mode) */}
+      {!drawMode && openTopMenu === 'none' && activeDrawer === 'none' && !visionSnap.inspectorOpen && (
+        <button
+          type="button"
+          data-testid="gaze-focus-hud"
+          aria-label={`Mi is ${liveGaze.verb} ${liveGaze.label}. Tap to open Mind's Eye POV.`}
+          title="Tap to open Mind's Eye (first-person POV)"
+          onClick={() => {
+            soundEngine.unlock();
+            miFirstPersonVision.setActiveTab('vision');
+            miFirstPersonVision.setInspectorOpen(true);
+          }}
+          className="fixed top-[60px] right-3 z-20 flex items-center gap-2 px-3 py-1.5 rounded-xl frosted-paper-btn max-w-[216px] text-[#27315A] cursor-pointer"
+        >
+          <Eye className="w-3.5 h-3.5 shrink-0 text-[#3c4080]" />
+          <div className="min-w-0 flex flex-col text-left leading-tight">
+            <span className="text-[8.5px] font-sketch-mono uppercase tracking-[0.08em] text-[#5e6480]">
+              {liveGaze.verb}
+            </span>
+            <span
+              data-testid="gaze-focus-hud-label"
+              className="text-[11px] font-sketch-mono font-semibold lowercase truncate"
+            >
+              {liveGaze.label}
+            </span>
+          </div>
+        </button>
       )}
 
       {/* Borderless translucent paper whisper strip for user's spoken line */}

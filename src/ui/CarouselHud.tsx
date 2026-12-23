@@ -63,6 +63,10 @@ import { soundEngine, type CustomMusicSlot } from '../audio/soundEngine';
 import { miFirstPersonVision } from '../brain/miFirstPersonVision';
 import { miCortexRuntime } from '../brain/miCortexRuntime';
 import { miEmotionState, useLiveSyncedMood } from '../brain/miEmotionState';
+import {
+  useLiveGazeFocus,
+  type GazeFocusCategory,
+} from '../character/miGazeFocusHud';
 import { miAutonomousLife } from '../brain/miAutonomousLife';
 import { miAgencyEngine, useAgencySnapshot } from '../brain/miAgencyEngine';
 import {
@@ -156,6 +160,9 @@ export function CarouselHud() {
   const muted = useWorldStore((s) => s.settings.muted);
   const heldProp = useWorldStore((s) => s.heldProp);
   const liveMood = useLiveSyncedMood();
+  const liveGaze = useLiveGazeFocus(
+    activeDrawer === 'none' && !drawMode && !carousel.creatorDrawerOpen,
+  );
   const portableLanternCarried = useWorldStore((s) => s.portableLanternCarried);
   const carouselActive = useWorldStore((s) => s.carouselSpinning || s.carouselWinding);
   const statusError = useWorldStore((s) => s.statusError);
@@ -379,66 +386,132 @@ export function CarouselHud() {
   const avatarEnabled = tuneCfg.avatar.avatarEnabled;
   const firstPersonEnabled = cameraFocus === 'first_person';
   const showJoystick = tuneCfg.camera.showCameraJoystick;
+  const gazeAccentColor: Record<GazeFocusCategory, string> = {
+    user: '#c0546e',
+    prop: '#3c4080',
+    creature: '#2e7d55',
+    drawing: '#b8761c',
+    world: '#5d6175',
+    rest: '#6c6f82',
+  };
+  const activeGazeColor = gazeAccentColor[liveGaze.category];
 
   return (
     <>
-      {/* 1. Optional Ep 1 Top-Right Minimalist `YUMI · Active` Status Card (100% synced with 3D Face + Brain Observatory) */}
-      {carousel.showEp1StatusCard && !anySystemModalOpen && !carousel.creatorDrawerOpen && (
-        <button
-          type="button"
-          data-testid="carousel-ep1-status"
-          title="Open Brain Observatory to inspect all 18 emotions & 4D affect"
-          onClick={() => {
-            soundEngine.unlock();
-            soundEngine.playPaperPop();
-            miFirstPersonVision.setInspectorOpen(true);
-          }}
-          className="fixed z-20 pointer-events-auto text-left select-none rounded-xl bg-white/94 hover:bg-white border-[1.5px] border-[#1E1D20] px-3.5 py-2 shadow-[0_3px_12px_rgba(30,29,32,0.08)] min-w-[144px] max-w-[196px] cursor-pointer transition-colors"
+      {/* 1. Top-Right Status Stack: Ep 1 `YUMI · Active` Card + Live Gaze / Focus HUD */}
+      {!anySystemModalOpen && !carousel.creatorDrawerOpen && (
+        <div
+          className="fixed z-20 flex flex-col items-end gap-1.5 pointer-events-none"
           style={{
             top: 'max(0.75rem, env(safe-area-inset-top))',
-            right: 'calc(max(0.75rem, env(safe-area-inset-right)) + 100px)',
+            right: 'max(0.75rem, env(safe-area-inset-right))',
           }}
         >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-[12px] font-semibold tracking-[0.08em] text-[#1E1D20]">
-                YUMI
+          {carousel.showEp1StatusCard && (
+            <div className="pr-[98px]">
+              <button
+                type="button"
+                data-testid="carousel-ep1-status"
+                title="Open Brain Observatory to inspect all 30 emotions & 12 gates"
+                onClick={() => {
+                  soundEngine.unlock();
+                  soundEngine.playPaperPop();
+                  miFirstPersonVision.setInspectorOpen(true);
+                }}
+                className="pointer-events-auto text-left select-none rounded-xl bg-white/94 hover:bg-white border-[1.5px] border-[#1E1D20] px-3.5 py-2 shadow-[0_3px_12px_rgba(30,29,32,0.08)] min-w-[144px] max-w-[196px] cursor-pointer transition-colors"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[12px] font-semibold tracking-[0.08em] text-[#1E1D20]">
+                      YUMI
+                    </span>
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0 border border-[#1E1D20]/20 transition-colors duration-300"
+                      style={{ backgroundColor: liveMood.color }}
+                    />
+                    <span className="text-[10.5px] font-sketch-mono text-[#525059]">
+                      Active
+                    </span>
+                  </div>
+                  {liveMood.layer !== 'calm' && (
+                    <span className="text-[8.5px] font-sketch-mono uppercase tracking-[0.06em] px-1 py-px rounded border border-[#1E1D20]/20 text-[#525059]">
+                      {liveMood.layer}
+                    </span>
+                  )}
+                </div>
+                <p
+                  data-testid="carousel-ep1-mood-label"
+                  className="mt-0.5 text-[11px] font-sketch-mono font-medium text-[#1E1D20] lowercase truncate"
+                >
+                  {liveMood.compoundLabel}
+                </p>
+                <div className="mt-1 flex items-center gap-1.5">
+                  <div className="flex-1 h-[3px] rounded-full bg-[#1E1D20]/12 overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all duration-300"
+                      style={{
+                        width: `${Math.max(10, Math.round(liveMood.intensity * 100))}%`,
+                        backgroundColor: liveMood.color,
+                      }}
+                    />
+                  </div>
+                  <span className="text-[9px] font-sketch-mono text-[#6b6872] tabular-nums shrink-0 lowercase">
+                    {liveMood.dominant.replace('_drowsy', '').replace('bashful_', '').replace('joyful_', '').replace('awe_struck', 'awe')} · {Math.round(liveMood.intensity * 100)}%
+                  </span>
+                </div>
+              </button>
+            </div>
+          )}
+
+          {/* Live Top-Right Gaze / Focus HUD Pill (tracks what Yumi is currently looking at) */}
+          <button
+            type="button"
+            data-testid="gaze-focus-hud"
+            aria-label={`Yumi is ${liveGaze.verb} ${liveGaze.label}. Tap to open Mind's Eye POV.`}
+            title="Tap to open Mind's Eye (first-person POV)"
+            onClick={() => {
+              soundEngine.unlock();
+              soundEngine.playPaperPop();
+              miFirstPersonVision.setActiveTab('vision');
+              miFirstPersonVision.setInspectorOpen(true);
+            }}
+            className={`pointer-events-auto flex items-center gap-2 rounded-xl border-[1.5px] px-3 py-1.5 max-w-[232px] select-none cursor-pointer transition-colors ${
+              carousel.showEp1StatusCard ? '' : 'mt-[50px]'
+            } ${
+              isDarkSky
+                ? 'bg-[#212438]/92 hover:bg-[#2a2e47] border-[#f6f5f0]/35 text-[#f6f5f0]'
+                : 'bg-white/94 hover:bg-white border-[#1E1D20] text-[#1E1D20]'
+            } shadow-[0_3px_10px_rgba(30,29,32,0.08)]`}
+          >
+            <span className="relative flex items-center justify-center shrink-0">
+              <Eye
+                className="w-3.5 h-3.5 shrink-0"
+                style={{ color: isDarkSky ? '#93c5fd' : activeGazeColor }}
+              />
+              {liveGaze.locked && (
+                <span
+                  className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full"
+                  style={{ backgroundColor: isDarkSky ? '#38bdf8' : activeGazeColor }}
+                />
+              )}
+            </span>
+            <div className="min-w-0 flex flex-col text-left leading-tight">
+              <span
+                className={`text-[8.5px] font-sketch-mono uppercase tracking-[0.08em] ${
+                  isDarkSky ? 'text-[#b7bdd6]' : 'text-[#64616c]'
+                }`}
+              >
+                {liveGaze.verb}
               </span>
               <span
-                className="w-2 h-2 rounded-full shrink-0 border border-[#1E1D20]/20 transition-colors duration-300"
-                style={{ backgroundColor: liveMood.color }}
-              />
-              <span className="text-[10.5px] font-sketch-mono text-[#525059]">
-                Active
+                data-testid="gaze-focus-hud-label"
+                className="text-[11px] font-sketch-mono font-semibold lowercase truncate"
+              >
+                {liveGaze.label}
               </span>
             </div>
-            {liveMood.layer !== 'calm' && (
-              <span className="text-[8.5px] font-sketch-mono uppercase tracking-[0.06em] px-1 py-px rounded border border-[#1E1D20]/20 text-[#525059]">
-                {liveMood.layer}
-              </span>
-            )}
-          </div>
-          <p
-            data-testid="carousel-ep1-mood-label"
-            className="mt-0.5 text-[11px] font-sketch-mono font-medium text-[#1E1D20] lowercase truncate"
-          >
-            {liveMood.compoundLabel}
-          </p>
-          <div className="mt-1 flex items-center gap-1.5">
-            <div className="flex-1 h-[3px] rounded-full bg-[#1E1D20]/12 overflow-hidden">
-              <div
-                className="h-full rounded-full transition-all duration-300"
-                style={{
-                  width: `${Math.max(10, Math.round(liveMood.intensity * 100))}%`,
-                  backgroundColor: liveMood.color,
-                }}
-              />
-            </div>
-            <span className="text-[9px] font-sketch-mono text-[#6b6872] tabular-nums shrink-0 lowercase">
-              {liveMood.dominant.replace('_drowsy', '').replace('bashful_', '').replace('joyful_', '').replace('awe_struck', 'awe')} · {Math.round(liveMood.intensity * 100)}%
-            </span>
-          </div>
-        </button>
+          </button>
+        </div>
       )}
 
       {/* 2. Discreet Top-Right Corner Controls: Cinema Mode Eye + Creator Drawer Menu */}

@@ -433,6 +433,24 @@ export interface NeuralExpressionChannels {
   blinkRateScale: number; // 0.45..1.85
 }
 
+export type LiveGazeSourceKind =
+  | 'nap'
+  | 'pout_away'
+  | 'hug'
+  | 'user_avatar'
+  | 'user_camera'
+  | 'drawing'
+  | 'mail'
+  | 'carousel'
+  | 'butterfly_perch'
+  | 'butterfly'
+  | 'focus_target'
+  | 'look_target'
+  | 'walk_dest'
+  | 'cursor'
+  | 'survey'
+  | 'idle';
+
 export interface CompanionAnimationState {
   position: [number, number, number];
   targetPosition: [number, number, number];
@@ -513,6 +531,12 @@ export interface CompanionAnimationState {
   headGazeOrigin: [number, number, number];
   activeGazeWorldTarget: [number, number, number];
   hasActiveGazeWorldTarget: boolean;
+  // Zero-GC live gaze telemetry for top-right Focus/Gaze HUD
+  liveGazeSource: LiveGazeSourceKind;
+  liveGazeWorldX: number;
+  liveGazeWorldY: number;
+  liveGazeWorldZ: number;
+  liveGazeHeadYaw: number;
   // Mutually exclusive poke vs. caress animation & orbit-lock flags (read at 60 FPS)
   caressOrbitLocked: boolean;
   pokeReactionUntil: number;
