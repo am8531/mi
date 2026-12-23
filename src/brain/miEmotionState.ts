@@ -250,6 +250,16 @@ export class MiEmotionStateEngine {
       return prev;
     }
 
+    // Prevent calm-to-calm HUD flicker within 1.2s while keeping spikes & exits instantaneous
+    if (
+      prev.updatedAt > 0 &&
+      prev.layer === 'calm' &&
+      mappedLayer === 'calm' &&
+      elapsed < 1200
+    ) {
+      return prev;
+    }
+
     const next = buildLiveSyncedMood({
       facePreset: presetClean,
       brainDominant: params.brainDominant,
@@ -929,10 +939,10 @@ export class MiEmotionStateEngine {
       this.warmAfterglow = Math.max(0, this.warmAfterglow - safeDt / Math.max(15, 42 * pScale));
     }
 
-    // Gentle night-time dreamy lingering when totally calm
+    // Gentle night-time dreamy lingering when totally calm (quiet daydream, NOT forced full sleep!)
     if (isLateNight && this.grudgeScore === 0 && this.lingeringIntensity < 0.15) {
-      this.lingeringCategory = 'sleepy';
-      this.lingeringMood = 'sleepy_heavy';
+      this.lingeringCategory = 'wistful';
+      this.lingeringMood = 'daydreaming';
       this.lingeringIntensity = 0.22;
     }
 

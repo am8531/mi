@@ -1454,7 +1454,7 @@ const RESTING_MICRO_HABITS_DAY: readonly MiExpressionPresetId[] = [
 ];
 
 const RESTING_MICRO_HABITS_NIGHT: readonly MiExpressionPresetId[] = [
-  'sleepy_heavy',
+  'cozy_warm',
   'daydreaming',
   'zen_peaceful',
   'soft_content',

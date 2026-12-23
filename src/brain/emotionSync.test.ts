@@ -1,11 +1,20 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  areEmotionsParadoxical,
   buildLiveSyncedMood,
+  createRestingEmotionStabilizer,
   formatCompoundEmotionLabel,
   mapPresetToEmotionPair,
+  stepRestingEmotionStabilizer,
 } from './emotionSync.ts';
+import { MI_EMOTIONS, type MiEmotionId } from './miEmotions.ts';
 import { MiEmotionStateEngine } from './miEmotionState.ts';
+import { worldStore } from '../store/worldStore.ts';
+import {
+  buildBobHairOutlineGeometry,
+  buildHuggingBobHairGeometry,
+} from '../components/MiCharacterModel.ts';
 
 describe('emotionSync — single-source-of-truth precise & compound emotions', () => {
   it('maps nuanced presets to distinct (dominant, secondary) pairs instead of collapsing to surprised/happy', () => {
@@ -119,5 +128,123 @@ describe('emotionSync — single-source-of-truth precise & compound emotions', (
     const out = engine.tick(0.1, t + 5000, 'neutral', false);
     assert.equal(out.layer, 'lingering');
     assert.ok(out.secondaryTint !== null && out.secondaryWeight > 0, 'expected live secondary emotional blend');
+  });
+
+  it('syncRestingMoodSilently updates legacy mood without triggering timed reactions', () => {
+    worldStore.anim.reactionEmotion = null;
+    worldStore.anim.reactionExpiresAt = 0;
+
+    worldStore.syncRestingMoodSilently('happy');
+    assert.equal(worldStore.getState().mood, 'happy');
+    assert.equal(worldStore.anim.reactionEmotion, null);
+
+    worldStore.syncRestingMoodSilently('sad');
+    assert.equal(worldStore.getState().mood, 'sad');
+    assert.equal(worldStore.anim.reactionEmotion, null);
+
+    worldStore.syncRestingMoodSilently('sleepy');
+    assert.equal(worldStore.getState().mood, 'sleepy');
+    assert.equal(worldStore.anim.reactionEmotion, null);
+
+    worldStore.syncRestingMoodSilently('neutral');
+    assert.equal(worldStore.getState().mood, 'neutral');
+    assert.equal(worldStore.anim.reactionEmotion, null);
+  });
+
+  it('stepRestingEmotionStabilizer blocks 1-second paradoxical cycling across cozy, sleepy_drowsy, and sad', () => {
+    const makeScores = (overrides: Partial<Record<MiEmotionId, number>>): Record<MiEmotionId, number> => {
+      const out = {} as Record<MiEmotionId, number>;
+      for (const id of MI_EMOTIONS) out[id] = -1.5;
+      return Object.assign(out, overrides);
+    };
+
+    const st = createRestingEmotionStabilizer('cozy', 'tender');
+
+    // t=1000: calm cozy wins cleanly
+    const s0 = stepRestingEmotionStabilizer(st, {
+      scores: makeScores({ cozy: 0.4, tender: 0.25, sleepy_drowsy: 0.9, sad: 0.95 }),
+      nowMs: 1000,
+      allowSleepy: false,
+      allowDeepSad: false,
+    });
+    assert.equal(s0.dominant, 'cozy');
+    assert.equal(areEmotionsParadoxical(s0.dominant, s0.secondary), false);
+
+    // t=2000 (1s later): noisy spike toward wistful/lonely/sleepy must NOT flip her paradoxically!
+    const s1 = stepRestingEmotionStabilizer(st, {
+      scores: makeScores({ cozy: 0.1, wistful: 0.35, lonely: 0.32, sleepy_drowsy: 0.85, sad: 0.95 }),
+      nowMs: 2000,
+      allowSleepy: true,
+      allowDeepSad: true,
+    });
+    assert.equal(s1.dominant, 'cozy', 'paradoxical flip must be blocked within 1s');
+    assert.equal(areEmotionsParadoxical(s1.dominant, s1.secondary), false);
+
+    // t=3500: even with large margin, dwell < 8.5s still prevents paradoxical whiplash
+    const s2 = stepRestingEmotionStabilizer(st, {
+      scores: makeScores({ cozy: -0.2, sad: 0.65, lonely: 0.45 }),
+      nowMs: 3500,
+      allowSleepy: false,
+      allowDeepSad: true,
+    });
+    assert.equal(s2.dominant, 'cozy');
+
+    // Genuine sustained sadness after >= 8.5s dwell and >= 1.8s sustained lead transitions smoothly
+    stepRestingEmotionStabilizer(st, {
+      scores: makeScores({ cozy: -0.3, sad: 0.55, lonely: 0.45 }),
+      nowMs: 9000,
+      allowSleepy: false,
+      allowDeepSad: true,
+    });
+    const s3 = stepRestingEmotionStabilizer(st, {
+      scores: makeScores({ cozy: -0.3, sad: 0.55, lonely: 0.45 }),
+      nowMs: 11_000,
+      allowSleepy: false,
+      allowDeepSad: true,
+    });
+    assert.equal(s3.dominant, 'sad');
+    assert.equal(s3.secondary, 'lonely');
+  });
+
+  it('late-night calm lingering uses quiet daydreaming instead of forcing sleepy_heavy', () => {
+    const engine = new MiEmotionStateEngine();
+    const res = engine.tick(0.1, 10_000, 'neutral', true);
+    assert.equal(res.preset, 'daydreaming');
+    assert.notEqual(res.preset, 'sleepy_heavy');
+  });
+
+  it('seals the hair crown pole completely in both hair and outline geometries with upward +Y cap normals', () => {
+    for (const [label, geo] of [
+      ['hair', buildHuggingBobHairGeometry()],
+      ['hairOutline', buildBobHairOutlineGeometry()],
+    ] as const) {
+      const pos = geo.getAttribute('position');
+      const norm = geo.getAttribute('normal');
+      const idx = geo.getIndex();
+      assert.ok(pos && norm && idx, `${label} must have position, normal, and index attributes`);
+
+      // Find the outer crown apex vertex at x=0, z=0, y > 0.67
+      let apexIdx = -1;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        const y = pos.getY(i);
+        const z = pos.getZ(i);
+        if (Math.abs(x) < 1e-6 && Math.abs(z) < 1e-6 && y > 0.67) {
+          apexIdx = i;
+          break;
+        }
+      }
+      assert.notEqual(apexIdx, -1, `${label} must include a central outer crown apex vertex (0, crownY, 0)`);
+      assert.ok(norm.getY(apexIdx) > 0.95, `${label} crown apex normal must point straight upward (+Y)`);
+
+      // Count cap triangles touching the crown apex (must equal BOB_PHI_SAMPLES.length - 1 = 22)
+      let capTris = 0;
+      for (let t = 0; t < idx.count; t += 3) {
+        if (idx.getX(t) === apexIdx || idx.getY(t) === apexIdx || idx.getZ(t) === apexIdx) {
+          capTris++;
+        }
+      }
+      assert.equal(capTris, 22, `${label} crown apex must seal all 22 top-ring segments with zero hole`);
+    }
   });
 });

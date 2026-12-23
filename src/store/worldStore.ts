@@ -852,6 +852,15 @@ class WorldStore {
     }
   }
 
+  /**
+   * Quietly aligns legacy `state.mood` with the live resting emotion without
+   * firing an acute timed reaction or spamming localStorage persistence.
+   */
+  public syncRestingMoodSilently(mood: CompanionMood): void {
+    if (this.state.mood === mood) return;
+    this.setState({ mood }, false);
+  }
+
   public setThinking(isThinking: boolean): void {
     if (isThinking) {
       this.anim.isTypingSpeech = false;

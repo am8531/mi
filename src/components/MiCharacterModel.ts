@@ -666,13 +666,14 @@ function buildBobRingTs(segT: number): number[] {
   return out;
 }
 
-function buildHuggingBobHairGeometry(segT = 12): THREE.BufferGeometry {
+export function buildHuggingBobHairGeometry(segT = 12): THREE.BufferGeometry {
   const segPhi = BOB_PHI_SAMPLES.length - 1;
   const tVals = buildBobRingTs(segT);
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
   const stride = segPhi + 1;
+  const crownY = 0.330 + 0.342; // Matches domeCenterY + domeRY in evalBobHairPoint (0.672)
 
   for (let it = 0; it <= segT; it++) {
     const t = tVals[it];
@@ -694,6 +695,22 @@ function buildHuggingBobHairGeometry(segT = 12): THREE.BufferGeometry {
       positions.push(p.x, p.y, p.z);
       uvs.push(pf, t);
     }
+  }
+
+  // Seal the central crown pole completely (eliminates the small circular hole at top center!)
+  const outerCrownApexIdx = positions.length / 3;
+  positions.push(0, crownY + 0.0012, 0);
+  uvs.push(0.5, 0);
+
+  const innerCrownApexIdx = positions.length / 3;
+  positions.push(0, crownY - 0.0108, 0);
+  uvs.push(0.5, 0);
+
+  for (let ip = 0; ip < segPhi; ip++) {
+    indices.push(outerCrownApexIdx, ip, ip + 1);
+  }
+  for (let ip = 0; ip < segPhi; ip++) {
+    indices.push(innerCrownApexIdx, innerOffset + ip + 1, innerOffset + ip);
   }
 
   for (let it = 0; it < segT; it++) {
@@ -733,16 +750,17 @@ function buildHuggingBobHairGeometry(segT = 12): THREE.BufferGeometry {
 
 /**
  * Dedicated OUTER-ONLY smooth silhouette geometry for the hair ink outline:
- * Never includes the inner hair shell and never pinches to a zero pole,
- * completely eliminating black crown spider-webs and side-hair outline streaks!
+ * Never includes the inner hair shell and caps the crown smoothly with a single
+ * outward-facing (+Y) dome pole, eliminating both the crown gap and spider-web lines!
  */
-function buildBobHairOutlineGeometry(segT = 12): THREE.BufferGeometry {
+export function buildBobHairOutlineGeometry(segT = 12): THREE.BufferGeometry {
   const segPhi = BOB_PHI_SAMPLES.length - 1;
   const tVals = buildBobRingTs(segT);
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
   const stride = segPhi + 1;
+  const crownY = 0.330 + 0.342;
 
   for (let it = 0; it <= segT; it++) {
     const t = tVals[it];
@@ -753,6 +771,13 @@ function buildBobHairOutlineGeometry(segT = 12): THREE.BufferGeometry {
       positions.push(p.x, p.y, p.z);
       uvs.push(pf, t);
     }
+  }
+
+  const outerCrownApexIdx = positions.length / 3;
+  positions.push(0, crownY + 0.0012, 0);
+  uvs.push(0.5, 0);
+  for (let ip = 0; ip < segPhi; ip++) {
+    indices.push(outerCrownApexIdx, ip, ip + 1);
   }
 
   for (let it = 0; it < segT; it++) {

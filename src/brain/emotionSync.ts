@@ -56,8 +56,8 @@ const PRESET_TO_PAIR: Readonly<
   neutral: { dom: 'curious', sec: 'cozy', weight: 0.16, secPreset: null },
   soft_content: { dom: 'cozy', sec: 'tender', weight: 0.30, secPreset: 'gentle_smile' },
   cozy_warm: { dom: 'cozy', sec: 'tender', weight: 0.34, secPreset: 'soft_content' },
-  zen_peaceful: { dom: 'cozy', sec: 'sleepy_drowsy', weight: 0.24, secPreset: 'soft_content' },
-  daydreaming: { dom: 'wistful', sec: 'sleepy_drowsy', weight: 0.32, secPreset: 'sleepy_heavy' },
+  zen_peaceful: { dom: 'cozy', sec: 'tender', weight: 0.22, secPreset: 'soft_content' },
+  daydreaming: { dom: 'wistful', sec: 'cozy', weight: 0.26, secPreset: 'soft_content' },
   listening_intently: { dom: 'curious', sec: 'cozy', weight: 0.26, secPreset: 'soft_content' },
   spacing_out: { dom: 'wistful', sec: 'sleepy_drowsy', weight: 0.26, secPreset: 'daydreaming' },
   sleepy_heavy: { dom: 'sleepy_drowsy', sec: 'cozy', weight: 0.24, secPreset: 'cozy_warm' },
@@ -358,4 +358,211 @@ export function buildLiveSyncedMood(params: {
     attitude: params.attitude,
     updatedAt: params.nowMs,
   };
+}
+
+export type EmotionCoherenceBand =
+  | 'warm'
+  | 'attentive'
+  | 'shy'
+  | 'sleepy'
+  | 'melancholy'
+  | 'grumpy';
+
+export function getEmotionCoherenceBand(id: MiEmotionId): EmotionCoherenceBand {
+  switch (id) {
+    case 'happy':
+    case 'joyful_giddy':
+    case 'tender':
+    case 'cozy':
+      return 'warm';
+    case 'sleepy_drowsy':
+      return 'sleepy';
+    case 'wistful':
+    case 'lonely':
+    case 'sad':
+      return 'melancholy';
+    case 'pouty':
+    case 'sulky':
+    case 'startled':
+      return 'grumpy';
+    case 'shy':
+    case 'bashful_flustered':
+      return 'shy';
+    default:
+      return 'attentive';
+  }
+}
+
+/**
+ * Returns true when two emotions sit in contradictory emotional bands
+ * (e.g. warm/content vs. heavy solitude/sad, warm vs. deeply drowsy, sleepy vs. sad/grumpy)
+ * so resting transitions require strong sustained drive shifts and secondary undertones stay coherent.
+ */
+export function areEmotionsParadoxical(a: MiEmotionId, b: MiEmotionId): boolean {
+  if (a === b) return false;
+  const ba = getEmotionCoherenceBand(a);
+  const bb = getEmotionCoherenceBand(b);
+  if (ba === bb) return false;
+  if (
+    (ba === 'warm' && (bb === 'melancholy' || bb === 'grumpy' || bb === 'sleepy')) ||
+    (bb === 'warm' && (ba === 'melancholy' || ba === 'grumpy' || ba === 'sleepy'))
+  ) {
+    return true;
+  }
+  if (
+    (ba === 'sleepy' && (bb === 'melancholy' || bb === 'grumpy')) ||
+    (bb === 'sleepy' && (ba === 'melancholy' || ba === 'grumpy'))
+  ) {
+    return true;
+  }
+  if (
+    (ba === 'attentive' && (bb === 'sleepy' || bb === 'grumpy')) ||
+    (bb === 'attentive' && (ba === 'sleepy' || ba === 'grumpy'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export interface RestingEmotionStabilizerState {
+  dominant: MiEmotionId;
+  secondary: MiEmotionId;
+  dominantSinceMs: number;
+  pendingDominant: MiEmotionId | null;
+  pendingSinceMs: number;
+}
+
+export function createRestingEmotionStabilizer(
+  initialDominant: MiEmotionId = 'curious',
+  initialSecondary: MiEmotionId = 'cozy',
+): RestingEmotionStabilizerState {
+  return {
+    dominant: initialDominant,
+    secondary: initialSecondary,
+    dominantSinceMs: 0,
+    pendingDominant: null,
+    pendingSinceMs: 0,
+  };
+}
+
+export interface RestingStabilizerInput {
+  scores: Record<MiEmotionId, number>;
+  nowMs: number;
+  allowSleepy: boolean;
+  allowDeepSad: boolean;
+  allowStartled?: boolean;
+}
+
+function isRestingCandidateEligible(
+  id: MiEmotionId,
+  input: RestingStabilizerInput,
+): boolean {
+  if (id === 'sleepy_drowsy' && !input.allowSleepy) return false;
+  if (id === 'sad' && !input.allowDeepSad) return false;
+  if (id === 'startled' && !input.allowStartled) return false;
+  return true;
+}
+
+function pickCoherentSecondary(
+  dominant: MiEmotionId,
+  currentSecondary: MiEmotionId,
+  input: RestingStabilizerInput,
+): MiEmotionId {
+  let bestId: MiEmotionId = dominant === 'cozy' ? 'curious' : 'cozy';
+  let bestScore = -Infinity;
+  const curValid =
+    currentSecondary !== dominant &&
+    isRestingCandidateEligible(currentSecondary, input) &&
+    !areEmotionsParadoxical(dominant, currentSecondary);
+  const curScore = curValid ? (input.scores[currentSecondary] ?? -Infinity) : -Infinity;
+
+  for (let i = 0; i < MI_EMOTIONS.length; i++) {
+    const id = MI_EMOTIONS[i];
+    if (id === dominant) continue;
+    if (!isRestingCandidateEligible(id, input)) continue;
+    if (areEmotionsParadoxical(dominant, id)) continue;
+    const s = input.scores[id];
+    if (Number.isFinite(s) && s > bestScore) {
+      bestScore = s;
+      bestId = id;
+    }
+  }
+
+  // Keep current coherent secondary unless a challenger wins cleanly (prevents 1s secondary jitter)
+  if (curValid && bestId !== currentSecondary && bestScore - curScore < 0.16) {
+    return currentSecondary;
+  }
+  return bestId;
+}
+
+/**
+ * Stabilizes calm resting 18-emotion resolution against OU noise and paradoxical flip-flops
+ * (e.g. "quietly content" -> "deeply drowsy" -> "heavy solitude" every second).
+ * Zero allocations; mutates `state` in place and returns the stabilized (dominant, secondary) pair.
+ */
+export function stepRestingEmotionStabilizer(
+  state: RestingEmotionStabilizerState,
+  input: RestingStabilizerInput,
+): { dominant: MiEmotionId; secondary: MiEmotionId } {
+  let bestEligible: MiEmotionId = 'curious';
+  let bestEligibleScore = -Infinity;
+
+  for (let i = 0; i < MI_EMOTIONS.length; i++) {
+    const id = MI_EMOTIONS[i];
+    if (!isRestingCandidateEligible(id, input)) continue;
+    const s = input.scores[id];
+    if (Number.isFinite(s) && s > bestEligibleScore) {
+      bestEligibleScore = s;
+      bestEligible = id;
+    }
+  }
+
+  // First tick or current resting dominant is no longer eligible (e.g., woke up from nap)
+  if (state.dominantSinceMs === 0 || !isRestingCandidateEligible(state.dominant, input)) {
+    state.dominant = bestEligible;
+    state.dominantSinceMs = input.nowMs;
+    state.pendingDominant = null;
+    state.pendingSinceMs = 0;
+    state.secondary = pickCoherentSecondary(state.dominant, state.secondary, input);
+    return { dominant: state.dominant, secondary: state.secondary };
+  }
+
+  if (bestEligible === state.dominant) {
+    state.pendingDominant = null;
+    state.pendingSinceMs = 0;
+    state.secondary = pickCoherentSecondary(state.dominant, state.secondary, input);
+    return { dominant: state.dominant, secondary: state.secondary };
+  }
+
+  const currentScore = input.scores[state.dominant] ?? -Infinity;
+  const margin = bestEligibleScore - currentScore;
+  const paradoxical = areEmotionsParadoxical(state.dominant, bestEligible);
+
+  const requiredMargin = paradoxical ? 0.42 : 0.18;
+  const requiredDwellMs = paradoxical ? 8500 : 4500;
+  const requiredSustainMs = paradoxical ? 1800 : 900;
+
+  if (margin < requiredMargin) {
+    state.pendingDominant = null;
+    state.pendingSinceMs = 0;
+    state.secondary = pickCoherentSecondary(state.dominant, state.secondary, input);
+    return { dominant: state.dominant, secondary: state.secondary };
+  }
+
+  if (state.pendingDominant !== bestEligible) {
+    state.pendingDominant = bestEligible;
+    state.pendingSinceMs = input.nowMs;
+  }
+
+  const dwellMs = input.nowMs - state.dominantSinceMs;
+  const sustainMs = input.nowMs - state.pendingSinceMs;
+  if (dwellMs >= requiredDwellMs && sustainMs >= requiredSustainMs) {
+    state.dominant = bestEligible;
+    state.dominantSinceMs = input.nowMs;
+    state.pendingDominant = null;
+    state.pendingSinceMs = 0;
+  }
+
+  state.secondary = pickCoherentSecondary(state.dominant, state.secondary, input);
+  return { dominant: state.dominant, secondary: state.secondary };
 }
