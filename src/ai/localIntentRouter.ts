@@ -909,26 +909,62 @@ export function parseDrawRequestIntent(
 }
 
 /**
- * Parses egocentric 3D spatial queries and semantic landmark/drawing actions:
- * - "what is near you?" / "what's around you?" / "what can you see?"
- * - "look at what I drew" / "check the heart I drew" / "what did I draw?"
- * - "go look at the spinny red thing" / "sit under the lantern roof" / "walk to Barnaby"
+ * Detects multi-clause or conversational sentences that mention looking somewhere
+ * as part of a larger thought (e.g. "well look behind you, you can play the carousel
+ * then it won't be quiet anymore") so they NEVER get hijacked into a premade sensor dump!
+ */
+export function isConversationalSpatialSentence(rawInput: string): boolean {
+  const clean = rawInput.trim();
+  if (!clean) return false;
+  const wordCount = clean.split(/\s+/).filter(Boolean).length;
+  if (wordCount > 8) return true;
+  if (/[,;—–]/.test(clean) && wordCount >= 5) return true;
+  if (
+    /\b(then|because|since|so\s+that|anymore|instead|you\s+can|you\s+could|should\s+play|play\s+the|wind\s+the|spin\s+the|turn\s+on|quiet|silence|music|lonely|bored|remember|feel|think|why|maybe)\b/i.test(
+      clean,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Extracts a lightweight physical head-turn / gaze cue from ANY conversational sentence
+ * (without hijacking the turn away from the LLM!).
+ */
+export function extractDirectionalGazeCue(
+  rawInput: string,
+): { direction: 'behind' | 'up' | 'ground' | 'around' } | null {
+  const lower = rawInput.trim().toLowerCase();
+  if (!lower) return null;
+  if (/\b(behind\s+you|turn\s+around|back\s+there)\b/.test(lower)) {
+    return { direction: 'behind' };
+  }
+  if (/\b(look\s+up|up\s+there|in\s+the\s+sky|above\s+you)\b/.test(lower)) {
+    return { direction: 'up' };
+  }
+  if (/\b(look\s+down|at\s+the\s+(?:ground|floor)|by\s+your\s+feet|under\s+your\s+feet)\b/.test(lower)) {
+    return { direction: 'ground' };
+  }
+  if (/\b(look\s+around|around\s+you)\b/.test(lower)) {
+    return { direction: 'around' };
+  }
+  return null;
+}
+
+/**
+ * Parses bare standalone egocentric 3D spatial queries and semantic landmark/drawing actions.
+ * Multi-clause conversational sentences (e.g. "well look behind you, you can play the carousel
+ * then it won't be quiet anymore") return null here so the full LLM / dialogue brain answers
+ * with full conversation memory instead of a premade sensor dump!
  */
 export function parseSpatialQueryIntent(rawInput: string): SpatialQueryIntent | null {
   const clean = rawInput.trim();
   if (!clean || clean.length > 140) return null;
   const lower = clean.toLowerCase();
 
-  // 1. Look at ground / feet / floor ("look at the ground", "what is on the ground", "what's under you", "what's by your feet")
-  if (
-    /\b(look\s+(?:at\s+the\s+|down\s+at\s+the\s+)?(?:ground|floor)|look\s+down(?:\s+at\s+(?:your\s+)?feet)?|look\s+at\s+(?:your\s+)?feet|what(?:'s| is)\s+(?:on\s+the\s+(?:ground|floor)|under\s+(?:you|your\s+feet)|by\s+your\s+feet|at\s+your\s+feet|down\s+there))\b/i.test(
-      lower,
-    )
-  ) {
-    return { kind: 'look_ground' };
-  }
-
-  // 2. Inspecting the user's drawing explicitly
+  // 1. Inspecting the user's drawing explicitly (always scans the real 2D canvas bitmap)
   if (
     /\b(look\s+at\s+(?:what\s+i\s+drew|my\s+drawing|my\s+doodle|the\s+drawing|the\s+sketch)|what\s+did\s+i\s+draw|guess\s+what\s+i\s+drew|check\s+(?:out\s+)?(?:what\s+i\s+drew|my\s+drawing|the\s+[a-z0-9\s-]{2,20}\s+i\s+drew))\b/i.test(
       lower,
@@ -940,6 +976,20 @@ export function parseSpatialQueryIntent(rawInput: string): SpatialQueryIntent | 
         ? 'floor'
         : undefined;
     return { kind: 'inspect_drawing', targetCanvas, hint: clean };
+  }
+
+  // Never hijack multi-clause conversational sentences into bare spatial telemetry shortcuts!
+  if (isConversationalSpatialSentence(clean)) {
+    return null;
+  }
+
+  // 2. Look at ground / feet / floor ("look at the ground", "what is on the ground", "what's under you", "what's by your feet")
+  if (
+    /\b(look\s+(?:at\s+the\s+|down\s+at\s+the\s+)?(?:ground|floor)|look\s+down(?:\s+at\s+(?:your\s+)?feet)?|look\s+at\s+(?:your\s+)?feet|what(?:'s| is)\s+(?:on\s+the\s+(?:ground|floor)|under\s+(?:you|your\s+feet)|by\s+your\s+feet|at\s+your\s+feet|down\s+there))\b/i.test(
+      lower,
+    )
+  ) {
+    return { kind: 'look_ground' };
   }
 
   // 3. What's on the board / easel / canvas / sketchpad / painting?
@@ -956,19 +1006,23 @@ export function parseSpatialQueryIntent(rawInput: string): SpatialQueryIntent | 
     return { kind: 'inspect_object', targetPhrase: lookBoardMatch[1].trim(), isFindQuery: false };
   }
 
-  // 4. Directional / egocentric awareness queries (behind, up/sky, look around / what do you see)
-  if (/\b(what(?:'s| is)\s+behind\s+you|look\s+behind\s+you|anything\s+behind\s+you)\b/i.test(lower)) {
+  // 4. Bare directional / egocentric awareness queries (behind, up/sky, look around / what do you see)
+  if (
+    /^(?:please\s+|hey\s+(?:mi|yumi),?\s+|(?:mi|yumi),?\s+)?(what(?:'s| is)\s+behind\s+you|look\s+behind\s+you|anything\s+behind\s+you)[.!?\s]*$/i.test(
+      lower,
+    )
+  ) {
     return { kind: 'what_is_near', direction: 'behind' };
   }
   if (
-    /\b(look\s+up|look\s+at\s+the\s+sky|what(?:'s| is)\s+(?:up\s+there|in\s+the\s+sky|above\s+you))\b/i.test(
+    /^(?:please\s+|hey\s+(?:mi|yumi),?\s+|(?:mi|yumi),?\s+)?(look\s+up|look\s+at\s+the\s+sky|what(?:'s| is)\s+(?:up\s+there|in\s+the\s+sky|above\s+you))[.!?\s]*$/i.test(
       lower,
     )
   ) {
     return { kind: 'what_is_near', direction: 'up' };
   }
   if (
-    /\b(what(?:'s| is)\s+(?:near|around|next\s+to|close\s+to|in\s+front\s+of)\s+you|what\s+(?:do|can)\s+you\s+see|where\s+are\s+you|look\s+around(?:\s+and\s+tell)?)\b/i.test(
+    /^(?:please\s+|hey\s+(?:mi|yumi),?\s+|(?:mi|yumi),?\s+)?(what(?:'s| is)\s+(?:near|around|next\s+to|close\s+to|in\s+front\s+of)\s+you|what\s+(?:do|can)\s+you\s+see|where\s+are\s+you|look\s+around(?:\s+and\s+tell)?)[.!?\s]*$/i.test(
       lower,
     )
   ) {

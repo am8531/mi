@@ -444,7 +444,8 @@ function createHalftoneCelMaterial(options: {
           vFaceUv.y >= 0.0 && vFaceUv.y <= 1.0
         ) {
           vec4 faceSample = texture2D(uFaceMap, vFaceUv);
-          vec3 faceRgb = mix(faceSample.rgb, faceSample.rgb * uNightTint, uNightMix * 0.50);
+          // Keep ink eyes, lashes & rosy cheek blushes crisp and legible in Twilight as well as bright eras
+          vec3 faceRgb = mix(faceSample.rgb, faceSample.rgb * uNightTint, uNightMix * 0.28);
           finalCol = mix(finalCol, faceRgb, faceSample.a);
         }
 
@@ -1815,21 +1816,21 @@ class MiFaceCanvas {
     const secSmug = secEmo === 'smug' || secEmo === 'mischievous';
     const secCurious = secEmo === 'curious';
 
-    // Smooth continuous blush intensity blending (approved size 37x17.5 at eyeY+76!)
+    // Smooth continuous blush intensity blending (approved size 37x17.5 at eyeY+76, readable across all eras!)
     const blushBaseAlpha = isSad
-      ? 0.28
+      ? 0.31
       : isDizzy || isPeeking || isHappyJoy || isFlusteredChevron || isShyOpen || isWarmFond || isMad || isTeary
-        ? 0.76
-        : 0.56;
-    const secBlushBoost = secShy ? secW * 0.26 : secWistful ? -secW * 0.22 : 0;
+        ? 0.78
+        : 0.58;
+    const secBlushBoost = secShy ? secW * 0.26 : secWistful ? -secW * 0.20 : 0;
     const continuousBlush = clamp(
       blushBaseAlpha * 0.78 + clamp(params.blushIntensity, 0, 1) * 0.26 + secBlushBoost,
-      0.24,
-      0.86,
+      0.26,
+      0.88,
     );
     const drawPinkOvalBlush = () => {
       ctx.save();
-      ctx.fillStyle = `rgba(238, 142, 154, ${continuousBlush.toFixed(3)})`;
+      ctx.fillStyle = `rgba(238, 138, 152, ${continuousBlush.toFixed(3)})`;
       ctx.beginPath();
       ctx.ellipse(leftX - 28, eyeY + 76, 37, 17.5, 0, 0, Math.PI * 2);
       ctx.ellipse(rightX + 28, eyeY + 76, 37, 17.5, 0, 0, Math.PI * 2);
@@ -1903,7 +1904,7 @@ class MiFaceCanvas {
       drawSolidOvalEye(0, cy - lidY, pillRx, pillRy);
       ctx.restore();
       ctx.strokeStyle = ink;
-      ctx.lineWidth = 12.2;
+      ctx.lineWidth = 13.2;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.beginPath();
@@ -1969,7 +1970,7 @@ class MiFaceCanvas {
         ctx.quadraticCurveTo(s.x - s.sign * 42, eyeY + 6, s.x - s.sign * 47, eyeY);
         ctx.stroke();
       }
-      ctx.lineWidth = 6.0;
+      ctx.lineWidth = 6.6;
       ctx.beginPath();
       ctx.moveTo(mouthX - 9.5, mouthY - 6);
       ctx.quadraticCurveTo(mouthX, mouthY + 6.5, mouthX + 9.5, mouthY - 6);
@@ -2092,7 +2093,7 @@ class MiFaceCanvas {
           ctx.restore();
         }
       }
-      ctx.lineWidth = 5.6;
+      ctx.lineWidth = 6.4;
       ctx.beginPath();
       if (isTeary) {
         ctx.moveTo(mouthX - 9, mouthY - 3);
@@ -3468,13 +3469,17 @@ export class MiCharacterRig {
       transparent: true,
       opacity: 1,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
     });
     this.contactShadow = new THREE.Mesh(
       new THREE.PlaneGeometry(1.16, 1.16),
       this.contactShadowMat,
     );
     this.contactShadow.rotation.x = -Math.PI / 2;
-    this.contactShadow.position.y = 0.004;
+    this.contactShadow.position.y = 0.018;
+    this.contactShadow.renderOrder = 2;
     this.root.add(this.contactShadow);
 
     // 2. Body group
@@ -3656,12 +3661,14 @@ export class MiCharacterRig {
     // 5. Multi-zone touch hitboxes
     this.buildTouchHitboxes();
 
-    // Enable real directional cast shadows on Yumi's visible body/head/hat/hand meshes
+    // Enable real directional cast shadows on Yumi's solid outer body/head/hat/hand meshes
+    // (skip thin DoubleSide hair crease strips to prevent mobile shadow-map shimmer!)
     this.root.traverse((obj) => {
       if (
         obj instanceof THREE.Mesh &&
         obj !== this.contactShadow &&
         !obj.name.startsWith('hitbox_') &&
+        obj.parent?.name !== 'mi_bob_creases' &&
         obj.material !== this.outlineMat &&
         obj.material !== this.fineOutlineMat
       ) {

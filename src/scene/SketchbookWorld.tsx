@@ -2868,7 +2868,7 @@ export function SketchbookWorld() {
         dpr={swWebGL ? 1 : [1, 2.5]}
         frameloop={activeFrameloop}
         resize={{ debounce: { scroll: 50, resize: 45 } }}
-        camera={{ position: [0.3, 4.35, 9.6], fov: cameraFov, near: 0.1, far: 300 }}
+        camera={{ position: [0.3, 4.35, 9.6], fov: cameraFov, near: 0.25, far: 160 }}
         gl={{
           antialias: true,
           preserveDrawingBuffer: true,

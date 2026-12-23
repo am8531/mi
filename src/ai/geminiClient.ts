@@ -92,7 +92,11 @@ export async function hasValidGeminiApiKey(): Promise<boolean> {
 export async function requestCompanionTurn(
   userInput: string,
   signal?: AbortSignal,
-  options?: { returnNote?: string | null; emotionContext?: string | null },
+  options?: {
+    returnNote?: string | null;
+    emotionContext?: string | null;
+    freshSpatialNote?: string | null;
+  },
 ): Promise<CompanionTurnResult> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return {
@@ -114,7 +118,7 @@ export async function requestCompanionTurn(
 
   const state = worldStore.getState();
   const s = state.settings;
-  worldStore.consumeRecentEvents();
+  const recentPhysicalEvents = worldStore.consumeRecentEvents().slice(-3);
 
   const floorSnap = s.visionEnabled
     ? worldStore.canvases.floor?.getSnapshotWithGrid()
@@ -169,10 +173,23 @@ export async function requestCompanionTurn(
   );
   const surpriseSnap = miActiveInference.getSnapshot();
 
+  const extraNotes: string[] = [];
+  if (options?.freshSpatialNote) {
+    extraNotes.push(options.freshSpatialNote);
+  }
+  if (recentPhysicalEvents.length > 0) {
+    extraNotes.push(
+      `Just happened: ${recentPhysicalEvents
+        .map((e) => e.replace(/^\[|\]$/g, '').trim())
+        .join('; ')}`,
+    );
+  }
+  const combinedSees = [topSee, ...extraNotes].filter(Boolean).join(' | ') || null;
+
   const dynamicHeader: DynamicStateHeaderInput = {
     near: nearSummary,
     mood: state.mood,
-    sees: topSee,
+    sees: combinedSees,
     recalled: topMemories,
     surprisePct: surpriseSnap.currentSurprisePct,
     changeDelta: miActiveInference.getActiveChangeDelta(),

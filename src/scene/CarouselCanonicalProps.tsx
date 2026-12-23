@@ -283,10 +283,19 @@ function CarouselGazeboBenchAndMusicBox() {
     <group name="carousel_gazebo_bench_musicbox">
       {/* Ep 8 White Halftone Octagonal Gazebo Pavilion */}
       <group position={CAROUSEL_ANCHORS.gazebo} rotation={[0, 0.36, 0]}>
-        {/* Signature soft circular gazebo ground shadow disc (matching ep11_mirror & ep12_winter_world) */}
-        <mesh position={[0, 0.008, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST} renderOrder={2}>
+        {/* Signature soft circular gazebo ground shadow disc (polygonOffset prevents Android Z-fighting) */}
+        <mesh position={[0, 0.015, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST} renderOrder={2}>
           <circleGeometry args={[2.16, 40]} />
-          <meshBasicMaterial color="#9aa4b4" transparent opacity={0.22} depthWrite={false} toneMapped={false} />
+          <meshBasicMaterial
+            color="#9aa4b4"
+            transparent
+            opacity={0.22}
+            depthWrite={false}
+            toneMapped={false}
+            polygonOffset
+            polygonOffsetFactor={-3}
+            polygonOffsetUnits={-3}
+          />
         </mesh>
 
         {/* 8 Slender Octagonal Halftone Posts */}
@@ -413,9 +422,9 @@ function CarouselGazeboBenchAndMusicBox() {
           worldStore.toggleCarousel('user');
         }}
       >
-        <mesh position={[0, 0.011, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
+        <mesh position={[0, 0.016, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST} renderOrder={2}>
           <circleGeometry args={[0.56, 24]} />
-          <meshBasicMaterial map={shadowTex} transparent opacity={0.38} depthWrite={false} />
+          <meshBasicMaterial map={shadowTex} transparent opacity={0.38} depthWrite={false} polygonOffset polygonOffsetFactor={-3} polygonOffsetUnits={-3} />
         </mesh>
 
         {/* Wooden Pedestal Base */}
@@ -773,9 +782,9 @@ function CarouselCrayonGarden() {
           speakCarouselPropReaction('garden', 'happy', { durationMs: 3600, forceHearts: true });
         }}
       >
-        <mesh position={[0, 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
+        <mesh position={[0, 0.016, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST} renderOrder={2}>
           <circleGeometry args={[0.26, 16]} />
-          <meshBasicMaterial map={shadowTex} transparent opacity={0.36} depthWrite={false} />
+          <meshBasicMaterial map={shadowTex} transparent opacity={0.36} depthWrite={false} polygonOffset polygonOffsetFactor={-3} polygonOffsetUnits={-3} />
         </mesh>
         <group ref={wateringCanRef}>
           {/* Can body */}
@@ -1726,9 +1735,9 @@ function CarouselHalftonePineTree() {
       }}
     >
       {/* Ground Contact Shadow */}
-      <mesh position={[0, 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
+      <mesh position={[0, 0.016, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST} renderOrder={2}>
         <circleGeometry args={[1.38, 28]} />
-        <meshBasicMaterial map={shadowTex} transparent opacity={0.34} depthWrite={false} />
+        <meshBasicMaterial map={shadowTex} transparent opacity={0.34} depthWrite={false} polygonOffset polygonOffsetFactor={-3} polygonOffsetUnits={-3} />
       </mesh>
 
       {/* Trunk */}
@@ -2036,9 +2045,9 @@ function CarouselStandingMirror() {
       }}
     >
       {/* Contact Shadow */}
-      <mesh position={[0, 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
+      <mesh position={[0, 0.016, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST} renderOrder={2}>
         <circleGeometry args={[0.85, 22]} />
-        <meshBasicMaterial map={shadowTex} transparent opacity={0.32} depthWrite={false} />
+        <meshBasicMaterial map={shadowTex} transparent opacity={0.32} depthWrite={false} polygonOffset polygonOffsetFactor={-3} polygonOffsetUnits={-3} />
       </mesh>
 
       {/* Hinged Ground Pivot (upright or tipped flat face-up onto snow matching `step_710_shot_4`!) */}
@@ -2162,7 +2171,7 @@ function CarouselAmberLantern() {
     // Keep lantern ground contact shadow smoothly grounded on the disc & softly fading as Yumi lifts it
     if (shadowRef.current && shadowMatRef.current) {
       const shOut = computeDynamicContactShadow(ly, 0.34, lanternShadowOutRef.current);
-      shadowRef.current.position.set(lx, 0.011, lz);
+      shadowRef.current.position.set(lx, 0.016, lz);
       shadowRef.current.scale.setScalar(shOut.scale);
       shadowRef.current.visible = shOut.visible;
       shadowMatRef.current.opacity = shOut.opacity;
@@ -2187,9 +2196,10 @@ function CarouselAmberLantern() {
     <group name="carousel_amber_lantern_wrap">
       <mesh
         ref={shadowRef}
-        position={[CAROUSEL_ANCHORS.lantern[0], 0.011, CAROUSEL_ANCHORS.lantern[2]]}
+        position={[CAROUSEL_ANCHORS.lantern[0], 0.016, CAROUSEL_ANCHORS.lantern[2]]}
         rotation={[-Math.PI / 2, 0, 0]}
         raycast={NOOP_RAYCAST}
+        renderOrder={2}
       >
         <circleGeometry args={[0.36, 18]} />
         <meshBasicMaterial
@@ -2198,6 +2208,9 @@ function CarouselAmberLantern() {
           transparent
           opacity={0.34}
           depthWrite={false}
+          polygonOffset
+          polygonOffsetFactor={-3}
+          polygonOffsetUnits={-3}
         />
       </mesh>
       <group
@@ -2362,9 +2375,9 @@ function CarouselMailbox() {
         });
       }}
     >
-      <mesh position={[0, 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
+      <mesh position={[0, 0.016, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST} renderOrder={2}>
         <circleGeometry args={[0.38, 18]} />
-        <meshBasicMaterial map={shadowTex} transparent opacity={0.34} depthWrite={false} />
+        <meshBasicMaterial map={shadowTex} transparent opacity={0.34} depthWrite={false} polygonOffset polygonOffsetFactor={-3} polygonOffsetUnits={-3} />
       </mesh>
       <mesh position={[0, 0.56, 0]} material={bodyMat} castShadow>
         <boxGeometry args={[0.1, 1.12, 0.1]} />
@@ -2853,7 +2866,7 @@ function CarouselShellCupsBallAndBlocks() {
 
         const sh = cupShadowRefs.current[i];
         if (sh) {
-          sh.position.set(g.position.x, 0.011, g.position.z);
+          sh.position.set(g.position.x, 0.016, g.position.z);
           const shOut = computeDynamicContactShadow(g.position.y, 0.34, _propShadowOut);
           sh.scale.setScalar(shOut.scale);
           sh.visible = shOut.visible;
@@ -3266,7 +3279,7 @@ function CarouselShellCupsBallAndBlocks() {
       grp.rotation.set(b.rx, b.ry, b.rz);
       const bSh = blockShadowRefs.current[i];
       if (bSh) {
-        bSh.position.set(b.px, 0.011, b.pz);
+        bSh.position.set(b.px, 0.016, b.pz);
         const lift = Math.max(0, b.py - 0.18);
         const shOut = computeDynamicContactShadow(lift, 0.34, _propShadowOut);
         bSh.scale.setScalar(shOut.scale);
@@ -3332,12 +3345,13 @@ function CarouselShellCupsBallAndBlocks() {
               ref={(el) => {
                 cupShadowRefs.current[idx] = el;
               }}
-              position={[CUP_OFFSETS[idx], 0.011, 0]}
+              position={[CUP_OFFSETS[idx], 0.016, 0]}
               rotation={[-Math.PI / 2, 0, 0]}
               raycast={NOOP_RAYCAST}
+              renderOrder={2}
             >
               <circleGeometry args={[0.31, 18]} />
-              <meshBasicMaterial map={shadowTex} transparent opacity={0.34} depthWrite={false} />
+              <meshBasicMaterial map={shadowTex} transparent opacity={0.34} depthWrite={false} polygonOffset polygonOffsetFactor={-3} polygonOffsetUnits={-3} />
             </mesh>
             {/* White Curved Ink Motion-Arc Slash Trail (`step_764_shot_3`) */}
             <sprite
@@ -3457,12 +3471,13 @@ function CarouselShellCupsBallAndBlocks() {
       >
         <mesh
           ref={ballShadowRef}
-          position={[0, 0.011, 0]}
+          position={[0, 0.016, 0]}
           rotation={[-Math.PI / 2, 0, 0]}
           raycast={NOOP_RAYCAST}
+          renderOrder={2}
         >
           <circleGeometry args={[0.34, 18]} />
-          <meshBasicMaterial map={shadowTex} transparent opacity={0.36} depthWrite={false} />
+          <meshBasicMaterial map={shadowTex} transparent opacity={0.36} depthWrite={false} polygonOffset polygonOffsetFactor={-3} polygonOffsetUnits={-3} />
         </mesh>
         <group ref={ballMeshRef} position={[0, 0.25, 0]}>
           <mesh material={ballMat} castShadow receiveShadow>
@@ -3482,12 +3497,13 @@ function CarouselShellCupsBallAndBlocks() {
               ref={(el) => {
                 blockShadowRefs.current[idx] = el;
               }}
-              position={[CAROUSEL_ANCHORS.blocks[0] + pos[0], 0.011, CAROUSEL_ANCHORS.blocks[2] + pos[2]]}
+              position={[CAROUSEL_ANCHORS.blocks[0] + pos[0], 0.016, CAROUSEL_ANCHORS.blocks[2] + pos[2]]}
               rotation={[-Math.PI / 2, 0, 0]}
               raycast={NOOP_RAYCAST}
+              renderOrder={2}
             >
               <circleGeometry args={[0.29, 16]} />
-              <meshBasicMaterial map={shadowTex} transparent opacity={0.34} depthWrite={false} />
+              <meshBasicMaterial map={shadowTex} transparent opacity={0.34} depthWrite={false} polygonOffset polygonOffsetFactor={-3} polygonOffsetUnits={-3} />
             </mesh>
             <group
               ref={(el) => {

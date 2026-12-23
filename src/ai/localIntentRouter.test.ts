@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { tryResolveLocalIntent, type LocalRouterContext } from './localIntentRouter';
+import {
+  extractDirectionalGazeCue,
+  isConversationalSpatialSentence,
+  parseSpatialQueryIntent,
+  tryResolveLocalIntent,
+  type LocalRouterContext,
+} from './localIntentRouter';
 
 const baseCtx: LocalRouterContext = {
   props: [
@@ -109,4 +115,24 @@ test('local router stamps templates and passes open-ended/creative prompts throu
   assert.equal(tryResolveLocalIntent('why do you think the paper world is so quiet?', baseCtx), null);
   assert.equal(tryResolveLocalIntent('remember that you cannot draw outside the lines', baseCtx), null);
   assert.equal(tryResolveLocalIntent('here, i made a small paper gift: ceramic frog', baseCtx), null);
+});
+
+test('parseSpatialQueryIntent does NOT hijack conversational look sentences away from LLM, while extractDirectionalGazeCue still captures the head turn', () => {
+  const conv = "well look behind you, you can play the carousel then it won't be quiet anymore";
+  assert.equal(isConversationalSpatialSentence(conv), true);
+  assert.equal(parseSpatialQueryIntent(conv), null);
+  assert.deepEqual(extractDirectionalGazeCue(conv), { direction: 'behind' });
+
+  // Bare short spatial commands still resolve cleanly when no LLM is loaded
+  assert.deepEqual(parseSpatialQueryIntent('look behind you'), {
+    kind: 'what_is_near',
+    direction: 'behind',
+  });
+  assert.deepEqual(parseSpatialQueryIntent("what's behind you?"), {
+    kind: 'what_is_near',
+    direction: 'behind',
+  });
+  // Drawing inspection still works cleanly
+  const drawCheck = parseSpatialQueryIntent('look at what i drew on the easel');
+  assert.equal(drawCheck?.kind, 'inspect_drawing');
 });

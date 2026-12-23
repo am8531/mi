@@ -110,6 +110,8 @@ import {
 } from './chatRoutingPolicy';
 import { hasValidGeminiApiKey, requestCompanionTurn } from './geminiClient';
 import {
+  extractDirectionalGazeCue,
+  isConversationalSpatialSentence,
   parseConversationalTeachIntent,
   parseDrawRequestIntent,
   parseSpatialQueryIntent,
@@ -802,7 +804,7 @@ class ActionRunner {
         verifiedFact: enrichedVerifiedFact,
         mood: params.mood,
         userMessage: params.cleanInput,
-        recentExchanges: params.includeLastExchange ? this.getRecentVoiceExchanges(1) : null,
+        recentExchanges: this.getRecentVoiceExchanges(params.includeLastExchange === false ? 1 : 4),
         mode: 'inspect',
         sees: topClipNow,
         recalled: topMemories,
@@ -816,18 +818,30 @@ class ActionRunner {
       });
       if (nativeGen) {
         onnxSenses.logVoiceRaw(nativeGen.modelLabel, nativeGen.rawText);
+        // Only enforce strict anti-hallucination keyword guard on negative facts (e.g. blank easel/floor);
+        // NEVER reject a natural contextual LLM reply just because it didn't repeat robotic object IDs!
+        const enforcedKeywords =
+          params.isPositiveFact === false ? (params.requiredKeywords ?? []) : [];
         const verdict = verifyGroundedVoiceReply({
           rawReply: nativeGen.packet.reply,
           cleanedReply: nativeGen.packet.reply,
-          requiredKeywords: params.requiredKeywords ?? [],
+          requiredKeywords: enforcedKeywords,
           verifiedFact: params.verifiedFact,
           isPositiveFact: params.isPositiveFact,
         });
         if (verdict.accepted && nativeGen.packet.reply.length >= 2) {
           const plan = cognitivePacketToExecutionPlan(nativeGen.packet, {
-            allowWorldActions: false,
+            allowWorldActions: true,
           });
-          this.applyCognitivePlanSideEffects(plan, { allowWorldActions: false });
+          const extraActionSteps = this.applyCognitivePlanSideEffects(plan, {
+            allowWorldActions: true,
+            fromUserChat: true,
+          });
+          if (extraActionSteps.length > 0 && params.extraStepsBeforeSpeak) {
+            params.extraStepsBeforeSpeak.push(...extraActionSteps);
+          } else if (extraActionSteps.length > 0) {
+            params.extraStepsBeforeSpeak = extraActionSteps;
+          }
           spokenLine = normalizeMiVoiceReply(plan.reply);
           chosenMood = plan.mood;
           if (plan.gesture !== 'none') chosenGesture = plan.gesture;
@@ -923,6 +937,7 @@ class ActionRunner {
     cleanInput: string,
     sentiment: string,
     queryVec?: Float32Array,
+    freshSpatialNote?: string | null,
   ): Promise<{
     response: CompanionResponse;
     summary: string;
@@ -1077,7 +1092,20 @@ class ActionRunner {
         cortexTurn.output,
         cortexTurn.hopfieldHits,
       );
-      const verifiedFact = [baseVerifiedFact, surpriseCtx ? `${surpriseCtx}.` : '', cortexCtx]
+      const recentEvtsLlm = worldStore
+        .getState()
+        .recentEvents.slice(-3)
+        .map((e: string) => e.replace(/^\[|\]$/g, '').trim())
+        .filter(Boolean);
+      const recentEvtLine =
+        recentEvtsLlm.length > 0 ? `Just happened: ${recentEvtsLlm.join('; ')}.` : '';
+      const verifiedFact = [
+        baseVerifiedFact,
+        freshSpatialNote ? `${freshSpatialNote}` : '',
+        recentEvtLine,
+        surpriseCtx ? `${surpriseCtx}.` : '',
+        cortexCtx,
+      ]
         .filter(Boolean)
         .join(' ');
 
@@ -1639,7 +1667,14 @@ class ActionRunner {
         worldStore.releaseCaughtButterfly();
         return;
       }
-      if (/\b(wind|play|spin|turn on)\b.*\bcarousel\b|\bcarousel\b.*\b(wind|play|spin)\b/.test(lowerRaw)) {
+      // Only short-circuit bare literal commands (<= 5 words) when Native LLM isn't handling conversation!
+      const rawWordCount = lowerRaw.split(/\s+/).filter(Boolean).length;
+      if (
+        !miNativeLlm.isReady() &&
+        rawWordCount <= 5 &&
+        !isConversationalSpatialSentence(cleanInput) &&
+        /\b(wind|play|spin|turn on)\b.*\bcarousel\b|\bcarousel\b.*\b(wind|play|spin)\b/.test(lowerRaw)
+      ) {
         this.running = false;
         worldStore.setChatBusy(false);
         worldStore.setThinking(false);
@@ -1827,6 +1862,7 @@ class ActionRunner {
       // LOCAL INTENT-FIRST ROUTER (Runs BEFORE Gemini / Offline Fallback!)
       // Priority 1: Conversational Teaching -> Priority 2: Draw a [thing] -> Priority 3: Spatial / World Queries
       // =========================================================================
+      let freshSpatialNote: string | null = null;
       if (!forceCloudGemini && cleanInput && embedRes) {
         const hasActiveDrawing = Boolean(
           st.floorDataUrl || st.easelDataUrl || st.doodleTeachPrompt,
@@ -1942,18 +1978,101 @@ class ActionRunner {
           return;
         }
 
-        // Priority 3: Spatial Queries & Semantic 3D World Actions (Look-Before-You-Speak!)
-        // In Project Carousel built-in mode (when Native Slot 1 LLM is not loaded), let CarouselYumiNet
-        // handle Project Carousel topics (mirror, cups, snow, ball, pine tree, blocks, lantern, flowers)
-        // directly so Yumi responds in her authentic lowercase Project Carousel voice + actions!
+        // Priority 3: Spatial Queries & Look-Before-You-Speak!
+        // CRITICAL: When Native Slot 1 LLM IS running, NEVER hijack "look behind you..." or
+        // conversational spatial prompts into premade sensor strings! Instead, physically turn
+        // Yumi's head + refresh vision FIRST, capture a natural `freshSpatialNote`, and pass it
+        // directly to the full conversational LLM (with 8-turn history & world actions enabled)!
+        const nativeReadyForSpatial = miNativeLlm.isReady();
+        const gazeCue = extractDirectionalGazeCue(cleanInput);
         const isCarouselTopicQuery =
           carouselLiveRef.enabled &&
-          !miNativeLlm.isReady() &&
+          !nativeReadyForSpatial &&
           /\b(mirror|reflection|cups?|shell|cheat|cheater|snow|winter|pine|blocks?|lantern|crayon|flowers?|mail|postcard|carousel|tic\s*tac\s*toe|hat|void)\b/i.test(
             cleanInput,
           );
         const spatialIntent = isCarouselTopicQuery ? null : parseSpatialQueryIntent(cleanInput);
-        if (spatialIntent) {
+
+        // Always perform physical Look-Before-You-Speak gaze + refresh when the user asks her to look
+        // in a direction inside a conversational sentence OR when Native LLM is ready!
+        if (
+          gazeCue &&
+          (nativeReadyForSpatial || !spatialIntent) &&
+          spatialIntent?.kind !== 'inspect_drawing'
+        ) {
+          const [mx, , mz] = worldStore.anim.position;
+          if (gazeCue.direction === 'behind') {
+            const bx = mx - Math.sin(worldStore.anim.facingAngle) * 2.5;
+            const bz = mz - Math.cos(worldStore.anim.facingAngle) * 2.5;
+            worldStore.anim.lookTarget = [bx, 0.85, bz];
+            worldStore.anim.gazeQueue = [{ target: [bx, 0.85, bz], holdSec: 2.2, tilt: 0.08 }];
+          } else if (gazeCue.direction === 'up') {
+            worldStore.anim.lookTarget = [0, 3.6, -7.2];
+            worldStore.anim.headPitchOverride = -0.32;
+            worldStore.anim.headPitchOverrideUntil = performance.now() + 2600;
+          } else if (gazeCue.direction === 'ground') {
+            const fx = mx + Math.sin(worldStore.anim.facingAngle) * 0.65;
+            const fz = mz + Math.cos(worldStore.anim.facingAngle) * 0.65;
+            worldStore.anim.lookTarget = [fx, 0.04, fz];
+            worldStore.anim.headPitchOverride = 0.44;
+            worldStore.anim.headPitchOverrideUntil = performance.now() + 2800;
+          } else {
+            worldStore.anim.gazeQueue = buildWorldSurveySequence([
+              [LANDMARKS.tree.x, 1.8, LANDMARKS.tree.z],
+              [LANDMARKS.benchSeat.x, 0.8, LANDMARKS.benchSeat.z],
+            ]);
+          }
+          await sleep(160, controller.signal);
+          await miFirstPersonVision.requestImmediateGlanceAsync(`look_${gazeCue.direction}`, 700);
+          if (controller.signal.aborted) return;
+
+          if (gazeCue.direction === 'behind') {
+            const behind = miWorldModel
+              .getPerceivedObjects()
+              .filter((o) => o.relativeDir === 'behind me' && o.category !== 'sky')
+              .slice(0, 3);
+            freshSpatialNote =
+              behind.length > 0
+                ? `I just glanced behind me and saw ${behind
+                    .map((o) => `${o.taughtNickname ?? `the ${o.canonicalName}`} (${o.liveState})`)
+                    .join(', ')}.`
+                : 'I just glanced behind me; it is open quiet space right there.';
+          } else if (gazeCue.direction === 'ground') {
+            const groundItems = miWorldModel.getGroundLevelObjects(4.5).slice(0, 3);
+            freshSpatialNote =
+              groundItems.length > 0
+                ? `I just looked down and saw ${groundItems.map((o) => o.taughtNickname ?? `the ${o.canonicalName}`).join(', ')}.`
+                : 'I just looked down at the ground; only smooth paper/snow right by my feet.';
+          } else if (gazeCue.direction === 'up') {
+            const skyObj = miWorldModel.getPerceivedObjects().find((o) => o.id === 'sun');
+            freshSpatialNote = skyObj
+              ? `I just looked up at the sky (${skyObj.liveState}).`
+              : 'I just looked up at the quiet sky above me.';
+          } else {
+            const nearby = miWorldModel
+              .getPerceivedObjects()
+              .filter((o) => o.category !== 'sky')
+              .slice(0, 3);
+            freshSpatialNote =
+              nearby.length > 0
+                ? `I just looked around and saw ${nearby.map((o) => `${o.taughtNickname ?? `the ${o.canonicalName}`} (${o.relativeDir})`).join(', ')}.`
+                : 'I just looked around the quiet clearing.';
+          }
+          miMindStream.pushThought('SEE', `Fresh look (${gazeCue.direction}): ${freshSpatialNote}`);
+        }
+
+        // Only run standalone deterministic spatial handlers for explicit drawing inspection,
+        // or bare look queries when Native Slot 1 LLM is NOT ready!
+        const shouldRunStandaloneSpatial =
+          spatialIntent !== null &&
+          (spatialIntent.kind === 'inspect_drawing' ||
+            (spatialIntent.kind === 'inspect_object' &&
+              /\b(drawing\s+board|board|easel|canvas|sketchpad|painting)\b/i.test(
+                `${spatialIntent.targetPhrase} ${cleanInput}`,
+              )) ||
+            !nativeReadyForSpatial);
+
+        if (shouldRunStandaloneSpatial && spatialIntent) {
           if (spatialIntent.kind === 'inspect_drawing') {
             this.running = false;
             worldStore.setThinking(false);
@@ -2105,39 +2224,53 @@ class ActionRunner {
                 .filter((o) => o.relativeDir === 'behind me' && o.category !== 'sky')
                 .slice(0, 3);
               if (behind.length > 0) {
-                const desc = behind.map((o) => {
-                  const n = o.taughtNickname ? `${o.taughtNickname} (${o.canonicalName})` : `the ${o.canonicalName}`;
-                  return `${n} (${o.distance.toFixed(1)}m)`;
-                });
-                neuralLine = `peeking behind me... i see ${desc.join(', ')}!`;
-                verifiedFact = `Behind me is ${desc.join(', ')}.`;
+                const naturalNames = behind.map((o) =>
+                  o.taughtNickname ? o.taughtNickname : `the ${o.canonicalName}`,
+                );
+                const naturalJoined =
+                  naturalNames.length === 1
+                    ? naturalNames[0]
+                    : naturalNames.length === 2
+                      ? `${naturalNames[0]} and ${naturalNames[1]}`
+                      : `${naturalNames[0]}, ${naturalNames[1]}, and ${naturalNames[2]}`;
+                const factDesc = behind.map((o) =>
+                  `${o.taughtNickname ?? `the ${o.canonicalName}`} (${o.liveState})`,
+                );
+                neuralLine = `...glancing behind me, ${naturalJoined} ${naturalNames.length === 1 ? 'is' : 'are'} right there.`;
+                verifiedFact = `Behind me right now: ${factDesc.join(', ')}.`;
                 requiredKeywords = behind.flatMap((o) =>
                   o.taughtNickname ? [o.canonicalName, o.taughtNickname] : [o.canonicalName],
                 );
               } else {
-                neuralLine = 'peeking behind me... just open cream paper clearing!';
-                verifiedFact = 'Behind me is an open cream paper clearing with nothing right there.';
+                neuralLine = '...just open quiet ground behind me.';
+                verifiedFact = 'Behind me is open quiet space with nothing right there.';
                 requiredKeywords = ['paper', 'clearing', 'open', 'nothing', 'empty', 'behind'];
               }
             } else {
               const nearby = miWorldModel
                 .getPerceivedObjects()
                 .filter((o) => o.category !== 'sky')
-                .slice(0, 4);
-              const parts = nearby.map((o) => {
-                const name = o.taughtNickname
-                  ? `${o.taughtNickname} (the ${o.canonicalName})`
-                  : `the ${o.canonicalName}`;
-                return `${name} ${o.distance.toFixed(1)}m ${o.relativeDir}`;
-              });
-              neuralLine =
-                parts.length > 0
-                  ? `looking around... right near me i see ${parts.join(', ')}!`
-                  : 'just quiet cream paper all around me!';
+                .slice(0, 3);
+              const naturalNames = nearby.map((o) =>
+                o.taughtNickname ? o.taughtNickname : `the ${o.canonicalName}`,
+              );
+              const naturalJoined =
+                naturalNames.length === 1
+                  ? naturalNames[0]
+                  : naturalNames.length === 2
+                    ? `${naturalNames[0]} and ${naturalNames[1]}`
+                    : naturalNames.length >= 3
+                      ? `${naturalNames[0]}, ${naturalNames[1]}, and ${naturalNames[2]}`
+                      : '';
+              neuralLine = naturalJoined
+                ? `...looking around, ${naturalJoined} are close by.`
+                : '...just quiet space all around me.';
               verifiedFact =
-                parts.length > 0
-                  ? `Near me right now I see ${parts.join(', ')}${topClip ? `, and my eyes spot ${topClip}` : ''}.`
-                  : `Around me is quiet cream paper${topClip ? ` with ${topClip}` : ''}.`;
+                nearby.length > 0
+                  ? `Near me right now I see ${nearby
+                      .map((o) => `${o.taughtNickname ?? `the ${o.canonicalName}`} (${o.relativeDir})`)
+                      .join(', ')}${topClip ? `, and my eyes spot ${topClip}` : ''}.`
+                  : `Around me is quiet open space${topClip ? ` with ${topClip}` : ''}.`;
               requiredKeywords =
                 nearby.length > 0
                   ? [
@@ -2265,14 +2398,14 @@ class ActionRunner {
                 requiredKeywords = boardFact.requiredKeywords;
                 isPositiveFact = boardFact.isPositiveFact;
               } else if (spatialIntent.isFindQuery) {
-                neuralLine = `${label} is ${freshObj.distance.toFixed(1)}m ${freshObj.relativeDir}—right now it's ${freshObj.liveState}!`;
-                verifiedFact = `${label} is ${freshObj.distance.toFixed(1)}m ${freshObj.relativeDir}, and right now it is ${freshObj.liveState}.`;
+                neuralLine = `...${label} is ${freshObj.relativeDir}.`;
+                verifiedFact = `${label} is ${freshObj.relativeDir}, and right now it is ${freshObj.liveState}.`;
                 requiredKeywords = freshObj.taughtNickname
                   ? [freshObj.canonicalName, freshObj.taughtNickname]
                   : [freshObj.canonicalName];
               } else {
-                neuralLine = `looking at ${label} (${freshObj.distance.toFixed(1)}m ${freshObj.relativeDir})... ${freshObj.liveState}!`;
-                verifiedFact = `${label} is ${freshObj.distance.toFixed(1)}m ${freshObj.relativeDir}, and it is ${freshObj.liveState}.`;
+                neuralLine = `...looking at ${label}. ${freshObj.liveState}.`;
+                verifiedFact = `${label} is ${freshObj.relativeDir}, and it is ${freshObj.liveState}.`;
                 requiredKeywords = freshObj.taughtNickname
                   ? [freshObj.canonicalName, freshObj.taughtNickname]
                   : [freshObj.canonicalName];
@@ -2457,6 +2590,7 @@ class ActionRunner {
           cleanInput,
           route?.sentiment.dominantSentiment ?? 'neutral',
           embedRes?.vector,
+          freshSpatialNote,
         );
         let offlineCaptureId = offlineBuilt.captureId;
         if (!offlineCaptureId) {
@@ -2513,6 +2647,7 @@ class ActionRunner {
       const result = await requestCompanionTurn(userInput, controller.signal, {
         returnNote: miPresence.peekReturnNote(),
         emotionContext: cloudEmotionContext,
+        freshSpatialNote,
       });
       const cloudLatencyMs = Math.max(1, Date.now() - cloudStartedAt);
       if (controller.signal.aborted) return;
@@ -2522,6 +2657,7 @@ class ActionRunner {
           cleanInput,
           route?.sentiment.dominantSentiment ?? 'neutral',
           embedRes?.vector,
+          freshSpatialNote,
         );
         worldStore.setThinking(false);
         await this.executeResponse(offlineBuilt.response, controller.signal, {
@@ -3370,28 +3506,55 @@ class ActionRunner {
       worldStore.triggerHeartBurst();
     }
     worldStore.maybeTriggerPoutTurnAway(mood, text);
+    const voiceHint = (worldStore.anim.liveRigEmotion || miEmotionState.getActiveFace() || '').toLowerCase();
+    const isSlowMood =
+      mood === 'sad' ||
+      mood === 'sleepy' ||
+      voiceHint.includes('wistful') ||
+      voiceHint.includes('sleepy') ||
+      voiceHint.includes('daydream');
+    const isClippedMood =
+      mood === 'annoyed' ||
+      mood === 'smug' ||
+      voiceHint.includes('pout') ||
+      voiceHint.includes('huffy') ||
+      voiceHint.includes('sulky') ||
+      voiceHint.includes('tsundere');
+    const isShyMood =
+      voiceHint.includes('shy') || voiceHint.includes('fluster') || voiceHint.includes('awkward');
+    const isLivelyMood =
+      mood === 'happy' ||
+      mood === 'surprised' ||
+      voiceHint.includes('playful') ||
+      voiceHint.includes('joy') ||
+      voiceHint.includes('sparkle');
+
     const configuredCharMs = miConfigRef.current.bodyAudio.typewriterMsPerChar;
-    const baseCharMs =
-      mood === 'sad' || mood === 'sleepy'
-        ? Math.round(configuredCharMs * 1.18)
-        : mood === 'smug' || mood === 'annoyed'
-          ? Math.max(15, Math.round(configuredCharMs * 0.88))
-          : configuredCharMs;
+    const baseCharMs = isSlowMood
+      ? Math.round(configuredCharMs * 1.34)
+      : isShyMood
+        ? Math.round(configuredCharMs * 1.14)
+        : isClippedMood
+          ? Math.max(14, Math.round(configuredCharMs * 0.84))
+          : isLivelyMood
+            ? Math.max(15, Math.round(configuredCharMs * 0.90))
+            : configuredCharMs;
 
     const ellipsisSplit = splitLeadingEllipsisBeat(text);
     let shown = '';
     let startIdx = 0;
 
-    // Leading "..." teaser beat: show "..." in the bubble for 240-480ms before revealing the rest
+    // Leading "..." teaser beat scaled organically by mood (longer contemplative beat when wistful/shy)
     if (ellipsisSplit.hasLeadingEllipsis) {
       shown = ellipsisSplit.ellipsisPrefix;
       startIdx = ellipsisSplit.ellipsisPrefix.length;
       worldStore.setSpeech(shown, text, undefined, priority);
-      await sleep(240, signal);
+      const leadBeatMs = isSlowMood ? 380 : isShyMood ? 320 : isClippedMood ? 210 : 260;
+      await sleep(leadBeatMs, signal);
       if (signal.aborted) return;
     }
 
-    const voiceHint = worldStore.anim.liveRigEmotion || miEmotionState.getActiveFace();
+    const blipStride = isSlowMood ? 4 : isClippedMood ? 2 : 3;
     let letterStep = 0;
     for (let i = startIdx; i < text.length; i++) {
       if (signal.aborted) return;
@@ -3399,7 +3562,7 @@ class ActionRunner {
       shown += ch;
       worldStore.setSpeech(shown, text, undefined, priority);
       if (/[a-z0-9]/i.test(ch)) {
-        if (letterStep % 3 === 0) {
+        if (letterStep % blipStride === 0) {
           soundEngine.playVoiceBlip(mood, ch.charCodeAt(0), voiceHint);
         }
         letterStep += 1;
@@ -3407,12 +3570,24 @@ class ActionRunner {
       const nextCh = text[i + 1] ?? '';
       const isEllipsisMid = ch === '.' && nextCh === '.';
       const pause = isEllipsisMid
-        ? 95
+        ? isSlowMood
+          ? 145
+          : 105
         : ch === '.' || ch === '?' || ch === '!'
-          ? 220
-          : ch === ','
-            ? 85
-            : baseCharMs;
+          ? isSlowMood
+            ? 300
+            : isClippedMood
+              ? 185
+              : 235
+          : ch === '—' || ch === '–' || ch === ';'
+            ? isShyMood || isSlowMood
+              ? 180
+              : 135
+            : ch === ','
+              ? isSlowMood
+                ? 125
+                : 90
+              : baseCharMs;
       await sleep(pause, signal);
     }
     // Auto-fade cleanly using live speechAutoFadeSec

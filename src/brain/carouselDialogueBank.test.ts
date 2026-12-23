@@ -320,5 +320,20 @@ describe('CarouselDialogueBank — 1,000+ Mood- & Expression-Synced Project Caro
     );
     assert.equal(dropRes.carouselAction?.dropCarried, true);
     carouselStore.dropOrThrowCarriedObject('drop');
+
+    // Contextual look + carousel follow-up after discussing silence winds the carousel with a natural reply (zero meter dumps!)
+    const silenceCarousel = synthesizeCarouselYumiReply(
+      {
+        userText: "well look behind you, you can play the carousel then it won't be quiet anymore",
+        timeOfDay: 'morning',
+        weather: 'breeze',
+        grudgeScore: 0,
+      },
+      cortex,
+      yumiNet,
+    );
+    assert.equal(silenceCarousel.carouselAction?.windCarousel, true);
+    assert.doesNotMatch(silenceCarousel.reply, /\(\d+\.\dm\)/, 'must never dump raw meter telemetry');
+    assert.match(silenceCarousel.reply, /carousel|wind|behind|quiet|silence/i);
   });
 });

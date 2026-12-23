@@ -1845,6 +1845,68 @@ export function synthesizeCarouselYumiReply(
     }
     thought = `grounded observation on ${cs.era} disc (ahead=${aheadObj?.id ?? 'none'})`;
   }
+  // ---- Route 3b: Contextual Action + Conversation Continuity (e.g. "look behind you, you can play the carousel so it won't be quiet") ----
+  else if (
+    /\bcarousel\b/.test(lower) &&
+    (/\b(quiet|silence|silent|lonely|behind|music|play|wind|spin|song|sound)\b/.test(lower) ||
+      /\b(quiet|silence|silent|lonely)\b/.test(`${lastUserTurn?.text ?? ''} ${lastYumiTurn?.text ?? ''}`.toLowerCase()))
+  ) {
+    strategy = 'share_observation';
+    const wantsStop = /\b(stop|pause|turn\s+off|quiet\s+down|enough)\b/.test(lower);
+    if (wantsStop && carouselSpinningNow) {
+      emo = 'neutral';
+      forcedPreset = 'soft_content';
+      reply = pickCarouselLine(
+        [
+          '...okay, stopping the carousel. back to the soft quiet.',
+          '...alright, letting the little horses rest for a bit.',
+        ],
+        seedHint,
+      );
+      carouselAction = { walkTo: 'carousel', lookAt: 'carousel' };
+    } else if (!carouselSpinningNow) {
+      emo = 'happy';
+      forcedPreset = 'gentle_smile';
+      forcedSecondaryTint = 'soft_content';
+      gesture = 'hop';
+      const mentionedBehind = /\bbehind\b/.test(lower);
+      const mentionedQuiet = /\b(quiet|silence|silent|lonely)\b/.test(
+        `${lower} ${lastUserTurn?.text ?? ''} ${lastYumiTurn?.text ?? ''}`.toLowerCase(),
+      );
+      reply =
+        mentionedBehind && mentionedQuiet
+          ? pickCarouselLine(
+              [
+                "...oh, you're right — it's right behind me. let me wind the carousel so it isn't so quiet.",
+                "...glancing behind me... oh, good idea. i'll wind the little carousel to break the silence.",
+                "...oh! right behind me. winding it up now—much nicer than silence.",
+              ],
+              seedHint,
+            )
+          : mentionedQuiet
+            ? pickCarouselLine(
+                [
+                  "...good idea. winding the carousel so this disc isn't so quiet.",
+                  "...yeah, the little waltz helps when it gets too silent. winding it now.",
+                ],
+                seedHint,
+              )
+            : pickCarouselLine(
+                [
+                  '...heading right over to wind the carousel for us.',
+                  '...okay, winding the little carousel now. listen.',
+                ],
+                seedHint,
+              );
+      carouselAction = { walkTo: 'carousel', lookAt: 'carousel', windCarousel: true };
+    } else {
+      emo = 'happy';
+      forcedPreset = 'soft_content';
+      reply = "...it's already spinning right behind me. i like listening while it turns.";
+      carouselAction = { lookAt: 'carousel' };
+    }
+    thought = 'contextual silence + carousel continuity action';
+  }
   // ---- Route 4: Feeling query ("how do you feel?") — synced 1:1 with Brain Observatory! ----
   else if (isFeelingQuery) {
     strategy = 'answer_feeling';

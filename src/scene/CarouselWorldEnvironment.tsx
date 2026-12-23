@@ -49,6 +49,16 @@ export function CarouselAtmosphere({ shadowsEnabled }: { shadowsEnabled: boolean
   const sunRef = useRef<THREE.DirectionalLight>(null);
   const hemiRef = useRef<THREE.HemisphereLight>(null);
   const bgCol = useMemo(() => new THREE.Color(CAROUSEL_WINTER_SKY), []);
+  // Mobile/Android WebView GPUs sample 1024x1024 PCF shadow maps cleanly without 2048 texel shimmer
+  const isMobileGpu = useMemo(
+    () =>
+      typeof window !== 'undefined' &&
+      (window.innerWidth <= 900 ||
+        'ontouchstart' in window ||
+        /android|mobile/i.test(navigator.userAgent || '')),
+    [],
+  );
+  const shadowMapRes: [number, number] = isMobileGpu ? [1024, 1024] : [2048, 2048];
 
   useEffect(() => {
     scene.background = bgCol;
@@ -132,16 +142,16 @@ export function CarouselAtmosphere({ shadowsEnabled }: { shadowsEnabled: boolean
         intensity={1.25}
         color="#ffffff"
         castShadow={shadowsEnabled}
-        shadow-mapSize={[2048, 2048]}
-        shadow-radius={2.2}
-        shadow-camera-left={-11.5}
-        shadow-camera-right={11.5}
-        shadow-camera-top={11.5}
-        shadow-camera-bottom={-11.5}
-        shadow-camera-near={1}
-        shadow-camera-far={34}
-        shadow-bias={-0.0003}
-        shadow-normalBias={0.015}
+        shadow-mapSize={shadowMapRes}
+        shadow-radius={isMobileGpu ? 1.8 : 2.2}
+        shadow-camera-left={-11}
+        shadow-camera-right={11}
+        shadow-camera-top={11}
+        shadow-camera-bottom={-11}
+        shadow-camera-near={2.5}
+        shadow-camera-far={28}
+        shadow-bias={-0.0012}
+        shadow-normalBias={0.048}
       />
     </>
   );
@@ -259,9 +269,9 @@ export function CarouselFloatingDisc() {
         <circleGeometry args={[CAROUSEL_DISC_RADIUS, 96]} />
       </mesh>
 
-      {/* Real-time soft directional cast shadow receiver overlay (Yumi, gazebo, tree, easel, blocks, ball!) */}
+      {/* Real-time soft directional cast shadow receiver overlay (polygonOffset prevents Android Z-fighting!) */}
       <mesh
-        position={[0, 0.004, 0]}
+        position={[0, 0.012, 0]}
         rotation={[-Math.PI / 2, 0, 0]}
         receiveShadow
         raycast={NOOP_RAYCAST}
@@ -273,13 +283,22 @@ export function CarouselFloatingDisc() {
           opacity={era === 'twilight' ? 0.28 : 0.18}
           color="#262e42"
           depthWrite={false}
+          polygonOffset
+          polygonOffsetFactor={-2}
+          polygonOffsetUnits={-2}
         />
       </mesh>
 
       {/* Signature bold black-ink circular horizon rim */}
-      <mesh position={[0, 0.009, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
+      <mesh position={[0, 0.014, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST} renderOrder={2}>
         <ringGeometry args={[CAROUSEL_DISC_RADIUS - 0.075, CAROUSEL_DISC_RADIUS + 0.075, 96]} />
-        <meshBasicMaterial color={CAROUSEL_INK} toneMapped={false} />
+        <meshBasicMaterial
+          color={CAROUSEL_INK}
+          toneMapped={false}
+          polygonOffset
+          polygonOffsetFactor={-2}
+          polygonOffsetUnits={-2}
+        />
       </mesh>
 
       {/* Thin dark rim bevel beneath edge so elevated & low angles show the iconic dark lip */}
@@ -399,9 +418,17 @@ export function CarouselMonochromeRocksAndSpikes() {
         >
           <mesh geometry={rockGeo} material={rockMat} castShadow receiveShadow />
           <mesh geometry={rockGeo} material={outlineMat} scale={[1.05, 1.12, 1.05]} />
-          <mesh position={[0, -0.36, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
+          <mesh position={[0, -0.34, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST} renderOrder={2}>
             <circleGeometry args={[0.92, 16]} />
-            <meshBasicMaterial map={shadowTex} transparent opacity={0.34} depthWrite={false} />
+            <meshBasicMaterial
+              map={shadowTex}
+              transparent
+              opacity={0.34}
+              depthWrite={false}
+              polygonOffset
+              polygonOffsetFactor={-3}
+              polygonOffsetUnits={-3}
+            />
           </mesh>
         </group>
       ))}
