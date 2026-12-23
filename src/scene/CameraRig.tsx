@@ -185,10 +185,41 @@ export function CameraRig() {
       _freeTarget.copy(controlsRef.current.target);
     }
     if (cameraFocus === 'first_person') {
-      camera.getWorldDirection(_camForward);
-      const initAngles = initFirstPersonYawPitch(_camForward.x, _camForward.y, _camForward.z);
-      userAvatarState.fpYaw = initAngles.yaw;
-      userAvatarState.fpPitch = initAngles.pitch;
+      // Ensure comfortable conversational eye-level distance (>= 2.05m) when entering 1st Person
+      // so switching POV never places the camera nose-to-nose inside Yumi's bangs.
+      if (userAvatarState.active && avatarHugState.phase === 'none') {
+        const miPos = worldStore.anim.position;
+        const dx = userAvatarState.x - miPos[0];
+        const dz = userAvatarState.z - miPos[2];
+        const dist = Math.hypot(dx, dz);
+        if (dist < 2.05) {
+          const dirAngle = dist > 0.08 ? Math.atan2(dx, dz) : worldStore.anim.facingAngle + 0.32;
+          const safeDist = 2.15;
+          const maxR = carouselLiveRef.enabled
+            ? CAROUSEL_DISC_RADIUS - 1.2
+            : Math.max(2.5, miConfigRef.current.world.clearingRadius - 1.2);
+          let nx = miPos[0] + Math.sin(dirAngle) * safeDist;
+          let nz = miPos[2] + Math.cos(dirAngle) * safeDist;
+          const r = Math.hypot(nx, nz);
+          if (r > maxR && r > 1e-5) {
+            nx = (nx / r) * maxR;
+            nz = (nz / r) * maxR;
+          }
+          userAvatarState.x = nx;
+          userAvatarState.z = nz;
+          userAvatarState.heading = Math.atan2(miPos[0] - nx, miPos[2] - nz);
+        }
+        const dxLook = miPos[0] - userAvatarState.x;
+        const dzLook = miPos[2] - userAvatarState.z;
+        const horiz = Math.hypot(dxLook, dzLook);
+        userAvatarState.fpYaw = horiz > 0.05 ? Math.atan2(dxLook, dzLook) : userAvatarState.heading;
+        userAvatarState.fpPitch = -0.06;
+      } else {
+        camera.getWorldDirection(_camForward);
+        const initAngles = initFirstPersonYawPitch(_camForward.x, _camForward.y, _camForward.z);
+        userAvatarState.fpYaw = initAngles.yaw;
+        userAvatarState.fpPitch = initAngles.pitch;
+      }
       userAvatarState.fpEyeY = computeFirstPersonEyeY(
         userAvatarState.posture,
         userAvatarState.sitSurface,
@@ -825,6 +856,15 @@ export function CameraRig() {
           _desiredPos,
           _desiredTarget,
         );
+        // Over-the-shoulder lateral offset so spawning My Avatar frames both you and Yumi side-by-side
+        // instead of putting the back of your avatar's head directly over Yumi!
+        const shoulderRightX = Math.cos(userAvatarState.heading);
+        const shoulderRightZ = -Math.sin(userAvatarState.heading);
+        const shoulderShift = isPortrait ? 0.95 : 1.18;
+        _desiredPos.x += shoulderRightX * shoulderShift;
+        _desiredPos.z += shoulderRightZ * shoulderShift;
+        _desiredTarget.x += shoulderRightX * 0.22;
+        _desiredTarget.z += shoulderRightZ * 0.22;
       } else {
         shouldDriveCamera = false;
         // Carry camera + target smoothly with avatar movement

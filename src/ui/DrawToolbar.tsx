@@ -78,8 +78,8 @@ export function DrawToolbar() {
       data-testid="draw-toolbar"
       className="fixed top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-20px)] flex flex-col items-center gap-2"
     >
-      {/* Single Sleek Floating Top Pill */}
-      <div className="rounded-full frosted-paper-pill px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto max-w-full">
+      {/* Clean Responsive Floating Top Pill (wraps neatly with zero off-screen clipping) */}
+      <div className="rounded-2xl frosted-paper-pill px-2 py-1.5 flex flex-wrap items-center justify-center gap-1 max-w-full">
         {/* Surface: Floor | Easel */}
         <div className="flex items-center gap-0.5 p-0.5 rounded-full bg-[#27315A]/8 shrink-0">
           <button

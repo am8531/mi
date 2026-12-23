@@ -2496,9 +2496,10 @@ class ActionRunner {
       // instead of letting the loose offline intent matcher hijack chat!
       const isCarouselSpecificTopic =
         carouselLiveRef.enabled &&
-        /\b(mirror|reflection|cups?|shell|cheat|cheater|snow|winter|pine|blocks?|lantern|crayon|flowers?|mail|postcard|carousel|tic\s*tac\s*toe|hat|void|hug|who\s+are\s+you|how\s+are\s+you|joke|story|secret)\b/i.test(
-          cleanInput,
-        );
+        (detectUserOffenseSeverity(cleanInput) !== null ||
+          /\b(mirror|reflection|cups?|shell|cheat|cheater|snow|winter|pine|blocks?|ball|pick\s+up|lift|carry|hold|grab|throw|toss|put\s+.*down|set\s+.*down|drop|restack|smug|grin|smirk|lantern|crayon|flowers?|mail|postcard|carousel|tic\s*tac\s*toe|hat|void|hug|who\s+are\s+you|how\s+are\s+you|joke|story|secret)\b/i.test(
+            cleanInput,
+          ));
       const useOfflineRouter =
         !forceCloudGemini &&
         !nativeLlmReady &&

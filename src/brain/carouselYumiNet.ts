@@ -2123,6 +2123,11 @@ export function synthesizeCarouselYumiReply(
       thought = 'caught cheating at the 3-cup shell game (dizzy stars!)';
     } else {
       applyBundle(pickSynced('shell_cups', sulky ? 'annoyed' : 'smug'));
+      if (!sulky) {
+        emo = 'smug';
+        forcedPreset = 'smug_cat';
+        forcedHandPose = 'hands_scheming_rub';
+      }
       carouselAction = { walkTo: 'shell_cups', lookAt: 'shell_cups', shuffleCups: true };
       thought = 'starting ep 10 three-cup shell game';
     }
@@ -2345,6 +2350,26 @@ export function synthesizeCarouselYumiReply(
       seedHint,
     );
     thought = 'literal counting by observer expert';
+  }
+  // 5q2. Explicit Smug / Grin / Mischief prompt -> showcases her cheeky smug cat-grin!
+  else if (/\b(smug|smirk|grin|cheeky|show\s+me\s+your\s+smug|mischievous)\b/.test(lower)) {
+    strategy = 'playful_tease';
+    applyBundle(pickSynced('chat_mood', 'smug'));
+    emo = 'smug';
+    forcedPreset = Math.random() < 0.5 ? 'smug_cat' : 'scheming_grin';
+    forcedHandPose = 'hands_scheming_rub';
+    forcedEmote = 'sparkle';
+    forcedLingering = 'playful';
+    reply = pickCarouselLine(
+      [
+        '...heh. caught my smug face, huh?',
+        '...smug? me? purely innocent, i swear.',
+        '...watch closely. tiny grin engaged.',
+        '...hehe. you asked for the smug look.',
+      ],
+      seedHint,
+    );
+    thought = 'showing cheeky smug grin on request';
   }
   // ---- Route 6: Grudge Continuity Override (when grumpy & not apologizing/comforting) ----
   else if (

@@ -95,6 +95,7 @@ import {
 import { miActiveInference } from '../brain/miActiveInference';
 import { miEmotionState } from '../brain/miEmotionState';
 import { miBrainWorker } from '../brain/miBrainWorker';
+import { carouselStore } from './carouselStore';
 import {
   pickCaressDialogueBundle,
   pickPokeDialogueBundle,
@@ -3066,6 +3067,10 @@ class WorldStore {
       this.anim.circadianHour = adjustedPatch.manualHour;
     } else if (typeof patch.manualHour === 'number') {
       this.anim.circadianHour = patch.manualHour;
+    }
+
+    if (typeof patch.wearHat === 'boolean' && carouselStore.getSnapshot().yumiWearHat !== patch.wearHat) {
+      carouselStore.setYumiWearHat(patch.wearHat);
     }
 
     if (patch.ambientLife === false) {

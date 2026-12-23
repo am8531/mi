@@ -179,7 +179,7 @@ export function AvatarActionsPanel({
       role="dialog"
       aria-label="Mi interactions and button layout customizer"
       onPointerDown={(e) => e.stopPropagation()}
-      className="w-[min(352px,calc(100vw-24px))] max-h-[min(540px,calc(100dvh-190px))] flex flex-col rounded-2xl bg-[#fffdf8]/95 backdrop-blur-md border-[1.5px] border-[#1E2442]/80 shadow-[0_14px_34px_rgba(30,36,66,0.22)] overflow-hidden animate-whisper-fade"
+      className="w-[min(352px,calc(100vw-24px))] max-h-[min(380px,calc(100dvh-310px))] flex flex-col rounded-2xl bg-[#fffdf8]/95 backdrop-blur-md border-[1.5px] border-[#1E2442]/80 shadow-[0_14px_34px_rgba(30,36,66,0.22)] overflow-hidden animate-whisper-fade"
     >
       {/* Header + 2-Tab Switcher */}
       <div className="px-3 pt-2.5 pb-2 border-b border-[#1E2442]/12 bg-[#FAF6EE]/90 shrink-0 space-y-2">

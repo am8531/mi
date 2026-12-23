@@ -247,8 +247,8 @@ export function clampXZToMeadow(
 }
 
 /**
- * Spawns the user's avatar ~2.2m in front of Mi (clamped safely inside the clearing),
- * facing back toward Mi so they immediately share eye contact.
+ * Spawns the user's avatar ~2.2m ahead-and-sideways of Mi (+33° offset so the avatar
+ * never spawns directly on the camera-to-Mi sightline blocking her), facing back toward Mi.
  */
 export function computeAvatarSpawnPoint(
   miX: number,
@@ -257,14 +257,15 @@ export function computeAvatarSpawnPoint(
   clearingRadius: number,
 ): { x: number; z: number; heading: number } {
   const spawnDist = 2.2;
-  const rawX = miX + Math.sin(miHeading) * spawnDist;
-  const rawZ = miZ + Math.cos(miHeading) * spawnDist;
+  const sideOffsetAngle = miHeading + 0.58;
+  const rawX = miX + Math.sin(sideOffsetAngle) * spawnDist;
+  const rawZ = miZ + Math.cos(sideOffsetAngle) * spawnDist;
   let clamped = clampXZToMeadow(rawX, rawZ, clearingRadius, 1.15);
 
   // If Mi is standing near the perimeter facing outward, spawn toward meadow center instead.
   const distToMi = Math.hypot(clamped.x - miX, clamped.z - miZ);
-  if (distToMi < 1.35) {
-    const toCenterAngle = Math.atan2(-miX, -miZ);
+  if (distToMi < 1.65) {
+    const toCenterAngle = Math.atan2(-miX, -miZ) + 0.35;
     clamped = clampXZToMeadow(
       miX + Math.sin(toCenterAngle) * spawnDist,
       miZ + Math.cos(toCenterAngle) * spawnDist,

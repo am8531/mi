@@ -571,7 +571,7 @@ export function CarouselHud() {
       )}
 
       {/* 4. Bottom-Center Pure Project Carousel Smart Chips + Subtitle + White Input Box */}
-      {!anySystemModalOpen && (
+      {!anySystemModalOpen && !carousel.creatorDrawerOpen && (
         <div
           className="fixed bottom-0 left-1/2 -translate-x-1/2 z-20 w-[min(436px,calc(100vw-24px))] flex flex-col items-center gap-2 pointer-events-none"
           style={{
@@ -652,7 +652,7 @@ export function CarouselHud() {
           {localFeedback && !statusError && !carousel.creatorDrawerOpen && (
             <div
               data-testid="local-route-feedback-chip"
-              className="pointer-events-auto w-full px-3 py-1.5 rounded-2xl bg-white/94 border border-[#1E1D20]/35 shadow-[0_4px_14px_rgba(30,29,32,0.1)] flex flex-col gap-1.5"
+              className="pointer-events-auto self-center max-w-[min(360px,100%)] px-2.5 py-1.5 rounded-2xl bg-white/94 border border-[#1E1D20]/35 shadow-[0_4px_14px_rgba(30,29,32,0.1)] flex flex-col gap-1"
             >
               <div className="flex flex-wrap items-center justify-between gap-1.5 font-sketch-mono text-[10px] text-[#43414c]">
                 <span className="truncate">
@@ -862,7 +862,7 @@ export function CarouselHud() {
                 setInputText(nextVal);
               }}
               disabled={isTurnActive}
-              placeholder="say something..."
+              placeholder={isTurnActive ? 'yumi is speaking...' : 'say something...'}
               maxLength={280}
               enterKeyHint="send"
               className="flex-1 min-w-0 min-h-[38px] bg-transparent text-[15px] text-[#1E1D20] placeholder:text-[#8c8a92] focus:outline-none disabled:opacity-55"
@@ -1017,7 +1017,7 @@ export function CarouselHud() {
       {/* 5. Slide-Over Touch-Friendly Creator Drawer */}
       {carousel.creatorDrawerOpen && !anySystemModalOpen && (
         <div
-          className="fixed inset-0 z-30 bg-[#1E1D20]/18"
+          className="fixed inset-0 z-50 bg-[#1E1D20]/18"
           onClick={() => carouselStore.setCreatorDrawerOpen(false)}
         >
           <aside
@@ -1401,6 +1401,7 @@ export function CarouselHud() {
                       soundEngine.unlock();
                       const nextHat = !carousel.yumiWearHat;
                       carouselStore.setYumiWearHat(nextHat);
+                      worldStore.updateSettings({ wearHat: nextHat });
                       soundEngine.playPaperPop();
                       speakSyncedHudReaction('hat_and_style', nextHat ? 'happy' : 'curious', 3400);
                     }}
@@ -1726,7 +1727,7 @@ export function CarouselHud() {
                     <span>Switch to Legacy Meadow</span>
                   </button>
                   <p className="text-[10px] font-sketch-mono text-[#7c7984] text-center">
-                    Use the top-right ← Project Carousel button to return anytime.
+                    Use the top-left ← Project Carousel button to return anytime.
                   </p>
                 </div>
               </section>

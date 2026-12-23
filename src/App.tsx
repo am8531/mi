@@ -351,7 +351,7 @@ export default function App() {
                   carouselStore.setEnabled(true);
                   carouselStore.setShowLegacyHud(false);
                 }}
-                className="fixed top-3 right-3 z-50 min-h-[40px] px-3.5 py-2 rounded-xl bg-[#FAF8F2] text-[#1E1D20] hover:bg-white text-[12px] font-sketch-mono font-semibold border-[1.5px] border-[#1E1D20] shadow-[0_4px_14px_rgba(0,0,0,0.22)] cursor-pointer transition-all"
+                className="fixed top-[60px] left-3 z-30 min-h-[38px] px-3 py-1.5 rounded-xl bg-[#FAF8F2]/96 text-[#1E1D20] hover:bg-white text-[11.5px] font-sketch-mono font-semibold border-[1.5px] border-[#1E1D20] shadow-[0_4px_14px_rgba(0,0,0,0.2)] cursor-pointer transition-all"
               >
                 ← Project Carousel
               </button>

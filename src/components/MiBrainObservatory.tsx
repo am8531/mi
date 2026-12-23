@@ -529,7 +529,7 @@ export function MiBrainObservatory() {
       role="dialog"
       aria-label="Mi's Mind Holographic Neural Telemetry Observatory"
       data-testid="mi-brain-observatory"
-      className="fixed inset-x-2.5 top-14 bottom-[118px] sm:inset-auto sm:top-16 sm:right-4 sm:w-[568px] sm:max-h-[calc(100dvh-172px)] z-30 flex flex-col rounded-2xl obsidian-hud-shell text-slate-100 overflow-hidden"
+      className="fixed inset-x-2.5 top-[88px] bottom-[124px] sm:inset-auto sm:top-[92px] sm:right-4 sm:w-[540px] sm:max-h-[calc(100dvh-218px)] z-50 flex flex-col rounded-2xl obsidian-hud-shell text-slate-100 overflow-hidden"
     >
       {/* Tactical Corner Reticle Brackets on Outer Shell */}
       <span className="pointer-events-none absolute top-1.5 left-1.5 w-3 h-3 border-t-[1.5px] border-l-[1.5px] border-sky-400/65 z-20" />

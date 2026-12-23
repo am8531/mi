@@ -2063,28 +2063,28 @@ class MiFaceCanvas {
       if (isCatSmirk) {
         ctx.save();
         ctx.strokeStyle = ink;
-        ctx.lineWidth = 5.4;
+        ctx.lineWidth = 7.4;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
         ctx.beginPath();
-        ctx.moveTo(mouthX - 13, mouthY - 1);
-        ctx.quadraticCurveTo(mouthX - 6.5, mouthY + 8.5, mouthX, mouthY + 0.5);
-        ctx.quadraticCurveTo(mouthX + 6.5, mouthY + 8.5, mouthX + 13, mouthY - 1);
+        ctx.moveTo(mouthX - 17, mouthY - 2);
+        ctx.quadraticCurveTo(mouthX - 8.5, mouthY + 11.5, mouthX, mouthY + 0.5);
+        ctx.quadraticCurveTo(mouthX + 8.5, mouthY + 11.5, mouthX + 17, mouthY - 2);
         ctx.stroke();
         ctx.restore();
       } else if (isSmugGrin) {
         ctx.save();
         ctx.strokeStyle = ink;
-        ctx.lineWidth = 5.8;
+        ctx.lineWidth = 7.6;
         ctx.lineCap = 'round';
         const smirkDir = lookDir >= 0 ? 1 : -1;
         ctx.beginPath();
-        ctx.moveTo(mouthX - smirkDir * 11, mouthY + 3);
+        ctx.moveTo(mouthX - smirkDir * 14, mouthY + 4);
         ctx.quadraticCurveTo(
-          mouthX + smirkDir * 3,
-          mouthY + 5.5,
-          mouthX + smirkDir * 14,
-          mouthY - 5,
+          mouthX + smirkDir * 4,
+          mouthY + 7.5,
+          mouthX + smirkDir * 18,
+          mouthY - 7,
         );
         ctx.stroke();
         ctx.restore();

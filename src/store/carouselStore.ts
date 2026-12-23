@@ -106,7 +106,7 @@ export const CAROUSEL_ANCHORS = {
   pineTree: [3.15, 0, -2.75] as [number, number, number],
   lantern: [1.55, 0, -1.15] as [number, number, number],
   mirror: [3.25, 0, -0.35] as [number, number, number],
-  shellCups: [2.05, 0, 2.15] as [number, number, number],
+  shellCups: [1.85, 0, 1.38] as [number, number, number],
   blocks: [2.35, 0, 0.95] as [number, number, number],
   ball: [0.95, 0, 1.45] as [number, number, number],
 } as const;

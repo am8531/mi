@@ -2388,6 +2388,11 @@ function CarouselMailbox() {
       <mesh position={[0, 1.14, 0]} material={bodyMat} castShadow>
         <boxGeometry args={[0.34, 0.24, 0.54]} />
       </mesh>
+      {/* Generous invisible tap target covering post, box, and floating !mail icon */}
+      <mesh position={[0, 1.05, 0]}>
+        <boxGeometry args={[0.78, 1.7, 0.85]} />
+        <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+      </mesh>
       <mesh position={[0, 1.14, 0]} scale={[1.09, 1.12, 1.06]} material={outlineMat}>
         <boxGeometry args={[0.34, 0.24, 0.54]} />
       </mesh>
