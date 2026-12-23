@@ -59,7 +59,12 @@ import {
   type HopfieldRetrievalHit,
   type MiBuiltInCortex,
 } from './miBuiltInCortex';
-import { miEmotionState, type LingeringCategory } from './miEmotionState';
+import {
+  detectUserOffenseSeverity,
+  miEmotionState,
+  type LingeringCategory,
+} from './miEmotionState';
+import { miBrainWorker } from './miBrainWorker';
 import type { BuiltInReplyResult, BuiltInSceneContext } from './miBuiltInResponder';
 import {
   pickCarouselActivityBundle,
@@ -1653,6 +1658,7 @@ export function synthesizeCarouselYumiReply(
   // ---- Route 2: Apology when sulky / grumpy ----
   else if (isApology) {
     const rec = miEmotionState.recordApology(Date.now());
+    miBrainWorker.syncPulse({ externalGrudge: rec.remainingGrudge });
     strategy = 'apology_forgive';
     const wasGrumpy = sulky || rec.wasGrudging || ctx.recentTouch === 'poke';
     emo = rec.fullyForgiven ? 'happy' : 'curious';
@@ -1681,6 +1687,52 @@ export function synthesizeCarouselYumiReply(
     thought = wasGrumpy
       ? `apology softened grudge (${rec.previousGrudge.toFixed(2)} -> ${rec.remainingGrudge.toFixed(2)})`
       : 'soft apology reassurance';
+  }
+  // ---- Route 2b: Mean / rude / insulting chat raises grudge immediately ----
+  else if (detectUserOffenseSeverity(lower) !== null) {
+    const severity = detectUserOffenseSeverity(lower)!;
+    const off = miEmotionState.recordChatOffense(severity, Date.now());
+    miBrainWorker.syncPulse({ externalGrudge: off.grudgeScore });
+    yumiNet.nudgeDrive({ patience: Math.max(0.08, (ctx.drives?.energy ?? 0.65) - 0.35), warmth: 0.2 });
+    strategy = 'quiet_presence';
+    emo = 'annoyed';
+    forcedPreset = off.acutePreset;
+    forcedHandPose = off.handPose;
+    forcedEmote = 'anger';
+    forcedLingering = 'grudge';
+    forcedHeartsAllowed = false;
+    gesture = 'shrug';
+    reply =
+      severity === 'strong'
+        ? pickCarouselLine(
+            [
+              '...hmph. okay, that actually stung. not looking at you right now.',
+              '...fine. go stand over by the edge then.',
+              '...really? saying that right to my face? i am mad at you.',
+              '...my collar just went all the way up. say sorry first.',
+            ],
+            seedHint,
+          )
+        : severity === 'moderate'
+          ? pickCarouselLine(
+              [
+                '...hey! that was rude. my pout is staying on.',
+                '...hmph. mean words count as pokes too, you know.',
+                '...unbelievable. not giving you a nice smile after that.',
+                '...okay, now i am officially grumpy.',
+              ],
+              seedHint,
+            )
+          : pickCarouselLine(
+              [
+                '...hmph. hey, be nice.',
+                '...well that wasn’t very sweet.',
+                '...okay, tiny frown earned.',
+                '...watch it, i remember grumpy things.',
+              ],
+              seedHint,
+            );
+    thought = `chat offense (${severity}) raised grudge (${off.previousGrudge.toFixed(2)} -> ${off.grudgeScore.toFixed(2)})`;
   }
   // ---- Route 3: Explicit observation, spatial, recent-event & live-mail queries ----
   else if (isMailContentQuery) {

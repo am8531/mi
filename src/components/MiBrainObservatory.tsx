@@ -56,6 +56,7 @@ import {
   useBrainWorkerSnapshot,
   useSemanticMemorySnapshot,
 } from '../brain/miBrainWorker';
+import { useEmotionStateSnapshot } from '../brain/miEmotionState';
 import { useAgencySnapshot } from '../brain/miAgencyEngine';
 import {
   miReflectionEngine,
@@ -404,6 +405,7 @@ export function MiBrainObservatory() {
   const distill = useDistillationSnapshot();
   const builtInCortex = useBuiltInCortexSnapshot();
   const workerSnap = useBrainWorkerSnapshot();
+  const emoSnap = useEmotionStateSnapshot();
   const semanticMem = useSemanticMemorySnapshot();
   const agencySnap = useAgencySnapshot();
   const reflectionSnap = useReflectionSnapshot();
@@ -839,7 +841,7 @@ export function MiBrainObservatory() {
                     ['PLAY', workerSnap.drives.playfulness, 'bg-amber-400'],
                     ['ENER', workerSnap.drives.energy, 'bg-emerald-400'],
                     ['TRST', workerSnap.drives.trust, 'bg-cyan-400'],
-                    ['GRDG', workerSnap.drives.grudge, 'bg-red-400'],
+                    ['GRDG', Math.max(workerSnap.drives.grudge, emoSnap.grudgeScore), 'bg-red-400'],
                   ] as const
                 ).map(([lbl, val, barColor]) => (
                   <div

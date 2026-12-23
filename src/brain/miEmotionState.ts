@@ -100,6 +100,72 @@ export interface EffectiveEmotionResolution {
   isSharpFlinch: boolean;
 }
 
+export type OffenseSeverity = 'mild' | 'moderate' | 'strong';
+
+export interface ChatOffenseOutcome {
+  severity: OffenseSeverity;
+  previousGrudge: number;
+  grudgeScore: number;
+  acutePreset: MiExpressionPresetId;
+  acuteDurationMs: number;
+  lingeringPreset: MiExpressionPresetId;
+  handPose: MiHandPoseId;
+  emoteGlyph: 'anger';
+  heartsAllowed: false;
+}
+
+/**
+ * Detects mean, rude, scolding, or insulting language directed at Mi/Yumi.
+ * Avoids false positives on negated phrases ("not dumb", "not mad") and
+ * complaints about inanimate world objects ("i hate rain", "blocks are mean").
+ */
+export function detectUserOffenseSeverity(rawText: string): OffenseSeverity | null {
+  const lower = (rawText || '').trim().toLowerCase();
+  if (!lower || lower.length < 3) return null;
+
+  // Ignore apologies or negated insults ("you're not stupid", "i don't hate you")
+  if (/\b(sorry|apologize|my bad|forgive|didn'?t mean|just kidding|jk)\b/.test(lower)) {
+    return null;
+  }
+  if (/\b(not|never|don'?t|dont|won'?t|wont|isn'?t|aren'?t|wouldn'?t)\s+(?:really\s+)?(hate|stupid|dumb|idiot|ugly|mean|rude|annoying|useless|boring|bad|worst|trash|worthless|be\s+quiet)\b/.test(lower)) {
+    return null;
+  }
+
+  // Strong direct hostility
+  if (
+    /\b(i\s+hate\s+you|hate\s+you|shut\s*(?:the\s+\w+\s+)?up|go\s+away|leave\s+me\s+alone|you(?:'re|\s+are)\s+(?:worthless|trash|garbage|awful|terrible|horrible|pathetic|disgusting|the\s+worst|so\s+ugly|ugly)|nobody\s+likes\s+you|i\s+don'?t\s+like\s+you|dont\s+like\s+you|fuck\s+you|f\s*you)\b/.test(
+      lower,
+    )
+  ) {
+    return 'strong';
+  }
+
+  // Moderate direct insults / scolding
+  if (
+    /\b(you(?:'re|\s+are)\s+(?:so\s+|really\s+|super\s+|kind\s+of\s+)?(?:dumb|stupid|an?\s+idiot|idiot|moron|annoying|rude|mean|boring|useless|lame|cringe|slow|silly|brat|bad|broken|fake)|stupid\s+(?:mi|yumi|ai|bot|girl)|dumb\s+(?:mi|yumi|ai|bot|girl)|bad\s+(?:mi|yumi)|you\s+suck|shut\s+it|stop\s+talking|don'?t\s+talk\s+to\s+me|you\s+annoy\s+me|ur\s+(?:dumb|stupid|annoying|ugly|mean|rude))\b/.test(
+      lower,
+    ) ||
+    /(?:^|[,.!?]\s*|\bplease\s+|\bjust\s+)be\s+quiet\b/.test(lower)
+  ) {
+    return 'moderate';
+  }
+
+  // Mild standalone insults or snappy rude remarks (only when not clearly about an object like "blocks/rain/mirror/game")
+  const mentionsWorldObject = /\b(blocks?|rain|snow|mirror|cups?|game|weather|world|ground|floor|ball|carousel|easel|lantern|music|song|drawing)\b/.test(
+    lower,
+  );
+  if (
+    !mentionsWorldObject &&
+    /\b(stupid|idiot|moron|dumb|ugly|useless|worthless|annoying|rude|meanie|jerk|loser|trash|sucks|boring)\b/.test(
+      lower,
+    )
+  ) {
+    return 'mild';
+  }
+
+  return null;
+}
+
 const POKE_WINDOW_MS = 20_000;
 const BASE_PERSISTENCE_SEC = 65;
 
@@ -554,6 +620,58 @@ export class MiEmotionStateEngine {
   }
 
   /**
+   * Escalates grudge from rude/mean/insulting chat messages (stackable up to 1.0!).
+   * Ensures words matter just as much as physical pokes, with natural staged decay.
+   */
+  public recordChatOffense(
+    severity: OffenseSeverity = 'moderate',
+    nowMs = Date.now(),
+  ): ChatOffenseOutcome {
+    const previousGrudge = this.grudgeScore;
+    const delta = severity === 'strong' ? 0.52 : severity === 'moderate' ? 0.38 : 0.26;
+    const floor = severity === 'strong' ? 0.52 : severity === 'moderate' ? 0.38 : 0.26;
+
+    this.grudgeScore = clamp(Math.max(this.grudgeScore + delta, floor), 0, 1);
+    this.grudgePeak = Math.max(this.grudgePeak, this.grudgeScore);
+    this.grudgeBaseHoldSec = clamp(32 + this.grudgeScore * 58, 32, 95);
+    this.warmAfterglow = Math.max(0, this.warmAfterglow - 0.35);
+    this.caressStreak = 0;
+    this.sulkyResistConsumed = false;
+
+    const acutePreset: MiExpressionPresetId =
+      this.grudgeScore >= 0.78
+        ? severity === 'strong'
+          ? 'gloomy_shadow'
+          : 'tsundere_avert'
+        : this.grudgeScore >= 0.48
+          ? 'huffy_glare'
+          : 'pouty_cheeks';
+    const handPose: MiHandPoseId =
+      this.grudgeScore >= 0.78 ? 'hands_tsundere_turn' : 'hands_hips_pout';
+    const lingeringPreset = this.resolveGrudgeStagePreset();
+
+    this.lingeringCategory = 'grudge';
+    this.lingeringMood = lingeringPreset;
+    this.lingeringIntensity = clamp(this.grudgeScore * 1.1, 0.35, 1.0);
+    this.lingeringBaseHoldSec = this.grudgeBaseHoldSec;
+
+    this.setAcuteReaction(acutePreset, 4000, handPose, 'anger', nowMs, true);
+    this.emit(nowMs, true);
+
+    return {
+      severity,
+      previousGrudge,
+      grudgeScore: this.grudgeScore,
+      acutePreset,
+      acuteDurationMs: 4000,
+      lingeringPreset,
+      handPose,
+      emoteGlyph: 'anger',
+      heartsAllowed: false,
+    };
+  }
+
+  /**
    * Gentle caress handling:
    * - If grudgeScore > 0.6 on the FIRST caress: brief tsundere resistance (`tsundere_avert`, no hearts yet)
    *   that chips away at grudge (`-0.24`).
@@ -779,6 +897,7 @@ export class MiEmotionStateEngine {
     intensity?: number;
     nowMs?: number;
     urgent?: boolean;
+    escalateGrudge?: boolean;
   }): void {
     const nowMs = params.nowMs ?? Date.now();
     const acuteMs = clamp(params.acuteDurationMs ?? 3200, 1800, 4200);
@@ -838,15 +957,19 @@ export class MiEmotionStateEngine {
         this.lingeringIntensity = Math.max(this.lingeringIntensity, intensity);
         this.lingeringBaseHoldSec = 42;
         break;
-      case 'grudge':
-        this.grudgeScore = clamp(Math.max(this.grudgeScore, intensity * 0.65), 0, 1);
+      case 'grudge': {
+        const nextGrudge = params.escalateGrudge
+          ? Math.max(this.grudgeScore + 0.16, intensity * 0.72)
+          : Math.max(this.grudgeScore, intensity * 0.72);
+        this.grudgeScore = clamp(nextGrudge, 0, 1);
         this.grudgePeak = Math.max(this.grudgePeak, this.grudgeScore);
-        this.grudgeBaseHoldSec = 45;
+        this.grudgeBaseHoldSec = clamp(40 + this.grudgeScore * 45, 40, 85);
         this.lingeringCategory = 'grudge';
         this.lingeringMood = this.resolveGrudgeStagePreset();
         this.lingeringIntensity = Math.max(this.lingeringIntensity, this.grudgeScore);
-        this.lingeringBaseHoldSec = 45;
+        this.lingeringBaseHoldSec = this.grudgeBaseHoldSec;
         break;
+      }
       case 'curious':
         this.lingeringCategory = 'curious';
         this.lingeringMood = 'curious_headtilt';

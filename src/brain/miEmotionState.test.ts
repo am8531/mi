@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  detectUserOffenseSeverity,
   MiEmotionStateEngine,
   type EffectiveEmotionResolution,
 } from './miEmotionState';
@@ -215,4 +216,56 @@ test('formatSlot1EmotionHeader includes full live state and sulky directive duri
   assert.match(header, /Looking at: lantern/);
   assert.match(header, /Weather: drizzle/);
   assert.match(header, /pouty\/tsundere\/guarded/i);
+});
+
+test('detectUserOffenseSeverity and recordChatOffense escalate grudge on insults without false positives', () => {
+  assert.equal(detectUserOffenseSeverity('you are so cute'), null);
+  assert.equal(detectUserOffenseSeverity("you're not stupid"), null);
+  assert.equal(detectUserOffenseSeverity('i hate rain'), null);
+  assert.equal(detectUserOffenseSeverity('the blocks are mean'), null);
+  assert.equal(detectUserOffenseSeverity('sorry i was rude'), null);
+
+  assert.equal(detectUserOffenseSeverity("well look behind you, you can play the carousel then it won't be quiet anymore"), null);
+  assert.equal(detectUserOffenseSeverity('annoying'), 'mild');
+  assert.equal(detectUserOffenseSeverity("you're dumb"), 'moderate');
+  assert.equal(detectUserOffenseSeverity('i hate you'), 'strong');
+
+  const engine = new MiEmotionStateEngine();
+  const res = makeRes();
+  let t = 60_000;
+
+  const first = engine.recordChatOffense('moderate', t);
+  assert.ok(first.grudgeScore >= 0.38);
+  assert.equal(first.heartsAllowed, false);
+  assert.equal(first.emoteGlyph, 'anger');
+
+  const second = engine.recordChatOffense('strong', (t += 1000));
+  assert.ok(second.grudgeScore >= 0.85, 'repeated insults stack grudge upward');
+  assert.equal(second.handPose, 'hands_tsundere_turn');
+
+  engine.tick(0.2, (t += 200), 'neutral', false, res);
+  assert.ok(engine.getGrudgeScore() > 0.8);
+  assert.equal(res.allowMicroHabits, false);
+});
+
+test('recordDialogueTurn grudge escalates across repeated annoyed turns when escalateGrudge is true', () => {
+  const engine = new MiEmotionStateEngine();
+  engine.recordDialogueTurn({
+    acutePreset: 'pouty_cheeks',
+    category: 'grudge',
+    intensity: 0.45,
+    escalateGrudge: true,
+    nowMs: 1000,
+  });
+  const g1 = engine.getGrudgeScore();
+  engine.recordDialogueTurn({
+    acutePreset: 'huffy_glare',
+    category: 'grudge',
+    intensity: 0.45,
+    escalateGrudge: true,
+    nowMs: 2500,
+  });
+  const g2 = engine.getGrudgeScore();
+  assert.ok(g2 > g1, `expected grudge to escalate (${g1} -> ${g2})`);
+  assert.ok(g2 >= 0.45, `expected accumulated grudge >= 0.45, got ${g2}`);
 });

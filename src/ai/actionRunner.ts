@@ -51,7 +51,11 @@ import { miWorkingMemory } from '../brain/miWorkingMemory';
 import { miDistillationStore } from '../brain/miDistillationStore';
 import { miPresence } from '../brain/miPresence';
 import { miBuiltInCortex } from '../brain/miBuiltInCortex';
-import { miEmotionState, type LingeringCategory } from '../brain/miEmotionState';
+import {
+  detectUserOffenseSeverity,
+  miEmotionState,
+  type LingeringCategory,
+} from '../brain/miEmotionState';
 import { collectLiveSensoryPacket } from '../brain/miSensoryCollector';
 import { routeDialogueExpression } from '../character/miExpressionRig';
 import {
@@ -2880,8 +2884,18 @@ class ActionRunner {
           /\b(sorry|my bad|forgive me|apologize|didn'?t mean to|won'?t do it again)\b/i.test(
             lastUserLine,
           );
+        const offenseSeverity =
+          speechPriority === 'user' ? detectUserOffenseSeverity(lastUserLine) : null;
         if (isApologyUser && miEmotionState.getGrudgeScore() >= 0.16) {
-          miEmotionState.recordApology(Date.now());
+          const ap = miEmotionState.recordApology(Date.now());
+          miBrainWorker.syncPulse({ externalGrudge: ap.remainingGrudge });
+        } else if (
+          offenseSeverity !== null &&
+          meta?.sourceLabel !== 'Built-In Cortex' &&
+          meta?.sourceLabel !== 'Carousel Yumi Net'
+        ) {
+          const off = miEmotionState.recordChatOffense(offenseSeverity, Date.now());
+          miBrainWorker.syncPulse({ externalGrudge: off.grudgeScore });
         } else if (
           speechPriority === 'user' &&
           meta?.sourceLabel !== 'Built-In Cortex' &&
@@ -2907,6 +2921,9 @@ class ActionRunner {
             acuteDurationMs: 3200,
             intensity: 0.45,
           });
+          if (cat === 'grudge') {
+            miBrainWorker.syncPulse({ externalGrudge: miEmotionState.getGrudgeScore() });
+          }
         }
         if (!worldStore.hasActiveChatExpressionLock()) {
           worldStore.triggerTimedReaction(

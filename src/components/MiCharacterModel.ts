@@ -1736,7 +1736,8 @@ class MiFaceCanvas {
     const pillRy = 52;
 
     // Authentic `@moopy33` Project Carousel Yumi Expression Classification:
-    // - Real Yumi is MOUTHLESS on neutral, curious, calm, warm/soft_content, deadpan, shy, sleepy, and smug.
+    // - Real Yumi is MOUTHLESS on neutral, curious, calm, warm/soft_content, deadpan, shy, and sleepy.
+    // - Smug / Scheming / Mischievous pairs her side-glance eyes with a crisp little smug smirk or cat-grin (ω)!
     // - Closed happy arches (`◠ ◠`) + tiny `u` smile ONLY on genuine joy/cheering — NEVER on calm/content or lonely!
     // - ZERO giant anime D-mouths!
     const isSleepingClosed = emo === 'sleepy_heavy';
@@ -2054,6 +2055,39 @@ class MiFaceCanvas {
         ctx.quadraticCurveTo(s.x, lidY + 1, s.x - s.sign * (wRx + 5), lidY);
         ctx.quadraticCurveTo(s.x - s.sign * (wRx + 12), lidY - 1, s.x - s.sign * (wRx + 17), lidY - 7);
         ctx.stroke();
+      }
+      // Draw a crisp smug grin / cheeky cat-smirk for smug, smug_cat, scheming_grin & mischievous
+      // (while keeping awkward_sweat / skeptical_squint cleanly mouthless)
+      const isCatSmirk = emo === 'smug_cat' || emo === 'mischievous';
+      const isSmugGrin = emo === 'smug' || emo === 'scheming_grin';
+      if (isCatSmirk) {
+        ctx.save();
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = 5.4;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(mouthX - 13, mouthY - 1);
+        ctx.quadraticCurveTo(mouthX - 6.5, mouthY + 8.5, mouthX, mouthY + 0.5);
+        ctx.quadraticCurveTo(mouthX + 6.5, mouthY + 8.5, mouthX + 13, mouthY - 1);
+        ctx.stroke();
+        ctx.restore();
+      } else if (isSmugGrin) {
+        ctx.save();
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = 5.8;
+        ctx.lineCap = 'round';
+        const smirkDir = lookDir >= 0 ? 1 : -1;
+        ctx.beginPath();
+        ctx.moveTo(mouthX - smirkDir * 11, mouthY + 3);
+        ctx.quadraticCurveTo(
+          mouthX + smirkDir * 3,
+          mouthY + 5.5,
+          mouthX + smirkDir * 14,
+          mouthY - 5,
+        );
+        ctx.stroke();
+        ctx.restore();
       }
     } else if (isMad) {
       // 9. Grumpy / Pouty / Sulky / Tsundere Avert (Ep 2–4):

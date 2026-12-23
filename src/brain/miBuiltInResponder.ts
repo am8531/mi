@@ -29,9 +29,11 @@ import {
   type MiBuiltInCortex,
 } from './miBuiltInCortex';
 import {
+  detectUserOffenseSeverity,
   miEmotionState,
   type LingeringCategory,
 } from './miEmotionState';
+import { miBrainWorker } from './miBrainWorker';
 import { carouselLiveRef } from '../store/carouselStore';
 import {
   formatCarouselYumiContextTag,
@@ -365,7 +367,23 @@ export function composeBuiltInReply(
   const isStayHerePrompt = /\b(stay\s+here|wait\s+here|stop\s+following)\b/i.test(lower);
   const isLookAtMePrompt = /\b(look\s+at\s+me|look\s+over\s+here|eyes\s+on\s+me)\b/i.test(lower);
 
-  if (isHugPrompt) {
+  const offenseSeverity = detectUserOffenseSeverity(lower);
+  if (offenseSeverity !== null) {
+    const off = miEmotionState.recordChatOffense(offenseSeverity, Date.now());
+    miBrainWorker.syncPulse({ externalGrudge: off.grudgeScore });
+    reply =
+      offenseSeverity === 'strong'
+        ? '...hmph. that really stung. not looking at you right now.'
+        : offenseSeverity === 'moderate'
+          ? '...hey. that was rude. i am officially pouting now.'
+          : '...hmph. watch those mean words.';
+    forcedPreset = off.acutePreset;
+    forcedPosture = off.handPose;
+    forcedEmote = 'anger';
+    forcedLingeringCategory = 'grudge';
+    gesture = 'shrug';
+    thought = `chat offense (${offenseSeverity}) raised grudge (${off.previousGrudge.toFixed(2)} -> ${off.grudgeScore.toFixed(2)})`;
+  } else if (isHugPrompt) {
     const hugBundle = pickHugDialogueBundle({
       grudgeScore: liveGrudge,
       loneliness: ctx.drives?.loneliness ?? 0.2,

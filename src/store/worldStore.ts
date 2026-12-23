@@ -94,6 +94,7 @@ import {
 } from '../brain/miMemoryUtils';
 import { miActiveInference } from '../brain/miActiveInference';
 import { miEmotionState } from '../brain/miEmotionState';
+import { miBrainWorker } from '../brain/miBrainWorker';
 import {
   pickCaressDialogueBundle,
   pickPokeDialogueBundle,
@@ -1445,6 +1446,7 @@ class WorldStore {
 
     // Two-tier emotional continuity: 4-stage poke escalation + lingering grudge memory
     const outcome = miEmotionState.recordPoke(now);
+    miBrainWorker.syncPulse({ externalGrudge: outcome.grudgeScore });
     this.lastPetAt = now;
     this.petStreak = outcome.recentPokeCount;
     this.pokeCursor += 1;
@@ -1530,6 +1532,7 @@ class WorldStore {
 
     const previousPokes = miEmotionState.getRecentPokeCount();
     const outcome = miEmotionState.recordCaress(now, opts?.emotionHint ?? null);
+    miBrainWorker.syncPulse({ externalGrudge: outcome.grudgeScore });
     const bundle = pickCaressDialogueBundle({
       resisted: outcome.resisted,
       reconciled: outcome.reconciled,
