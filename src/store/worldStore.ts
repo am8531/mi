@@ -98,8 +98,97 @@ import {
   pickCaressDialogueBundle,
   pickPokeDialogueBundle,
 } from '../brain/miDialogueBank';
+import { splitLeadingEllipsisBeat } from '../brain/cognitiveJsonSchema';
 import { renderSketchThumbnailDataUrl } from '../utils/inkEngine';
 import { getEffectiveButterflyCount } from '../scene/raycastVisibility';
+
+export interface TypewriterTimingProfile {
+  baseCharMs: number;
+  leadBeatMs: number;
+  blipStride: number;
+  isSlowMood: boolean;
+  isShyMood: boolean;
+  isClippedMood: boolean;
+  isLivelyMood: boolean;
+}
+
+export function computeTypewriterTiming(
+  mood: CompanionMood,
+  voiceHintRaw: string,
+  configuredCharMs = 32,
+  scale = 1,
+): TypewriterTimingProfile {
+  const hint = voiceHintRaw.toLowerCase();
+  const isSlowMood =
+    mood === 'sad' ||
+    mood === 'sleepy' ||
+    hint.includes('wistful') ||
+    hint.includes('lonely') ||
+    hint.includes('gloomy') ||
+    hint.includes('sleepy') ||
+    hint.includes('soft') ||
+    hint.includes('dreamy');
+  const isClippedMood =
+    mood === 'annoyed' ||
+    mood === 'smug' ||
+    hint.includes('pout') ||
+    hint.includes('huffy') ||
+    hint.includes('sulky') ||
+    hint.includes('tsundere');
+  const isShyMood =
+    hint.includes('shy') || hint.includes('fluster') || hint.includes('awkward');
+  const isLivelyMood =
+    mood === 'happy' ||
+    mood === 'surprised' ||
+    hint.includes('playful') ||
+    hint.includes('joy') ||
+    hint.includes('sparkle');
+
+  const safeConfigured = Math.max(20, configuredCharMs);
+  const rawBase = isSlowMood
+    ? Math.round(safeConfigured * 1.42)
+    : isShyMood
+      ? Math.round(safeConfigured * 1.24)
+      : isClippedMood
+        ? Math.max(22, Math.round(safeConfigured * 0.92))
+        : isLivelyMood
+          ? Math.max(24, Math.round(safeConfigured * 0.98))
+          : Math.round(safeConfigured * 1.08);
+  const baseCharMs = Math.max(18, Math.round(rawBase * Math.max(0.5, scale)));
+  const leadBeatMs = isSlowMood ? 380 : isShyMood ? 320 : isClippedMood ? 220 : 270;
+  const blipStride = isSlowMood ? 3 : isClippedMood ? 2 : 3;
+
+  return {
+    baseCharMs,
+    leadBeatMs,
+    blipStride,
+    isSlowMood,
+    isShyMood,
+    isClippedMood,
+    isLivelyMood,
+  };
+}
+
+export function computeTypewriterStepDelayMs(
+  ch: string,
+  nextCh: string,
+  timing: TypewriterTimingProfile,
+): number {
+  const isEllipsisMid = ch === '.' && nextCh === '.';
+  if (isEllipsisMid) {
+    return timing.isSlowMood ? 150 : 110;
+  }
+  if (ch === '.' || ch === '?' || ch === '!') {
+    return timing.isSlowMood ? 310 : timing.isClippedMood ? 195 : 245;
+  }
+  if (ch === '—' || ch === '–' || ch === ';') {
+    return timing.isShyMood || timing.isSlowMood ? 185 : 140;
+  }
+  if (ch === ',') {
+    return timing.isSlowMood ? 130 : 95;
+  }
+  return timing.baseCharMs;
+}
 
 const STORAGE_KEY = 'atelier_pip_world_v2';
 
@@ -959,6 +1048,189 @@ class WorldStore {
     }
   }
 
+  private runTypewriter(
+    full: string,
+    mood: CompanionMood,
+    opts: {
+      priority: SpeechPriority;
+      autoHideMs?: number;
+      expressionHint?: string | null;
+      charMsScale?: number;
+      moodState?: CompanionMood;
+      nextHeartSeq?: number;
+      now: number;
+    },
+  ): void {
+    const voiceHint =
+      opts.expressionHint || this.anim.liveRigEmotion || miEmotionState.getActiveFace();
+    const configuredHideMs = Math.round(miConfigRef.current.bodyAudio.speechAutoFadeSec * 1000);
+    const effectiveHideDelay =
+      opts.autoHideMs && opts.autoHideMs > 0
+        ? Math.min(Math.max(opts.autoHideMs, 2400), Math.max(configuredHideMs, opts.autoHideMs))
+        : Math.max(configuredHideMs, SPEECH_AUTO_FADE_MS);
+
+    // Headless/SSR fallback
+    if (typeof window === 'undefined' || full.length <= 1) {
+      this.anim.isTypingSpeech = false;
+      this.anim.speechChar = '';
+      this.anim.speechCharIndex = full.length;
+      markSpeechFinished(this.speechQueue, opts.now);
+      const patch: Partial<WorldStoreState> = {
+        speechText: full,
+        speechFullText: full,
+        speechVisible: true,
+        speechSeq: this.state.speechSeq + 1,
+        lastActivityAt: opts.now,
+      };
+      if (opts.moodState) patch.mood = opts.moodState;
+      if (typeof opts.nextHeartSeq === 'number') patch.heartBurstSeq = opts.nextHeartSeq;
+      this.setState(patch, true);
+      if (typeof window !== 'undefined') {
+        this.speechHideTimer = window.setTimeout(() => {
+          this.speechHideTimer = null;
+          this.anim.isTypingSpeech = false;
+          this.anim.speechChar = '';
+          soundEngine.setSpeakingDuck(false);
+          this.setState({ speechVisible: false });
+        }, effectiveHideDelay);
+      }
+      return;
+    }
+
+    const timing = computeTypewriterTiming(
+      mood,
+      voiceHint,
+      miConfigRef.current.bodyAudio.typewriterMsPerChar,
+      opts.charMsScale ?? 1,
+    );
+    const ellipsisSplit = splitLeadingEllipsisBeat(full);
+    let idx = ellipsisSplit.hasLeadingEllipsis
+      ? Math.min(full.length, ellipsisSplit.ellipsisPrefix.length)
+      : 1;
+    let letterStep = 0;
+
+    this.anim.isTypingSpeech = true;
+    soundEngine.setSpeakingDuck(true);
+    const firstShown = full.slice(0, idx);
+    const firstChar = firstShown.charAt(firstShown.length - 1);
+    this.anim.speechChar = firstChar;
+    this.anim.speechCharIndex = idx;
+
+    if (ellipsisSplit.hasLeadingEllipsis) {
+      soundEngine.playVoiceBlip(mood, 46, voiceHint);
+    } else if (/[a-z0-9]/i.test(firstChar)) {
+      soundEngine.playVoiceBlip(mood, firstChar.charCodeAt(0), voiceHint);
+      letterStep = 1;
+    }
+
+    const initialPatch: Partial<WorldStoreState> = {
+      speechText: firstShown,
+      speechFullText: full,
+      speechVisible: true,
+      speechSeq: this.state.speechSeq + 1,
+      lastActivityAt: opts.now,
+    };
+    if (opts.moodState) initialPatch.mood = opts.moodState;
+    if (typeof opts.nextHeartSeq === 'number') initialPatch.heartBurstSeq = opts.nextHeartSeq;
+    this.setState(initialPatch, true);
+
+    const finishAndScheduleHide = () => {
+      this.speechTypeTimer = null;
+      this.anim.isTypingSpeech = false;
+      this.anim.speechChar = '';
+      this.anim.speechCharIndex = full.length;
+      markSpeechFinished(this.speechQueue, Date.now());
+      this.speechHideTimer = window.setTimeout(() => {
+        this.speechHideTimer = null;
+        this.anim.isTypingSpeech = false;
+        this.anim.speechChar = '';
+        soundEngine.setSpeakingDuck(false);
+        this.setState({ speechVisible: false });
+      }, effectiveHideDelay);
+    };
+
+    if (idx >= full.length) {
+      finishAndScheduleHide();
+      return;
+    }
+
+    const stepNext = () => {
+      idx = Math.min(full.length, idx + 1);
+      const ch = full.charAt(Math.max(0, idx - 1));
+      const nextCh = full.charAt(idx) || '';
+      const stillTyping = idx < full.length;
+      this.anim.isTypingSpeech = stillTyping;
+      this.anim.speechChar = stillTyping ? ch : '';
+      this.anim.speechCharIndex = idx;
+
+      if (/[a-z0-9]/i.test(ch)) {
+        if (letterStep % timing.blipStride === 0) {
+          soundEngine.playVoiceBlip(mood, full.charCodeAt(idx - 1), voiceHint);
+        }
+        letterStep += 1;
+      }
+
+      this.setState({ speechText: full.slice(0, idx), speechVisible: true });
+      if (!stillTyping) {
+        finishAndScheduleHide();
+        return;
+      }
+
+      const delayMs = computeTypewriterStepDelayMs(ch, nextCh, timing);
+      this.speechTypeTimer = window.setTimeout(stepNext, delayMs);
+    };
+
+    const initialDelayMs = ellipsisSplit.hasLeadingEllipsis
+      ? timing.leadBeatMs
+      : timing.baseCharMs;
+    this.speechTypeTimer = window.setTimeout(stepNext, initialDelayMs);
+  }
+
+  /**
+   * Slow, mood-paced typewriter reveal for premade dialogues, whispers, and reactions.
+   * Plays repeated mood-diverse voice blips in sync with each character stride and pauses on punctuation.
+   */
+  public typeSpeech(
+    text: string,
+    mood: CompanionMood = 'curious',
+    options?: {
+      autoHideMs?: number;
+      priority?: SpeechPriority;
+      expressionHint?: string | null;
+      charMsScale?: number;
+      skipQueueCheck?: boolean;
+    },
+  ): boolean {
+    const full = sanitizeSpokenText(text);
+    if (!full) return false;
+    const priority: SpeechPriority = options?.priority ?? 'user';
+    const now = Date.now();
+    if (!options?.skipQueueCheck && !canAcceptSpeechTrigger(this.speechQueue, priority, now)) {
+      return false;
+    }
+
+    if (this.speechTypeTimer !== null) {
+      clearTimeout(this.speechTypeTimer);
+      this.speechTypeTimer = null;
+    }
+    if (this.speechHideTimer !== null) {
+      clearTimeout(this.speechHideTimer);
+      this.speechHideTimer = null;
+    }
+
+    markSpeechStarted(this.speechQueue, priority, now);
+    this.anim.questionEmoteUntil = 0;
+
+    this.runTypewriter(full, mood, {
+      priority,
+      autoHideMs: options?.autoHideMs,
+      expressionHint: options?.expressionHint,
+      charMsScale: options?.charMsScale,
+      now,
+    });
+    return true;
+  }
+
   public speakReaction(reaction: PipReaction, priority: SpeechPriority = 'user'): void {
     if (this.state.isThinking) return;
     const full = sanitizeSpokenText(reaction.text);
@@ -978,7 +1250,6 @@ class WorldStore {
       this.speechHideTimer = null;
     }
 
-    const hideDelay = SPEECH_AUTO_FADE_MS;
     markSpeechStarted(this.speechQueue, priority, now);
     // Hide any floating ? comic emote immediately whenever a speech bubble opens
     this.anim.questionEmoteUntil = 0;
@@ -1004,111 +1275,12 @@ class WorldStore {
         ? this.state.heartBurstSeq + 1
         : this.state.heartBurstSeq;
 
-    // Headless/SSR fallback
-    if (typeof window === 'undefined' || full.length <= 1) {
-      this.anim.isTypingSpeech = false;
-      this.anim.speechChar = '';
-      this.anim.speechCharIndex = full.length;
-      markSpeechFinished(this.speechQueue, now);
-      this.setState(
-        {
-          mood: reaction.mood,
-          heartBurstSeq: nextHeartSeq,
-          speechText: full,
-          speechFullText: full,
-          speechVisible: true,
-          speechSeq: this.state.speechSeq + 1,
-          lastActivityAt: now,
-        },
-        true,
-      );
-      if (typeof window !== 'undefined') {
-        this.speechHideTimer = window.setTimeout(() => {
-          this.speechHideTimer = null;
-          this.anim.isTypingSpeech = false;
-          this.anim.speechChar = '';
-          this.setState({ speechVisible: false });
-        }, hideDelay);
-      }
-      return;
-    }
-
-    // Crisp letter-by-letter typewriter synced to voice blips & live Deep Control settings
-    let idx = 1;
-    let letterStep = 0;
-    const configuredCharMs = miConfigRef.current.bodyAudio.typewriterMsPerChar;
-    const effectiveHideDelay = Math.round(miConfigRef.current.bodyAudio.speechAutoFadeSec * 1000);
-    const baseCharMs =
-      reaction.mood === 'sad' || reaction.mood === 'sleepy'
-        ? Math.round(configuredCharMs * 1.18)
-        : reaction.mood === 'annoyed' || reaction.mood === 'smug'
-          ? Math.max(15, Math.round(configuredCharMs * 0.88))
-          : configuredCharMs;
-
-    const voiceHint = this.anim.liveRigEmotion || miEmotionState.getActiveFace();
-    this.anim.isTypingSpeech = true;
-    soundEngine.setSpeakingDuck(true);
-    this.anim.speechChar = full.charAt(0);
-    this.anim.speechCharIndex = 1;
-    if (/[a-z0-9]/i.test(full.charAt(0))) {
-      soundEngine.playVoiceBlip(reaction.mood, full.charCodeAt(0), voiceHint);
-      letterStep = 1;
-    }
-
-    this.setState(
-      {
-        mood: reaction.mood,
-        heartBurstSeq: nextHeartSeq,
-        speechText: full.slice(0, idx),
-        speechFullText: full,
-        speechVisible: true,
-        speechSeq: this.state.speechSeq + 1,
-        lastActivityAt: now,
-      },
-      true,
-    );
-
-    const stepNext = () => {
-      idx = Math.min(full.length, idx + 1);
-      const ch = full.charAt(Math.max(0, idx - 1));
-      const nextCh = full.charAt(idx) || '';
-      const stillTyping = idx < full.length;
-      this.anim.isTypingSpeech = stillTyping;
-      this.anim.speechChar = stillTyping ? ch : '';
-      this.anim.speechCharIndex = idx;
-
-      if (stillTyping && /[a-z0-9]/i.test(ch)) {
-        if (letterStep % 3 === 0) {
-          soundEngine.playVoiceBlip(reaction.mood, full.charCodeAt(idx - 1), voiceHint);
-        }
-        letterStep += 1;
-      }
-      this.setState({ speechText: full.slice(0, idx), speechVisible: true });
-      if (!stillTyping) {
-        this.speechTypeTimer = null;
-        markSpeechFinished(this.speechQueue, Date.now());
-        this.speechHideTimer = window.setTimeout(() => {
-          this.speechHideTimer = null;
-          this.anim.isTypingSpeech = false;
-          this.anim.speechChar = '';
-          soundEngine.setSpeakingDuck(false);
-          this.setState({ speechVisible: false });
-        }, effectiveHideDelay);
-        return;
-      }
-
-      const isEllipsisMid = ch === '.' && nextCh === '.';
-      const delayMs = isEllipsisMid
-        ? 95
-        : ch === '.' || ch === '?' || ch === '!'
-          ? 220
-          : ch === ','
-            ? 85
-            : baseCharMs;
-      this.speechTypeTimer = window.setTimeout(stepNext, delayMs);
-    };
-
-    this.speechTypeTimer = window.setTimeout(stepNext, baseCharMs);
+    this.runTypewriter(full, reaction.mood, {
+      priority,
+      moodState: reaction.mood,
+      nextHeartSeq,
+      now,
+    });
   }
 
   public showUserSubtitle(text: string): void {
@@ -1314,12 +1486,6 @@ class WorldStore {
       },
     ];
 
-    soundEngine.playVoiceBlip(
-      bundle.mood,
-      outcome.tier >= 2 ? 114 : 108,
-      outcome.acutePreset,
-    );
-
     this.markUserInteraction();
     this.onUserInterrupt?.('poke');
     this.setState({
@@ -1328,7 +1494,12 @@ class WorldStore {
       lastTouchInteraction: 'poke',
       lastActivityAt: now,
     });
-    this.setSpeech(bundle.text, bundle.text, 3800, 'user');
+    this.typeSpeech(bundle.text, bundle.mood, {
+      autoHideMs: 3800,
+      priority: 'user',
+      expressionHint: outcome.acutePreset,
+      skipQueueCheck: true,
+    });
     this.recordPhysicalEvent(
       outcome.recentPokeCount > 1
         ? `[user poked Mi (${outcome.recentPokeCount}x, grudge ${outcome.grudgeScore.toFixed(2)})]`
@@ -1409,8 +1580,6 @@ class WorldStore {
     this.anim.reactionEmoteGlyph = null;
     this.anim.reactionHandPose = null;
 
-    soundEngine.playVoiceBlip(bundle.mood, outcome.resisted ? 112 : 96, outcome.acutePreset);
-
     this.setState({
       heartBurstSeq: outcome.heartsAllowed
         ? this.state.heartBurstSeq + 1
@@ -1425,7 +1594,12 @@ class WorldStore {
     if (allowSpeech && (bypassCooldown || now - this.lastCaressSpeechAt >= MI_CARESS_SPEECH_COOLDOWN_MS)) {
       this.lastCaressSpeechAt = now;
       this.caressCursor += 1;
-      this.setSpeech(bundle.text, bundle.text, 4000, 'user');
+      this.typeSpeech(bundle.text, bundle.mood, {
+        autoHideMs: 4000,
+        priority: 'user',
+        expressionHint: outcome.acutePreset,
+        skipQueueCheck: true,
+      });
       this.recordPhysicalEvent(
         outcome.resisted
           ? '[user caressed Mi while grudging — brief tsundere resistance]'
@@ -1433,6 +1607,8 @@ class WorldStore {
             ? '[user caressed Mi gently — grudge softened]'
             : '[user caressed Mi]',
       );
+    } else if (allowSpeech) {
+      soundEngine.playVoiceBlip(bundle.mood, outcome.resisted ? 112 : 96, outcome.acutePreset);
     }
   }
 

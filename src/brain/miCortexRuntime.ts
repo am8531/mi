@@ -1980,11 +1980,11 @@ class MiCortexRuntime {
 
     // Immediate visual acknowledgment (never silent or generic!)
     worldStore.setMood('curious');
-    worldStore.setSpeech(
-      'hmm... let me look closely at your drawing...',
-      'hmm... let me look closely at your drawing...',
-      2600,
-    );
+    worldStore.typeSpeech('hmm... let me look closely at your drawing...', 'curious', {
+      autoHideMs: 2600,
+      priority: 'user',
+      skipQueueCheck: true,
+    });
     worldStore.triggerGesture('tilt');
 
     await this.inspectAndReactToDoodle(target, true);

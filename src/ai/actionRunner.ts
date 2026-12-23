@@ -2332,7 +2332,11 @@ class ActionRunner {
               if (!spatialIntent.isFindQuery && targetObj.distance > 2.2) {
                 const transition = '...checking.';
                 worldStore.setMood('curious');
-                worldStore.setSpeech(transition, transition, 3600);
+                worldStore.typeSpeech(transition, 'curious', {
+                  autoHideMs: 3600,
+                  priority: 'user',
+                  skipQueueCheck: true,
+                });
                 await this.runStep(
                   { type: 'move_to', target: targetObj.moveTarget },
                   'curious',

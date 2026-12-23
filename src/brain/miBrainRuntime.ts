@@ -890,7 +890,9 @@ class MiBrainRuntime {
       worldStore.setMood('curious');
       worldStore.triggerGesture('wave');
       const line = pickTouchReactionLine('hand_touch', this.dominantEmotion, this.attitudeStance);
-      if (line) worldStore.setSpeech(line, line, 4500, 'user');
+      if (line) {
+        worldStore.typeSpeech(line, 'curious', { autoHideMs: 4500, priority: 'user' });
+      }
       this.applyLiveReward(
         withinRecentAction ? 0.7 : 0.42,
         withinRecentAction ? this.lastActionSnapshot!.action : 'emote_affection',
@@ -965,9 +967,12 @@ class MiBrainRuntime {
         this.sulkyFloorTapRefusalReady = false;
         worldStore.setMood('annoyed');
         worldStore.triggerGesture('shrug');
-        soundEngine.playVoiceBlip('annoyed', 95);
         const refusal = pickSulkyFloorTapRefusal();
-        worldStore.setSpeech(refusal, refusal, 4200);
+        worldStore.typeSpeech(refusal, 'annoyed', {
+          autoHideMs: 4200,
+          priority: 'user',
+          expressionHint: 'pouty_cheeks',
+        });
         this.lastRewardNote = 'sulky — ignored first floor tap';
         this.emitUiSnapshot();
         return;

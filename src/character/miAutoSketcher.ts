@@ -1154,8 +1154,11 @@ class MiAutoSketcher {
               : FINISH_REMARKS_WARM;
         const tpl = pickFreshFromPool(pool);
         const line = tpl.replace('{doodle}', doodle.label).replace('{canvas}', surfaceName);
-        worldStore.setSpeech(line, line, 4400, options?.forced ? 'user' : 'ambient');
-        soundEngine.playVoiceBlip(grudge > 0.4 ? 'annoyed' : 'curious', 102, finishExpr);
+        worldStore.typeSpeech(line, grudge > 0.4 ? 'annoyed' : 'curious', {
+          autoHideMs: 4400,
+          priority: options?.forced ? 'user' : 'ambient',
+          expressionHint: finishExpr,
+        });
       }
 
       // Brief admire pause

@@ -230,10 +230,15 @@ export function UserAvatar() {
             isNightOrSleepy,
             recentHugCount: avatarHugState.recentHugCount,
           });
-          worldStore.setSpeech(bundle.text, bundle.text, 4800, 'user');
-          soundEngine.playVoiceBlip(
+          worldStore.typeSpeech(
+            bundle.text,
             bundle.mood === 'curious' ? 'curious' : bundle.mood === 'sleepy' ? 'sleepy' : 'happy',
-            92,
+            {
+              autoHideMs: 4800,
+              priority: 'user',
+              expressionHint: bundle.expression,
+              skipQueueCheck: true,
+            },
           );
           miMindStream.pushThought(
             'FEEL',

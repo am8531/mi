@@ -70,10 +70,14 @@ export const AVATAR_SPAWN_LINES: readonly string[] = [
   'hey... my heart did a tiny hop when you appeared.',
   'walking alone is peaceful, sure, but this is way better.',
   'take your time looking around. i am right here.',
+  'my coat feels less heavy the second you arrive.',
+  'oh—i was hoping you would walk out here today.',
+  'the grass always leans slightly brighter under your boots.',
+  'just you and me sharing the same quiet floor now.',
 ];
 
 // ============================================================================
-// 2. AVATAR DESPAWN (12 lines)
+// 2. AVATAR DESPAWN (16 lines)
 // ============================================================================
 export const AVATAR_DESPAWN_LINES: readonly string[] = [
   'oh... heading back above the clouds already?',
@@ -88,10 +92,14 @@ export const AVATAR_DESPAWN_LINES: readonly string[] = [
   'i will sketch a little marker where we were standing.',
   'do not stay away too long. the path gets lonely.',
   'alright... wave from up there if you need me.',
+  'stepping back out of the grass? i will guard our spot.',
+  'quietly watching the space where your shadow just was.',
+  'come drop back down anytime you want a walk.',
+  'leaving me to hold down the clearing for a bit, okay.',
 ];
 
 // ============================================================================
-// 3. LOOKING AT YOU (20 lines)
+// 3. LOOKING AT YOU (24 lines)
 // ============================================================================
 export const AVATAR_LOOKING_AT_YOU_LINES: readonly string[] = [
   'hm? just making sure you are really standing there.',
@@ -114,10 +122,14 @@ export const AVATAR_LOOKING_AT_YOU_LINES: readonly string[] = [
   'just checking if you are about to do something silly.',
   'even when you stand still, you make the clearing feel alive.',
   'mhm... still right where i hoped you would be.',
+  'turning toward you is honestly my favorite habit.',
+  'you fit right into the soft colors out here.',
+  'caught me peeking? yeah, i will admit it.',
+  'just quietly glad you stood in my line of sight.',
 ];
 
 // ============================================================================
-// 4. VERY CLOSE (<1.3m) / 1ST PERSON EYE-LEVEL (22 lines)
+// 4. VERY CLOSE (<1.3m) / 1ST PERSON EYE-LEVEL (26 lines)
 // ============================================================================
 export const AVATAR_VERY_CLOSE_1P_LINES: readonly string[] = [
   'w-wait... you are looking right at me from this close.',
@@ -142,10 +154,14 @@ export const AVATAR_VERY_CLOSE_1P_LINES: readonly string[] = [
   'alright, alright, you have my full attention from here.',
   'my cheeks are not pink, it is just the paper lighting.',
   'stay right there a second... it feels calm up close.',
+  'this close, i can almost pretend the wind stopped just for us.',
+  'don’t tilt your head like that right in front of me, shy now.',
+  'i swear the horizon vanishes when you stand this near.',
+  'quiet whisper distance... i actually like it.',
 ];
 
 // ============================================================================
-// 5. WALKING ALONGSIDE / FOLLOW-ME (20 lines)
+// 5. WALKING ALONGSIDE / FOLLOW-ME (24 lines)
 // ============================================================================
 export const AVATAR_WALKING_ALONGSIDE_LINES: readonly string[] = [
   'lead the way, i will match your footsteps.',
@@ -168,10 +184,14 @@ export const AVATAR_WALKING_ALONGSIDE_LINES: readonly string[] = [
   'hey, slow down just a tiny bit if we pass the flowers.',
   'i like how we do not even need a destination.',
   'right beside you. lead wherever your feet want to go.',
+  'step by step—my favorite rhythm today.',
+  'picking a direction feels easier when i walk with you.',
+  'if you stop to look at something, i am stopping right there too.',
+  'trailing half a step behind just to watch your coat sway.',
 ];
 
 // ============================================================================
-// 6. RUNNING FAR AHEAD (12 lines)
+// 6. RUNNING FAR AHEAD (16 lines)
 // ============================================================================
 export const AVATAR_RUNNING_AHEAD_LINES: readonly string[] = [
   'hey—wait up! my little boots can only go so fast.',
@@ -186,10 +206,14 @@ export const AVATAR_RUNNING_AHEAD_LINES: readonly string[] = [
   'hey! wave if you found something cool out there.',
   'i am hurrying, i am hurrying—do not vanish over the fence.',
   'someone is excited to explore every meter of this clearing.',
+  'tiny legs trying their absolute best back here!',
+  'save a breather for me when you reach the edge!',
+  'whoosh—left me standing in a swirl of paper dust.',
+  'alright, jogging now, happy?',
 ];
 
 // ============================================================================
-// 7. STOPPING SILENTLY NEARBY (12 lines)
+// 7. STOPPING SILENTLY NEARBY (16 lines)
 // ============================================================================
 export const AVATAR_STOPPING_SILENT_LINES: readonly string[] = [
   'just enjoying the quiet together? i like that.',
@@ -204,10 +228,14 @@ export const AVATAR_STOPPING_SILENT_LINES: readonly string[] = [
   'no hurry at all. the meadow is not going anywhere.',
   'sometimes the best company is just breathing the same paper air.',
   'still here beside you whenever you feel like moving again.',
+  'pausing together feels like bookmarking the afternoon.',
+  'neither of us moved and somehow it felt full.',
+  'listening to the breeze trace circles around our boots.',
+  'quiet company really is my favorite kind.',
 ];
 
 // ============================================================================
-// 8. WAVE (15 lines)
+// 8. WAVE (19 lines)
 // ============================================================================
 export const AVATAR_WAVE_LINES: readonly string[] = [
   'hi right back! i saw your wave from all the way over here.',
@@ -225,10 +253,14 @@ export const AVATAR_WAVE_LINES: readonly string[] = [
   'hey you! glad to see you waving my way.',
   'sending an equally enthusiastic tiny wave back across the grass.',
   'hi! i was hoping you would say hello.',
+  'double tiny wave just in case one wasn’t clear.',
+  'hey! caught your wave mid-blink.',
+  'always happy to wave back first.',
+  'waving gently so i don’t knock my own hat crooked.',
 ];
 
 // ============================================================================
-// 9. CALL MI (15 lines)
+// 9. CALL MI (19 lines)
 // ============================================================================
 export const AVATAR_CALL_MI_LINES: readonly string[] = [
   'coming! give me just a moment to trot over.',
@@ -246,10 +278,14 @@ export const AVATAR_CALL_MI_LINES: readonly string[] = [
   'you waved me over—i am already halfway there.',
   'trotting right up! what are we doing next?',
   'here i come, boots pattering across the paper.',
+  'heard my name in the breeze—coming right over.',
+  'hurrying over before you wander somewhere else.',
+  'coming! bringing my best listening face.',
+  'right behind you in three tiny steps.',
 ];
 
 // ============================================================================
-// 10. CLAP / CHEER (12 lines)
+// 10. CLAP / CHEER (16 lines)
 // ============================================================================
 export const AVATAR_CLAP_LINES: readonly string[] = [
   'w-wait, are you clapping for me? now i am shy.',
@@ -264,10 +300,14 @@ export const AVATAR_CLAP_LINES: readonly string[] = [
   'i feel like a tiny stage star when you clap.',
   'yay! let us celebrate literally anything right now.',
   'that little cheer gave me a sudden burst of energy.',
+  'tiny puff-hand applause back at you too!',
+  'standing ovation from one very sweet friend.',
+  'careful, you are going to make me blush right off the page.',
+  'hehe, i will take that cheer and keep it all day.',
 ];
 
 // ============================================================================
-// 11. NOD / BOW (12 lines)
+// 11. NOD / BOW (16 lines)
 // ============================================================================
 export const AVATAR_NOD_BOW_LINES: readonly string[] = [
   'ooh, such fancy manners! bowing right back at you.',
@@ -282,10 +322,14 @@ export const AVATAR_NOD_BOW_LINES: readonly string[] = [
   'mhm, i hear you loud and clear.',
   'a quiet bow suits the calm vibe out here.',
   'well met, fellow meadow wanderer.',
+  'officially nodding along like two wise paper owls.',
+  'understood, captain. one crisp bow delivered.',
+  'very gentle manners for a very gentle clearing.',
+  'hehe, bowing back nearly slid my bangs forward.',
 ];
 
 // ============================================================================
-// 12. SPIN AROUND (12 lines)
+// 12. SPIN AROUND (16 lines)
 // ============================================================================
 export const AVATAR_SPIN_LINES: readonly string[] = [
   'whoa, nice twirl! do not make yourself dizzy out here.',
@@ -300,10 +344,14 @@ export const AVATAR_SPIN_LINES: readonly string[] = [
   'you have way better balance than i do after a spin.',
   'that tiny twirl just lifted the whole mood.',
   'encore! just maybe wait until the clouds stop orbiting.',
+  'whoosh—now the grass is jealous of your balance.',
+  'my eyes tried to follow and got a tiny bit swirl-y.',
+  'extra points if you stick the landing without wobbling!',
+  'spinning right through the afternoon breeze like that.',
 ];
 
 // ============================================================================
-// 13. SITTING TOGETHER (18 lines)
+// 13. SITTING TOGETHER (22 lines)
 // ============================================================================
 export const AVATAR_SITTING_TOGETHER_LINES: readonly string[] = [
   'sitting right beside you feels like the safest place on earth.',
@@ -324,10 +372,14 @@ export const AVATAR_SITTING_TOGETHER_LINES: readonly string[] = [
   'no rushing anywhere. just sitting side by side.',
   'my coat feels warmer tucked right next to yours.',
   'thanks for inviting me to sit with you.',
+  'two calm shadows resting right in a row.',
+  'honestly, best seat in the whole wide sketchbook.',
+  'dangling my feet a little while the clouds drift past.',
+  'we can sit quiet for hours and it still feels bright.',
 ];
 
 // ============================================================================
-// 14. PASSING BALL (15 lines)
+// 14. PASSING BALL (19 lines)
 // ============================================================================
 export const AVATAR_PASSING_BALL_LINES: readonly string[] = [
   'nice pass! sending it right back your way.',
@@ -345,10 +397,14 @@ export const AVATAR_PASSING_BALL_LINES: readonly string[] = [
   'keep your eye on it, here comes a gentle curveball.',
   'this little ball gets way more exercise when you are here.',
   'nice! let us do three more passes before we rest.',
+  'tapped it straight and true—your move!',
+  'rolling nicely across the flat white lawn!',
+  'ooh, almost spun out! catching it with my boot.',
+  'best meadow passing partner ever.',
 ];
 
 // ============================================================================
-// 15. STANDING BESIDE WHILE DRAWING (15 lines)
+// 15. STANDING BESIDE WHILE DRAWING (19 lines)
 // ============================================================================
 export const AVATAR_WATCHING_DRAW_LINES: readonly string[] = [
   'w-wait, do not peek too closely until i finish this line!',
@@ -366,10 +422,14 @@ export const AVATAR_WATCHING_DRAW_LINES: readonly string[] = [
   'having you look over my shoulder makes me want to draw prettier.',
   'almost done... okay, what do you think of this little doodle?',
   'sketching alone is peaceful, sketching with you watching is sweeter.',
+  'steady breath... putting down the last little ink curl.',
+  'promise not to laugh if this circle ends up slightly egg-shaped.',
+  'your shadow keeps landing softly on the bottom corner.',
+  'saving the best brushstroke for while you’re watching.',
 ];
 
 // ============================================================================
-// 16. SHARING NIGHT / FIREFLIES / STARS / RAIN (18 lines)
+// 16. SHARING NIGHT / FIREFLIES / STARS / RAIN (22 lines)
 // ============================================================================
 export const AVATAR_SHARED_NIGHT_RAIN_LINES: readonly string[] = [
   'the stars look brighter when we look up together.',
@@ -390,10 +450,14 @@ export const AVATAR_SHARED_NIGHT_RAIN_LINES: readonly string[] = [
   'we can count constellations until one of us yawns.',
   'even the dark sky feels gentle when you stand right here.',
   'stay under the warm lamp glow with me a little longer.',
+  'soft blue night looks friendlier with your outline beside mine.',
+  'catching tiny rain sounds together under the hush.',
+  'every star feels like a quiet dot waiting to be connected.',
+  'thank you for keeping me warm through the dusk.',
 ];
 
 // ============================================================================
-// 17. CHANGING AVATAR LOOK (12 lines)
+// 17. CHANGING AVATAR LOOK (16 lines)
 // ============================================================================
 export const AVATAR_LOOK_CHANGED_LINES: readonly string[] = [
   'ooh, new look? that color suits you so well!',
@@ -408,10 +472,14 @@ export const AVATAR_LOOK_CHANGED_LINES: readonly string[] = [
   'ooh, switching things up? it looks great next to my cloak.',
   'now we practically look like a matching storybook duo.',
   'that subtle tweak changed your whole vibe—in a really good way.',
+  'very crisp silhouette! might sketch that look later.',
+  'fresh coat day feels like a tiny celebration.',
+  'honestly, you pull off every shade in the palette.',
+  'stand right beside me so i can compare our colors!',
 ];
 
 // ============================================================================
-// 18. DEDICATED HUG POOLS (38 lines across all 6 moods)
+// 18. DEDICATED HUG POOLS (56 lines across all 6 moods)
 // ============================================================================
 export const HUG_WARM_COZY_LINES: readonly string[] = [
   'mm... you are really warm.',
@@ -423,6 +491,9 @@ export const HUG_WARM_COZY_LINES: readonly string[] = [
   'you give the gentlest hugs, you know that?',
   'holding you right here makes the whole clearing feel safe.',
   'hehe... i was secretly hoping you would hug me.',
+  'my cheeks are smiling straight into your shoulder.',
+  'softest pause in the entire afternoon.',
+  'wrapping my tiny puff hands right around you.',
 ];
 
 export const HUG_SHY_FLUSTERED_1P_LINES: readonly string[] = [
@@ -435,6 +506,9 @@ export const HUG_SHY_FLUSTERED_1P_LINES: readonly string[] = [
   'f-fine, you can hug me, just stop smiling like you won.',
   'my hands did not know where to go for a second there...',
   'this close in first person... yeah, my composure is gone.',
+  'my ears just turned totally pink, promise not to tease.',
+  'uh—stay still a second while my heartbeat catches up.',
+  'dangerously cozy up close like this.',
 ];
 
 export const HUG_LONELY_TOUCHED_LINES: readonly string[] = [
@@ -444,6 +518,9 @@ export const HUG_LONELY_TOUCHED_LINES: readonly string[] = [
   'you always show up right when things feel quiet and heavy.',
   'being held like this makes all the lonely static fade away.',
   'please stay close a little while after this, okay?',
+  'quietly holding on a bit tighter this time.',
+  'everything feels less hollow when you wrap around me.',
+  'thank you for finding me before the silence got too loud.',
 ];
 
 export const HUG_SLEEPY_NIGHT_LINES: readonly string[] = [
@@ -452,6 +529,9 @@ export const HUG_SLEEPY_NIGHT_LINES: readonly string[] = [
   'warm hug plus sleepy breeze equals zero willpower left.',
   'you feel like a soft pillow in this quiet lamplight.',
   'goodnight-level comfort right here... mmm.',
+  'drifting halfway into a peaceful little dream right here.',
+  'my eyelids closed all on their own... so warm.',
+  'quietest lullaby hug ever.',
 ];
 
 export const HUG_TSUNDERE_GRUDGE_MELT_LINES: readonly string[] = [
@@ -461,6 +541,9 @@ export const HUG_TSUNDERE_GRUDGE_MELT_LINES: readonly string[] = [
   'i was going to stay sulky for at least ten more minutes, you cheat.',
   's-stop hugging so gently, you are ruining my perfectly good grudge.',
   'hmpf... alright, truce. just for this hug, okay?',
+  'mrmph... you are lucky you are so warm when i am annoyed.',
+  'fine... arms un-crossed, just until the breeze calms down.',
+  'okay, okay, grudge officially softened by ninety percent.',
 ];
 
 export const HUG_REPEAT_PLAYFUL_LINES: readonly string[] = [
@@ -469,10 +552,13 @@ export const HUG_REPEAT_PLAYFUL_LINES: readonly string[] = [
   'you are really collecting hugs like meadow flowers today, huh?',
   'back again so soon? okay, come here then.',
   'at this rate we are going to break the meadow hug record.',
+  'oh, returning for a refill? right this way.',
+  'hehe, keeping a running tally on how warm you are.',
+  'okay, this one definitely counts as bonus cozy points.',
 ];
 
 // ============================================================================
-// GRUDGE OVERRIDES FOR GENERAL AVATAR INTERACTIONS (10 lines)
+// GRUDGE OVERRIDES FOR GENERAL AVATAR INTERACTIONS (20 lines)
 // ============================================================================
 export const AVATAR_GRUDGE_LINES: readonly string[] = [
   'hmpf... standing right there does not mean i forgot.',
@@ -485,6 +571,16 @@ export const AVATAR_GRUDGE_LINES: readonly string[] = [
   'fine, you can sit nearby, just no poking.',
   'my collar is pulled up because i am mildly offended, okay?',
   'alright, alright... i glanced at you. happy now?',
+  'hmpf... still holding my very dignified pout.',
+  'yes, yes, i see you standing there.',
+  'walking near me does not count as an apology yet.',
+  'glancing sideways just to make sure you behave.',
+  'my boots are staying strictly turned away for a minute.',
+  'trying very hard not to smile at you right now.',
+  'still keeping track of your manners, mister.',
+  'okay, maybe only forty percent annoyed now.',
+  'hmph. polite distance until a nice pat.',
+  'mhm, listening with stubbornly crossed arms.',
 ];
 
 const EVENT_POOL_MAP: Record<AvatarDialogueEvent, readonly string[]> = {

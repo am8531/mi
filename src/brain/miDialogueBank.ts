@@ -162,6 +162,10 @@ export const POKE_TIER_1_LINES: readonly string[] = [
   '...mhm? need something?',
   '...that was a very tiny ambush.',
   '...whoa. quick fingers.',
+  '...oh—didn’t hear you reach over.',
+  '...hey, i blinked right through that.',
+  '...polite poke? still felt sneaky.',
+  '...did i leave ink on my nose?',
 ];
 
 export const POKE_TIER_2_LINES: readonly string[] = [
@@ -181,6 +185,10 @@ export const POKE_TIER_2_LINES: readonly string[] = [
   '...knock it off, gremlin.',
   '...that is definitely too many pokes.',
   '...mrmph. personal space, please.',
+  '...my bangs are going crooked now.',
+  '...hey! that didn’t even make a cute sound.',
+  '...use words, not ambush fingers.',
+  '...i am keeping count, by the way.',
 ];
 
 export const POKE_TIER_3_LINES: readonly string[] = [
@@ -200,6 +208,10 @@ export const POKE_TIER_3_LINES: readonly string[] = [
   '...you have a whole meadow and you poke me.',
   '...hmph. my good mood just walked away.',
   '...that is {pokeCount} pokes already. stop.',
+  '...i swear i am going to pout all evening.',
+  '...enough poking. really, truly enough.',
+  '...my glare is sharpening as we speak.',
+  '...you know my collar is not a handle, right.',
 ];
 
 export const POKE_TIER_4_LINES: readonly string[] = [
@@ -219,6 +231,10 @@ export const POKE_TIER_4_LINES: readonly string[] = [
   '...not smiling. do not even ask.',
   '...you owe me a very good apology.',
   '...consider me officially grumpy.',
+  '...{pokeCount} pokes and zero remorse. wow.',
+  '...i am taking my good mood behind the fence.',
+  '...hmph. silence treatment activated.',
+  '...maybe try patting nicely next century.',
 ];
 
 // ============================================================================
@@ -235,6 +251,9 @@ export const CARESS_GRUDGE_RESIST_LINES: readonly string[] = [
   '...i am still glaring, even if that is warm.',
   '...trying to smooth my feathers after poking me?',
   '...hmph. maybe one more try.',
+  '...don’t smirk just because my shoulders dropped.',
+  '...i am keeping one eyebrow annoyed on purpose.',
+  '...hmph. sneaky warmth tactic.',
 ];
 
 export const CARESS_RECONCILE_LINES: readonly string[] = [
@@ -248,6 +267,9 @@ export const CARESS_RECONCILE_LINES: readonly string[] = [
   '...okay, okay. we are good again.',
   '...my grudge just evaporated a little.',
   '...mhm... i like gentle hands better.',
+  '...alright... truce accepted, cheeks warm.',
+  '...fine. you officially melted the grumpy cloak.',
+  '...okay, staying mad is too hard like this.',
 ];
 
 export const CARESS_WARM_LINES: readonly string[] = [
@@ -267,6 +289,12 @@ export const CARESS_WARM_LINES: readonly string[] = [
   '...quiet little comfort.',
   '...mhm. i like this.',
   '...everything slows down when you do that.',
+  '...gentle enough to make the wind hush.',
+  '...my bangs feel soft under your hand.',
+  '...could stay like this for a quiet minute.',
+  '...warm little kindness in the {tod} light.',
+  '...mm... heart feels steady and calm.',
+  '...not even trying to hide the tiny smile.',
 ];
 
 // ============================================================================
@@ -285,6 +313,10 @@ export const GRUDGE_GREETING_LINES: readonly string[] = [
   '...hmph. you again.',
   '...well, hello. still counting to {pokeCount}.',
   '...hi. i have not forgotten.',
+  '...oh. hey. standing one step further back.',
+  '...hi, i suppose. manners first this time.',
+  '...mrmph. hello to the cheek poker.',
+  '...hey... not un-pouting yet.',
 ];
 
 export const GRUDGE_STATUS_LINES: readonly string[] = [
@@ -300,6 +332,10 @@ export const GRUDGE_STATUS_LINES: readonly string[] = [
   '...pretending {prop} is better company right now.',
   '...a bit ruffled. mostly your fault.',
   '...pouting quietly in the {weather}.',
+  '...deciding how long a proper sulk should last.',
+  '...busy glaring softly at the floor.',
+  '...arms folded, patience recharging.',
+  '...mildly grumpy and proud of it.',
 ];
 
 export const GRUDGE_CHAT_LINES: readonly string[] = [
@@ -315,6 +351,10 @@ export const GRUDGE_CHAT_LINES: readonly string[] = [
   '...mhm. my cheek says no comment.',
   '...hmph. you owe me nicer manners.',
   '...i will consider forgiving you. maybe.',
+  '...nodding stubbornly from behind my collar.',
+  '...okay, fine, that was almost funny. still mad.',
+  '...keeping my eyebrows serious while i listen.',
+  '...you get half-answers until the truce.',
 ];
 
 export const GRUDGE_IDLE_WHISPERS: readonly string[] = [
@@ -330,6 +370,10 @@ export const GRUDGE_IDLE_WHISPERS: readonly string[] = [
   '...nobody pokes me {pokeCount} times for free.',
   '...grumble.',
   '...keeping an eye on that finger.',
+  '...pout level: stubborn.',
+  '...huffing softly toward the horizon.',
+  '...maybe a gentle pat later... maybe.',
+  '...still not turning around yet.',
 ];
 
 // ============================================================================
@@ -346,6 +390,10 @@ export const APOLOGY_HIGH_GRUDGE_LINES: readonly string[] = [
   '...fine. i will stop counting the pokes.',
   '...mm... okay. apology tucked away safely.',
   '...alright, you are off the hook. barely.',
+  '...sigh... alright. my cheeks accept peace.',
+  '...fine... just ask nicely next time.',
+  '...mm... okay, my smile might come back now.',
+  '...truce sealed. keep those fingers friendly.',
 ];
 
 export const APOLOGY_SOFT_LINES: readonly string[] = [
@@ -357,6 +405,10 @@ export const APOLOGY_SOFT_LINES: readonly string[] = [
   '...okay... thank you for saying that.',
   '...all better now. promise.',
   '...mm... you are sweet when you say sorry.',
+  '...no harm done at all. still glad you’re here.',
+  '...soft smile again. we are totally fine.',
+  '...all smoothed over{nameTag}.',
+  '...okay, forgiven before you even finished.',
 ];
 
 // ============================================================================
@@ -377,6 +429,11 @@ export const MOOD_SOFT_CONTENT_LINES: readonly string[] = [
   '...mhm... listening to you feels like warm tea.',
   '...still thinking softly about {memory}.',
   '...the air around {prop} feels kind.',
+  '...nothing loud needed when today feels this calm.',
+  '...gentle quiet sits nicely between us.',
+  '...even my shadow looks relaxed right now.',
+  '...glad we drifted into this easy hour.',
+  '...resting my gaze on {prop} feels steady.',
 ];
 
 export const MOOD_SHY_FLUSTERED_LINES: readonly string[] = [
@@ -394,6 +451,11 @@ export const MOOD_SHY_FLUSTERED_LINES: readonly string[] = [
   '...quietly flustered over here.',
   '...you really mean that{nameTag}?',
   '...mm... tucking that compliment somewhere safe.',
+  '...my thoughts just tripped over each other.',
+  '...please look at the sky for two seconds.',
+  '...tiny shy hop happening inside my cloak.',
+  '...i was not prepared for how sweet that sounded.',
+  '...cheeks definitely betraying me right now.',
 ];
 
 export const MOOD_PLAYFUL_SMUG_LINES: readonly string[] = [
@@ -411,6 +473,11 @@ export const MOOD_PLAYFUL_SMUG_LINES: readonly string[] = [
   '...i am only pretending to be innocent.',
   '...hehe... fair point, carry on.',
   '...careful or i will draw a mustache on the easel.',
+  '...keeping one cheeky idea tucked in my sleeve.',
+  '...oh, you walked right into that smirk.',
+  '...tiny grin, big confidence.',
+  '...heh. score one for the short cloak.',
+  '...don’t blink, i might pull a clever move.',
 ];
 
 export const MOOD_CURIOUS_PONDER_LINES: readonly string[] = [
@@ -428,6 +495,11 @@ export const MOOD_CURIOUS_PONDER_LINES: readonly string[] = [
   '...interesting... keep going{nameTag}.',
   '...my eyebrows just did a thinking thing.',
   '...let me peek closer at that idea.',
+  '...huh—i never looked at it from that side.',
+  '...wait, pause there. that part sounds neat.',
+  '...my mind is tracing soft circles around that.',
+  '...tell me more before the thought floats off.',
+  '...small question growing bigger by the second.',
 ];
 
 export const MOOD_SLEEPY_DREAMY_LINES: readonly string[] = [
@@ -445,6 +517,11 @@ export const MOOD_SLEEPY_DREAMY_LINES: readonly string[] = [
   '...slow blink... still right here.',
   '...even {prop} looks ready for a nap.',
   '...drifting softly... keep your voice gentle.',
+  '...tucking a tiny yawn behind my puff hand.',
+  '...warm fog creeping around my thoughts.',
+  '...softest kind of sleepy stillness.',
+  '...counting quiet breaths instead of clouds.',
+  '...leaning gently into the slow {tod} hush.',
 ];
 
 export const MOOD_WISTFUL_LONELY_LINES: readonly string[] = [
@@ -462,6 +539,11 @@ export const MOOD_WISTFUL_LONELY_LINES: readonly string[] = [
   '...sit with me a minute? no need to fix anything.',
   '...my mood feels a bit grey-blue, but warmer now.',
   '...it is good to hear your voice again.',
+  '...holding on to the soft parts of this hour.',
+  '...the quiet stretches further when i’m alone.',
+  '...your voice makes the edges feel closer.',
+  '...keeping a gentle candle lit in my head.',
+  '...funny how warmth returns with just one sentence.',
 ];
 
 export const MOOD_PROUD_JOY_LINES: readonly string[] = [
@@ -477,6 +559,11 @@ export const MOOD_PROUD_JOY_LINES: readonly string[] = [
   '...ooh, let us remember this moment.',
   '...small triumph, big warm grin.',
   '...we make a pretty good team{nameTag}.',
+  '...might do a tiny victory bounce later.',
+  '...everything lined up so nicely just now.',
+  '...cheeks aching a little from smiling.',
+  '...glad we got to see that together.',
+  '...sparkly feeling from head to boots.',
 ];
 
 export const MOOD_AWKWARD_CONFUSED_LINES: readonly string[] = [
@@ -492,6 +579,11 @@ export const MOOD_AWKWARD_CONFUSED_LINES: readonly string[] = [
   '...huh. that is a new puzzle.',
   '...oops... pretending that was totally intentional.',
   '...head tilt at maximum angle right now.',
+  '...wait, hold on—both ideas collided.',
+  '...squinting slightly at the middle of that sentence.',
+  '...give my thoughts one gentle shuffle.',
+  '...yep, definitely tilted my head too far.',
+  '...trying to un-knot that question slowly.',
 ];
 
 // ============================================================================
@@ -508,6 +600,8 @@ export const AMBIENT_WHISPERS_BY_MOOD: Record<
     '...soft {weather} today.',
     '...the clearing breathes slow.',
     '...gentle breeze on the fence.',
+    '...calm shadows resting flat.',
+    '...easy quiet hour.',
   ],
   curious: [
     '...what is over by {prop}?',
@@ -516,6 +610,8 @@ export const AMBIENT_WHISPERS_BY_MOOD: Record<
     '...watching the {weather} drift.',
     '...huh... interesting angle.',
     '...a butterfly nearly landed.',
+    '...peeking past the corner.',
+    '...something tiny glinted once.',
   ],
   warm: [
     '...still feels cozy.',
@@ -524,6 +620,8 @@ export const AMBIENT_WHISPERS_BY_MOOD: Record<
     '...the lantern feels friendly.',
     '...warm little afternoon.',
     '...glad we have this spot.',
+    '...heart sitting gently warm.',
+    '...like sun on my collar.',
   ],
   playful: [
     '...heh. quiet scheme brewing.',
@@ -532,6 +630,8 @@ export const AMBIENT_WHISPERS_BY_MOOD: Record<
     '...bet the carousel spins faster.',
     '...mischief levels: manageable.',
     '...smug little breeze.',
+    '...tiny grin hiding behind my bangs.',
+    '...ready for a silly game.',
   ],
   wistful: [
     '...the meadow feels wide.',
@@ -540,6 +640,8 @@ export const AMBIENT_WHISPERS_BY_MOOD: Record<
     '...remembering {memory}...',
     '...soft grey light.',
     '...wind chime sounds far away.',
+    '...watching the far pale edge.',
+    '...holding a quiet thought.',
   ],
   sleepy: [
     '...soft eyelids.',
@@ -548,6 +650,8 @@ export const AMBIENT_WHISPERS_BY_MOOD: Record<
     '...yawn... paper pillow.',
     '...everything moving gently.',
     '...sleepy lantern hum.',
+    '...slow blinking by {prop}.',
+    '...cozy enough to doze.',
   ],
   grudge: GRUDGE_IDLE_WHISPERS,
 };

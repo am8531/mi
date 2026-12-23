@@ -489,8 +489,7 @@ class MiAutonomousLife {
     if (Math.random() > 0.38) return;
     if (!worldStore.canAcceptSpeech('ambient')) return;
     const text = pickFreshFromPool(pool);
-    worldStore.setSpeech(text, text, 4200, 'ambient');
-    soundEngine.playVoiceBlip(mood, 96);
+    worldStore.typeSpeech(text, mood, { autoHideMs: 4200, priority: 'ambient' });
   }
 
   private async walkTo(
@@ -781,7 +780,6 @@ class MiAutonomousLife {
     if (!miConfigRef.current.brain.unpromptedWhispersEnabled) return;
     if (!worldStore.canAcceptSpeech('ambient')) return;
     if (Math.random() > 0.62) return;
-    worldStore.setSpeech(bundle.text, bundle.text, 4000, 'ambient');
     const voiceMood: 'curious' | 'happy' | 'annoyed' | 'sleepy' =
       bundle.mood === 'annoyed'
         ? 'annoyed'
@@ -790,7 +788,11 @@ class MiAutonomousLife {
           : bundle.mood === 'happy' || bundle.mood === 'smug'
             ? 'happy'
             : 'curious';
-    soundEngine.playVoiceBlip(voiceMood, 94, bundle.expression);
+    worldStore.typeSpeech(bundle.text, voiceMood, {
+      autoHideMs: 4000,
+      priority: 'ambient',
+      expressionHint: bundle.expression,
+    });
   }
 
   private async executeCarouselAction(action: CarouselActionId): Promise<void> {
@@ -1503,8 +1505,7 @@ class MiAutonomousLife {
   ): void {
     if (!worldStore.canAcceptSpeech('ambient')) return;
     const text = pickFreshFromPool(pool);
-    worldStore.setSpeech(text, text, 4200, 'ambient');
-    soundEngine.playVoiceBlip(mood, 94);
+    worldStore.typeSpeech(text, mood, { autoHideMs: 4200, priority: 'ambient' });
   }
 
   private speakAvatarEvent(
@@ -1523,7 +1524,6 @@ class MiAutonomousLife {
       isRaining: st.settings.weather === 'drizzle',
       lookChangedKind: userAvatarState.lookChangedKind,
     });
-    worldStore.setSpeech(bundle.text, bundle.text, 4400, priority);
     const voiceMood: 'curious' | 'happy' | 'annoyed' | 'sleepy' =
       bundle.mood === 'annoyed'
         ? 'annoyed'
@@ -1532,7 +1532,11 @@ class MiAutonomousLife {
           : bundle.mood === 'curious' || bundle.mood === 'neutral'
             ? 'curious'
             : 'happy';
-    soundEngine.playVoiceBlip(voiceMood, 94);
+    worldStore.typeSpeech(bundle.text, voiceMood, {
+      autoHideMs: 4400,
+      priority,
+      expressionHint: bundle.expression,
+    });
     worldStore.triggerTimedReaction(
       bundle.expression,
       2400,
@@ -2065,8 +2069,11 @@ class MiAutonomousLife {
             worldStore.anim.facingAngle = 0;
             worldStore.triggerTimedReaction('cozy_warm', 4800, 'sparkle', 'hands_hug_embrace');
             if (!suppressSpeech && worldStore.canAcceptSpeech('ambient')) {
-              worldStore.setSpeech(line, line, 5200, 'ambient');
-              soundEngine.playVoiceBlip('happy', 94, 'shy_avert');
+              worldStore.typeSpeech(line, 'happy', {
+                autoHideMs: 5200,
+                priority: 'ambient',
+                expressionHint: 'shy_avert',
+              });
             }
             await sleepAbortable(3400, signal);
             miAgencyEngine.clearInitiativeState();
@@ -2139,8 +2146,11 @@ class MiAutonomousLife {
           worldStore.anim.autonomousActivityLabel = 'Wants to hug you';
           worldStore.triggerTimedReaction(expr, 8200, 'sparkle', 'hands_hug_embrace');
           if (!suppressSpeech && worldStore.canAcceptSpeech('ambient')) {
-            worldStore.setSpeech(askLine, askLine, 7800, 'ambient');
-            soundEngine.playVoiceBlip('happy', 96, expr);
+            worldStore.typeSpeech(askLine, 'happy', {
+              autoHideMs: 7800,
+              priority: 'ambient',
+              expressionHint: expr,
+            });
           }
           miAgencyEngine.openHugOfferPrompt(askLine, expr, false);
           break;
@@ -2177,8 +2187,11 @@ class MiAutonomousLife {
           const showLine = decision?.speechLine || pickFreshFromPool(MI_SHOW_DRAWING_LINES);
           worldStore.triggerTimedReaction('proud_puff', 4400, 'sparkle', 'hands_happy_clap');
           if (!suppressSpeech && worldStore.canAcceptSpeech('ambient')) {
-            worldStore.setSpeech(showLine, showLine, 4800, 'ambient');
-            soundEngine.playVoiceBlip('happy', 102, 'proud_puff');
+            worldStore.typeSpeech(showLine, 'happy', {
+              autoHideMs: 4800,
+              priority: 'ambient',
+              expressionHint: 'proud_puff',
+            });
           }
           await sleepAbortable(1400, signal);
           if (signal.aborted) break;
@@ -2238,8 +2251,11 @@ class MiAutonomousLife {
           worldStore.triggerTimedReaction('cozy_warm', 5200, 'sparkle', 'hands_rest');
           const sitLine = decision?.speechLine || pickFreshFromPool(MI_JOIN_SIT_LINES);
           if (!suppressSpeech && worldStore.canAcceptSpeech('ambient')) {
-            worldStore.setSpeech(sitLine, sitLine, 4600, 'ambient');
-            soundEngine.playVoiceBlip('sleepy', 88, 'cozy_warm');
+            worldStore.typeSpeech(sitLine, 'sleepy', {
+              autoHideMs: 4600,
+              priority: 'ambient',
+              expressionHint: 'cozy_warm',
+            });
           }
           await sleepAbortable(6400, signal);
           worldStore.anim.isSittingOnGround = false;
@@ -2290,8 +2306,11 @@ class MiAutonomousLife {
           soundEngine.playPaperPop();
           const ballLine = decision?.speechLine || pickFreshFromPool(MI_INVITE_BALL_LINES);
           if (!suppressSpeech && worldStore.canAcceptSpeech('ambient')) {
-            worldStore.setSpeech(ballLine, ballLine, 4200, 'ambient');
-            soundEngine.playVoiceBlip('happy', 104, 'fascinated_sparkle');
+            worldStore.typeSpeech(ballLine, 'happy', {
+              autoHideMs: 4200,
+              priority: 'ambient',
+              expressionHint: 'fascinated_sparkle',
+            });
           }
           await sleepAbortable(1600, signal);
           worldStore.anim.soloActionPose = 'none';
@@ -2322,8 +2341,11 @@ class MiAutonomousLife {
           worldStore.triggerTimedReaction('gentle_smile', 3600, 'sparkle', 'hands_happy_clap');
           const waveLine = decision?.speechLine || pickFreshFromPool(MI_GREET_WAVE_LINES);
           if (!suppressSpeech && worldStore.canAcceptSpeech('ambient')) {
-            worldStore.setSpeech(waveLine, waveLine, 4200, 'ambient');
-            soundEngine.playVoiceBlip('happy', 100, 'gentle_smile');
+            worldStore.typeSpeech(waveLine, 'happy', {
+              autoHideMs: 4200,
+              priority: 'ambient',
+              expressionHint: 'gentle_smile',
+            });
           }
           await sleepAbortable(2600, signal);
           miAgencyEngine.clearInitiativeState();
@@ -2528,8 +2550,11 @@ class MiAutonomousLife {
       worldStore.canAcceptSpeech('ambient')
     ) {
       this.lastProactiveSpeechAtMs = nowMs;
-      worldStore.setSpeech(decision.say, decision.say, 4400, 'ambient');
-      soundEngine.playVoiceBlip('curious', 96);
+      worldStore.typeSpeech(decision.say, 'curious', {
+        autoHideMs: 4400,
+        priority: 'ambient',
+        expressionHint: decision.expr ?? null,
+      });
     }
 
     switch (decision.action) {

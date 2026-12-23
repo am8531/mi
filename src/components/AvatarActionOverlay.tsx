@@ -294,13 +294,20 @@ export function AvatarActionOverlay() {
           },
           dist,
         );
-        worldStore.setSpeech(line, line, 4200, 'user');
+        worldStore.typeSpeech(line, 'happy', {
+          autoHideMs: 4200,
+          priority: 'user',
+          skipQueueCheck: true,
+        });
         miBrainWorker.applyPlasticity(0.65, 'mi_hug_offer_accepted');
       },
       onDecline: (line, expr) => {
         worldStore.triggerTimedReaction(expr, 3400, 'none', 'hands_shy_fidget');
-        worldStore.setSpeech(line, line, 3600, 'ambient');
-        soundEngine.playVoiceBlip('curious', 92, expr);
+        worldStore.typeSpeech(line, 'curious', {
+          autoHideMs: 3600,
+          priority: 'ambient',
+          expressionHint: expr,
+        });
       },
     });
     return () => {
@@ -358,8 +365,12 @@ export function AvatarActionOverlay() {
       miAgencyEngine.recordGrudgeRefusal(nowMs);
       worldStore.triggerTimedReaction(decision.expression, 3600, 'none', 'hands_hips_pout');
       if (decision.speechLine) {
-        worldStore.setSpeech(decision.speechLine, decision.speechLine, 4000, 'user');
-        soundEngine.playVoiceBlip('annoyed', 94, decision.expression);
+        worldStore.typeSpeech(decision.speechLine, 'annoyed', {
+          autoHideMs: 4000,
+          priority: 'user',
+          expressionHint: decision.expression,
+          skipQueueCheck: true,
+        });
       }
       return;
     }
@@ -372,8 +383,12 @@ export function AvatarActionOverlay() {
       );
       worldStore.triggerTimedReaction(decision.expression, decision.delayMs, 'none');
       if (decision.speechLine) {
-        worldStore.setSpeech(decision.speechLine, decision.speechLine, 3200, 'user');
-        soundEngine.playVoiceBlip('curious', 100, decision.expression);
+        worldStore.typeSpeech(decision.speechLine, 'curious', {
+          autoHideMs: 3200,
+          priority: 'user',
+          expressionHint: decision.expression,
+          skipQueueCheck: true,
+        });
       }
       miAgencyEngine.scheduleDelayedConsentAction(decision.delayMs, () => {
         performNow();
@@ -392,8 +407,12 @@ export function AvatarActionOverlay() {
       worldStore.anim.isMoving = true;
       worldStore.triggerTimedReaction('playful_wink', 2400, 'sparkle', 'hands_happy_clap');
       if (decision.speechLine) {
-        worldStore.setSpeech(decision.speechLine, decision.speechLine, 3400, 'user');
-        soundEngine.playVoiceBlip('happy', 106, 'playful_wink');
+        worldStore.typeSpeech(decision.speechLine, 'happy', {
+          autoHideMs: 3400,
+          priority: 'user',
+          expressionHint: 'playful_wink',
+          skipQueueCheck: true,
+        });
       }
       miAgencyEngine.scheduleDelayedConsentAction(decision.delayMs, () => {
         performNow();
@@ -409,7 +428,12 @@ export function AvatarActionOverlay() {
       );
       worldStore.triggerTimedReaction(decision.expression, 3200, 'sparkle', 'hands_happy_clap');
       if (decision.speechLine) {
-        worldStore.setSpeech(decision.speechLine, decision.speechLine, 3400, 'user');
+        worldStore.typeSpeech(decision.speechLine, 'happy', {
+          autoHideMs: 3400,
+          priority: 'user',
+          expressionHint: decision.expression,
+          skipQueueCheck: true,
+        });
       }
       window.setTimeout(() => miAgencyEngine.clearInitiativeState(), 3200);
     } else if (decision.outcome === 'grudge_reluctant_accept') {
@@ -418,7 +442,12 @@ export function AvatarActionOverlay() {
         miEmotionState.softenGrudge(Math.abs(decision.grudgeDelta), nowMs);
       }
       if (decision.speechLine) {
-        worldStore.setSpeech(decision.speechLine, decision.speechLine, 3600, 'user');
+        worldStore.typeSpeech(decision.speechLine, 'annoyed', {
+          autoHideMs: 3600,
+          priority: 'user',
+          expressionHint: decision.expression,
+          skipQueueCheck: true,
+        });
       }
     }
 
@@ -439,7 +468,12 @@ export function AvatarActionOverlay() {
             // Beckon Mi forward to the center greeting spot cleanly even when Avatar is off
             worldStore.pokeGround(0.2, 1.35);
             worldStore.triggerTimedReaction('gentle_smile', 3200, 'sparkle', 'hands_happy_clap');
-            worldStore.setSpeech('coming right over!', 'coming right over!', 3200, 'user');
+            worldStore.typeSpeech('coming right over!', 'happy', {
+              autoHideMs: 3200,
+              priority: 'user',
+              expressionHint: 'gentle_smile',
+              skipQueueCheck: true,
+            });
           }
           soundEngine.playPaperPop();
         });
@@ -491,18 +525,22 @@ export function AvatarActionOverlay() {
         });
         if (outcome.resisted) {
           worldStore.triggerTimedReaction('tsundere_avert', 3000, 'none', 'hands_tsundere_turn');
-          worldStore.setSpeech(
-            'h-hey, don’t just pat my head like that…!',
-            'h-hey, don’t just pat my head like that…!',
-            3400,
-            'user',
-          );
-          soundEngine.playVoiceBlip('annoyed', 98, 'tsundere_avert');
+          worldStore.typeSpeech('h-hey, don’t just pat my head like that…!', 'annoyed', {
+            autoHideMs: 3400,
+            priority: 'user',
+            expressionHint: 'tsundere_avert',
+            skipQueueCheck: true,
+          });
         } else {
           const line = GENTLE_PAT_LINES[patIdxRef.current % GENTLE_PAT_LINES.length];
           patIdxRef.current += 1;
           worldStore.triggerTimedReaction('blush_shy', 3400, 'sparkle', 'hands_happy_clap');
-          worldStore.setSpeech(line, line, 3600, 'user');
+          worldStore.typeSpeech(line, 'happy', {
+            autoHideMs: 3600,
+            priority: 'user',
+            expressionHint: 'blush_shy',
+            skipQueueCheck: true,
+          });
           soundEngine.playSoftChime(600);
         }
         break;
@@ -524,7 +562,12 @@ export function AvatarActionOverlay() {
           triggerAvatarWave();
         } else {
           worldStore.triggerTimedReaction('gentle_smile', 3200, 'sparkle', 'hands_happy_clap');
-          worldStore.setSpeech('hello there! *waves back*', 'hello there!', 3200, 'user');
+          worldStore.typeSpeech('hello there!', 'happy', {
+            autoHideMs: 3200,
+            priority: 'user',
+            expressionHint: 'gentle_smile',
+            skipQueueCheck: true,
+          });
         }
         soundEngine.playPaperPop();
         break;
@@ -581,7 +624,12 @@ export function AvatarActionOverlay() {
         }
         worldStore.kickBall(dirX, dirZ, 6.2);
         worldStore.triggerTimedReaction('playful_wink', 2800, 'sparkle', 'hands_happy_clap');
-        worldStore.setSpeech('ooh, pass it here!', 'ooh, pass it here!', 3000, 'user');
+        worldStore.typeSpeech('ooh, pass it here!', 'happy', {
+          autoHideMs: 3000,
+          priority: 'user',
+          expressionHint: 'playful_wink',
+          skipQueueCheck: true,
+        });
         soundEngine.playPaperPop();
         break;
       }
@@ -591,7 +639,12 @@ export function AvatarActionOverlay() {
         worldStore.showUserSubtitle(pick.user);
         miEmotionState.recordCaress(Date.now(), 'shy');
         worldStore.triggerTimedReaction('blush_shy', 3800, 'sparkle', 'hands_happy_clap');
-        worldStore.setSpeech(pick.mi, pick.mi, 4000, 'user');
+        worldStore.typeSpeech(pick.mi, 'happy', {
+          autoHideMs: 4000,
+          priority: 'user',
+          expressionHint: 'blush_shy',
+          skipQueueCheck: true,
+        });
         soundEngine.playSoftChime(660);
         break;
       }
