@@ -295,9 +295,14 @@ export function formatCompoundEmotionLabel(
   if (preset === 'huffy_glare') return 'huffy glare';
   if (preset === 'detective_peer') return 'narrowed scrutiny';
   if (preset === 'skeptical_squint') return 'skeptical stare';
-  if (preset === 'cheeky_blep') return 'cheeky tease';
+  if (preset === 'cheeky_blep') return 'cheeky blep';
   if (preset === 'teasing_wink') return 'playful wink';
-  if (preset === 'proud_puff') return 'smug pride';
+  if (preset === 'proud_puff') return 'proud little puff';
+  if (preset === 'giggling_squint') return 'soft giggle';
+  if (preset === 'adore_brief') return 'warm adoration';
+  if (preset === 'embarrassed_hide') return 'shyly hiding';
+  if (preset === 'flustered_blush') return 'rosy fluster';
+  if (preset === 'fascinated_sparkle') return 'starry wonder';
   if (preset === 'sleepy_heavy') return 'deeply drowsy';
   if (preset === 'daydreaming') return 'quiet daydream';
   if (preset === 'listening_intently') return 'listening closely';

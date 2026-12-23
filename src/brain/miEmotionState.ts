@@ -49,6 +49,8 @@ export interface EmotionStateSnapshot {
   grudgeScore: number; // 0..1
   recentPokeCount: number;
   warmAfterglow: number; // 0..1
+  bondLevel: number; // 0..1
+  sharedMomentsCount: number;
   sulkyResistPending: boolean;
   allowIdleMicroHabits: boolean;
   updatedAt: number;
@@ -166,6 +168,56 @@ export function detectUserOffenseSeverity(rawText: string): OffenseSeverity | nu
   return null;
 }
 
+export type WarmthKind =
+  | 'compliment'
+  | 'praise_work'
+  | 'love_affection'
+  | 'miss_you'
+  | 'comfort';
+
+export interface WarmMomentOutcome {
+  kind: WarmthKind;
+  bondLevel: number;
+  sharedMomentsCount: number;
+  acutePreset: MiExpressionPresetId;
+  lingeringPreset: MiExpressionPresetId;
+  handPose: MiHandPoseId;
+  emoteGlyph: MiEmoteGlyphKind;
+  heartsAllowed: boolean;
+}
+
+/**
+ * Detects genuine compliments, praise, affection, reunion warmth, or comfort directed at Mi/Yumi.
+ * Strictly ignores insults, negations, and hostile messages.
+ */
+export function detectUserWarmthKind(rawText: string): WarmthKind | null {
+  const lower = (rawText || '').trim().toLowerCase();
+  if (!lower || lower.length < 3) return null;
+  if (detectUserOffenseSeverity(lower) !== null) return null;
+  if (/\b(not|never|don'?t|dont|isn'?t|aren'?t)\s+(?:really\s+)?(cute|pretty|adorable|sweet|smart|love|miss|like|good|amazing|best|wonderful)\b/.test(lower)) {
+    return null;
+  }
+
+  if (/\b(i\s+love\s+you|love\s+you|you(?:'re|\s+are)\s+my\s+favorite|you(?:'re|\s+are)\s+the\s+best|adore\s+you|love\s+hanging\s+out\s+with\s+you|glad\s+you\s+exist)\b/.test(lower)) {
+    return 'love_affection';
+  }
+  if (/\b(i\s+missed\s+you|missed\s+you|miss\s+you|glad\s+to\s+see\s+you|happy\s+to\s+see\s+you|good\s+to\s+see\s+you)\b/.test(lower)) {
+    return 'miss_you';
+  }
+  if (/\b(it(?:'s|\s+is)\s+okay|don'?t\s+be\s+sad|dont\s+be\s+sad|you(?:'re|\s+are)\s+not\s+alone|i(?:'m|\s+am)\s+right\s+here|i\s+won'?t\s+leave|here\s+with\s+you|staying\s+with\s+you)\b/.test(lower)) {
+    return 'comfort';
+  }
+  if (/\b(good\s+job|well\s+done|nice\s+(?:drawing|sketch|work|job|catch|kick)|you(?:'re|\s+are)\s+(?:so\s+)?(?:smart|clever|talented|brilliant|amazing|awesome|great)|proud\s+of\s+you|impressive)\b/.test(lower)) {
+    return 'praise_work';
+  }
+  if (/\b(you(?:'re|\s+are)\s+(?:so\s+|really\s+|super\s+|very\s+)?(?:cute|adorable|pretty|sweet|lovely|charming|kind|gentle|precious|cool)|cute\s+(?:mi|yumi|cloak|hat|bow|eyes|smile)|i\s+like\s+your\s+(?:eyes|cloak|hair|bow|hat|voice|smile))\b/.test(lower)) {
+    return 'compliment';
+  }
+
+  return null;
+}
+
+const BOND_STORAGE_KEY = 'mi_emotional_bond_v1';
 const POKE_WINDOW_MS = 20_000;
 const BASE_PERSISTENCE_SEC = 65;
 
@@ -200,10 +252,15 @@ export class MiEmotionStateEngine {
   private lastPokeAtMs = 0;
   private sulkyResistConsumed = false;
 
-  // Positive / warm continuity
+  // Positive / warm continuity & emotional bond
   private caressStreak = 0;
   private lastCaressAtMs = 0;
   private warmAfterglow = 0;
+  private bondLevel = 0.26;
+  private sharedMomentsCount = 0;
+  private warmthStreak = 0;
+  private lastUserPresenceAtMs = 0;
+  private bondLoaded = false;
 
   // Anti-jitter dwell hysteresis (non-urgent transitions require >= minDwellSec)
   private displayedPreset: MiExpressionPresetId = 'neutral';
@@ -239,10 +296,168 @@ export class MiEmotionStateEngine {
     grudgeScore: 0,
     recentPokeCount: 0,
     warmAfterglow: 0,
+    bondLevel: 0.26,
+    sharedMomentsCount: 0,
     sulkyResistPending: false,
     allowIdleMicroHabits: true,
     updatedAt: 0,
   };
+
+  private ensureBondLoaded(): void {
+    if (this.bondLoaded) return;
+    this.bondLoaded = true;
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    try {
+      const raw = window.localStorage.getItem(BOND_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { bondLevel?: number; sharedMomentsCount?: number };
+      if (typeof parsed.bondLevel === 'number' && Number.isFinite(parsed.bondLevel)) {
+        this.bondLevel = clamp(parsed.bondLevel, 0.1, 1.0);
+      }
+      if (typeof parsed.sharedMomentsCount === 'number' && Number.isFinite(parsed.sharedMomentsCount)) {
+        this.sharedMomentsCount = Math.max(0, Math.round(parsed.sharedMomentsCount));
+      }
+    } catch {
+      /* ignore storage errors */
+    }
+  }
+
+  private persistBond(): void {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    try {
+      window.localStorage.setItem(
+        BOND_STORAGE_KEY,
+        JSON.stringify({
+          bondLevel: Math.round(this.bondLevel * 1000) / 1000,
+          sharedMomentsCount: this.sharedMomentsCount,
+        }),
+      );
+    } catch {
+      /* ignore storage errors */
+    }
+  }
+
+  public getBondLevel(): number {
+    this.ensureBondLoaded();
+    return this.bondLevel;
+  }
+
+  public getSharedMomentsCount(): number {
+    this.ensureBondLoaded();
+    return this.sharedMomentsCount;
+  }
+
+  public getBondLabel(): string {
+    const b = this.getBondLevel();
+    if (b >= 0.82) return 'deeply trusting & close';
+    if (b >= 0.62) return 'warm & comfortable';
+    if (b >= 0.42) return 'friendly & familiar';
+    return 'quietly getting to know you';
+  }
+
+  public recordSharedMoment(
+    kind: 'carousel' | 'sketch' | 'ball' | 'cups' | 'mail' | 'hug' | 'caress' | 'chat_warm',
+    nowMs = Date.now(),
+  ): number {
+    this.ensureBondLoaded();
+    const bump =
+      kind === 'hug'
+        ? 0.055
+        : kind === 'carousel' || kind === 'sketch' || kind === 'mail'
+          ? 0.038
+          : kind === 'caress' || kind === 'chat_warm'
+            ? 0.032
+            : 0.025;
+    this.bondLevel = clamp(this.bondLevel + bump, 0.1, 1.0);
+    this.sharedMomentsCount += 1;
+    this.lastUserPresenceAtMs = nowMs;
+    this.persistBond();
+    this.emit(nowMs, false);
+    return this.bondLevel;
+  }
+
+  public checkReturnAfterAbsence(nowMs = Date.now()): { returnedAfterLongPause: boolean; absentSec: number } {
+    const prev = this.lastUserPresenceAtMs;
+    this.lastUserPresenceAtMs = nowMs;
+    if (prev <= 0) return { returnedAfterLongPause: false, absentSec: 0 };
+    const absentSec = (nowMs - prev) / 1000;
+    return { returnedAfterLongPause: absentSec >= 45, absentSec };
+  }
+
+  public recordWarmMoment(kind: WarmthKind, nowMs = Date.now()): WarmMomentOutcome {
+    this.ensureBondLoaded();
+    this.warmthStreak += 1;
+    this.lastUserPresenceAtMs = nowMs;
+    const heartsAllowed = this.grudgeScore < 0.35;
+
+    if (this.grudgeScore > 0) {
+      this.grudgeScore = clamp(this.grudgeScore - (kind === 'comfort' || kind === 'love_affection' ? 0.2 : 0.12), 0, 1);
+      if (this.grudgeScore < 0.06) this.grudgeScore = 0;
+    }
+
+    const bondDelta =
+      kind === 'love_affection' || kind === 'comfort'
+        ? 0.05
+        : kind === 'miss_you' || kind === 'praise_work'
+          ? 0.038
+          : 0.03;
+    this.bondLevel = clamp(this.bondLevel + bondDelta, 0.1, 1.0);
+    this.sharedMomentsCount += 1;
+    this.warmAfterglow = clamp(this.warmAfterglow + 0.34, 0.32, 0.92);
+    this.persistBond();
+
+    let acutePreset: MiExpressionPresetId = 'flustered_blush';
+    let lingeringPreset: MiExpressionPresetId = 'soft_content';
+    let lingeringCat: LingeringCategory = 'warm';
+    let handPose: MiHandPoseId = 'hands_shy_fidget';
+    let emoteGlyph: MiEmoteGlyphKind = heartsAllowed ? 'heart' : 'none';
+
+    if (kind === 'praise_work') {
+      acutePreset = 'proud_puff';
+      lingeringPreset = 'gentle_smile';
+      lingeringCat = 'playful';
+      handPose = 'hands_hips_pout';
+      emoteGlyph = 'sparkle';
+    } else if (kind === 'love_affection') {
+      acutePreset = this.bondLevel >= 0.55 ? 'adore_brief' : 'flustered_blush';
+      lingeringPreset = 'cozy_warm';
+      lingeringCat = 'warm';
+      handPose = this.bondLevel >= 0.55 ? 'hands_wistful_clutch' : 'hands_embarrassed_peek';
+      emoteGlyph = heartsAllowed ? 'heart' : 'none';
+    } else if (kind === 'miss_you' || kind === 'comfort') {
+      acutePreset = 'touched_teary';
+      lingeringPreset = 'cozy_warm';
+      lingeringCat = 'warm';
+      handPose = 'hands_wistful_clutch';
+      emoteGlyph = heartsAllowed ? 'heart' : 'sparkle';
+    } else {
+      acutePreset = this.warmthStreak % 2 === 1 ? 'flustered_blush' : 'embarrassed_hide';
+      lingeringPreset = 'shy_avert';
+      lingeringCat = 'shy';
+      handPose = 'hands_embarrassed_peek';
+      emoteGlyph = heartsAllowed ? 'heart' : 'none';
+    }
+
+    if (this.grudgeScore < 0.35) {
+      this.lingeringCategory = lingeringCat;
+      this.lingeringMood = lingeringPreset;
+      this.lingeringIntensity = Math.max(this.lingeringIntensity, 0.62);
+      this.lingeringBaseHoldSec = 42;
+      this.setAcuteReaction(acutePreset, 3600, handPose, emoteGlyph, nowMs, true);
+    }
+    this.emit(nowMs, true);
+
+    return {
+      kind,
+      bondLevel: this.bondLevel,
+      sharedMomentsCount: this.sharedMomentsCount,
+      acutePreset,
+      lingeringPreset,
+      handPose,
+      emoteGlyph,
+      heartsAllowed,
+    };
+  }
 
   private getPersistenceScale(): number {
     const sec = miConfigRef.current?.brain?.emotionalPersistenceSec ?? BASE_PERSISTENCE_SEC;
@@ -364,6 +579,7 @@ export class MiEmotionStateEngine {
     const roundedLingering = Math.round(this.lingeringIntensity * 100) / 100;
     const roundedGrudge = Math.round(this.grudgeScore * 100) / 100;
     const roundedWarm = Math.round(this.warmAfterglow * 100) / 100;
+    const roundedBond = Math.round(this.bondLevel * 100) / 100;
     const nextResistPending = this.grudgeScore > 0.6 && !this.sulkyResistConsumed;
 
     if (
@@ -376,6 +592,8 @@ export class MiEmotionStateEngine {
       this.snapshot.grudgeScore === roundedGrudge &&
       this.snapshot.recentPokeCount === this.recentPokeCount &&
       this.snapshot.warmAfterglow === roundedWarm &&
+      this.snapshot.bondLevel === roundedBond &&
+      this.snapshot.sharedMomentsCount === this.sharedMomentsCount &&
       this.snapshot.sulkyResistPending === nextResistPending &&
       this.snapshot.allowIdleMicroHabits === nextAllow
     ) {
@@ -392,6 +610,8 @@ export class MiEmotionStateEngine {
       grudgeScore: roundedGrudge,
       recentPokeCount: this.recentPokeCount,
       warmAfterglow: roundedWarm,
+      bondLevel: roundedBond,
+      sharedMomentsCount: this.sharedMomentsCount,
       sulkyResistPending: nextResistPending,
       allowIdleMicroHabits: nextAllow,
       updatedAt: nowMs,
@@ -419,6 +639,10 @@ export class MiEmotionStateEngine {
     this.caressStreak = 0;
     this.lastCaressAtMs = 0;
     this.warmAfterglow = 0;
+    this.bondLevel = 0.26;
+    this.sharedMomentsCount = 0;
+    this.warmthStreak = 0;
+    this.lastUserPresenceAtMs = 0;
     this.displayedPreset = 'neutral';
     this.displayedLayer = 'resting';
     this.displayedSinceMs = nowMs;
@@ -1204,6 +1428,7 @@ export class MiEmotionStateEngine {
   }): void {
     const nowMs = opts.nowMs ?? performance.now();
     this.lastHugAtMs = nowMs;
+    this.recordSharedMoment('hug', Date.now());
 
     if (opts.grudgeSoftened && this.grudgeScore > 0) {
       this.grudgeScore = clamp(this.grudgeScore - 0.45, 0, 1);
@@ -1265,8 +1490,8 @@ export class MiEmotionStateEngine {
       this.lastHugAtMs > 0 && nowMs - this.lastHugAtMs <= 90_000
         ? ` Just shared a warm hug (${Math.max(1, Math.round((nowMs - this.lastHugAtMs) / 1000))}s ago).`
         : '';
-
-    return `Current mood: ${moodName} (intensity ${intensityStr}), Face: ${this.displayedPreset}, Grudge/Pokes: ${grudgeStr} (${this.recentPokeCount} recent pokes), Affection: ${affStr}, Looking at: ${focus}, Weather: ${weather}.${hugSnippet}${directive}`;
+    const bondSnippet = ` | Bond: ${this.getBondLabel()} (${this.getSharedMomentsCount()} shared moments)`;
+    return `Current mood: ${moodName} (intensity ${intensityStr}), Face: ${this.displayedPreset}, Grudge/Pokes: ${grudgeStr} (${this.recentPokeCount} recent pokes), Affection: ${affStr}${bondSnippet}, Looking at: ${focus}, Weather: ${weather}.${hugSnippet}${directive}`;
   }
 }
 

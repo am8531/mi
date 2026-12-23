@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   detectUserOffenseSeverity,
+  detectUserWarmthKind,
   MiEmotionStateEngine,
   type EffectiveEmotionResolution,
 } from './miEmotionState';
@@ -268,4 +269,33 @@ test('recordDialogueTurn grudge escalates across repeated annoyed turns when esc
   const g2 = engine.getGrudgeScore();
   assert.ok(g2 > g1, `expected grudge to escalate (${g1} -> ${g2})`);
   assert.ok(g2 >= 0.45, `expected accumulated grudge >= 0.45, got ${g2}`);
+});
+
+test('detectUserWarmthKind and recordWarmMoment build emotional bond and select distinct warm expressions', () => {
+  assert.equal(detectUserWarmthKind("you're not cute"), null);
+  assert.equal(detectUserWarmthKind("you're dumb"), null);
+  assert.equal(detectUserWarmthKind("you're so cute"), 'compliment');
+  assert.equal(detectUserWarmthKind('good job on that sketch'), 'praise_work');
+  assert.equal(detectUserWarmthKind('i love you'), 'love_affection');
+  assert.equal(detectUserWarmthKind('i missed you'), 'miss_you');
+  assert.equal(detectUserWarmthKind("it's okay, i'm right here"), 'comfort');
+
+  const engine = new MiEmotionStateEngine();
+  const initialBond = engine.getBondLevel();
+  const praise = engine.recordWarmMoment('praise_work', 1000);
+  assert.equal(praise.acutePreset, 'proud_puff');
+  assert.ok(praise.bondLevel > initialBond);
+  assert.equal(engine.getSharedMomentsCount(), 1);
+
+  const comp = engine.recordWarmMoment('compliment', 2000);
+  assert.ok(
+    comp.acutePreset === 'flustered_blush' || comp.acutePreset === 'embarrassed_hide',
+    `expected flustered_blush or embarrassed_hide, got ${comp.acutePreset}`,
+  );
+  assert.ok(comp.bondLevel > praise.bondLevel);
+
+  const comfort = engine.recordWarmMoment('comfort', 3000);
+  assert.equal(comfort.acutePreset, 'touched_teary');
+  assert.equal(engine.getSharedMomentsCount(), 3);
+  assert.match(engine.formatSlot1EmotionHeader({ affection: 0.7 }), /Bond:/);
 });

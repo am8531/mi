@@ -335,5 +335,34 @@ describe('CarouselDialogueBank — 1,000+ Mood- & Expression-Synced Project Caro
     assert.equal(silenceCarousel.carouselAction?.windCarousel, true);
     assert.doesNotMatch(silenceCarousel.reply, /\(\d+\.\dm\)/, 'must never dump raw meter telemetry');
     assert.match(silenceCarousel.reply, /carousel|wind|behind|quiet|silence/i);
+
+    // Direct expression performance & warmth/bond awareness
+    const blep = synthesizeCarouselYumiReply(
+      { userText: 'blep', timeOfDay: 'morning', weather: 'breeze', grudgeScore: 0 },
+      cortex,
+      yumiNet,
+    );
+    assert.equal(blep.expressionPreset, 'cheeky_blep');
+
+    const proud = synthesizeCarouselYumiReply(
+      { userText: 'good job!', timeOfDay: 'morning', weather: 'breeze', grudgeScore: 0 },
+      cortex,
+      yumiNet,
+    );
+    assert.equal(proud.expressionPreset, 'proud_puff');
+
+    const starry = synthesizeCarouselYumiReply(
+      { userText: 'starry eyes', timeOfDay: 'morning', weather: 'breeze', grudgeScore: 0 },
+      cortex,
+      yumiNet,
+    );
+    assert.equal(starry.expressionPreset, 'fascinated_sparkle');
+
+    const support = synthesizeCarouselYumiReply(
+      { userText: 'i had a rough day', timeOfDay: 'morning', weather: 'breeze', grudgeScore: 0 },
+      cortex,
+      yumiNet,
+    );
+    assert.equal(support.expressionPreset, 'touched_teary');
   });
 });

@@ -637,6 +637,51 @@ class MiBrainRuntime {
     return this.attitudeStance;
   }
 
+  /**
+   * Immediately aligns live Brain Observatory attitudeStance & homeostatic drives
+   * with discrete chat/emotional events (apologies, offenses, warmth, shared activities)
+   * so STANCE never lags behind her face or GRDG meter.
+   */
+  public syncExternalEmotionEvent(
+    kind: 'offense' | 'apology' | 'warmth' | 'shared_moment',
+  ): void {
+    const d = this.brain.drives;
+    if (kind === 'offense') {
+      this.sulkyTimerSec = Math.max(this.sulkyTimerSec, 26);
+      this.sulkyFloorTapRefusalReady = true;
+      d.patience = clamp(d.patience - 0.26, 0.05, 0.98);
+      d.overstimulation = clamp(d.overstimulation + 0.18, 0.02, 0.98);
+      this.attitudeStance = 'sulky';
+      this.dominantEmotion = 'pouty';
+    } else if (kind === 'apology') {
+      this.sulkyTimerSec = 0;
+      this.sulkyFloorTapRefusalReady = false;
+      d.patience = clamp(d.patience + 0.32, 0.15, 0.96);
+      d.overstimulation = clamp(d.overstimulation - 0.28, 0.02, 0.95);
+      d.shyness = clamp(d.shyness - 0.14, 0.05, 0.95);
+      d.trust = clamp(d.trust + 0.1, 0.1, 0.99);
+      this.attitudeStance = d.trust >= 0.62 ? 'warm_attached' : 'quiet_observant';
+    } else if (kind === 'warmth') {
+      this.sulkyTimerSec = Math.max(0, this.sulkyTimerSec - 12);
+      d.trust = clamp(d.trust + 0.08, 0.05, 0.99);
+      d.attachment = clamp(d.attachment + 0.09, 0.05, 0.99);
+      d.loneliness = clamp(d.loneliness - 0.14, 0.02, 0.96);
+      d.shyness = clamp(d.shyness - 0.06, 0.05, 0.95);
+      if (this.attitudeStance === 'avoidant' || this.attitudeStance === 'sulky') {
+        this.attitudeStance = 'warm_attached';
+      }
+    } else if (kind === 'shared_moment') {
+      d.trust = clamp(d.trust + 0.04, 0.05, 0.99);
+      d.attachment = clamp(d.attachment + 0.045, 0.05, 0.99);
+      d.loneliness = clamp(d.loneliness - 0.1, 0.02, 0.96);
+      if (this.attitudeStance === 'avoidant') {
+        this.attitudeStance = 'quiet_observant';
+      }
+    }
+    worldStore.anim.attitudeStance = this.attitudeStance;
+    this.emitUiSnapshot();
+  }
+
   public getAffective4DRef(): AffectiveCore4D {
     return this.brain.affective4D;
   }

@@ -53,6 +53,7 @@ import { miPresence } from '../brain/miPresence';
 import { miBuiltInCortex } from '../brain/miBuiltInCortex';
 import {
   detectUserOffenseSeverity,
+  detectUserWarmthKind,
   miEmotionState,
   type LingeringCategory,
 } from '../brain/miEmotionState';
@@ -1404,6 +1405,27 @@ class ActionRunner {
       built.strategy,
     );
 
+    // Lock the exact nuanced 39-preset expression, hand pose, and emote chosen by Carousel Yumi Net / Built-In Cortex
+    // so downstream `case 'speak'` never overwrites `cheeky_blep`, `proud_puff`, `fascinated_sparkle`, or `giggling_squint`!
+    if (built.expressionPreset && built.expressionPreset !== 'neutral') {
+      const builtEmote = built.emoteCue && built.emoteCue !== 'none' ? built.emoteCue : null;
+      worldStore.triggerTimedReaction(
+        built.expressionPreset,
+        LLM_CHAT_EXPRESSION_TTL_MS,
+        builtEmote,
+        built.handPose,
+        { priority: 'chat_llm' },
+      );
+      miEmotionState.setAcuteReaction(
+        built.expressionPreset,
+        4600,
+        built.handPose,
+        builtEmote,
+        Date.now(),
+        true,
+      );
+    }
+
     const builtSteps: ActionStep[] = [
       { type: 'emote', emotion: built.mood, gesture: built.gesture },
       { type: 'speak', text: built.reply, emotion: built.mood },
@@ -1418,12 +1440,16 @@ class ActionRunner {
       }
       if (ca.windCarousel) {
         worldStore.windCarousel('companion');
+        miEmotionState.recordSharedMoment('carousel');
+        miBrainRuntime.syncExternalEmotionEvent('shared_moment');
       }
       if (ca.shuffleCups) {
         carouselStore.startShellGame();
+        miEmotionState.recordSharedMoment('cups');
       }
       if (ca.openLatestMail) {
         carouselStore.openLatestMail();
+        miEmotionState.recordSharedMoment('mail');
       }
       if (ca.dropCarried) {
         if (worldStore.getState().portableLanternCarried) {
@@ -2497,7 +2523,8 @@ class ActionRunner {
       const isCarouselSpecificTopic =
         carouselLiveRef.enabled &&
         (detectUserOffenseSeverity(cleanInput) !== null ||
-          /\b(mirror|reflection|cups?|shell|cheat|cheater|snow|winter|pine|blocks?|ball|pick\s+up|lift|carry|hold|grab|throw|toss|put\s+.*down|set\s+.*down|drop|restack|smug|grin|smirk|lantern|crayon|flowers?|mail|postcard|carousel|tic\s*tac\s*toe|hat|void|hug|who\s+are\s+you|how\s+are\s+you|joke|story|secret)\b/i.test(
+          detectUserWarmthKind(cleanInput) !== null ||
+          /\b(mirror|reflection|cups?|shell|cheat|cheater|snow|winter|pine|blocks?|ball|pick\s+up|lift|carry|hold|grab|throw|toss|put\s+.*down|set\s+.*down|drop|restack|smug|grin|smirk|blep|tongue|wink|pout|proud|giggle|laugh|smile|blush|shy|starry|gloomy|lantern|crayon|flowers?|mail|postcard|carousel|tic\s*tac\s*toe|hat|void|hug|who\s+are\s+you|how\s+are\s+you|like\s+me|friends|close\s+are\s+we|thinking|rough\s+day|bad\s+day|i(?:'m|\s+am)\s+(?:sad|lonely|tired|anxious|stressed)|joke|story|secret)\b/i.test(
             cleanInput,
           ));
       const useOfflineRouter =
@@ -2887,16 +2914,25 @@ class ActionRunner {
           );
         const offenseSeverity =
           speechPriority === 'user' ? detectUserOffenseSeverity(lastUserLine) : null;
+        const warmthKind =
+          speechPriority === 'user' ? detectUserWarmthKind(lastUserLine) : null;
         if (isApologyUser && miEmotionState.getGrudgeScore() >= 0.16) {
           const ap = miEmotionState.recordApology(Date.now());
           miBrainWorker.syncPulse({ externalGrudge: ap.remainingGrudge });
-        } else if (
-          offenseSeverity !== null &&
-          meta?.sourceLabel !== 'Built-In Cortex' &&
-          meta?.sourceLabel !== 'Carousel Yumi Net'
-        ) {
-          const off = miEmotionState.recordChatOffense(offenseSeverity, Date.now());
-          miBrainWorker.syncPulse({ externalGrudge: off.grudgeScore });
+          miBrainRuntime.syncExternalEmotionEvent('apology');
+        } else if (isApologyUser) {
+          miBrainRuntime.syncExternalEmotionEvent('apology');
+        } else if (offenseSeverity !== null) {
+          if (meta?.sourceLabel !== 'Built-In Cortex' && meta?.sourceLabel !== 'Carousel Yumi Net') {
+            const off = miEmotionState.recordChatOffense(offenseSeverity, Date.now());
+            miBrainWorker.syncPulse({ externalGrudge: off.grudgeScore });
+          }
+          miBrainRuntime.syncExternalEmotionEvent('offense');
+        } else if (warmthKind !== null) {
+          if (meta?.sourceLabel !== 'Built-In Cortex' && meta?.sourceLabel !== 'Carousel Yumi Net') {
+            miEmotionState.recordWarmMoment(warmthKind, Date.now());
+          }
+          miBrainRuntime.syncExternalEmotionEvent('warmth');
         } else if (
           speechPriority === 'user' &&
           meta?.sourceLabel !== 'Built-In Cortex' &&
@@ -3612,8 +3648,9 @@ class ActionRunner {
               : baseCharMs;
       await sleep(pause, signal);
     }
-    // Auto-fade cleanly using live speechAutoFadeSec
-    const autoFadeMs = Math.round(miConfigRef.current.bodyAudio.speechAutoFadeSec * 1000);
+    // Auto-fade cleanly using live speechAutoFadeSec with dynamic length floor so longer replies never vanish mid-read
+    const configuredFadeMs = Math.round(miConfigRef.current.bodyAudio.speechAutoFadeSec * 1000);
+    const autoFadeMs = Math.max(configuredFadeMs, Math.min(9600, Math.max(4200, text.length * 72)));
     worldStore.setSpeech(text, text, autoFadeMs, priority);
     await sleep(360, signal);
   }

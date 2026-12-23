@@ -856,15 +856,15 @@ export function CameraRig() {
           _desiredPos,
           _desiredTarget,
         );
-        // Over-the-shoulder lateral offset so spawning My Avatar frames both you and Yumi side-by-side
-        // instead of putting the back of your avatar's head directly over Yumi!
+        // Wide over-the-shoulder lateral offset so spawning My Avatar frames both you and Yumi
+        // cleanly side-by-side without your avatar's head occluding Yumi!
         const shoulderRightX = Math.cos(userAvatarState.heading);
         const shoulderRightZ = -Math.sin(userAvatarState.heading);
-        const shoulderShift = isPortrait ? 0.95 : 1.18;
+        const shoulderShift = isPortrait ? 1.55 : 1.95;
         _desiredPos.x += shoulderRightX * shoulderShift;
         _desiredPos.z += shoulderRightZ * shoulderShift;
-        _desiredTarget.x += shoulderRightX * 0.22;
-        _desiredTarget.z += shoulderRightZ * 0.22;
+        _desiredTarget.x = (userAvatarState.x + worldStore.anim.position[0]) * 0.5;
+        _desiredTarget.z = (userAvatarState.z + worldStore.anim.position[2]) * 0.5;
       } else {
         shouldDriveCamera = false;
         // Carry camera + target smoothly with avatar movement

@@ -1066,10 +1066,11 @@ class WorldStore {
     const voiceHint =
       opts.expressionHint || this.anim.liveRigEmotion || miEmotionState.getActiveFace();
     const configuredHideMs = Math.round(miConfigRef.current.bodyAudio.speechAutoFadeSec * 1000);
+    const dynamicReadFloorMs = Math.min(9600, Math.max(4200, full.length * 72));
     const effectiveHideDelay =
       opts.autoHideMs && opts.autoHideMs > 0
-        ? Math.min(Math.max(opts.autoHideMs, 2400), Math.max(configuredHideMs, opts.autoHideMs))
-        : Math.max(configuredHideMs, SPEECH_AUTO_FADE_MS);
+        ? Math.max(Math.min(opts.autoHideMs, Math.max(configuredHideMs, opts.autoHideMs)), dynamicReadFloorMs)
+        : Math.max(configuredHideMs, SPEECH_AUTO_FADE_MS, dynamicReadFloorMs);
 
     // Headless/SSR fallback
     if (typeof window === 'undefined' || full.length <= 1) {
@@ -1533,6 +1534,9 @@ class WorldStore {
 
     const previousPokes = miEmotionState.getRecentPokeCount();
     const outcome = miEmotionState.recordCaress(now, opts?.emotionHint ?? null);
+    if (!outcome.resisted) {
+      miEmotionState.recordSharedMoment('caress', now);
+    }
     miBrainWorker.syncPulse({ externalGrudge: outcome.grudgeScore });
     const bundle = pickCaressDialogueBundle({
       resisted: outcome.resisted,

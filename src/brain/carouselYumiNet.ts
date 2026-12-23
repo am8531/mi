@@ -61,6 +61,7 @@ import {
 } from './miBuiltInCortex';
 import {
   detectUserOffenseSeverity,
+  detectUserWarmthKind,
   miEmotionState,
   type LingeringCategory,
 } from './miEmotionState';
@@ -2351,8 +2352,153 @@ export function synthesizeCarouselYumiReply(
     );
     thought = 'literal counting by observer expert';
   }
-  // 5q2. Explicit Smug / Grin / Mischief prompt -> showcases her cheeky smug cat-grin!
-  else if (/\b(smug|smirk|grin|cheeky|show\s+me\s+your\s+smug|mischievous)\b/.test(lower)) {
+  // 5q2. Direct Expression Performance ("blep", "wink", "pout", "be proud", "giggle", "look shy", "starry eyes", "gloomy", "smug")
+  else if (/\b(blep|stick\s+out\s+your\s+tongue|tongue\s+out|funny\s+face|silly\s+face)\b/.test(lower)) {
+    strategy = 'playful_tease';
+    emo = 'smug';
+    forcedPreset = 'cheeky_blep';
+    forcedHandPose = 'hands_scheming_rub';
+    forcedEmote = 'sparkle';
+    forcedLingering = 'playful';
+    gesture = 'hop';
+    reply = pickCarouselLine(
+      [
+        '...blep. happy now?',
+        '...mlem. okay, don’t stare too long.',
+        '...tiny cheeky blep, delivered.',
+        '...heh—blep. pretend you didn’t see that.',
+      ],
+      seedHint,
+    );
+    thought = 'performing cheeky blep on request';
+  } else if (/\b(wink(?:\s+at\s+me)?|give\s+me\s+a\s+wink)\b/.test(lower)) {
+    strategy = 'playful_tease';
+    emo = 'happy';
+    forcedPreset = 'teasing_wink';
+    forcedHandPose = 'hands_wave_greet';
+    forcedEmote = 'sparkle';
+    forcedLingering = 'playful';
+    gesture = 'tilt';
+    reply = pickCarouselLine(
+      [
+        '...wink. smooth, right?',
+        '...one crisp wink, just for you.',
+        '...heh. did i nail the wink?',
+      ],
+      seedHint,
+    );
+    thought = 'performing playful wink on request';
+  } else if (/\b(giggle|laugh(?:\s+for\s+me)?|smile(?:\s+for\s+me)?|happy\s+face)\b/.test(lower) && !sulky) {
+    strategy = 'warm_reciprocate';
+    emo = 'happy';
+    forcedPreset = /\b(giggle|laugh)\b/.test(lower) ? 'giggling_squint' : 'beaming_joy';
+    forcedHandPose = 'hands_happy_clap';
+    forcedEmote = 'sparkle';
+    forcedLingering = 'warm';
+    gesture = 'hop';
+    reply = /\b(giggle|laugh)\b/.test(lower)
+      ? pickCarouselLine(
+          [
+            '...hehehe. okay, that actually made me giggle.',
+            '...pfft—hehe. you caught a real laugh.',
+            '...hehe... my cheeks feel all warm now.',
+          ],
+          seedHint,
+        )
+      : pickCarouselLine(
+          [
+            '...there. my brightest smile, just for you.',
+            '...smiling big right now. see?',
+            '...hard not to smile when you ask nicely.',
+          ],
+          seedHint,
+        );
+    thought = 'performing joyful giggle / smile on request';
+  } else if (/\b(be\s+proud|act\s+proud|proud\s+face|proud\s+puff)\b/.test(lower)) {
+    strategy = 'playful_tease';
+    emo = 'happy';
+    forcedPreset = 'proud_puff';
+    forcedHandPose = 'hands_hips_pout';
+    forcedEmote = 'sparkle';
+    forcedLingering = 'playful';
+    gesture = 'hop';
+    reply = pickCarouselLine(
+      [
+        '...hm-hmm! chin up, cloak straight, very proud.',
+        '...proud tiny puff engaged. admire me.',
+        '...look at this posture. ten out of ten.',
+      ],
+      seedHint,
+    );
+    thought = 'performing proud puff on request';
+  } else if (/\b(make\s+a\s+pout|pout(?:\s+for\s+me)?|pouty\s+face|grumpy\s+face)\b/.test(lower)) {
+    strategy = 'playful_tease';
+    emo = 'annoyed';
+    forcedPreset = 'pouty_cheeks';
+    forcedHandPose = 'hands_hips_pout';
+    forcedEmote = 'none';
+    forcedLingering = 'playful';
+    gesture = 'shrug';
+    reply = pickCarouselLine(
+      [
+        '...hmph. cheeks officially puffed. satisfied?',
+        '...pouting on command—very serious business.',
+        '...mrmph. only pretending to be grumpy.',
+      ],
+      seedHint,
+    );
+    thought = 'performing playful pout on request';
+  } else if (/\b(look\s+shy|act\s+shy|blush(?:\s+for\s+me)?|be\s+shy|embarrassed\s+face)\b/.test(lower)) {
+    strategy = 'shy_deflect';
+    emo = 'curious';
+    forcedPreset = 'flustered_blush';
+    forcedHandPose = 'hands_embarrassed_peek';
+    forcedEmote = 'none';
+    forcedLingering = 'shy';
+    gesture = 'tilt';
+    reply = pickCarouselLine(
+      [
+        '...h-hey, asking me to blush makes it happen for real.',
+        '...peeking over my mittens... don’t stare.',
+        '...m-mm... cheeks immediately got warm.',
+      ],
+      seedHint,
+    );
+    thought = 'performing bashful blush on request';
+  } else if (/\b(starry\s+eyes|look\s+amazed|amazed\s+face|sparkle\s+eyes)\b/.test(lower)) {
+    strategy = 'share_observation';
+    emo = 'surprised';
+    forcedPreset = 'fascinated_sparkle';
+    forcedHandPose = 'hands_happy_clap';
+    forcedEmote = 'sparkle';
+    forcedLingering = 'curious';
+    gesture = 'hop';
+    reply = pickCarouselLine(
+      [
+        '...woah! full starry-eye mode activated.',
+        '...everything looks twice as shiny like this.',
+        '...sparkling wide open—look!',
+      ],
+      seedHint,
+    );
+    thought = 'performing starry fascinated_sparkle on request';
+  } else if (/\b(gloomy\s+face|sad\s+face|look\s+gloomy)\b/.test(lower)) {
+    strategy = 'quiet_presence';
+    emo = 'sad';
+    forcedPreset = 'gloomy_shadow';
+    forcedHandPose = 'hands_wistful_clutch';
+    forcedEmote = 'none';
+    forcedLingering = 'wistful';
+    gesture = 'tilt';
+    reply = pickCarouselLine(
+      [
+        '...turning on the dramatic little gloom cloud. sigh.',
+        '...instant rainy-forehead mood. okay, cheer me up now.',
+      ],
+      seedHint,
+    );
+    thought = 'performing gloomy_shadow on request';
+  } else if (/\b(smug|smirk|grin|cheeky|show\s+me\s+your\s+smug|mischievous)\b/.test(lower)) {
     strategy = 'playful_tease';
     applyBundle(pickSynced('chat_mood', 'smug'));
     emo = 'smug';
@@ -2370,6 +2516,169 @@ export function synthesizeCarouselYumiReply(
       seedHint,
     );
     thought = 'showing cheeky smug grin on request';
+  }
+  // 5q3. Genuine Warmth: Compliments, Praise, Love, Miss-You & Reassurance (builds real Emotional Bond!)
+  else if (detectUserWarmthKind(lower) !== null) {
+    const warmKind = detectUserWarmthKind(lower)!;
+    const warmOut = miEmotionState.recordWarmMoment(warmKind, Date.now());
+    const bondLabel = miEmotionState.getBondLabel();
+    strategy = warmKind === 'compliment' ? 'shy_deflect' : 'warm_reciprocate';
+    emo = warmKind === 'compliment' ? 'curious' : 'happy';
+    forcedPreset = warmOut.acutePreset;
+    forcedHandPose = warmOut.handPose;
+    forcedEmote = warmOut.emoteGlyph;
+    forcedLingering = warmKind === 'praise_work' ? 'playful' : warmKind === 'compliment' ? 'shy' : 'warm';
+    forcedHeartsAllowed = warmOut.heartsAllowed;
+    gesture = warmKind === 'praise_work' ? 'hop' : 'tilt';
+    if (warmKind === 'praise_work') {
+      reply = pickCarouselLine(
+        [
+          `...heh, really${nameTag}? okay, my chest just puffed up a little.`,
+          '...thank you! i actually tried extra hard on that.',
+          '...gold star accepted with maximum quiet pride.',
+          '...hearing that from you feels brighter than the lantern.',
+        ],
+        seedHint,
+      );
+    } else if (warmKind === 'love_affection') {
+      reply = pickCarouselLine(
+        [
+          `...oh. my whole face just turned warm${nameTag}. i’m really glad it’s you.`,
+          '...tucking those words right under my collar so they stay warm.',
+          '...i feel the exact same way. you make this little disc feel like home.',
+          '...h-hey, say that gently or my heart will hop right out of my cloak.',
+        ],
+        seedHint,
+      );
+    } else if (warmKind === 'miss_you') {
+      reply = pickCarouselLine(
+        [
+          `...i missed you too${nameTag}. it got way too quiet without your voice.`,
+          '...really? i kept glancing toward the horizon hoping you’d come back.',
+          '...my shoulders dropped right down the second you spoke.',
+          '...glad you’re here again. stay beside the lantern a bit.',
+        ],
+        seedHint,
+      );
+    } else if (warmKind === 'comfort') {
+      reply = pickCarouselLine(
+        [
+          '...thank you. knowing you’re right there makes the white edge feel smaller.',
+          '...mm... okay. breathing easier already.',
+          '...you always know how to make the silence feel soft instead of heavy.',
+          '...stay right there a second. that helped more than you know.',
+        ],
+        seedHint,
+      );
+    } else {
+      reply = pickCarouselLine(
+        [
+          `...h-hey! don’t just drop compliments out of nowhere${nameTag}.`,
+          '...my ears definitely just turned pink. looking at my boots now.',
+          '...o-oh... thank you. hiding halfway behind my mittens.',
+          '...saying that so casually is totally unfair... thank you though.',
+        ],
+        seedHint,
+      );
+    }
+    thought = `warmth (${warmKind}) boosted bond (${bondLabel}, ${warmOut.sharedMomentsCount} moments)`;
+  }
+  // 5q4. User Emotional Support ("i'm sad", "rough day", "i'm tired", "anxious", "lonely")
+  else if (
+    /\b(i(?:'m|\s+am)\s+(?:so\s+|really\s+|a\s+bit\s+)?(?:sad|lonely|tired|exhausted|anxious|stressed|overwhelmed|down|hurt|crying)|had\s+a\s+(?:rough|bad|hard|long|terrible)\s+day|feel(?:ing)?\s+(?:sad|lonely|down|empty|awful|tired))\b/.test(
+      lower,
+    )
+  ) {
+    miEmotionState.recordSharedMoment('chat_warm', Date.now());
+    strategy = 'gentle_comfort';
+    emo = 'happy';
+    forcedPreset = 'touched_teary';
+    forcedHandPose = 'hands_wistful_clutch';
+    forcedEmote = 'heart';
+    forcedLingering = 'warm';
+    forcedHeartsAllowed = true;
+    gesture = 'tilt';
+    reply = pickCarouselLine(
+      [
+        `...hey${nameTag}. come sit by the lantern with me. you don’t have to fix anything right now.`,
+        '...i’m really sorry today felt heavy. i’ll stay quiet right beside you for as long as you need.',
+        '...take a slow breath with me. we can just watch the snow drift until it feels lighter.',
+        '...you carried a lot today. rest right here on the disc—i’ve got the quiet watched.',
+      ],
+      seedHint,
+    );
+    thought = 'gentle emotional comfort & quiet presence';
+  }
+  // 5q5. Bond & Closeness Check ("do you like me?", "are we friends?", "how close are we?")
+  else if (
+    /\b(do\s+you\s+(?:like|love|trust)\s+me|are\s+we\s+(?:friends|close)|how\s+close\s+are\s+we|what\s+am\s+i\s+to\s+you)\b/.test(
+      lower,
+    )
+  ) {
+    const bond = miEmotionState.getBondLevel();
+    const moments = miEmotionState.getSharedMomentsCount();
+    strategy = sulky ? 'quiet_presence' : 'warm_reciprocate';
+    if (sulky) {
+      emo = 'annoyed';
+      forcedPreset = 'tsundere_avert';
+      forcedHandPose = 'hands_tsundere_turn';
+      reply = '...hmph. ask me again after you stop poking me and say sorry. (still a little yes, though.)';
+    } else if (bond >= 0.62) {
+      emo = 'happy';
+      forcedPreset = 'adore_brief';
+      forcedHandPose = 'hands_wistful_clutch';
+      forcedEmote = 'heart';
+      forcedHeartsAllowed = true;
+      reply = pickCarouselLine(
+        [
+          `...of course i do${nameTag}. after ${Math.max(1, moments)} little moments together, you’re my favorite person out here.`,
+          '...really close. my whole mood brightens the second you step onto this disc.',
+        ],
+        seedHint,
+      );
+    } else {
+      emo = 'happy';
+      forcedPreset = 'shy_avert';
+      forcedHandPose = 'hands_shy_fidget';
+      forcedEmote = 'heart';
+      forcedHeartsAllowed = true;
+      reply = pickCarouselLine(
+        [
+          `...yeah, i really like having you here${nameTag}. every little visit makes this place warmer.`,
+          '...definitely friends. glad you keep coming back to hang out with me.',
+        ],
+        seedHint,
+      );
+    }
+    thought = `bond query (bond=${bond.toFixed(2)}, moments=${moments})`;
+  }
+  // 5q6. Secrets & Quiet Inner Thoughts ("tell me a secret", "what are you thinking?")
+  else if (/\b(tell\s+me\s+a\s+secret|got\s+any\s+secrets?|what\s+are\s+you\s+thinking|penny\s+for\s+your\s+thoughts)\b/.test(lower)) {
+    strategy = 'curious_followup';
+    emo = 'smug';
+    forcedPreset = /\bsecret\b/.test(lower) ? 'smug_cat' : 'daydreaming';
+    forcedHandPose = /\bsecret\b/.test(lower) ? 'hands_scheming_rub' : 'hands_chin_think';
+    forcedLingering = /\bsecret\b/.test(lower) ? 'playful' : 'curious';
+    reply = /\bsecret\b/.test(lower)
+      ? pickCarouselLine(
+          [
+            '...don’t tell anyone, but sometimes i nudge the middle cup when you blink.',
+            '...secret? i practice my proud face in the standing mirror when nobody is looking.',
+            '...okay, one secret: my favorite sound on this whole disc is the last slow note of the carousel.',
+            '...sometimes i count your footsteps in the snow after you walk away.',
+          ],
+          seedHint,
+        )
+      : pickCarouselLine(
+          [
+            '...wondering where the snow goes once it drifts past the ink rim.',
+            '...thinking about whether the reflection in the mirror has its own little carousel too.',
+            '...just thinking how much warmer this white floor feels when you’re talking to me.',
+            '...trying to decide what to sketch next on the easel.',
+          ],
+          seedHint,
+        );
+    thought = 'sharing quiet Project Carousel secret / inner thought';
   }
   // ---- Route 6: Grudge Continuity Override (when grumpy & not apologizing/comforting) ----
   else if (
