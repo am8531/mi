@@ -655,6 +655,13 @@ export function CarouselHud() {
             paddingBottom: 'max(0.85rem, env(safe-area-inset-bottom))',
           }}
         >
+          {/* Lift ALL transient chips (Teach Mi, Hug Offer, Errors, Local Route, Subtitle)
+              cleanly above the mobile AvatarActionOverlay strip when visible */}
+          <div
+            className={`w-full flex flex-col items-center gap-2 ${
+              hasMobileActionBar ? 'mb-[54px] sm:mb-0' : ''
+            }`}
+          >
           {/* Transient 8s Autonomous Hug Offer Prompt */}
           {showHugOfferPrompt && agency.pendingHugOffer && (
             <div
@@ -811,7 +818,7 @@ export function CarouselHud() {
           {showQuickTeachChip && (
             <div
               data-testid="quick-teach-chip"
-              className="pointer-events-auto self-center max-w-full px-3 py-1.5 rounded-full bg-white/95 border border-[#1E1D20]/45 shadow-[0_4px_14px_rgba(30,29,32,0.12)] flex items-center gap-2 animate-whisper-fade"
+              className="pointer-events-auto self-center max-w-full px-3 py-1.5 rounded-2xl sm:rounded-full bg-white/95 border border-[#1E1D20]/45 shadow-[0_4px_14px_rgba(30,29,32,0.12)] flex flex-wrap sm:flex-nowrap items-center justify-center gap-x-2 gap-y-1 animate-whisper-fade"
             >
               {!quickTeachOpen ? (
                 <>
@@ -896,13 +903,11 @@ export function CarouselHud() {
             </div>
           )}
 
-          {/* Pale translucent creator subtitle line — lifts cleanly above mobile action strip when shown */}
+          {/* Pale translucent creator subtitle line */}
           {userSubtitle && (
             <div
               data-testid="carousel-user-subtitle"
               className={`max-w-full px-3.5 py-1 rounded-full text-[13px] font-medium text-center truncate animate-whisper-fade ${
-                hasMobileActionBar ? 'mb-[44px] sm:mb-0' : ''
-              } ${
                 isDarkSky
                   ? 'bg-[#181b2c]/70 text-[#f6f5f0]/90'
                   : 'bg-white/62 text-[#1E1D20]/78'
@@ -911,6 +916,7 @@ export function CarouselHud() {
               {userSubtitle}
             </div>
           )}
+          </div>
 
           {/* ONE crisp minimalist white rounded-rectangle input box with Android touch send button */}
           <form
