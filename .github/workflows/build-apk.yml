@@ -127,6 +127,12 @@ jobs:
             printf '\nandroid {\n    packaging {\n        jniLibs {\n            pickFirsts.add("**/libc++_shared.so")\n            useLegacyPackaging = true\n        }\n    }\n}\n' >> android/app/build.gradle
           fi
 
+          # Monotonically increment versionCode / versionName on every CI build for clean in-place upgrades
+          APP_VER_CODE="${GITHUB_RUN_NUMBER:-1}"
+          sed -i -E "s/versionCode[[:space:]]+[0-9]+/versionCode ${APP_VER_CODE}/" android/app/build.gradle
+          sed -i -E "s/versionName[[:space:]]+\"[^\"]+\"/versionName \"1.0.${APP_VER_CODE}\"/" android/app/build.gradle
+          grep -E 'versionCode|versionName' android/app/build.gradle || true
+
       - name: Configure Google Maven Central mirror (prevent HTTP 429)
         run: |
           mkdir -p ~/.gradle/init.d
@@ -151,6 +157,38 @@ jobs:
               mirrorRepos(repositories)
           }
           EOF
+
+      - name: Restore cached stable debug keystore (enables in-place APK updates)
+        id: cache-keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: mi-android-debug-keystore-v1
+
+      - name: Ensure stable Android debug signing keystore
+        env:
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ -n "$ANDROID_DEBUG_KEYSTORE_BASE64" ]; then
+            echo "Restoring debug.keystore from ANDROID_DEBUG_KEYSTORE_BASE64 secret..."
+            printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
+          elif [ ! -f "$HOME/.android/debug.keystore" ]; then
+            echo "No cached keystore found — generating stable debug.keystore (will be cached for future updates)..."
+            keytool -genkeypair -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          else
+            echo "Restored stable debug.keystore from cache."
+          fi
+          echo "=== APK signing certificate fingerprint ==="
+          keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | grep -E 'SHA256:|Valid from:' || true
 
       - name: Compile Android Debug APK
         run: |
