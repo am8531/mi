@@ -384,6 +384,8 @@ export function CarouselHud() {
 
   const isDarkSky = carousel.era === 'twilight';
   const avatarEnabled = tuneCfg.avatar.avatarEnabled;
+  const hasMobileActionBar =
+    avatarEnabled || tuneCfg.avatar.showInteractionBarWhenAvatarOff;
   const firstPersonEnabled = cameraFocus === 'first_person';
   const showJoystick = tuneCfg.camera.showCameraJoystick;
   const gazeAccentColor: Record<GazeFocusCategory, string> = {
@@ -398,7 +400,7 @@ export function CarouselHud() {
 
   return (
     <>
-      {/* 1. Optional Ep 1 Top-Right `YUMI · Active` Card */}
+      {/* 1. Optional Ep 1 Top-Right `YUMI · Active` Card (stacks cleanly under corner buttons on narrow phones, beside them on sm+) */}
       {carousel.showEp1StatusCard && !anySystemModalOpen && !carousel.creatorDrawerOpen && (
         <div
           className="fixed z-20 flex flex-col items-end gap-1.5 pointer-events-none"
@@ -407,7 +409,7 @@ export function CarouselHud() {
             right: 'max(0.75rem, env(safe-area-inset-right))',
           }}
         >
-          <div className="pr-[98px]">
+          <div className="mt-[48px] sm:mt-0 sm:pr-[98px]">
             <button
               type="button"
               data-testid="carousel-ep1-status"
@@ -417,30 +419,30 @@ export function CarouselHud() {
                 soundEngine.playPaperPop();
                 miFirstPersonVision.setInspectorOpen(true);
               }}
-              className="pointer-events-auto text-left select-none rounded-xl bg-white/94 hover:bg-white border-[1.5px] border-[#1E1D20] px-3.5 py-2 shadow-[0_3px_12px_rgba(30,29,32,0.08)] min-w-[144px] max-w-[196px] cursor-pointer transition-colors"
+              className="pointer-events-auto text-left select-none rounded-xl bg-white/94 hover:bg-white border-[1.5px] border-[#1E1D20] px-3 py-1.5 sm:px-3.5 sm:py-2 shadow-[0_3px_12px_rgba(30,29,32,0.08)] min-w-[144px] max-w-[184px] sm:max-w-[196px] cursor-pointer transition-colors"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="text-[12px] font-semibold tracking-[0.08em] text-[#1E1D20]">
+                  <span className="text-[11.5px] sm:text-[12px] font-semibold tracking-[0.08em] text-[#1E1D20]">
                     YUMI
                   </span>
                   <span
                     className="w-2 h-2 rounded-full shrink-0 border border-[#1E1D20]/20 transition-colors duration-300"
                     style={{ backgroundColor: liveMood.color }}
                   />
-                  <span className="text-[10.5px] font-sketch-mono text-[#525059]">
+                  <span className="text-[10px] sm:text-[10.5px] font-sketch-mono text-[#525059]">
                     Active
                   </span>
                 </div>
                 {liveMood.layer !== 'calm' && (
-                  <span className="text-[8.5px] font-sketch-mono uppercase tracking-[0.06em] px-1 py-px rounded border border-[#1E1D20]/20 text-[#525059]">
+                  <span className="text-[8px] sm:text-[8.5px] font-sketch-mono uppercase tracking-[0.06em] px-1 py-px rounded border border-[#1E1D20]/20 text-[#525059]">
                     {liveMood.layer}
                   </span>
                 )}
               </div>
               <p
                 data-testid="carousel-ep1-mood-label"
-                className="mt-0.5 text-[11px] font-sketch-mono font-medium text-[#1E1D20] lowercase truncate"
+                className="mt-0.5 text-[10.5px] sm:text-[11px] font-sketch-mono font-medium text-[#1E1D20] lowercase truncate"
               >
                 {liveMood.compoundLabel}
               </p>
@@ -454,7 +456,7 @@ export function CarouselHud() {
                     }}
                   />
                 </div>
-                <span className="text-[9px] font-sketch-mono text-[#6b6872] tabular-nums shrink-0 lowercase">
+                <span className="text-[8.5px] sm:text-[9px] font-sketch-mono text-[#6b6872] tabular-nums shrink-0 lowercase">
                   {liveMood.dominant.replace('_drowsy', '').replace('bashful_', '').replace('joyful_', '').replace('awe_struck', 'awe')} · {Math.round(liveMood.intensity * 100)}%
                 </span>
               </div>
@@ -463,7 +465,7 @@ export function CarouselHud() {
         </div>
       )}
 
-      {/* 1b. Live Top-Left Gaze / Focus HUD Pill (tracks what Yumi is currently looking at) */}
+      {/* 1b. Live Top-Left Gaze / Focus HUD Pill (strictly clears top-right buttons on all phones) */}
       {!anySystemModalOpen && !carousel.creatorDrawerOpen && (
         <button
           type="button"
@@ -480,7 +482,7 @@ export function CarouselHud() {
             top: 'max(0.75rem, env(safe-area-inset-top))',
             left: 'max(0.75rem, env(safe-area-inset-left))',
           }}
-          className={`fixed z-20 pointer-events-auto flex items-center gap-2 rounded-xl border-[1.5px] px-3 py-1.5 max-w-[232px] select-none cursor-pointer transition-colors ${
+          className={`fixed z-20 pointer-events-auto flex items-center gap-2 rounded-xl border-[1.5px] px-2.5 py-1.5 sm:px-3 max-w-[calc(100vw-118px)] sm:max-w-[232px] select-none cursor-pointer transition-colors ${
             isDarkSky
               ? 'bg-[#212438]/92 hover:bg-[#2a2e47] border-[#f6f5f0]/35 text-[#f6f5f0]'
               : 'bg-white/94 hover:bg-white border-[#1E1D20] text-[#1E1D20]'
@@ -500,7 +502,7 @@ export function CarouselHud() {
           </span>
           <div className="min-w-0 flex flex-col text-left leading-tight">
             <span
-              className={`text-[8.5px] font-sketch-mono uppercase tracking-[0.08em] ${
+              className={`text-[8px] sm:text-[8.5px] font-sketch-mono uppercase tracking-[0.08em] ${
                 isDarkSky ? 'text-[#b7bdd6]' : 'text-[#64616c]'
               }`}
             >
@@ -508,7 +510,7 @@ export function CarouselHud() {
             </span>
             <span
               data-testid="gaze-focus-hud-label"
-              className="text-[11px] font-sketch-mono font-semibold lowercase truncate"
+              className="text-[10.5px] sm:text-[11px] font-sketch-mono font-semibold lowercase truncate"
             >
               {liveGaze.label}
             </span>
@@ -894,11 +896,13 @@ export function CarouselHud() {
             </div>
           )}
 
-          {/* Pale translucent creator subtitle line directly above the input box */}
+          {/* Pale translucent creator subtitle line — lifts cleanly above mobile action strip when shown */}
           {userSubtitle && (
             <div
               data-testid="carousel-user-subtitle"
               className={`max-w-full px-3.5 py-1 rounded-full text-[13px] font-medium text-center truncate animate-whisper-fade ${
+                hasMobileActionBar ? 'mb-[44px] sm:mb-0' : ''
+              } ${
                 isDarkSky
                   ? 'bg-[#181b2c]/70 text-[#f6f5f0]/90'
                   : 'bg-white/62 text-[#1E1D20]/78'
@@ -966,7 +970,7 @@ export function CarouselHud() {
                 soundEngine.unlock();
                 worldStore.setDrawMode(true);
               }}
-              className="flex-1 min-w-0 min-h-[38px] px-2 rounded-full bg-white/92 hover:bg-white border-[1.25px] border-[#1E1D20]/35 hover:border-[#1E1D20] text-[#1E1D20] flex items-center justify-center gap-1 text-[11px] font-medium whitespace-nowrap shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer"
+              className="flex-1 min-w-0 min-h-[36px] sm:min-h-[38px] px-1.5 sm:px-2 rounded-full bg-white/92 hover:bg-white border-[1.25px] border-[#1E1D20]/35 hover:border-[#1E1D20] text-[#1E1D20] flex items-center justify-center gap-1 text-[10.5px] sm:text-[11px] font-medium whitespace-nowrap shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer"
             >
               <PenTool className="w-3.5 h-3.5 shrink-0" />
               <span>Draw</span>
@@ -979,7 +983,7 @@ export function CarouselHud() {
                 soundEngine.unlock();
                 worldStore.setActiveDrawer('gift');
               }}
-              className="flex-1 min-w-0 min-h-[38px] px-2 rounded-full bg-white/92 hover:bg-white border-[1.25px] border-[#1E1D20]/35 hover:border-[#1E1D20] text-[#1E1D20] flex items-center justify-center gap-1 text-[11px] font-medium whitespace-nowrap shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer"
+              className="flex-1 min-w-0 min-h-[36px] sm:min-h-[38px] px-1.5 sm:px-2 rounded-full bg-white/92 hover:bg-white border-[1.25px] border-[#1E1D20]/35 hover:border-[#1E1D20] text-[#1E1D20] flex items-center justify-center gap-1 text-[10.5px] sm:text-[11px] font-medium whitespace-nowrap shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer"
             >
               <Gift className="w-3.5 h-3.5 shrink-0" />
               <span>Pocket</span>
@@ -992,7 +996,7 @@ export function CarouselHud() {
                 soundEngine.unlock();
                 worldStore.setActiveDrawer('notebook');
               }}
-              className="flex-1 min-w-0 min-h-[38px] px-2 rounded-full bg-white/92 hover:bg-white border-[1.25px] border-[#1E1D20]/35 hover:border-[#1E1D20] text-[#1E1D20] flex items-center justify-center gap-1 text-[11px] font-medium whitespace-nowrap shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer"
+              className="flex-1 min-w-0 min-h-[36px] sm:min-h-[38px] px-1.5 sm:px-2 rounded-full bg-white/92 hover:bg-white border-[1.25px] border-[#1E1D20]/35 hover:border-[#1E1D20] text-[#1E1D20] flex items-center justify-center gap-1 text-[10.5px] sm:text-[11px] font-medium whitespace-nowrap shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer"
             >
               <BookOpen className="w-3.5 h-3.5 shrink-0" />
               <span>Notes</span>
@@ -1006,7 +1010,7 @@ export function CarouselHud() {
                 soundEngine.unlock();
                 worldStore.cycleCameraFocus();
               }}
-              className={`min-h-[38px] px-2.5 rounded-full border-[1.25px] flex items-center justify-center gap-1 text-[11px] font-sketch-mono whitespace-nowrap shrink-0 shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer ${
+              className={`min-h-[36px] sm:min-h-[38px] px-2 sm:px-2.5 rounded-full border-[1.25px] flex items-center justify-center gap-1 text-[10.5px] sm:text-[11px] font-sketch-mono whitespace-nowrap shrink-0 shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer ${
                 cameraFocus === 'free' ||
                 cameraFocus === 'avatar' ||
                 cameraFocus === 'together' ||
@@ -1034,7 +1038,7 @@ export function CarouselHud() {
                   miTuneStore.updateParam('camera', 'showCameraJoystick', false);
                 }
               }}
-              className={`min-h-[38px] min-w-[38px] rounded-full border-[1.25px] flex items-center justify-center shrink-0 shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer ${
+              className={`min-h-[36px] min-w-[36px] sm:min-h-[38px] sm:min-w-[38px] rounded-full border-[1.25px] flex items-center justify-center shrink-0 shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer ${
                 avatarEnabled
                   ? 'bg-[#7D426C] text-[#FAF8F2] border-[#1E1D20]'
                   : 'bg-white/92 hover:bg-white text-[#1E1D20] border-[#1E1D20]/35 hover:border-[#1E1D20]'
@@ -1058,7 +1062,7 @@ export function CarouselHud() {
                 soundEngine.playPaperPop();
                 miTuneStore.updateCategory('camera', { showCameraJoystick: !showJoystick });
               }}
-              className={`min-h-[38px] min-w-[38px] rounded-full border-[1.25px] flex items-center justify-center shrink-0 shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer ${
+              className={`min-h-[36px] min-w-[36px] sm:min-h-[38px] sm:min-w-[38px] rounded-full border-[1.25px] flex items-center justify-center shrink-0 shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer ${
                 showJoystick
                   ? 'bg-[#1E1D20] text-[#FAF8F2] border-[#1E1D20]'
                   : 'bg-white/92 hover:bg-white text-[#1E1D20] border-[#1E1D20]/35 hover:border-[#1E1D20]'
@@ -1077,7 +1081,7 @@ export function CarouselHud() {
                 worldStore.updateSettings({ muted: next });
                 soundEngine.setMuted(next);
               }}
-              className="min-h-[38px] min-w-[38px] rounded-full bg-white/92 hover:bg-white border-[1.25px] border-[#1E1D20]/35 hover:border-[#1E1D20] text-[#1E1D20] flex items-center justify-center shrink-0 shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer"
+              className="min-h-[36px] min-w-[36px] sm:min-h-[38px] sm:min-w-[38px] rounded-full bg-white/92 hover:bg-white border-[1.25px] border-[#1E1D20]/35 hover:border-[#1E1D20] text-[#1E1D20] flex items-center justify-center shrink-0 shadow-[0_2px_8px_rgba(30,29,32,0.08)] cursor-pointer"
             >
               {muted ? (
                 <VolumeX className="w-3.5 h-3.5 text-[#7D426C]" />

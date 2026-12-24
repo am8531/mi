@@ -118,15 +118,16 @@ function getAnchorPositionClasses(
   showJoystick: boolean,
 ): string {
   const isRowMobileStrip = layout === 'row';
+  const mobileBottomCls = 'bottom-[calc(max(0.85rem,env(safe-area-inset-bottom))+108px)]';
   switch (anchor) {
     case 'bottom_left':
       return isRowMobileStrip
-        ? 'bottom-[132px] sm:bottom-[156px] lg:bottom-6 left-3 right-3 sm:right-auto sm:left-5 items-start'
-        : 'bottom-[136px] sm:bottom-[156px] lg:bottom-6 left-3 sm:left-5 items-start';
+        ? `${mobileBottomCls} sm:bottom-[156px] lg:bottom-6 left-3 right-3 sm:right-auto sm:left-5 items-start`
+        : `${mobileBottomCls} sm:bottom-[156px] lg:bottom-6 left-3 sm:left-5 items-start`;
     case 'bottom_center':
       return isRowMobileStrip
-        ? 'bottom-[132px] sm:bottom-[156px] left-3 right-3 sm:right-auto sm:left-1/2 sm:-translate-x-1/2 items-center'
-        : 'bottom-[136px] sm:bottom-[156px] left-1/2 -translate-x-1/2 items-center';
+        ? `${mobileBottomCls} sm:bottom-[156px] left-3 right-3 sm:right-auto sm:left-1/2 sm:-translate-x-1/2 items-center`
+        : `${mobileBottomCls} sm:bottom-[156px] left-1/2 -translate-x-1/2 items-center`;
     case 'left_edge':
       return 'top-1/2 -translate-y-1/2 left-3 sm:left-4 items-start';
     case 'right_edge':
@@ -138,8 +139,8 @@ function getAnchorPositionClasses(
     case 'bottom_right':
     default:
       return isRowMobileStrip
-        ? `bottom-[132px] sm:bottom-[156px] lg:bottom-6 ${showJoystick ? 'left-[136px]' : 'left-3'} right-3 sm:left-auto sm:right-5 items-end`
-        : 'bottom-[136px] sm:bottom-[156px] lg:bottom-6 right-3 sm:right-5 items-end';
+        ? `${mobileBottomCls} sm:bottom-[156px] lg:bottom-6 ${showJoystick ? 'left-[132px]' : 'left-3'} right-3 sm:left-auto sm:right-5 items-end`
+        : `${mobileBottomCls} sm:bottom-[156px] lg:bottom-6 right-3 sm:right-5 items-end`;
   }
 }
 
@@ -166,7 +167,7 @@ function getLayoutContainerClasses(
     anchor === 'bottom_right' || anchor === 'bottom_left' || anchor === 'bottom_center'
       ? 'w-full sm:w-auto max-w-full sm:max-w-[356px] xl:max-w-[400px]'
       : 'max-w-[min(calc(100vw-24px),356px)] xl:max-w-[400px]';
-  return `flex flex-nowrap sm:flex-wrap ${justifyCls} items-center gap-1.5 overflow-x-auto sm:overflow-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${widthCls}`;
+  return `flex flex-nowrap sm:flex-wrap ${justifyCls} items-center gap-1.5 py-0.5 pr-4 sm:pr-0 overflow-x-auto sm:overflow-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [mask-image:linear-gradient(to_right,black_0%,black_90%,transparent_100%)] sm:[mask-image:none] ${widthCls}`;
 }
 
 function getTransformOrigin(anchor: AvatarShortcutAnchor): string {
@@ -722,7 +723,7 @@ export function AvatarActionOverlay() {
       ? 'h-8 px-2.5 text-[10.5px]'
       : style === 'icon_only'
         ? 'h-9 w-9 justify-center px-0'
-        : 'h-9 px-3 text-[11px]';
+        : 'h-8 sm:h-9 px-2.5 sm:px-3 text-[10.5px] sm:text-[11px]';
 
   // Direct DOM 60 FPS pointer drag for repositioning the Interaction Bar anywhere on screen
   const handleBarDragPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {

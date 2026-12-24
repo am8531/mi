@@ -136,12 +136,12 @@ export function CameraJoystickOverlay() {
     releaseJoystick(null);
   };
 
-  // Shift cleanly above InputDock (normal play) OR WorldEditOverlay bottom card (Edit Mode)
+  // Shift cleanly above InputDock (aligned with mobile action strip) OR WorldEditOverlay bottom card (Edit Mode)
   const positionClass = editSnap.editMode
     ? editSnap.selectedId
       ? 'bottom-[260px] lg:bottom-8 left-4 sm:left-5'
       : 'bottom-[68px] md:bottom-10 left-4 sm:left-5'
-    : 'bottom-[142px] sm:bottom-[158px] md:bottom-14 left-4 sm:left-5';
+    : 'bottom-[calc(max(0.85rem,env(safe-area-inset-bottom))+108px)] sm:bottom-[158px] md:bottom-14 left-4 sm:left-5';
 
   const isFreeMode = cameraFocus === 'free';
   const avatarWalkMode = avatarEnabled && !editSnap.editMode;
