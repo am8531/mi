@@ -1815,6 +1815,7 @@ class ActionRunner {
       const chatNow = Date.now();
       miAutonomousLife.recordUserChatTurn(chatNow, false);
       miReflectionEngine.recordUserChatTurn(chatNow);
+      miBrainWorker.nudgeDrives({ loneliness: -0.45, curiosity: 0.05 });
     }
 
     worldStore.setThinking(true);

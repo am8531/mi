@@ -855,17 +855,29 @@ export function parseConversationalTeachIntent(
 
   // 4. Teaching what the current drawing is: "that's a heart", "it's a cat", "i drew a butterfly", "this drawing is a flower"
   if (hasActiveDrawing) {
-    const drawTeachMatch = clean.match(
-      /^(?:no,?\s*|actually,?\s*|nope,?\s*)?(?:that'?s|that\s+is|this\s+is|this\s+(?:drawing|doodle|sketch)\s+is|it'?s|it\s+is|i\s+drew)\s+(?:a|an|my|the)?\s*([a-z0-9][a-z0-9\s-]{1,26})[.!?]*$/i,
-    );
-    if (drawTeachMatch && drawTeachMatch[1]) {
-      const label = drawTeachMatch[1]
-        .trim()
-        .replace(/\b(on\s+the\s+(?:floor|easel)|for\s+you|right\s+here)\b/gi, '')
-        .trim();
-      const stopWords = /^(cute|nice|cool|good|great|awesome|funny|weird|silly|pretty|fine|okay|ok|bad|messy|wrong|right|true|false|nothing|something|so\s+cute)$/i;
-      if (label.length >= 2 && !stopWords.test(label) && !clean.endsWith('?')) {
-        return { kind: 'teach_drawing', label };
+    const hasExplicitDrawingPhrase = /\b(drawing|doodle|sketch|i\s+drew)\b/i.test(clean);
+    const startsWithNegation = /^(?:no|nah|nope)\b/i.test(clean);
+    // Never hijack conversational negations like "no, it's something else" during games unless the user explicitly mentions a drawing
+    if (hasExplicitDrawingPhrase || !startsWithNegation) {
+      const drawTeachMatch = clean.match(
+        /^(?:no,?\s*|actually,?\s*|nope,?\s*)?(?:that'?s|that\s+is|this\s+is|this\s+(?:drawing|doodle|sketch)\s+is|it'?s|it\s+is|i\s+drew)\s+(?:a|an|my|the)?\s*([a-z0-9][a-z0-9\s-]{1,26})[.!?]*$/i,
+      );
+      if (drawTeachMatch && drawTeachMatch[1]) {
+        const label = drawTeachMatch[1]
+          .trim()
+          .replace(/\b(on\s+the\s+(?:floor|easel)|for\s+you|right\s+here)\b/gi, '')
+          .trim();
+        const stopWords =
+          /^(cute|nice|cool|good|great|awesome|funny|weird|silly|pretty|fine|okay|ok|bad|messy|wrong|right|true|false|nothing|something|something\s+else|anything|anything\s+else|everything|else|different|another|another\s+one|not\s+that|not\s+it|hard|tricky|easy|close|closer|warmer|colder|mine|yours|here|there|word|the\s+word|game|the\s+game|so\s+cute|kind\s+of|sort\s+of)$/i;
+        const vagueContainsRe = /\b(something|anything|nothing|else|not|actually|just|still|already|maybe|really|word|guess)\b/i;
+        if (
+          label.length >= 2 &&
+          !stopWords.test(label) &&
+          (hasExplicitDrawingPhrase || !vagueContainsRe.test(label)) &&
+          !clean.endsWith('?')
+        ) {
+          return { kind: 'teach_drawing', label };
+        }
       }
     }
   }

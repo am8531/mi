@@ -194,6 +194,7 @@ export class MiBrainWorkerKernel {
   private plasticityBias = 0;
   private tickCount = 0;
   private lastStepMs = 0.1;
+  private lastUserEventAtMs = 0;
   private gruNorm = 0;
   private readonly mode: BrainWorkerMode;
 
@@ -249,18 +250,22 @@ export class MiBrainWorkerKernel {
     const p = this.lastPulse;
     const d = this.drives;
 
-    const userClose = p.userPresent && typeof p.avatarDistanceM === 'number' && p.avatarDistanceM < 5.5;
+    const recentlyChatted =
+      this.lastUserEventAtMs > 0 && Date.now() - this.lastUserEventAtMs < 180_000;
+    const userClose =
+      recentlyChatted ||
+      (p.userPresent && typeof p.avatarDistanceM === 'number' && p.avatarDistanceM < 5.5);
     const userNearby = p.userPresent && typeof p.avatarDistanceM === 'number' && p.avatarDistanceM < 12.0;
 
-    // 1. Loneliness drifts slowly up when alone, melts gently when user is close
+    // 1. Loneliness drifts slowly up only when truly alone, melts quickly whenever user is close or chatting
     if (userClose) {
-      d.loneliness = clamp(d.loneliness - 0.012 * dt, 0.05, 1);
+      d.loneliness = clamp(d.loneliness - 0.025 * dt, 0.05, 1);
       d.warmth = clamp(d.warmth + (0.008 - d.grudge * 0.006) * dt, 0.1, 1);
     } else if (userNearby) {
-      d.loneliness = clamp(d.loneliness - 0.003 * dt, 0.08, 1);
+      d.loneliness = clamp(d.loneliness - 0.006 * dt, 0.08, 1);
       d.warmth = clamp(d.warmth + 0.002 * dt, 0.1, 1);
     } else {
-      d.loneliness = clamp(d.loneliness + 0.0045 * dt, 0.08, 0.92);
+      d.loneliness = clamp(d.loneliness + 0.003 * dt, 0.08, 0.85);
       d.warmth = clamp(d.warmth + (0.52 + this.plasticityBias * 0.25 - d.warmth) * 0.008 * dt, 0.1, 1);
     }
 
@@ -308,6 +313,11 @@ export class MiBrainWorkerKernel {
   } {
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (params.pulse) this.syncPulse(params.pulse);
+    this.lastUserEventAtMs = params.nowMs ?? Date.now();
+
+    // Active conversation immediately relieves loneliness so Mi never thinks she is alone while chatting
+    this.drives.loneliness = clamp(this.drives.loneliness - 0.35, 0.05, 0.28);
+    this.drives.curiosity = clamp(this.drives.curiosity + 0.04, 0, 1);
 
     const tokens = tokenizeSemanticText(params.text);
     const clusters = extractConceptClusterWeights(tokens);

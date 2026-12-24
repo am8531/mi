@@ -570,6 +570,9 @@ class MiCortexRuntime {
   private spatialSemanticTimer: number | null = null;
   private spatialPulseBusy = false;
   private lastPeriodicSpatialPulseAt = 0;
+  private lastSpatialSentence = '';
+  private lastSpatialEmbedAt = 0;
+  private lastSpatialEmbedVec: Float32Array | null = null;
   private reembedEyesBusy = false;
   private reembedEyesSeq = 0;
   private lastEventSpatialPulseAt = 0;
@@ -1071,9 +1074,24 @@ class MiCortexRuntime {
     this.spatialPulseBusy = true;
     try {
       const { sentence, caption } = miWorldModel.buildLiveSpatialSentence();
-      const embedRes = await onnxSenses.embedText(sentence);
+      const nowMs = Date.now();
+      let embedVec: Float32Array;
+      if (
+        reason === 'periodic' &&
+        sentence === this.lastSpatialSentence &&
+        this.lastSpatialEmbedVec &&
+        nowMs - this.lastSpatialEmbedAt < 18_000
+      ) {
+        embedVec = this.lastSpatialEmbedVec;
+      } else {
+        const embedRes = await onnxSenses.embedText(sentence);
+        embedVec = embedRes.vector;
+        this.lastSpatialSentence = sentence;
+        this.lastSpatialEmbedAt = nowMs;
+        this.lastSpatialEmbedVec = embedVec;
+      }
       const ctx64 = this.buildSemanticContext64();
-      this.semanticEars.forward(embedRes.vector, ctx64);
+      this.semanticEars.forward(embedVec, ctx64);
       this.episodicMemory.forward(
         this.semanticEars.lastMemKey256,
         this.worldCognitive.lastHidden256,

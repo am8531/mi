@@ -287,7 +287,7 @@ test('LiteRT-LM simplified prompts and forgiving plain-text parser never reject 
   });
 
   // Grounded 3-line system prompt: no rigid JSON schema, no <start_of_turn>, no THOUGHT/MEM clutter
-  assert.match(systemPrompt, /1-2 short lowercase sentences/i);
+  assert.match(systemPrompt, /casual lowercase/i);
   assert.match(systemPrompt, /EXPR:/);
   assert.match(systemPrompt, /ACTION:/);
   assert.match(systemPrompt, /SAY:/);
@@ -346,8 +346,8 @@ test('buildLiteRtChatPrompts preserves verifiedFact alongside sensoryPacket, iso
     recentExchanges: [{ user: 'hi mi', assistant: 'hey there.' }],
     userMessage: 'what is on the board?',
   });
-  assert.match(withFact.systemPrompt, /Use ACTION: none for normal conversation/i);
-  assert.match(withFact.systemPrompt, /Example 1:\nUser: how are you feeling\?\nEXPR: curious\nACTION: none/);
+  assert.match(withFact.systemPrompt, /use ACTION: none for normal conversation/i);
+  assert.match(withFact.systemPrompt, /Example 1:\nUser: guess what word/i);
   assert.match(withFact.userPrompt, /\[LIVE SCENE\]/);
   assert.match(withFact.userPrompt, /\[FACT\]\nThe drawing board has a tiny sleeping cat sketched on it\.\n\nUser: what is on the board\?/);
 

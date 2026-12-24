@@ -229,32 +229,31 @@ export function resolveLiteRtDownloadAuthToken(
  */
 export const LITERT_MI_SYSTEM_PROMPT = [
   PROJECT_CAROUSEL_WORLD_LINE,
-  'Speak plainly, dryly, and naturally in 1-2 short lowercase sentences. You are observant, a little quirky, and genuinely responsive — never gloomy by default and never like a polite AI assistant.',
-  'Grounding rules:',
-  '- Match [LIVE SCENE] strictly. Never mention props that are not in this world (no puddles, clover, dew, wind chimes, or tea unless the user brings them up).',
-  '- Never invent items you are not holding or repeat internal labels (warmth, curiosity, drive, grudge).',
-  '- Vary your EXPR to fit your actual feeling (curious, happy, gentle_smile, playful, smug, proud, pouty, wistful, sleepy, surprised, shy). Only use EXPR: shy when genuinely flustered or complimented.',
-  '- Never repeat phrases or sentences from your recent replies. Always answer the user directly in fresh words.',
-  '- Only pick an ACTION when you are actually about to do it now. Use visit_carousel for the carousel/music box, play_ball only for the grey ball, sketch_easel for the easel, sit_together only if asked to sit, and none for normal conversation.',
-  'Always reply in EXACTLY these 3 lines and nothing else:',
-  'EXPR: <curious | happy | gentle_smile | playful | smug | proud | shy | pouty | wistful | sleepy | surprised>',
-  'ACTION: <none | come_here | hug_user | sit_together | sketch_easel | draw_ground | show_drawing | play_ball | visit_carousel | wave_user | rest>',
-  'SAY: <1-2 short natural lowercase sentences>',
+  'Your friend is right here talking with you. Talk like a real, sharp, cheeky, curious little person — casual lowercase, short and punchy (4-18 words), zero poetic filler or robot words ("query", "visual anchor", "the stillness").',
+  'Rules:',
+  '- React directly to what your friend just said. If playing a guessing game (like 20 questions), actually ask sharp yes/no guesses!',
+  '- Match [LIVE SCENE] strictly (snow, nearby objects, current activity).',
+  '- Pick the EXPR that genuinely fits your reaction (playful, curious, smug, happy, surprised, pouty, proud, gentle_smile, shy).',
+  '- Pick an ACTION whenever you agree to do something (visit_carousel, water_flowers, sketch_easel, draw_ground, play_ball, look_mirror, check_mailbox, play_cups, play_blocks, come_here, hug_user, sit_together, wave_user, rest); use ACTION: none for normal conversation.',
+  'Reply in EXACTLY 3 lines:',
+  'EXPR: <curious | happy | playful | smug | proud | surprised | pouty | gentle_smile | shy | sleepy>',
+  'ACTION: <none | come_here | hug_user | sit_together | sketch_easel | draw_ground | show_drawing | play_ball | visit_carousel | water_flowers | look_mirror | check_mailbox | play_cups | play_blocks | wave_user | rest>',
+  'SAY: <1-2 punchy, casual lowercase sentences>',
   'Example 1:',
-  'User: how are you feeling?',
-  'EXPR: gentle_smile',
-  'ACTION: none',
-  'SAY: pretty steady today. just watching the shadows move across the paper.',
-  'Example 2:',
-  'User: can you spin the carousel?',
+  'User: guess what word i am thinking of, i will say yes or no',
   'EXPR: playful',
-  'ACTION: visit_carousel',
-  'SAY: sure, let me wind up the carousel for a bit.',
+  'ACTION: none',
+  'SAY: ooh okay, game on! is it something alive?',
+  'Example 2:',
+  'User: go water the flowers',
+  'EXPR: happy',
+  'ACTION: water_flowers',
+  'SAY: on it! grabbing the watering can now.',
   'Example 3:',
   'User: wanna draw on the easel?',
-  'EXPR: happy',
+  'EXPR: smug',
   'ACTION: sketch_easel',
-  "SAY: yeah, let's head over to the easel.",
+  "SAY: yeah, watch this—i'm gonna draw something way better than last time.",
 ].join('\n');
 
 /**
@@ -821,8 +820,8 @@ function inferMoodFromExprPreset(
     case 'tsundere_avert':
       return 'pouty';
     case 'sleepy_heavy':
-    case 'lonely_wistful':
       return 'sleepy';
+    case 'lonely_wistful':
     case 'curious_headtilt':
     case 'fascinated_sparkle':
     case 'pondering_hmm':
@@ -1147,22 +1146,53 @@ export function parseLiteRtLlmReply(
     }
 
     const replyPromisesDraw = /\b(?:i(?:'ll| will| can)|let'?s)\s+(?:draw|sketch)\b/i.test(candidate);
+    const replyRefuses =
+      /\b(no|nah|not\s+now|don'?t\s+(?:want|feel)|won'?t|can'?t|forced|rather|just\s+keep|pass|maybe\s+later|too\s+tired)\b/i.test(
+        candidate,
+      );
     const userAsksToDraw =
       /\b(?:(?:can|could|will|would)\s+you\s+(?:please\s+)?(?:draw|sketch|doodle)|(?:wanna|want\s+to|let'?s|please)\s+(?:go\s+)?(?:draw|sketch|doodle)|^(?:draw|sketch|doodle)\b)/i.test(
         userMsgText,
       );
-    if (directiveIntent === 'none' && (replyPromisesDraw || userAsksToDraw)) {
+    if (directiveIntent === 'none' && (replyPromisesDraw || (userAsksToDraw && !replyRefuses))) {
       const combinedDrawCtx = `${userMsgText} ${candidate}`;
       directiveIntent = /\b(easel|board)\b/i.test(combinedDrawCtx)
         ? 'sketch_easel'
         : 'draw_ground';
       guardNotes.push(`none->${directiveIntent}(draw_cue)`);
     }
+
+    if (directiveIntent === 'none' && !replyRefuses) {
+      const replyAgreesOrActs =
+        /\b(i(?:'ll| will| am|'m)|on it|okay|ok|sure|alright|let'?s|going|heading|check on|grabbing|water)\b/i.test(
+          candidate,
+        );
+      if (
+        (/\b(?:water|check\s+on)\s+(?:the\s+)?(?:crayon\s+)?flowers?\b/i.test(`${userMsgText} ${candidate}`) ||
+          (/\bwater\s+them\b/i.test(userMsgText) && /\bflowers?|garden|thirsty|water\b/i.test(candidate))) &&
+        replyAgreesOrActs
+      ) {
+        directiveIntent = 'water_flowers';
+        guardNotes.push('none->water_flowers(flower_cue)');
+      } else if (/\b(?:look\s+(?:in|at)\s+the\s+mirror|check\s+the\s+mirror)\b/i.test(userMsgText) && replyAgreesOrActs) {
+        directiveIntent = 'look_mirror';
+        guardNotes.push('none->look_mirror(mirror_cue)');
+      } else if (/\b(?:check|open)\s+the\s+(?:tin\s+)?mailbox\b/i.test(userMsgText) && replyAgreesOrActs) {
+        directiveIntent = 'check_mailbox';
+        guardNotes.push('none->check_mailbox(mailbox_cue)');
+      } else if (/\b(?:play|try)\s+(?:the\s+)?(?:shell\s+)?cups?\b/i.test(userMsgText) && replyAgreesOrActs) {
+        directiveIntent = 'play_cups';
+        guardNotes.push('none->play_cups(cups_cue)');
+      } else if (/\b(?:stack|knock|play\s+with)\s+(?:the\s+)?blocks?\b/i.test(userMsgText) && replyAgreesOrActs) {
+        directiveIntent = 'play_blocks';
+        guardNotes.push('none->play_blocks(blocks_cue)');
+      }
+    }
   }
 
-  // 8. Anti-stuck-`shy` guard for 2B NPU models that default to `EXPR: shy` on every turn:
-  //    When a non-shy runtime mood is active and neither the user nor reply contains shy/flustered
-  //    cues, route the expression from the actual mood and dialogue instead of locking on `shy_avert`.
+  // 8. Anti-stuck-`shy` & anti-stuck-`wistful` guard for 2B NPU models:
+  //    When a non-shy/non-sad runtime mood is active and neither the user nor reply contains genuine
+  //    shy/lonely cues, route the expression from the actual mood and dialogue instead of locking on shy/wistful.
   if (directiveExpr === 'shy_avert' && fallbackMood && fallbackMood !== 'shy') {
     const userMsgText = (userMessage ?? '').trim();
     const shyCueRe =
@@ -1179,6 +1209,20 @@ export function parseLiteRtLlmReply(
       }
     } else {
       guardNotes.push('kept_shy_avert(matched_shy_cue)');
+    }
+  } else if (directiveExpr === 'lonely_wistful' && fallbackMood && fallbackMood !== 'sad' && fallbackMood !== 'sleepy') {
+    const userMsgText = (userMessage ?? '').trim();
+    const sadLonelyCueRe = /\b(lonely|alone|miss\s+you|sad|goodbye|leaving|empty|cry)\b/i;
+    if (!sadLonelyCueRe.test(userMsgText)) {
+      const routed = routeDialogueExpression({
+        userText: userMsgText,
+        replyText: candidate,
+        baseMood: fallbackMood,
+      });
+      if (routed.preset !== 'lonely_wistful') {
+        directiveExpr = routed.preset;
+        guardNotes.push(`lonely_wistful->${routed.preset}(anti_mope,base=${fallbackMood})`);
+      }
     }
   }
 

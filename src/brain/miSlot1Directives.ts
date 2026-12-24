@@ -26,6 +26,11 @@ export const SLOT1_INTENTS = [
   'play_ball',
   'visit_chimes',
   'visit_carousel',
+  'water_flowers',
+  'look_mirror',
+  'check_mailbox',
+  'play_cups',
+  'play_blocks',
   'keep_distance',
   'rest',
 ] as const;
@@ -33,7 +38,7 @@ export const SLOT1_INTENTS = [
 export type Slot1DirectiveIntent = (typeof SLOT1_INTENTS)[number];
 
 /**
- * Exact 11 actions advertised in `LITERT_MI_SYSTEM_PROMPT` — every entry MUST map 1-to-1
+ * Exact 16 actions advertised in `LITERT_MI_SYSTEM_PROMPT` — every entry MUST map 1-to-1
  * to an executable branch in `miAutonomousLife.executeSlot1DirectiveIntent`.
  */
 export const SLOT1_PROMPT_ACTIONS = [
@@ -46,6 +51,11 @@ export const SLOT1_PROMPT_ACTIONS = [
   'show_drawing',
   'play_ball',
   'visit_carousel',
+  'water_flowers',
+  'look_mirror',
+  'check_mailbox',
+  'play_cups',
+  'play_blocks',
   'wave_user',
   'rest',
 ] as const;
@@ -65,6 +75,11 @@ export const SLOT1_ACTION_EXECUTION_PARITY: Record<
   show_drawing: { handler: 'mi_show_drawing', label: 'showing drawing', interruptsIdle: true },
   play_ball: { handler: 'mi_invite_ball', label: 'playing with the ball', interruptsIdle: true },
   visit_carousel: { handler: 'spin_carousel_watch', label: 'winding the carousel', interruptsIdle: true },
+  water_flowers: { handler: 'executeCarouselAction(admire_crayon_garden)|triggerWaterFlowers', label: 'watering the flowers', interruptsIdle: true },
+  look_mirror: { handler: 'executeCarouselAction(inspect_mirror)', label: 'checking the mirror', interruptsIdle: true },
+  check_mailbox: { handler: 'executeCarouselAction(check_mailbox)', label: 'checking the mailbox', interruptsIdle: true },
+  play_cups: { handler: 'executeCarouselAction(play_shell_cups)', label: 'playing the shell cups', interruptsIdle: true },
+  play_blocks: { handler: 'executeCarouselAction(count_blocks)', label: 'playing with the blocks', interruptsIdle: true },
   wave_user: { handler: 'mi_greet_wave', label: 'waving hello', interruptsIdle: true },
   rest: { handler: 'rest_picnic_blanket|sit_bench', label: 'resting quietly', interruptsIdle: true },
 };
@@ -227,6 +242,29 @@ const INTENT_ALIASES: Record<string, Slot1DirectiveIntent> = {
   start_carousel: 'visit_carousel',
   carousel_music: 'visit_carousel',
   music_box: 'visit_carousel',
+  water: 'water_flowers',
+  water_flower: 'water_flowers',
+  water_the_flowers: 'water_flowers',
+  water_garden: 'water_flowers',
+  flowers: 'water_flowers',
+  garden: 'water_flowers',
+  admire_flowers: 'water_flowers',
+  mirror: 'look_mirror',
+  check_mirror: 'look_mirror',
+  inspect_mirror: 'look_mirror',
+  use_mirror: 'look_mirror',
+  mailbox: 'check_mailbox',
+  open_mailbox: 'check_mailbox',
+  read_mail: 'check_mailbox',
+  check_mail: 'check_mailbox',
+  cups: 'play_cups',
+  shell_cups: 'play_cups',
+  play_shell_cups: 'play_cups',
+  shell_game: 'play_cups',
+  blocks: 'play_blocks',
+  stack_blocks: 'play_blocks',
+  knock_blocks: 'play_blocks',
+  count_blocks: 'play_blocks',
   back_off: 'keep_distance',
   distance: 'keep_distance',
   rest_sleep: 'rest',

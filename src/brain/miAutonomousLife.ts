@@ -795,8 +795,16 @@ class MiAutonomousLife {
     });
   }
 
-  private async executeCarouselAction(action: CarouselActionId): Promise<void> {
-    if (this.running) return;
+  private async executeCarouselAction(
+    action: CarouselActionId,
+    options?: { forceInteract?: boolean; suppressAmbientSpeech?: boolean },
+  ): Promise<void> {
+    if (this.running && !options?.forceInteract) return;
+    if (this.running && options?.forceInteract) {
+      this.controller?.abort();
+      this.controller = null;
+      this.running = false;
+    }
     this.running = true;
     const controller = new AbortController();
     this.controller = controller;
@@ -804,6 +812,7 @@ class MiAutonomousLife {
     const st = worldStore.getState();
     const brainCfg = miConfigRef.current.brain;
     const grudge = miEmotionState.getGrudgeScore();
+    const quiet = Boolean(options?.suppressAmbientSpeech);
 
     miMindStream.pushThought('DECIDE', `Carousel net: ${CAROUSEL_ACTION_LABELS[action]}`);
 
@@ -930,14 +939,14 @@ class MiAutonomousLife {
           const target = resolveMoveTarget('garden', undefined, undefined, st.props);
           const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
           if (!ok || signal.aborted) break;
-          if (Math.random() < 0.42 && carouselLiveRef.carriedObject === 'none') {
+          if ((options?.forceInteract || Math.random() < 0.42) && carouselLiveRef.carriedObject === 'none') {
             worldStore.anim.autonomousActivityLabel = 'Watering crayon flowers';
             carouselStore.triggerWaterFlowers();
-            this.speakCarouselActivity('garden', 'happy');
+            if (!quiet) this.speakCarouselActivity('garden', 'happy');
             await sleepAbortable(2600, signal);
           } else {
             worldStore.anim.isCrouching = true;
-            this.speakCarouselActivity('garden', 'happy');
+            if (!quiet) this.speakCarouselActivity('garden', 'happy');
             await sleepAbortable(2400, signal);
             worldStore.anim.isCrouching = false;
           }
@@ -2498,6 +2507,55 @@ class MiAutonomousLife {
       case 'visit_carousel':
         this.cancelCurrentForCoPlay();
         void this.executeActivity('spin_carousel_watch', { forced: true });
+        break;
+      case 'water_flowers':
+        this.cancelCurrentForCoPlay();
+        if (carouselLiveRef.enabled) {
+          void this.executeCarouselAction('admire_crayon_garden', {
+            forceInteract: true,
+            suppressAmbientSpeech: fromUserChat,
+          });
+        } else {
+          void this.executeActivity('smell_garden_flower', { forced: true });
+        }
+        break;
+      case 'look_mirror':
+        this.cancelCurrentForCoPlay();
+        if (carouselLiveRef.enabled) {
+          void this.executeCarouselAction('inspect_mirror', {
+            forceInteract: true,
+            suppressAmbientSpeech: fromUserChat,
+          });
+        }
+        break;
+      case 'check_mailbox':
+        this.cancelCurrentForCoPlay();
+        if (carouselLiveRef.enabled) {
+          void this.executeCarouselAction('check_mailbox', {
+            forceInteract: true,
+            suppressAmbientSpeech: fromUserChat,
+          });
+        } else {
+          void this.executeActivity('check_mailbox', { forced: true });
+        }
+        break;
+      case 'play_cups':
+        this.cancelCurrentForCoPlay();
+        if (carouselLiveRef.enabled) {
+          void this.executeCarouselAction('play_shell_cups', {
+            forceInteract: true,
+            suppressAmbientSpeech: fromUserChat,
+          });
+        }
+        break;
+      case 'play_blocks':
+        this.cancelCurrentForCoPlay();
+        if (carouselLiveRef.enabled) {
+          void this.executeCarouselAction('count_blocks', {
+            forceInteract: true,
+            suppressAmbientSpeech: fromUserChat,
+          });
+        }
         break;
       case 'rest':
         this.cancelCurrentForCoPlay();

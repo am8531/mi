@@ -7,7 +7,7 @@
  */
 
 import { worldStore } from '../store/worldStore';
-import { carouselLiveRef } from '../store/carouselStore';
+import { carouselLiveRef, carouselStore } from '../store/carouselStore';
 import { miConfigRef } from '../config/miTuneConfig';
 import { userAvatarState } from '../character/userAvatarState';
 import { userAvatarPresence } from '../character/userAvatarPresence';
@@ -51,6 +51,11 @@ function resolveCurrentMiActivity(): string {
     if (anim.lastActionIntent === 'sit_together' || label.includes('bench')) return 'walking_to_bench';
     if (anim.lastActionIntent === 'play_ball' || label.includes('ball')) return 'walking_to_ball';
     if (anim.lastActionIntent === 'visit_carousel' || label.includes('carousel')) return 'walking_to_carousel';
+    if (anim.lastActionIntent === 'water_flowers' || label.includes('flower') || label.includes('water')) return 'walking_to_flowers';
+    if (anim.lastActionIntent === 'look_mirror' || label.includes('mirror')) return 'walking_to_mirror';
+    if (anim.lastActionIntent === 'check_mailbox' || label.includes('mailbox')) return 'walking_to_mailbox';
+    if (anim.lastActionIntent === 'play_cups' || label.includes('cup') || label.includes('shell')) return 'walking_to_cups';
+    if (anim.lastActionIntent === 'play_blocks' || label.includes('block')) return 'walking_to_blocks';
     if (anim.lastActionIntent === 'rest' || label.includes('picnic') || label.includes('blanket')) {
       return 'walking_to_picnic';
     }
@@ -148,15 +153,58 @@ export function collectLiveSensoryPacket(
       ? resolveEffectiveCircadianHour(worldStore.anim.circadianHour, st.settings.sunHeight)
       : null;
 
+  const isCarousel = carouselLiveRef.enabled;
+  const csSnap = isCarousel ? carouselStore.getSnapshot() : null;
+
+  const resolveCarouselSkyPhase = (): string => {
+    if (!csSnap) return 'bright daylight';
+    const snowActive = csSnap.era === 'ep12_winter' || csSnap.era === 'twilight';
+    switch (csSnap.era) {
+      case 'ep12_winter':
+        return 'bright white winter sky with soft snow gently falling';
+      case 'twilight':
+        return snowActive
+          ? 'deep indigo twilight sky with drifting snow and warm lantern glow'
+          : 'deep indigo twilight sky with warm lantern glow';
+      case 'white_void':
+        return 'endless blank white void (nothing else here)';
+      case 'daylight_void':
+      default:
+        return 'pure white sketchbook sky with a hand-drawn sun';
+    }
+  };
+
   const skyPhase =
     worldOverride?.skyPhase ??
-    resolveSkyPhaseLabel(
-      st.settings.timeOfDay,
-      st.settings.weather,
-      activeSkyPreset,
-      effectiveHour,
-      st.settings.clockMode,
-    );
+    (isCarousel
+      ? resolveCarouselSkyPhase()
+      : resolveSkyPhaseLabel(
+          st.settings.timeOfDay,
+          st.settings.weather,
+          activeSkyPreset,
+          effectiveHour,
+          st.settings.clockMode,
+        ));
+
+  const carouselSceneParts: string[] = [];
+  if (isCarousel && csSnap) {
+    if (csSnap.era === 'ep12_winter') {
+      carouselSceneParts.push('soft snow is falling from the sky');
+    } else if (csSnap.era === 'twilight') {
+      carouselSceneParts.push('twilight snow drifting, amber lantern glowing');
+    } else if (csSnap.era === 'white_void') {
+      carouselSceneParts.push('empty white void');
+    } else {
+      carouselSceneParts.push('hand-drawn sun in white sky');
+    }
+    if (st.carouselSpinning) {
+      carouselSceneParts.push('mini carousel is spinning and playing music');
+    }
+    if (carouselLiveRef.carriedObject !== 'none') {
+      carouselSceneParts.push(`holding the ${carouselLiveRef.carriedObject.replace(/_/g, ' ')}`);
+    }
+  }
+  const sceneFacts = carouselSceneParts.length > 0 ? carouselSceneParts.join('; ') : null;
 
   const miActivity = worldOverride?.miActivity ?? resolveCurrentMiActivity();
   const lastActionSummary = resolveLastActionSummary(nowMs);
@@ -223,6 +271,7 @@ export function collectLiveSensoryPacket(
     grudgeScore,
     nowMs,
     userMessage: options.queryText,
-    excludeLegacyMeadow: carouselLiveRef.enabled,
+    excludeLegacyMeadow: isCarousel,
+    sceneFacts,
   });
 }

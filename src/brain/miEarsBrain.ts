@@ -653,11 +653,26 @@ export class MiEarsBrain {
         lower,
       );
     const hasExplicitFarewell = isExplicitFarewell(lower);
+    const hasExplicitScold =
+      isRuleScold ||
+      /\b(stop it|bad mi|bad yumi|bad girl|shut up|stupid|dumb|idiot|annoying|mean|rude|hate you|you suck|go away|leave me alone|don'?t do that|why did you do that|you broke|knock it off|be quiet|ugh stop)\b/i.test(
+        lower,
+      );
+    const hasExplicitSad =
+      /\b(i'?m sad|feel sad|so sad|lonely|crying|cry|hurt me|miss you|depressed|upset|heartbroken|sorry|bad day|tired of)\b/i.test(
+        lower,
+      );
     if (!hasExplicitPraise && scores.praise < 0.58) {
       scores.praise *= 0.32;
     }
     if (!hasExplicitComfort && scores.comfort < 0.58) {
       scores.comfort *= 0.32;
+    }
+    if (!hasExplicitScold && scores.scold < 0.72) {
+      scores.scold *= 0.25;
+    }
+    if (!hasExplicitSad && scores.sad < 0.72) {
+      scores.sad *= 0.3;
     }
     if (hasExplicitFarewell) {
       scores.farewell = Math.max(scores.farewell, 0.78);

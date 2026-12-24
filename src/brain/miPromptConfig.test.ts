@@ -331,5 +331,49 @@ test('S25 Ultra log regressions: carousel routing, anti-stuck-shy, repetition de
   const touchMatches = dedupBuilt.userPrompt.match(/feels too much to touch/gi) ?? [];
   assert.equal(touchMatches.length, 1);
 
+  // 7. Refusing a draw request does NOT force draw_ground
+  const refusedDraw = parseLiteRtLlmReply(
+    "EXPR: pouty\nACTION: none\nSAY: smiling feels a bit forced right now. i'll just keep watching.",
+    'curious',
+    'can you draw something funny?',
+  );
+  assert.equal(refusedDraw?.directiveIntent, 'none');
+
+  // 8. Agreeing to water flowers routes to water_flowers
+  const waterAgree = parseLiteRtLlmReply(
+    "EXPR: happy\nACTION: none\nSAY: the colors look thirsty. i'll check on those crayon flowers for you.",
+    'curious',
+    'i think they do, go water them',
+  );
+  assert.equal(waterAgree?.directiveIntent, 'water_flowers');
+
+  // 9. Degenerate EXPR: wistful during lively chat does NOT lock into lonely_wistful or mood=sleepy
+  const antiMope = parseLiteRtLlmReply(
+    "EXPR: wistful\nACTION: none\nSAY: a question game sounds fun, is it alive?",
+    'curious',
+    "let's play question game",
+  );
+  assert.notEqual(antiMope?.directiveExpr, 'lonely_wistful');
+  assert.notEqual(antiMope?.mood, 'sleepy');
+
+  // 10. Active user chat NEVER emits "missing company" in [LIVE SCENE] and includes snow/sceneFacts
+  const activeScene = buildSensoryWorldPacket({
+    skyPhase: 'bright white winter sky with soft snow gently falling',
+    sceneFacts: 'soft snow is falling from the sky',
+    miActivity: 'standing_idle',
+    nearbyPropsWithin5m: ['three shell cups'],
+    avatar: { present: false, distanceM: null, posture: 'standing', recentGesture: null },
+    recalledMemories: [],
+    recentSensoryEvents: [],
+    drives: { energy: 0.75, warmth: 0.6, loneliness: 0.92, curiosity: 0.6 },
+    userMessage: 'no, the snow',
+    excludeLegacyMeadow: true,
+  });
+  assert.doesNotMatch(activeScene.text, /missing company/i);
+  assert.match(activeScene.text, /your friend is right here talking with you/i);
+  assert.match(activeScene.text, /Sky: bright white winter sky with soft snow gently falling/i);
+  assert.match(activeScene.text, /Around you: soft snow is falling from the sky/i);
+  assert.match(activeScene.text, /white sketchbook disc/i);
+
   miPromptConfig.resetAllIncludingPresets();
 });

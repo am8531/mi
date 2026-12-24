@@ -384,6 +384,8 @@ describe('Intent-First Local Parsers (Teach, Draw, Spatial)', () => {
       label: 'heart',
     });
     assert.equal(parseConversationalTeachIntent("that's cute", true), null);
+    assert.equal(parseConversationalTeachIntent("no, it's something else", true), null);
+    assert.equal(parseConversationalTeachIntent("it's something else", true), null);
     assert.deepEqual(parseConversationalTeachIntent('call the tree Barnaby', false), {
       kind: 'teach_nickname',
       targetPhrase: 'tree',

@@ -101,6 +101,8 @@ export interface SensoryWorldPacketInput {
   includeMemories?: boolean;
   /** When true (Project Carousel world), skips Legacy Meadow memories (dew/clover/chimes/puddle). */
   excludeLegacyMeadow?: boolean;
+  /** Optional compact live scene state line (e.g. falling snow, carousel spinning, carried object). */
+  sceneFacts?: string | null;
 }
 
 export interface SensoryWorldPacketOutput {
@@ -216,6 +218,11 @@ export function describeMiActivityPlainEnglish(rawActivity: string): string {
   if (key === 'walking_to_bench') return 'walking to the bench';
   if (key === 'walking_to_ball') return 'walking toward the ball';
   if (key === 'walking_to_carousel') return 'walking toward the carousel';
+  if (key === 'walking_to_flowers') return 'walking to water the crayon flowers';
+  if (key === 'walking_to_mirror') return 'walking to the standing mirror';
+  if (key === 'walking_to_mailbox') return 'walking to the mailbox';
+  if (key === 'walking_to_cups') return 'walking to the three shell cups';
+  if (key === 'walking_to_blocks') return 'walking to the halftone blocks';
   if (key === 'walking_to_picnic') return 'walking to the picnic blanket';
   if (key === 'walking') return 'walking across the meadow';
   if (key === 'sketching_easel' || (key.includes('easel') && (key.includes('draw') || key.includes('sketch')))) {
@@ -252,6 +259,7 @@ export function describeMiActivityPlainEnglish(rawActivity: string): string {
 export function summarizeDrivesReadable(
   drives: Partial<WorkerHomeostaticDrives>,
   grudgeOverride?: number,
+  options?: { userActivelyChatting?: boolean },
 ): string {
   const grudgeVal =
     typeof grudgeOverride === 'number' && Number.isFinite(grudgeOverride)
@@ -260,7 +268,9 @@ export function summarizeDrivesReadable(
   const energy = typeof drives.energy === 'number' && Number.isFinite(drives.energy) ? drives.energy : 0.65;
   const aff = typeof drives.warmth === 'number' && Number.isFinite(drives.warmth) ? drives.warmth : 0.6;
   const play = typeof drives.playfulness === 'number' && Number.isFinite(drives.playfulness) ? drives.playfulness : 0.45;
+  const cur = typeof drives.curiosity === 'number' && Number.isFinite(drives.curiosity) ? drives.curiosity : 0.55;
   const lonely = typeof drives.loneliness === 'number' && Number.isFinite(drives.loneliness) ? drives.loneliness : 0.2;
+  const chattingNow = Boolean(options?.userActivelyChatting);
 
   const words: string[] = [];
 
@@ -278,13 +288,15 @@ export function summarizeDrivesReadable(
     words.push('slightly pouty');
   } else if (aff >= 0.85) {
     words.push('warm and close');
+  } else if (cur >= 0.58) {
+    words.push('curious');
   } else {
     words.push('calm');
   }
 
-  if (lonely >= 0.65) {
+  if (!chattingNow && lonely >= 0.65) {
     words.push('missing company');
-  } else if (play >= 0.64 && grudgeVal < 0.38) {
+  } else if (play >= 0.52 && grudgeVal < 0.38) {
     words.push('playful');
   } else if (energy >= 0.5 && !words.includes('awake')) {
     words.push('awake');
@@ -348,7 +360,7 @@ export function resolveDominantMoeFacet(
 }
 
 const SKY_WEATHER_TIME_QUERY_RE =
-  /\b(sky|weather|cloud|clouds|rain|raining|drizzle|sun|sunlight|sunset|sunrise|dawn|dusk|twilight|night|day|daylight|daytime|morning|afternoon|evening|stars|starry|moon|light|lighting|dark|bright|time|petals|wind|breeze)\b/i;
+  /\b(sky|weather|cloud|clouds|rain|raining|drizzle|snow|snowing|snowflakes?|falling|winter|cold|chilly|sun|sunlight|sunset|sunrise|dawn|dusk|twilight|night|day|daylight|daytime|morning|afternoon|evening|stars|starry|moon|light|lighting|dark|bright|time|petals|wind|breeze)\b/i;
 
 export function userMessageAsksAboutSky(userMessage?: string): boolean {
   return SKY_WEATHER_TIME_QUERY_RE.test(userMessage ?? '');
@@ -375,7 +387,10 @@ export function buildSensoryWorldPacket(
   const includeMood = input.includeMood ?? ctxCfg.includeMood;
   const includeMemories = input.includeMemories ?? ctxCfg.includeMemories;
 
-  const driveSummary = summarizeDrivesReadable(input.drives, input.grudgeScore);
+  const userActivelyChatting = Boolean(input.userMessage && input.userMessage.trim().length > 0);
+  const driveSummary = summarizeDrivesReadable(input.drives, input.grudgeScore, {
+    userActivelyChatting,
+  });
   const dominantFacet = resolveDominantMoeFacet(input.moeTraits, input.drives, input.grudgeScore);
 
   const nearbyList = includeNearbyProps
@@ -391,13 +406,13 @@ export function buildSensoryWorldPacket(
   const userDistPart = input.avatar.present
     ? [
         typeof input.avatar.distanceM === 'number' && Number.isFinite(input.avatar.distanceM)
-          ? `user is ${input.avatar.distanceM.toFixed(1)}m away (${input.avatar.posture || 'standing'})`
-          : `user is nearby (${input.avatar.posture || 'standing'})`,
-        input.avatar.recentGesture ? `user just ${cleanLine(input.avatar.recentGesture, 24)}` : null,
+          ? `your friend is ${input.avatar.distanceM.toFixed(1)}m away (${input.avatar.posture || 'standing'})`
+          : `your friend is right here (${input.avatar.posture || 'standing'})`,
+        input.avatar.recentGesture ? `just ${cleanLine(input.avatar.recentGesture, 24)}` : null,
       ]
         .filter(Boolean)
         .join(', ')
-    : 'user is watching from nearby';
+    : 'your friend is right here talking with you';
 
   const filteredEvents = (input.recentSensoryEvents ?? [])
     .filter((ev) => ev && nowMs - ev.ts <= windowMs && ev.description.trim().length > 0)
@@ -438,7 +453,11 @@ export function buildSensoryWorldPacket(
     }
   }
 
-  const activityPhrase = describeMiActivityPlainEnglish(input.miActivity);
+  const rawActivityPhrase = describeMiActivityPlainEnglish(input.miActivity);
+  const activityPhrase =
+    input.excludeLegacyMeadow && rawActivityPhrase === 'standing in the meadow'
+      ? 'standing on the white sketchbook disc'
+      : rawActivityPhrase;
   const bodyDetails: string[] = [];
   if (includeActivity) {
     bodyDetails.push(`You are currently: ${activityPhrase}`);
@@ -452,9 +471,13 @@ export function buildSensoryWorldPacket(
   }
 
   const lastActionClean = includeActivity ? cleanLine(input.lastActionSummary ?? '', 84) : '';
+  const sceneFactsClean = cleanLine(input.sceneFacts ?? '', 120);
   const lines: string[] = ['[LIVE SCENE]'];
   if (includeSky) {
-    lines.push(`Sky: ${cleanLine(input.skyPhase || 'bright daylight', 48)}`);
+    lines.push(`Sky: ${cleanLine(input.skyPhase || 'bright daylight', 72)}`);
+  }
+  if (sceneFactsClean) {
+    lines.push(`Around you: ${sceneFactsClean}`);
   }
   if (bodyDetails.length > 0) {
     lines.push(`${bodyDetails.join('; ')}.`);
