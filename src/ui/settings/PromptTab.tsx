@@ -167,7 +167,7 @@ export function PromptTab() {
 
   const handleReset = () => {
     miPromptConfig.resetToDefault();
-    setStatusMsg('Restored Quiet Yumi default prompt & sampling settings.');
+    setStatusMsg('Restored Quiet Mi default prompt & sampling settings.');
   };
 
   const isRandomSeed = cfg.sampling.seed < 0;

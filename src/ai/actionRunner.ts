@@ -1411,7 +1411,7 @@ class ActionRunner {
 
     const tok = estimateTokenCount(built.reply);
     onnxSenses.logVoiceReply(
-      carouselLiveRef.enabled ? 'Carousel Yumi Net' : 'Built-In Cortex',
+      carouselLiveRef.enabled ? 'Carousel Mi Net' : 'Built-In Cortex',
       tok,
       built.strategy,
     );
@@ -1468,20 +1468,20 @@ class ActionRunner {
         }
         const dropped = carouselStore.dropOrThrowCarriedObject('drop');
         if (dropped !== 'none') {
-          worldStore.recordPhysicalEvent(`[Yumi gently set down the ${dropped.replace(/_/g, ' ')}]`);
+          worldStore.recordPhysicalEvent(`[Mi gently set down the ${dropped.replace(/_/g, ' ')}]`);
         }
       } else if (ca.toppleBlocks) {
         carouselStore.triggerBlocksTopple();
-        worldStore.recordPhysicalEvent('[Yumi knocked over the halftone blocks]');
+        worldStore.recordPhysicalEvent('[Mi knocked over the halftone blocks]');
       } else if (ca.restackBlocks) {
         carouselStore.triggerBlocksRestack();
-        worldStore.recordPhysicalEvent('[Yumi stacked the halftone blocks back up]');
+        worldStore.recordPhysicalEvent('[Mi stacked the halftone blocks back up]');
       } else if (ca.throwCarried) {
         const alreadyKind = carouselLiveRef.carriedObject;
         if (alreadyKind === 'ball' || alreadyKind === 'block') {
           const ang = worldStore.anim.facingAngle;
           carouselStore.dropOrThrowCarriedObject('throw', Math.sin(ang), Math.cos(ang), 5.6);
-          worldStore.recordPhysicalEvent(`[Yumi threw the ${alreadyKind} across the disc]`);
+          worldStore.recordPhysicalEvent(`[Mi threw the ${alreadyKind} across the disc]`);
         } else if (ca.pickUpObject === 'ball' || ca.pickUpObject === 'block') {
           const objKind = ca.pickUpObject;
           const objPos =
@@ -1497,7 +1497,7 @@ class ActionRunner {
               if (carouselLiveRef.carriedObject === objKind) {
                 const ang = worldStore.anim.facingAngle + (Math.random() - 0.5) * 0.4;
                 carouselStore.dropOrThrowCarriedObject('throw', Math.sin(ang), Math.cos(ang), 5.4);
-                worldStore.recordPhysicalEvent(`[Yumi picked up and threw the ${objKind}]`);
+                worldStore.recordPhysicalEvent(`[Mi picked up and threw the ${objKind}]`);
               }
             }, 680);
           }, 900);
@@ -1510,13 +1510,13 @@ class ActionRunner {
           }
           carouselStore.pickUpWorldObject('lantern');
           soundEngine.playLiftHeave(0.65);
-          worldStore.recordPhysicalEvent('[Yumi lifted the warm amber lantern]');
+          worldStore.recordPhysicalEvent('[Mi lifted the warm amber lantern]');
         } else if (objKind === 'watering_can') {
           builtSteps.push({ type: 'move_to', target: 'garden' });
           window.setTimeout(() => {
             if (carouselLiveRef.enabled) {
               carouselStore.triggerWaterFlowers();
-              worldStore.recordPhysicalEvent('[Yumi picked up the watering can and watered the crayon flowers]');
+              worldStore.recordPhysicalEvent('[Mi picked up the watering can and watered the crayon flowers]');
             }
           }, 950);
         } else {
@@ -1529,7 +1529,7 @@ class ActionRunner {
             if (!carouselLiveRef.enabled) return;
             carouselStore.pickUpWorldObject(objKind, 2);
             soundEngine.playLiftHeave(objKind === 'block' ? 0.85 : 0.45);
-            worldStore.recordPhysicalEvent(`[Yumi lifted and carried the ${objKind}]`);
+            worldStore.recordPhysicalEvent(`[Mi lifted and carried the ${objKind}]`);
           }, 900);
         }
       } else if (ca.kickBall) {
@@ -1549,8 +1549,8 @@ class ActionRunner {
 
     return {
       summary: built.actionSummary,
-      voiceLabel: carouselLiveRef.enabled ? 'Carousel Yumi Net' : 'Built-In Cortex',
-      sourceLabel: carouselLiveRef.enabled ? 'Carousel Yumi Net' : 'Built-In Cortex',
+      voiceLabel: carouselLiveRef.enabled ? 'Carousel Mi Net' : 'Built-In Cortex',
+      sourceLabel: carouselLiveRef.enabled ? 'Carousel Mi Net' : 'Built-In Cortex',
       latencyMs: Math.max(1, Math.round(built.cortexOutput.forwardMs)),
       tokenCount: tok,
       response: {
@@ -2934,20 +2934,20 @@ class ActionRunner {
         } else if (isApologyUser) {
           miBrainRuntime.syncExternalEmotionEvent('apology');
         } else if (offenseSeverity !== null) {
-          if (meta?.sourceLabel !== 'Built-In Cortex' && meta?.sourceLabel !== 'Carousel Yumi Net') {
+          if (meta?.sourceLabel !== 'Built-In Cortex' && meta?.sourceLabel !== 'Carousel Mi Net') {
             const off = miEmotionState.recordChatOffense(offenseSeverity, Date.now());
             miBrainWorker.syncPulse({ externalGrudge: off.grudgeScore });
           }
           miBrainRuntime.syncExternalEmotionEvent('offense');
         } else if (warmthKind !== null) {
-          if (meta?.sourceLabel !== 'Built-In Cortex' && meta?.sourceLabel !== 'Carousel Yumi Net') {
+          if (meta?.sourceLabel !== 'Built-In Cortex' && meta?.sourceLabel !== 'Carousel Mi Net') {
             miEmotionState.recordWarmMoment(warmthKind, Date.now());
           }
           miBrainRuntime.syncExternalEmotionEvent('warmth');
         } else if (
           speechPriority === 'user' &&
           meta?.sourceLabel !== 'Built-In Cortex' &&
-          meta?.sourceLabel !== 'Carousel Yumi Net'
+          meta?.sourceLabel !== 'Carousel Mi Net'
         ) {
           const cat: LingeringCategory =
             emotion === 'annoyed'

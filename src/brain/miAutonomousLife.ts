@@ -853,7 +853,7 @@ class MiAutonomousLife {
             }
             const tossAng = Math.atan2(-worldStore.anim.position[0], -worldStore.anim.position[2]) + (Math.random() - 0.5) * 0.9;
             carouselStore.dropOrThrowCarriedObject('throw', Math.cos(tossAng), Math.sin(tossAng), 4.8);
-            worldStore.recordPhysicalEvent('[Yumi carried the white ball and tossed it across the disc]');
+            worldStore.recordPhysicalEvent('[Mi carried the white ball and tossed it across the disc]');
             await sleepAbortable(1100, signal);
           } else {
             worldStore.anim.soloActionPose = 'kicking';
@@ -958,7 +958,7 @@ class MiAutonomousLife {
             const existing = worldStore.getState().mailboxLetters;
             if (!existing.includes(letterText)) {
               worldStore.leaveMailboxNote(letterText, 'companion');
-              miSensoryContext.recordSensoryEvent('world', 'Yumi tucked a handwritten note in the mailbox');
+              miSensoryContext.recordSensoryEvent('world', 'Mi tucked a handwritten note in the mailbox');
             }
           }
           this.speakCarouselActivity('mailbox', 'curious');
@@ -1070,7 +1070,7 @@ class MiAutonomousLife {
                 Math.cos(ang),
                 3.8,
               );
-              worldStore.recordPhysicalEvent('[Yumi lifted a heavy halftone block and moved it]');
+              worldStore.recordPhysicalEvent('[Mi lifted a heavy halftone block and moved it]');
               await sleepAbortable(1000, signal);
             } else {
               carouselStore.dropOrThrowCarriedObject('drop');

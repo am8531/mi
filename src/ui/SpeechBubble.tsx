@@ -138,7 +138,7 @@ export function SpeechBubble() {
           /* Ep 11–12 Project Carousel iconic spinning white ring loader above Yumi's head */
           <div
             data-testid="thinking-dots"
-            aria-label="Yumi is thinking"
+            aria-label="Mi is thinking"
             className="flex items-center justify-center p-1 animate-bubble-pop"
           >
             <span className="block w-9 h-9 rounded-full border-[3.5px] border-white border-t-[#1E1D20]/30 shadow-[0_0_0_1.5px_rgba(30,29,32,0.38),0_2px_8px_rgba(30,29,32,0.18)] animate-spin" />
@@ -182,7 +182,7 @@ export function SpeechBubble() {
           {hasTransitionSpeech && (
             <div
               data-testid="thinking-dots"
-              aria-label="Yumi is thinking"
+              aria-label="Mi is thinking"
               className="flex items-center justify-center gap-1.5 pt-1"
             >
               <span className="w-1.5 h-1.5 rounded-full bg-[#1E1D20]/80 animate-bounce [animation-delay:0ms]" />

@@ -3087,7 +3087,7 @@ export function synthesizeCarouselYumiReply(
     gesture,
     strategy,
     thought,
-    actionSummary: `Carousel Yumi Net · ${CAROUSEL_EXPERT_LABELS[dominantExpert]}`,
+    actionSummary: `Carousel Mi Net · ${CAROUSEL_EXPERT_LABELS[dominantExpert]}`,
     cortexOutput: cortexTurn.output,
     hopfieldHits: cortexTurn.hopfieldHits,
     dominantExpert,

@@ -2208,7 +2208,7 @@ export function OfflineCortexCard({
               Record Gold Turns (Distillation)
             </div>
             <div className="font-sketch-mono text-[8.8px] text-[#6c6a74]">
-              Save exact Yumi prompt + JSON turns for fine-tuning · export JSONL in Settings → Files
+              Save exact Mi prompt + JSON turns for fine-tuning · export JSONL in Settings → Files
             </div>
           </div>
           <span

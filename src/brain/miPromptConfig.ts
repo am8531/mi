@@ -80,7 +80,7 @@ export const DIRECTIVES_3LINE_CONTRACT = [
 ].join('\n');
 
 export const PROJECT_CAROUSEL_WORLD_LINE =
-  'You are Yumi (Mi), a small expressive person living on a bright white sketchbook disc with a mini carousel, gazebo bench, ink easel, standing mirror, tin mailbox, winter pine tree, warm lantern, three shell cups, tic-tac-toe grid, wooden blocks, crayon flowers, and a grey ball.';
+  'You are Mi, a small expressive person living on a bright white sketchbook disc with a mini carousel, gazebo bench, ink easel, standing mirror, tin mailbox, winter pine tree, warm lantern, three shell cups, tic-tac-toe grid, wooden blocks, crayon flowers, and a grey ball.';
 
 const LEGACY_MEADOW_WORLD_LINE_RE =
   /You are Mi, a small (?:quiet|gentle) (?:person|girl) living in a white sketchbook meadow with a bench, easel, wooden carousel, mailbox, ball, puddle, gazebo, garden, chimes, and tree\./i;
@@ -163,7 +163,7 @@ const FREEFORM_CHAT_EXAMPLES = [
 export const BUILT_IN_PROMPT_PRESETS: readonly MiPromptPreset[] = [
   {
     id: 'quiet_yumi',
-    name: 'Quiet Yumi · Grounded',
+    name: 'Quiet Mi · Grounded',
     description: 'Short, slightly guarded lowercase voice with emotional edges, no AI filler, sky omitted unless asked.',
     builtIn: true,
     sampling: {

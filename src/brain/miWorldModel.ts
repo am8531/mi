@@ -351,7 +351,7 @@ const CAROUSEL_STATIC_WORLD_OBJECTS: readonly StaticObjectDef[] = [
     position: [CAROUSEL_ANCHORS.mirror[0], 1.05, CAROUSEL_ANCHORS.mirror[2]],
     moveTarget: 'mirror',
     semanticDescription:
-      'tall wooden standing mirror live reflection glass copying yumi',
+      'tall wooden standing mirror live reflection glass copying mi',
   },
   {
     id: 'shell_cups',
@@ -965,7 +965,7 @@ export class MiWorldModel {
             ? 'spinning and playing a quiet waltz'
             : 'stopped, waiting to be wound';
         } else if (def.id === 'bench') {
-          liveState = worldStore.anim.isSitting ? 'yumi is sitting here' : 'empty under the gazebo';
+          liveState = worldStore.anim.isSitting ? 'mi is sitting here' : 'empty under the gazebo';
         } else if (def.id === 'gazebo') {
           liveState = cs.era === 'ep12_winter' ? 'halftone roof dusted with snow' : 'sheltering the bench';
         } else if (def.id === 'garden') {
@@ -979,7 +979,7 @@ export class MiWorldModel {
         } else if (def.id === 'mirror') {
           liveState =
             cs.mirrorInspectSeq > 0
-              ? `standing mirror reflecting yumi (checked ${cs.mirrorInspectSeq}x)`
+              ? `standing mirror reflecting mi (checked ${cs.mirrorInspectSeq}x)`
               : 'tall standing mirror reflecting the disc';
         } else if (def.id === 'shell_cups') {
           liveState = `three cups (${cs.shellGame.phase})`;

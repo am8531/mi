@@ -97,7 +97,7 @@ const ERA_OPTIONS: ReadonlyArray<{
 
 const CAMERA_LABELS = {
   auto: 'Auto',
-  mi: 'Yumi',
+  mi: 'Mi',
   focus: 'Focus',
   wide: 'Wide',
   avatar: 'Avatar',
@@ -424,7 +424,7 @@ export function CarouselHud() {
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="text-[11.5px] sm:text-[12px] font-semibold tracking-[0.08em] text-[#1E1D20]">
-                    YUMI
+                    MI
                   </span>
                   <span
                     className="w-2 h-2 rounded-full shrink-0 border border-[#1E1D20]/20 transition-colors duration-300"
@@ -470,7 +470,7 @@ export function CarouselHud() {
         <button
           type="button"
           data-testid="gaze-focus-hud"
-          aria-label={`Yumi is ${liveGaze.verb} ${liveGaze.label}. Tap to open Mind's Eye POV.`}
+          aria-label={`Mi is ${liveGaze.verb} ${liveGaze.label}. Tap to open Mind's Eye POV.`}
           title="Tap to open Mind's Eye (first-person POV)"
           onClick={() => {
             soundEngine.unlock();
@@ -659,7 +659,7 @@ export function CarouselHud() {
           {showHugOfferPrompt && agency.pendingHugOffer && (
             <div
               role="dialog"
-              aria-label="Yumi is asking for a hug"
+              aria-label="Mi is asking for a hug"
               data-testid="mi-hug-offer-prompt"
               className="pointer-events-auto self-center max-w-full px-3 sm:px-3.5 py-2 rounded-2xl bg-[#fffdf8]/96 backdrop-blur-md border-[1.5px] border-[#1E1D20]/80 shadow-[0_10px_26px_rgba(30,29,32,0.16)] flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5 animate-whisper-fade"
             >
@@ -777,7 +777,7 @@ export function CarouselHud() {
               {teachMenuOpen && (
                 <div className="flex items-center gap-1.5 pt-1 border-t border-[#1E1D20]/12">
                   <select
-                    aria-label="Choose action to teach Yumi"
+                    aria-label="Choose action to teach Mi"
                     value={teachIntent}
                     onChange={(e) => setTeachIntent(e.target.value as EarsIntentId)}
                     className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-[#FAF8F2] border border-[#1E1D20]/25 font-sketch-mono text-[10px] text-[#1E1D20]"
@@ -818,8 +818,8 @@ export function CarouselHud() {
                   <Tag className="w-3.5 h-3.5 text-[#1E1D20] shrink-0" />
                   <span className="text-[11px] font-medium text-[#1E1D20] truncate">
                     {doodlePrompt?.guess
-                      ? `Yumi guesses "${doodlePrompt.guess}"`
-                      : 'Name this sketch for Yumi?'}
+                      ? `Mi guesses "${doodlePrompt.guess}"`
+                      : 'Name this sketch for Mi?'}
                   </span>
                   {doodlePrompt?.guess && (
                     <button
@@ -840,7 +840,7 @@ export function CarouselHud() {
                     onClick={() => setQuickTeachOpen(true)}
                     className="px-2.5 py-0.5 rounded-full bg-[#1E1D20] text-[#FAF8F2] text-[10.5px] font-medium whitespace-nowrap cursor-pointer"
                   >
-                    Teach Yumi
+                    Teach Mi
                   </button>
                   <button
                     type="button"
@@ -920,7 +920,7 @@ export function CarouselHud() {
             <input
               type="text"
               data-testid="chat-input"
-              aria-label="Talk to Yumi"
+              aria-label="Talk to Mi"
               value={inputText}
               onFocus={() => {
                 worldStore.anim.chatFocused = true;
@@ -941,7 +941,7 @@ export function CarouselHud() {
                 setInputText(nextVal);
               }}
               disabled={isTurnActive}
-              placeholder={isTurnActive ? 'yumi is speaking...' : 'say something...'}
+              placeholder={isTurnActive ? 'mi is speaking...' : 'say something...'}
               maxLength={280}
               enterKeyHint="send"
               className="flex-1 min-w-0 min-h-[38px] bg-transparent text-[15px] text-[#1E1D20] placeholder:text-[#8c8a92] focus:outline-none disabled:opacity-55"
@@ -1116,7 +1116,7 @@ export function CarouselHud() {
                   Project Carousel
                 </h2>
                 <p className="text-[11px] font-sketch-mono text-[#6a6870]">
-                  creator tools · yumi
+                  creator tools · mi
                 </p>
               </div>
               <button
@@ -1321,7 +1321,7 @@ export function CarouselHud() {
                     className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[12px] font-medium text-[#1E1D20] flex items-center gap-2 disabled:opacity-45 cursor-pointer"
                   >
                     <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">Yumi Sketch</span>
+                    <span className="truncate">Mi Sketch</span>
                   </button>
                   <button
                     type="button"
@@ -1346,7 +1346,7 @@ export function CarouselHud() {
                     className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[12px] font-medium text-[#1E1D20] flex items-center gap-2 cursor-pointer"
                   >
                     <Hand className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">Poke Yumi</span>
+                    <span className="truncate">Poke Mi</span>
                   </button>
                   <button
                     type="button"
@@ -1398,7 +1398,7 @@ export function CarouselHud() {
                       type="text"
                       value={mailDraft}
                       onChange={(e) => setMailDraft(e.target.value)}
-                      placeholder="Write a note for Yumi..."
+                      placeholder="Write a note for Mi..."
                       maxLength={220}
                       className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white border border-[#1E1D20]/30 text-[12px] text-[#1E1D20]"
                     />

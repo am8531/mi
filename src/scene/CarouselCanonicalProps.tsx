@@ -344,7 +344,7 @@ function CarouselGazeboBenchAndMusicBox() {
           rotation={[0, -0.08, 0]}
           onPointerOver={(e) => {
             e.stopPropagation();
-            setHover(true, 'bench · tap for yumi to sit');
+            setHover(true, 'bench · tap for mi to sit');
           }}
           onPointerOut={() => setHover(false)}
           onClick={(e) => {
@@ -356,7 +356,7 @@ function CarouselGazeboBenchAndMusicBox() {
               CAROUSEL_ANCHORS.benchSeat[2] + 0.55,
               true,
             );
-            worldStore.recordPhysicalEvent('[user invited Yumi to sit on the gazebo bench]');
+            worldStore.recordPhysicalEvent('[user invited Mi to sit on the gazebo bench]');
             speakCarouselPropReaction('gazebo_bench', 'happy', { durationMs: 3600 });
           }}
         >
@@ -1474,17 +1474,17 @@ function CarouselEaselAndTicTacToe() {
     ];
 
     if (res.cheatKind === 'outside_o') {
-      worldStore.recordPhysicalEvent('[Yumi cheated at tic-tac-toe by drawing an O outside the grid]');
+      worldStore.recordPhysicalEvent('[Mi cheated at tic-tac-toe by drawing an O outside the grid]');
       speakCarouselPropReaction('tictactoe', 'smug', { durationMs: 4200 });
     } else if (res.cheatKind === 'scribble_x') {
-      worldStore.recordPhysicalEvent('[Yumi scribbled out an X on the tic-tac-toe grid]');
+      worldStore.recordPhysicalEvent('[Mi scribbled out an X on the tic-tac-toe grid]');
       speakCarouselPropReaction('tictactoe', 'annoyed', { durationMs: 4200 });
     } else if (res.winner === 'draw') {
       worldStore.recordPhysicalEvent('[tic-tac-toe ended in a draw]');
       carouselStore.triggerYumiCheering(2400);
       speakCarouselPropReaction('tictactoe', 'happy', { durationMs: 4200, forceHearts: true });
     } else if (res.winner === 'O') {
-      worldStore.recordPhysicalEvent('[Yumi won a round of ground tic-tac-toe]');
+      worldStore.recordPhysicalEvent('[Mi won a round of ground tic-tac-toe]');
       carouselStore.triggerYumiCheering(2600);
       speakCarouselPropReaction('tictactoe', 'happy', { durationMs: 4000, forceHearts: true });
     } else if (res.winner === 'X') {
@@ -2026,7 +2026,7 @@ function CarouselStandingMirror() {
         lastTapAtRef.current = now;
 
         const seq = carouselStore.bumpMirrorInspect();
-        worldStore.recordPhysicalEvent('[user tapped the standing mirror for Yumi to look in]');
+        worldStore.recordPhysicalEvent('[user tapped the standing mirror for Mi to look in]');
         worldStore.commandWalkTo(
           CAROUSEL_ANCHORS.mirror[0] - 1.25,
           CAROUSEL_ANCHORS.mirror[2] + 0.65,
@@ -3203,7 +3203,7 @@ function CarouselShellCupsBallAndBlocks() {
             soundEngine.playBonkBoing();
             carouselStore.triggerBodyRecoil(-0.14, 0.16);
             carouselStore.triggerYumiDizzy(3600);
-            worldStore.recordPhysicalEvent('[a falling halftone block bonked Yumi on the head]');
+            worldStore.recordPhysicalEvent('[a falling halftone block bonked Mi on the head]');
             speakCarouselPropReaction('blocks', 'annoyed', {
               durationMs: 4200,
               overrideText: '...ow. the blocks are mean.',
@@ -3326,7 +3326,7 @@ function CarouselShellCupsBallAndBlocks() {
       const cheat = Math.random() < 0.3;
       const result = carouselStore.pickShellCup(cupIndex, cheat);
       if (result === 'yumi_cheated') {
-        worldStore.recordPhysicalEvent('[Yumi tried to sneakily cheat at the 3-cup shell game]');
+        worldStore.recordPhysicalEvent('[Mi tried to sneakily cheat at the 3-cup shell game]');
         speakCarouselPropReaction('shell_cups', 'surprised', { durationMs: 4200 });
       } else if (result === 'won') {
         worldStore.recordPhysicalEvent('[user guessed the right cup in the 3-cup shell game]');
