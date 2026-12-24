@@ -33,7 +33,7 @@ export const SLOT1_INTENTS = [
 export type Slot1DirectiveIntent = (typeof SLOT1_INTENTS)[number];
 
 /**
- * Exact 10 actions advertised in `LITERT_MI_SYSTEM_PROMPT` — every entry MUST map 1-to-1
+ * Exact 11 actions advertised in `LITERT_MI_SYSTEM_PROMPT` — every entry MUST map 1-to-1
  * to an executable branch in `miAutonomousLife.executeSlot1DirectiveIntent`.
  */
 export const SLOT1_PROMPT_ACTIONS = [
@@ -45,6 +45,7 @@ export const SLOT1_PROMPT_ACTIONS = [
   'draw_ground',
   'show_drawing',
   'play_ball',
+  'visit_carousel',
   'wave_user',
   'rest',
 ] as const;
@@ -63,8 +64,9 @@ export const SLOT1_ACTION_EXECUTION_PARITY: Record<
   draw_ground: { handler: 'auto_draw_floor', label: 'drawing on the ground', interruptsIdle: true },
   show_drawing: { handler: 'mi_show_drawing', label: 'showing drawing', interruptsIdle: true },
   play_ball: { handler: 'mi_invite_ball', label: 'playing with the ball', interruptsIdle: true },
+  visit_carousel: { handler: 'spin_carousel_watch', label: 'winding the carousel', interruptsIdle: true },
   wave_user: { handler: 'mi_greet_wave', label: 'waving hello', interruptsIdle: true },
-  rest: { handler: 'rest_picnic_blanket', label: 'resting on the blanket', interruptsIdle: true },
+  rest: { handler: 'rest_picnic_blanket|sit_bench', label: 'resting quietly', interruptsIdle: true },
 };
 
 export interface ParsedSlot1Directives {
@@ -205,13 +207,26 @@ const INTENT_ALIASES: Record<string, Slot1DirectiveIntent> = {
   draw_easel: 'sketch_easel',
   draw_on_easel: 'sketch_easel',
   use_easel: 'sketch_easel',
+  look_at_easel: 'sketch_easel',
+  paint_easel: 'sketch_easel',
   ball: 'play_ball',
   kick_ball: 'play_ball',
+  kick_the_ball: 'play_ball',
+  roll_ball: 'play_ball',
+  look_at_ball: 'play_ball',
   invite_ball: 'play_ball',
   chimes: 'visit_chimes',
   play_chimes: 'visit_chimes',
   carousel: 'visit_carousel',
   wind_carousel: 'visit_carousel',
+  spin_carousel: 'visit_carousel',
+  play_carousel: 'visit_carousel',
+  look_at_carousel: 'visit_carousel',
+  watch_carousel: 'visit_carousel',
+  turn_carousel: 'visit_carousel',
+  start_carousel: 'visit_carousel',
+  carousel_music: 'visit_carousel',
+  music_box: 'visit_carousel',
   back_off: 'keep_distance',
   distance: 'keep_distance',
   rest_sleep: 'rest',

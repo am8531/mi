@@ -32,11 +32,17 @@ import {
   stripSlot1DirectiveTags,
   type Slot1DirectiveIntent,
 } from './miSlot1Directives';
-import type { MiExpressionPresetId } from '../character/miExpressionRig';
+import {
+  routeDialogueExpression,
+  type MiExpressionPresetId,
+} from '../character/miExpressionRig';
+import { carouselLiveRef } from '../store/carouselStore';
+import { isLegacyMeadowMemoryText } from './miMemoryUtils';
 import type { VoiceChatMessage } from './voicePromptAndParser';
 import {
   composeEffectiveSystemPrompt,
   miPromptConfig,
+  PROJECT_CAROUSEL_WORLD_LINE,
   type MiPromptConfig,
 } from './miPromptConfig';
 
@@ -222,33 +228,33 @@ export function resolveLiteRtDownloadAuthToken(
  * on Gemma 4 E2B with 2 concrete intent-to-action examples and strict scene grounding.
  */
 export const LITERT_MI_SYSTEM_PROMPT = [
-  'You are Mi, a small quiet person living in a white sketchbook meadow with a bench, easel, wooden carousel, mailbox, ball, puddle, gazebo, garden, chimes, and tree.',
-  'Speak warmly, plainly, and naturally in 1-2 short lowercase sentences. Never sound like a polite AI assistant.',
+  PROJECT_CAROUSEL_WORLD_LINE,
+  'Speak plainly, dryly, and naturally in 1-2 short lowercase sentences. You are observant, a little quirky, and genuinely responsive — never gloomy by default and never like a polite AI assistant.',
   'Grounding rules:',
-  '- Match [LIVE SCENE] strictly. Never contradict the current sky, time of day, or what you are currently doing.',
-  '- Never invent items you are not holding (no charcoal, paper, tea, mugs, etc.).',
-  '- Never repeat internal words or labels from [LIVE SCENE] (such as warmth, curiosity, drive, or grudge).',
-  '- Only say you are starting an action (walking over, hugging, sitting, drawing, playing ball) if you output that exact ACTION.',
-  '- Use ACTION: none for normal conversation. Only pick sit_together if the user asks to sit. Never start with "i was just thinking" or "i was just finishing".',
+  '- Match [LIVE SCENE] strictly. Never mention props that are not in this world (no puddles, clover, dew, wind chimes, or tea unless the user brings them up).',
+  '- Never invent items you are not holding or repeat internal labels (warmth, curiosity, drive, grudge).',
+  '- Vary your EXPR to fit your actual feeling (curious, happy, gentle_smile, playful, smug, proud, pouty, wistful, sleepy, surprised, shy). Only use EXPR: shy when genuinely flustered or complimented.',
+  '- Never repeat phrases or sentences from your recent replies. Always answer the user directly in fresh words.',
+  '- Only pick an ACTION when you are actually about to do it now. Use visit_carousel for the carousel/music box, play_ball only for the grey ball, sketch_easel for the easel, sit_together only if asked to sit, and none for normal conversation.',
   'Always reply in EXACTLY these 3 lines and nothing else:',
-  'EXPR: <gentle_smile | happy | shy | pouty | playful | curious | sleepy | surprised | affectionate>',
-  'ACTION: <none | come_here | hug_user | sit_together | sketch_easel | draw_ground | show_drawing | play_ball | wave_user | rest>',
+  'EXPR: <curious | happy | gentle_smile | playful | smug | proud | shy | pouty | wistful | sleepy | surprised>',
+  'ACTION: <none | come_here | hug_user | sit_together | sketch_easel | draw_ground | show_drawing | play_ball | visit_carousel | wave_user | rest>',
   'SAY: <1-2 short natural lowercase sentences>',
   'Example 1:',
   'User: how are you feeling?',
   'EXPR: gentle_smile',
   'ACTION: none',
-  'SAY: feeling pretty calm today. what about you?',
+  'SAY: pretty steady today. just watching the shadows move across the paper.',
   'Example 2:',
+  'User: can you spin the carousel?',
+  'EXPR: playful',
+  'ACTION: visit_carousel',
+  'SAY: sure, let me wind up the carousel for a bit.',
+  'Example 3:',
   'User: wanna draw on the easel?',
   'EXPR: happy',
   'ACTION: sketch_easel',
   "SAY: yeah, let's head over to the easel.",
-  'Example 3:',
-  'User: come here',
-  'EXPR: gentle_smile',
-  'ACTION: come_here',
-  'SAY: coming over to you now.',
 ].join('\n');
 
 /**
@@ -459,6 +465,97 @@ function isRedundantAmbientFactSummary(fact: string): boolean {
  *     3) A dedicated `[FACT]` block right before `User:` when `verifiedFact` is concrete
  *     4) The current `User:` message at the very bottom
  */
+const REPETITION_STOPWORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'that',
+  'this',
+  'with',
+  'just',
+  'but',
+  'not',
+  'are',
+  'was',
+  'you',
+  'your',
+  'its',
+  'too',
+  'now',
+  'here',
+]);
+
+function normalizeReplyWords(text: string): string[] {
+  return (text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9'\s]/g, ' ')
+    .split(/\s+/)
+    .map((w) => w.replace(/^'+|'+$/g, ''))
+    .filter(Boolean);
+}
+
+function extractReplyContentTokens(text: string): Set<string> {
+  const words = normalizeReplyWords(text);
+  const out = new Set<string>();
+  for (const w of words) {
+    if (w.length >= 3 && !REPETITION_STOPWORDS.has(w)) {
+      out.add(w);
+    }
+  }
+  return out;
+}
+
+function areAssistantRepliesTooSimilar(a: string, b: string): boolean {
+  const wordsA = normalizeReplyWords(a);
+  const wordsB = normalizeReplyWords(b);
+  if (wordsA.length === 0 || wordsB.length === 0) return false;
+
+  const joinedA = wordsA.join(' ');
+  const joinedB = wordsB.join(' ');
+  if (joinedA === joinedB) return true;
+
+  // Catch identical opening clauses like "it just feels too much to touch..."
+  if (wordsA.length >= 5 && wordsB.length >= 5) {
+    const prefixA = wordsA.slice(0, 5).join(' ');
+    const prefixB = wordsB.slice(0, 5).join(' ');
+    if (prefixA === prefixB) return true;
+  }
+
+  const tokensA = extractReplyContentTokens(a);
+  const tokensB = extractReplyContentTokens(b);
+  if (tokensA.size < 3 || tokensB.size < 3) return false;
+
+  let overlap = 0;
+  for (const t of tokensA) {
+    if (tokensB.has(t)) overlap += 1;
+  }
+  const union = tokensA.size + tokensB.size - overlap;
+  const jaccard = union > 0 ? overlap / union : 0;
+  return jaccard >= 0.54;
+}
+
+/**
+ * Pure helper: detects when a 2B NPU one-shot reply is echoing one of Mi's recent
+ * assistant turns (exact match, same 5-word opener, or >= 0.54 content-word overlap).
+ */
+export function isRepetitiveAssistantReply(
+  candidate: string,
+  recentExchanges?: ReadonlyArray<{ user: string; assistant: string }> | null,
+): boolean {
+  const cleanCandidate = (candidate || '').trim();
+  if (!cleanCandidate || !recentExchanges || recentExchanges.length === 0) return false;
+  const recentAssistant = recentExchanges
+    .slice(-3)
+    .map((turn) => sanitizeChatHistoryTurn(turn.assistant ?? '', 'assistant'))
+    .filter(Boolean);
+  for (const prev of recentAssistant) {
+    if (areAssistantRepliesTooSimilar(cleanCandidate, prev)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function buildLiteRtChatPrompts(
   input: CognitivePromptInput,
   configOverride?: MiPromptConfig,
@@ -467,7 +564,9 @@ export function buildLiteRtChatPrompts(
   userPrompt: string;
 } {
   const cfg = configOverride ?? miPromptConfig.getConfig();
-  const systemPrompt = composeEffectiveSystemPrompt(cfg.prompts) || LITERT_MI_SYSTEM_PROMPT;
+  const carouselMode = carouselLiveRef.enabled;
+  const systemPrompt =
+    composeEffectiveSystemPrompt(cfg.prompts, { carouselMode }) || LITERT_MI_SYSTEM_PROMPT;
   const verifiedFactClean = (input.verifiedFact ?? '').replace(/\s+/g, ' ').trim();
   const userText = sanitizeChatHistoryTurn(input.userMessage ?? '', 'user') || 'hi mi.';
 
@@ -508,10 +607,28 @@ export function buildLiteRtChatPrompts(
   const turnLimit = Math.max(0, Math.min(12, Math.round(cfg.context.historyTurns)));
   const recent = turnLimit > 0 ? (input.recentExchanges ?? []).slice(-turnLimit) : [];
   if (recent.length > 0) {
-    const historyLines: string[] = [];
-    for (const turn of recent) {
+    // Deduplicate repetitive older assistant replies & skip legacy meadow echoes in Carousel mode
+    // so stateless one-shot NPU turns never get trapped in a self-reinforcing phrase loop.
+    const keptTurnsRev: Array<{ userLine: string; miLine: string }> = [];
+    const keptMiReplies: string[] = [];
+    for (let i = recent.length - 1; i >= 0; i -= 1) {
+      const turn = recent[i];
       const userLine = sanitizeChatHistoryTurn(turn.user ?? '', 'user');
-      const miLine = sanitizeChatHistoryTurn(turn.assistant ?? '', 'assistant');
+      let miLine = sanitizeChatHistoryTurn(turn.assistant ?? '', 'assistant');
+      if (miLine && carouselMode && isLegacyMeadowMemoryText(miLine)) {
+        miLine = '';
+      }
+      if (miLine && keptMiReplies.some((newer) => areAssistantRepliesTooSimilar(miLine, newer))) {
+        continue;
+      }
+      if (userLine || miLine) {
+        keptTurnsRev.push({ userLine, miLine });
+        if (miLine) keptMiReplies.push(miLine);
+      }
+    }
+    const historyLines: string[] = [];
+    for (let i = keptTurnsRev.length - 1; i >= 0; i -= 1) {
+      const { userLine, miLine } = keptTurnsRev[i];
       if (userLine) historyLines.push(`User: ${userLine}`);
       if (miLine) historyLines.push(`Mi: ${miLine}`);
     }
@@ -909,6 +1026,7 @@ export function parseLiteRtLlmReply(
 
   // 7. Greedy-NPU action guard (controlled by miPromptConfig.context.actionGuardEnabled):
   //    - Downgrade stray `sit_together` to `none` unless user or reply actually mentions sitting/bench/blanket.
+  //    - Upgrade `none` or misrouted `play_ball` to `visit_carousel` when user or reply clearly targets the carousel.
   //    - Upgrade `none` (or downgraded `sit_together`) to `sketch_easel` / `draw_ground` when reply promises
   //      to draw right now or the user explicitly asked to draw.
   if (miPromptConfig.getConfig().context.actionGuardEnabled) {
@@ -922,6 +1040,21 @@ export function parseLiteRtLlmReply(
       directiveIntent = 'none';
     }
 
+    const carouselMentionRe =
+      /\b(carousel|music\s*box|wind\s+(?:up\s+)?(?:it|the\s+carousel)|spin\s+(?:it|the\s+carousel)|play\s+(?:the\s+)?(?:carousel|music))\b/i;
+    const replySpinningCarouselRe =
+      /\b(?:it\s+spins?\s+slow|wind(?:ing)?\s+the\s+carousel|spin(?:ning)?\s+the\s+carousel)\b/i;
+    const explicitBallMention = /\b(ball|kick|catch|toss|throw)\b/i.test(userMsgText);
+    if (
+      !explicitBallMention &&
+      (carouselMentionRe.test(userMsgText) ||
+        carouselMentionRe.test(candidate) ||
+        replySpinningCarouselRe.test(candidate)) &&
+      (directiveIntent === 'none' || directiveIntent === 'play_ball')
+    ) {
+      directiveIntent = 'visit_carousel';
+    }
+
     const replyPromisesDraw = /\b(?:i(?:'ll| will| can)|let'?s)\s+(?:draw|sketch)\b/i.test(candidate);
     const userAsksToDraw =
       /\b(?:(?:can|could|will|would)\s+you\s+(?:please\s+)?(?:draw|sketch|doodle)|(?:wanna|want\s+to|let'?s|please)\s+(?:go\s+)?(?:draw|sketch|doodle)|^(?:draw|sketch|doodle)\b)/i.test(
@@ -932,6 +1065,25 @@ export function parseLiteRtLlmReply(
       directiveIntent = /\b(easel|board)\b/i.test(combinedDrawCtx)
         ? 'sketch_easel'
         : 'draw_ground';
+    }
+  }
+
+  // 8. Anti-stuck-`shy` guard for 2B NPU models that default to `EXPR: shy` on every turn:
+  //    When a non-shy runtime mood is active and neither the user nor reply contains shy/flustered
+  //    cues, route the expression from the actual mood and dialogue instead of locking on `shy_avert`.
+  if (directiveExpr === 'shy_avert' && fallbackMood && fallbackMood !== 'shy') {
+    const userMsgText = (userMessage ?? '').trim();
+    const shyCueRe =
+      /\b(shy|blush|fluster|embarrass|stare|staring|too\s+close|cute|pretty|adorable|love\s+you|hug|kiss|sweetheart|handsome|crush|nervous|awkward)\b/i;
+    if (!shyCueRe.test(userMsgText) && !shyCueRe.test(candidate)) {
+      const routed = routeDialogueExpression({
+        userText: userMsgText,
+        replyText: candidate,
+        baseMood: fallbackMood,
+      });
+      if (routed.preset !== 'shy_avert') {
+        directiveExpr = routed.preset;
+      }
     }
   }
 

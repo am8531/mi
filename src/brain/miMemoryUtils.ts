@@ -280,24 +280,58 @@ export function selectTopRelevantMemories(
   return scored.slice(0, limit).map((s) => s.item);
 }
 
+const LEGACY_MEADOW_MEMORY_RE =
+  /\b(clover|dew\s+on|meadow\s+grass|puddle|wind\s+chimes?|picnic\s+blanket|telescope|ko-?fi)\b/i;
+
+/**
+ * Returns true when a memory string contains Legacy Meadow props/imagery
+ * (e.g. clover, dew, puddles, wind chimes) that do not exist in Project Carousel.
+ */
+export function isLegacyMeadowMemoryText(text: string): boolean {
+  if (!text || typeof text !== 'string') return false;
+  return LEGACY_MEADOW_MEMORY_RE.test(text);
+}
+
+/**
+ * Clips text cleanly at a word boundary without chopping words mid-syllable.
+ */
+export function clipAtWordBoundary(text: string, maxChars: number): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxChars) return clean;
+  const budget = Math.max(8, maxChars - 1);
+  const sliced = clean.slice(0, budget);
+  const lastSpace = sliced.lastIndexOf(' ');
+  const cut = lastSpace >= Math.floor(budget * 0.55) ? sliced.slice(0, lastSpace) : sliced;
+  return `${cut.replace(/[,;:\-–—]+$/, '').trim()}…`;
+}
+
 export function formatTopMemoriesForHeader(
   items: MemoryItem[],
   queryText: string,
   extraRecalled?: string | null,
   limit = 3,
+  options?: { excludeLegacyMeadow?: boolean },
 ): string | null {
-  const top = selectTopRelevantMemories(items, queryText, limit);
+  const excludeLegacy = Boolean(options?.excludeLegacyMeadow);
+  const filteredItems = excludeLegacy
+    ? items.filter((m) => !isLegacyMeadowMemoryText(m.text))
+    : items;
+  const top = selectTopRelevantMemories(filteredItems, queryText, limit);
   const snippets: string[] = [];
-  if (extraRecalled && extraRecalled.trim()) {
-    snippets.push(extraRecalled.trim().slice(0, 44));
+  if (
+    extraRecalled &&
+    extraRecalled.trim() &&
+    (!excludeLegacy || !isLegacyMeadowMemoryText(extraRecalled))
+  ) {
+    snippets.push(clipAtWordBoundary(extraRecalled, 78));
   }
   for (const m of top) {
-    const clean = m.text.trim().slice(0, 44);
+    const clean = clipAtWordBoundary(m.text, 78);
     if (!clean) continue;
     const dup = snippets.some((s) => computeMemorySimilarity(s, clean) >= MEMORY_DEDUP_THRESHOLD);
     if (!dup) snippets.push(clean);
     if (snippets.length >= limit) break;
   }
   if (snippets.length === 0) return null;
-  return snippets.join(' / ').slice(0, 132);
+  return clipAtWordBoundary(snippets.join(' / '), 168);
 }

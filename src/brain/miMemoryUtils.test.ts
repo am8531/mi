@@ -2,11 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { MemoryItem } from '../types';
 import {
+  clipAtWordBoundary,
   MEMORY_DEDUP_THRESHOLD,
   computeCosineSimilarity,
   computeMemorySimilarity,
   deduplicateMemoryList,
   formatTopMemoriesForHeader,
+  isLegacyMeadowMemoryText,
   selectTopRelevantMemories,
   upsertDeduplicatedMemory,
 } from './miMemoryUtils';
@@ -79,4 +81,27 @@ test('selectTopRelevantMemories and formatTopMemoriesForHeader cap strictly at t
   assert.ok(formatted);
   assert.ok(formatted.includes('likes rain'));
   assert.ok(formatted.split(' / ').length <= 3);
+});
+
+test('clipAtWordBoundary avoids mid-word chops and excludeLegacyMeadow filters clover/chimes memories', () => {
+  const clipped = clipAtWordBoundary(
+    'the way the light caught the dew on the clover near the stream',
+    44,
+  );
+  assert.ok(!clipped.endsWith('clov'), `should not chop mid-word: ${clipped}`);
+  assert.ok(clipped.length <= 44);
+
+  assert.equal(isLegacyMeadowMemoryText('the way the light caught the dew on the clover'), true);
+  assert.equal(isLegacyMeadowMemoryText('she wound the mini carousel beside the easel'), false);
+
+  const mixed: MemoryItem[] = [
+    { id: '1', text: 'the way the light caught the dew on the clover', kind: 'fact', createdAt: 2000 },
+    { id: '2', text: 'she wound the mini carousel beside the gazebo bench', kind: 'fact', createdAt: 1000 },
+  ];
+  const filtered = formatTopMemoriesForHeader(mixed, 'tell me about the light', null, 3, {
+    excludeLegacyMeadow: true,
+  });
+  assert.ok(filtered);
+  assert.match(filtered, /mini carousel/);
+  assert.doesNotMatch(filtered, /clover/);
 });

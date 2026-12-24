@@ -18,6 +18,7 @@ import type { CortexMoeTrait } from './miBuiltInCortex';
 import type { WorkerHomeostaticDrives } from './miBrainWorkerKernel';
 import { estimateTokenCount } from './voicePromptAndParser';
 import { miPromptConfig } from './miPromptConfig';
+import { clipAtWordBoundary, isLegacyMeadowMemoryText } from './miMemoryUtils';
 
 export type SensoryEventKind =
   | 'touch_caress'
@@ -98,6 +99,8 @@ export interface SensoryWorldPacketInput {
   includeNearbyProps?: boolean;
   includeMood?: boolean;
   includeMemories?: boolean;
+  /** When true (Project Carousel world), skips Legacy Meadow memories (dew/clover/chimes/puddle). */
+  excludeLegacyMeadow?: boolean;
 }
 
 export interface SensoryWorldPacketOutput {
@@ -115,11 +118,7 @@ const DEFAULT_SENSORY_WINDOW_MS = 60_000;
 const DEFAULT_MAX_PACKET_CHARS = 920; // Compact ~140–220 token budget for fast NPU chat turns
 
 function cleanLine(text: string, maxChars: number): string {
-  const normalized = (text || '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
-  if (!normalized) return '';
-  return normalized.length <= maxChars
-    ? normalized
-    : `${normalized.slice(0, Math.max(8, maxChars - 1)).trim()}…`;
+  return clipAtWordBoundary(text, maxChars);
 }
 
 /**
@@ -216,6 +215,7 @@ export function describeMiActivityPlainEnglish(rawActivity: string): string {
   if (key === 'walking_to_user') return 'walking toward the user';
   if (key === 'walking_to_bench') return 'walking to the bench';
   if (key === 'walking_to_ball') return 'walking toward the ball';
+  if (key === 'walking_to_carousel') return 'walking toward the carousel';
   if (key === 'walking_to_picnic') return 'walking to the picnic blanket';
   if (key === 'walking') return 'walking across the meadow';
   if (key === 'sketching_easel' || (key.includes('easel') && (key.includes('draw') || key.includes('sketch')))) {
@@ -406,8 +406,10 @@ export function buildSensoryWorldPacket(
 
   const combinedMemories: string[] = [];
   if (includeMemories) {
+    const excludeLegacyMeadow = Boolean(input.excludeLegacyMeadow);
     const seenMem = new Set<string>();
     const pushMem = (raw: string) => {
+      if (excludeLegacyMeadow && isLegacyMeadowMemoryText(raw)) return;
       const cleaned = cleanLine(raw, 72);
       if (!cleaned) return;
       const key = cleaned.toLowerCase();

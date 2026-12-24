@@ -129,7 +129,7 @@ test('buildLiteRtChatPrompts injects Live Scene packet and simplified grounded 3
   assert.doesNotMatch(res.systemPrompt, /THOUGHT:/);
   assert.doesNotMatch(res.systemPrompt, /MEM:/);
   assert.match(res.systemPrompt, /wanna draw on the easel\?/);
-  assert.match(res.systemPrompt, /come here/);
+  assert.match(res.systemPrompt, /visit_carousel/);
 });
 
 test('MiBrainWorkerKernel nudge_drives strictly clamps reflection shifts to +/-0.08', () => {
@@ -196,10 +196,10 @@ test('Stateless LiteRT-LM chat uses generateOneShot and rolling 6-8 sanitized tu
   // Exactly ONE fresh [LIVE SCENE] block in the prompt
   const sceneMatches = built.userPrompt.match(/\[LIVE SCENE\]/g) ?? [];
   assert.equal(sceneMatches.length, 1);
-  // Rolling window keeps last 6 turns (turns 5..10), drops turns 1..4
+  // Rolling window keeps last 5 turns (turns 6..10), drops turns 1..5
   assert.doesNotMatch(built.userPrompt, /turn 1 hello/);
-  assert.doesNotMatch(built.userPrompt, /turn 4 hello/);
-  assert.match(built.userPrompt, /turn 5 hello/);
+  assert.doesNotMatch(built.userPrompt, /turn 5 hello/);
+  assert.match(built.userPrompt, /turn 6 hello/);
   assert.match(built.userPrompt, /turn 10 hello/);
   // Zero leaked tags, thoughts, old sunset headers, or raw snake_case enum tokens in history
   assert.doesNotMatch(built.userPrompt, /golden sunset|hug_user|sleepy_drowsy|<\|thought\|>|EXPR:|ACTION:/);

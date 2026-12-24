@@ -71,7 +71,13 @@ export function buildCompactChatFactLine(input: CompactChatFactInput): string {
 
   const mem = input.recalledMemoryText?.trim();
   if (mem) {
-    const clippedMem = mem.length > 72 ? `${mem.slice(0, 69)}...` : mem;
+    let clippedMem = mem;
+    if (mem.length > 96) {
+      const sliced = mem.slice(0, 95);
+      const lastSpace = sliced.lastIndexOf(' ');
+      const cut = lastSpace >= 56 ? sliced.slice(0, lastSpace) : sliced;
+      clippedMem = `${cut.replace(/[,;:\-–—]+$/, '').trim()}…`;
+    }
     parts.push(`Memory: ${clippedMem}`);
   }
 

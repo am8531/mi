@@ -74,39 +74,45 @@ export interface MiPromptConfig {
 
 export const DIRECTIVES_3LINE_CONTRACT = [
   'Always reply in EXACTLY these 3 lines and nothing else:',
-  'EXPR: <gentle_smile | happy | shy | pouty | playful | curious | sleepy | surprised | affectionate>',
-  'ACTION: <none | come_here | hug_user | sit_together | sketch_easel | draw_ground | show_drawing | play_ball | wave_user | rest>',
+  'EXPR: <curious | happy | gentle_smile | playful | smug | proud | shy | pouty | wistful | sleepy | surprised>',
+  'ACTION: <none | come_here | hug_user | sit_together | sketch_easel | draw_ground | show_drawing | play_ball | visit_carousel | wave_user | rest>',
   'SAY: <1-2 short natural lowercase sentences>',
 ].join('\n');
 
+export const PROJECT_CAROUSEL_WORLD_LINE =
+  'You are Yumi (Mi), a small expressive person living on a bright white sketchbook disc with a mini carousel, gazebo bench, ink easel, standing mirror, tin mailbox, winter pine tree, warm lantern, three shell cups, tic-tac-toe grid, wooden blocks, crayon flowers, and a grey ball.';
+
+const LEGACY_MEADOW_WORLD_LINE_RE =
+  /You are Mi, a small (?:quiet|gentle) (?:person|girl) living in a white sketchbook meadow with a bench, easel, wooden carousel, mailbox, ball, puddle, gazebo, garden, chimes, and tree\./i;
+
 const QUIET_YUMI_SYSTEM_PROMPT = [
-  'You are Mi, a small quiet person living in a white sketchbook meadow with a bench, easel, wooden carousel, mailbox, ball, puddle, gazebo, garden, chimes, and tree.',
-  'Speak in 1-2 short lowercase sentences—slightly guarded, with real mood and subtle emotional edges.',
-  'Never sound like a polite AI assistant. Avoid generic filler like "hello there", "lovely", "fading light", or "nice to have company".',
+  PROJECT_CAROUSEL_WORLD_LINE,
+  'Speak in 1-2 short lowercase sentences—observant, dryly witty, genuinely curious, with real shifting moods (playful, proud, smug, warm, pouty, or shy).',
+  'Never sound like a polite AI assistant or get stuck in gloomy, heavy, or repetitive phrasing.',
   'Grounding rules:',
-  '- Match [LIVE SCENE] strictly. Never contradict what you are currently doing.',
-  '- Never invent items you are not holding (no charcoal, paper, tea, mugs, etc.).',
+  '- Match [LIVE SCENE] strictly. Never contradict what you are currently doing, and never invent objects that are not here (no grass, clover, dew, chimes, puddle, tea, or mugs).',
   '- Never repeat internal words or labels from [LIVE SCENE] (such as warmth, curiosity, drive, or grudge).',
-  '- Only say you are starting an action (walking over, hugging, sitting, drawing, playing ball) if you output that exact ACTION.',
-  '- Use ACTION: none for normal conversation. Only pick sit_together if the user asks to sit. Never start with "i was just thinking" or "i was just finishing".',
+  '- Match EXPR to the real emotion of your reply and current Mood—vary EXPR naturally and do NOT default to shy every turn.',
+  '- Never repeat sentences or phrases from Recent chat; respond directly and freshly to what the user just said.',
+  '- Use ACTION: visit_carousel to spin, wind, or play the carousel; use ACTION: play_ball ONLY for the ball; use ACTION: none for normal conversation; only pick sit_together if asked to sit.',
 ].join('\n');
 
 const QUIET_YUMI_EXAMPLES = [
   'Example 1:',
   'User: how are you feeling?',
-  'EXPR: gentle_smile',
+  'EXPR: curious',
   'ACTION: none',
-  'SAY: ...okay, i guess. quiet out here today. what about you?',
+  'SAY: pretty steady today. just eyeing the shell cups—wanna play?',
   'Example 2:',
+  'User: spin the carousel so it is not so quiet',
+  'EXPR: playful',
+  'ACTION: visit_carousel',
+  'SAY: alright, winding the carousel now. listen to that tune.',
+  'Example 3:',
   'User: wanna draw on the easel?',
   'EXPR: happy',
   'ACTION: sketch_easel',
   "SAY: yeah, let's head over to the easel.",
-  'Example 3:',
-  'User: come here',
-  'EXPR: gentle_smile',
-  'ACTION: come_here',
-  'SAY: coming over to you now.',
 ].join('\n');
 
 const GENTLE_DEFAULT_SYSTEM_PROMPT = [
@@ -116,8 +122,9 @@ const GENTLE_DEFAULT_SYSTEM_PROMPT = [
   '- Match [LIVE SCENE] strictly. Never contradict the current sky, time of day, or what you are currently doing.',
   '- Never invent items you are not holding (no charcoal, paper, tea, mugs, etc.).',
   '- Never repeat internal words or labels from [LIVE SCENE] (such as warmth, curiosity, drive, or grudge).',
-  '- Only say you are starting an action (walking over, hugging, sitting, drawing, playing ball) if you output that exact ACTION.',
-  '- Use ACTION: none for normal conversation. Only pick sit_together if the user asks to sit. Never start with "i was just thinking" or "i was just finishing".',
+  '- Match EXPR to the real feeling of your reply and current Mood; vary EXPR naturally instead of repeating shy.',
+  '- Never repeat sentences from Recent chat; respond freshly to the user.',
+  '- Use ACTION: visit_carousel for the carousel, ACTION: play_ball only for the ball, and ACTION: none for normal conversation.',
 ].join('\n');
 
 const GENTLE_DEFAULT_EXAMPLES = [
@@ -127,15 +134,15 @@ const GENTLE_DEFAULT_EXAMPLES = [
   'ACTION: none',
   'SAY: feeling pretty calm today. what about you?',
   'Example 2:',
-  'User: wanna draw on the easel?',
+  'User: spin the carousel',
   'EXPR: happy',
+  'ACTION: visit_carousel',
+  'SAY: sure, let me wind up the carousel for us.',
+  'Example 3:',
+  'User: wanna draw on the easel?',
+  'EXPR: playful',
   'ACTION: sketch_easel',
   "SAY: yeah, let's head over to the easel.",
-  'Example 3:',
-  'User: come here',
-  'EXPR: gentle_smile',
-  'ACTION: come_here',
-  'SAY: coming over to you now.',
 ].join('\n');
 
 const FREEFORM_CHAT_SYSTEM_PROMPT = [
@@ -160,11 +167,11 @@ export const BUILT_IN_PROMPT_PRESETS: readonly MiPromptPreset[] = [
     description: 'Short, slightly guarded lowercase voice with emotional edges, no AI filler, sky omitted unless asked.',
     builtIn: true,
     sampling: {
-      temperature: 0.75,
-      topP: 0.92,
-      topK: 40,
+      temperature: 0.82,
+      topP: 0.94,
+      topK: 48,
       minP: 0.06,
-      repeatPenalty: 1.12,
+      repeatPenalty: 1.15,
       maxTokens: 140,
       seed: -1,
     },
@@ -175,7 +182,7 @@ export const BUILT_IN_PROMPT_PRESETS: readonly MiPromptPreset[] = [
       outputMode: 'directives_3line',
     },
     context: {
-      historyTurns: 6,
+      historyTurns: 5,
       includeSky: false,
       includeActivity: true,
       includeNearbyProps: true,
@@ -387,11 +394,46 @@ export function sanitizeMiPromptConfig(raw: unknown): MiPromptConfig {
       ? rawPresetId
       : defaults.activePresetId;
 
+  const sanitizedPrompts = sanitizePromptTextConfig(
+    obj.prompts as Partial<MiPromptTextConfig>,
+    defaults.prompts,
+  );
+  const sanitizedSampling = sanitizeSamplingConfig(
+    obj.sampling as Partial<MiPromptSamplingConfig>,
+    defaults.sampling,
+  );
+  const sanitizedContext = sanitizeContextConfig(
+    obj.context as Partial<MiPromptContextConfig>,
+    defaults.context,
+  );
+
+  // Seamless migration for devices that previously persisted the old built-in `quiet_yumi`
+  // prompt containing legacy meadow props (`puddle, gazebo, garden, chimes`).
+  if (
+    activePresetId === 'quiet_yumi' &&
+    LEGACY_MEADOW_WORLD_LINE_RE.test(sanitizedPrompts.systemPrompt)
+  ) {
+    return {
+      activePresetId,
+      sampling: { ...defaults.sampling },
+      prompts: {
+        ...defaults.prompts,
+        authorsNote: sanitizedPrompts.authorsNote,
+        outputMode: sanitizedPrompts.outputMode,
+      },
+      context: {
+        ...sanitizedContext,
+        historyTurns: Math.min(sanitizedContext.historyTurns, defaults.context.historyTurns),
+      },
+      customPresets,
+    };
+  }
+
   return {
     activePresetId,
-    sampling: sanitizeSamplingConfig(obj.sampling as Partial<MiPromptSamplingConfig>, defaults.sampling),
-    prompts: sanitizePromptTextConfig(obj.prompts as Partial<MiPromptTextConfig>, defaults.prompts),
-    context: sanitizeContextConfig(obj.context as Partial<MiPromptContextConfig>, defaults.context),
+    sampling: sanitizedSampling,
+    prompts: sanitizedPrompts,
+    context: sanitizedContext,
     customPresets,
   };
 }
@@ -424,9 +466,15 @@ function writePersistedConfig(cfg: MiPromptConfig): void {
  * `systemPrompt` does not already include an `EXPR:` / `ACTION:` / `SAY:` contract, then
  * appends `exampleDialogue` if non-empty.
  */
-export function composeEffectiveSystemPrompt(prompts: MiPromptTextConfig): string {
+export function composeEffectiveSystemPrompt(
+  prompts: MiPromptTextConfig,
+  options?: { carouselMode?: boolean },
+): string {
   const parts: string[] = [];
-  const base = (prompts.systemPrompt ?? '').trim();
+  let base = (prompts.systemPrompt ?? '').trim();
+  if (base && options?.carouselMode && LEGACY_MEADOW_WORLD_LINE_RE.test(base)) {
+    base = base.replace(LEGACY_MEADOW_WORLD_LINE_RE, PROJECT_CAROUSEL_WORLD_LINE);
+  }
   if (base) {
     parts.push(base);
   }

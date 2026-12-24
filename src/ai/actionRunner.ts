@@ -46,7 +46,10 @@ import {
 import { onnxSenses } from '../brain/onnxSenses';
 import { formatNativeModelBadgeName, miNativeLlm } from '../brain/miNativeLlm';
 import { miActiveInference } from '../brain/miActiveInference';
-import { formatTopMemoriesForHeader } from '../brain/miMemoryUtils';
+import {
+  formatTopMemoriesForHeader,
+  isLegacyMeadowMemoryText,
+} from '../brain/miMemoryUtils';
 import { miWorkingMemory } from '../brain/miWorkingMemory';
 import { miDistillationStore } from '../brain/miDistillationStore';
 import { miPresence } from '../brain/miPresence';
@@ -789,6 +792,7 @@ class ActionRunner {
       params.cleanInput,
       null,
       3,
+      { excludeLegacyMeadow: carouselLiveRef.enabled },
     );
     const returnNote = miPresence.peekReturnNote();
 
@@ -1003,13 +1007,19 @@ class ActionRunner {
       const memRecordsSlot1 = normalizeMemoryItemsToRecords(stNow.memories);
       miBrainWorker.syncMemories(memRecordsSlot1);
       const semanticResSlot1 = await miBrainWorker.queryMemoriesAsync(cleanInput, 4);
-      const semanticHitsSlot1 = semanticResSlot1.hits;
+      const excludeLegacy = carouselLiveRef.enabled;
+      const semanticHitsSlot1 = excludeLegacy
+        ? semanticResSlot1.hits.filter((h) => !isLegacyMeadowMemoryText(h.record.text))
+        : semanticResSlot1.hits;
       if (semanticHitsSlot1.length > 0) {
         miSemanticMemoryStore.recordRecall(cleanInput, semanticHitsSlot1);
       }
-      const recalledHits = queryVec
+      const rawRecalledHits = queryVec
         ? miWorldModel.retrieveRelevantMemories(queryVec, 3, 0.55)
         : [];
+      const recalledHits = excludeLegacy
+        ? rawRecalledHits.filter((h) => !isLegacyMeadowMemoryText(h.memory.text))
+        : rawRecalledHits;
       const recalledMem = recalledHits[0] && recalledHits[0].similarity >= 0.62
         ? recalledHits[0].memory
         : null;
@@ -1045,6 +1055,7 @@ class ActionRunner {
         cleanInput,
         semanticPromptSummary ?? recalledMem?.text ?? null,
         3,
+        { excludeLegacyMeadow: excludeLegacy },
       );
 
       const baseVerifiedFact = buildCompactChatFactLine({

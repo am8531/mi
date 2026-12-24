@@ -69,4 +69,11 @@ describe('miSlot1Directives structured parser & tag stripper', () => {
     assert.equal(unknown.cleanReply, 'hmm.');
     assert.equal(stripSlot1DirectiveTags('[expr:cozy_warm] hi!'), 'hi!');
   });
+
+  it('normalizes carousel aliases (look_at_carousel, spin_carousel, play_carousel) to visit_carousel', () => {
+    for (const alias of ['look_at_carousel', 'spin_carousel', 'play_carousel', 'carousel_music']) {
+      const parsed = parseSlot1Directives(`[intent:${alias}] winding it up.`);
+      assert.equal(parsed.intent, 'visit_carousel', `expected ${alias} -> visit_carousel`);
+    }
+  });
 });

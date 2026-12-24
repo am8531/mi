@@ -249,7 +249,7 @@ export function createDefaultPersistedData(): PersistedWorldData {
   const now = Date.now();
   return {
     version: 1,
-    mood: 'sad',
+    mood: 'curious',
     props: [
       {
         id: 'ball_welcome',
@@ -265,7 +265,7 @@ export function createDefaultPersistedData(): PersistedWorldData {
     memories: [
       {
         id: 'mem_init_1',
-        text: 'she lives in a quiet white paper world with an easel, a bench, a mailbox, a few rocks, and a ball.',
+        text: 'she lives on a white sketchbook disc with a mini carousel, easel, gazebo bench, mailbox, standing mirror, and grey ball.',
         kind: 'fact',
         createdAt: now,
       },
@@ -273,8 +273,8 @@ export function createDefaultPersistedData(): PersistedWorldData {
     diary: [
       {
         id: 'diary_init_1',
-        text: 'one ball. one bench. one mailbox. one easel. ...and you.',
-        mood: 'sad',
+        text: 'one carousel. one easel. one mirror. one mailbox. ...and you.',
+        mood: 'curious',
         createdAt: now,
       },
     ],

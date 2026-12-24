@@ -46,6 +46,7 @@ import {
   formatSlot1AcceleratorBadge,
   isLiteRtLlmFilename,
   isQualcommNpuLiteRtFilename,
+  isRepetitiveAssistantReply,
   LITERT_LLM_CATALOG,
   LITERT_MI_SYSTEM_PROMPT,
   MiLiteRtLlm,
@@ -76,6 +77,7 @@ export {
   formatSlot1AcceleratorBadge,
   isLiteRtLlmFilename,
   isQualcommNpuLiteRtFilename,
+  isRepetitiveAssistantReply,
   LITERT_LLM_CATALOG,
   LITERT_MI_SYSTEM_PROMPT,
   normalizeLiteRtLlmBackend,
@@ -1784,8 +1786,9 @@ class MiNativeLlmManager {
           genRes = await MiLiteRtLlm.generateOneShot(oneShotReq);
         }
 
-        const latencyMs = Math.max(1, Math.round(genRes.latencyMs || performance.now() - t0));
-        const rawText = String(genRes.text ?? genRes.rawText ?? '').trim();
+        let latencyMs = Math.max(1, Math.round(genRes.latencyMs || performance.now() - t0));
+        let rawText = String(genRes.text ?? genRes.rawText ?? '').trim();
+        let attemptUsed: 1 | 2 = 1;
         const resolvedBackend =
           normalizeSlot1ActiveBackend(genRes.backend ?? genRes.activeBackend) ??
           this.activeBackend ??
@@ -1806,7 +1809,7 @@ class MiNativeLlmManager {
           return null;
         }
 
-        const packet = parseLiteRtLlmReply(rawText, input.mood, input.userMessage);
+        let packet = parseLiteRtLlmReply(rawText, input.mood, input.userMessage);
         if (!packet) {
           this.liteRtChatTurnCount = 0;
           this.lastLatencyMs = latencyMs;
@@ -1816,6 +1819,42 @@ class MiNativeLlmManager {
           this.log('warn', 'LLM', `[LITERT-LM] ${this.lastError} (${latencyMs}ms)`);
           this.emit();
           return null;
+        }
+
+        // Anti-echo retry for stateless 2B NPU one-shot (LiteRT-LM does not expose repeatPenalty):
+        // If the reply echoes a recent turn, regenerate once with higher temperature and a fresh-reply cue.
+        if (
+          input.mode !== 'inspect' &&
+          isRepetitiveAssistantReply(packet.reply, input.recentExchanges)
+        ) {
+          const retryT0 = performance.now();
+          const retryRes = await MiLiteRtLlm.generateOneShot({
+            ...oneShotReq,
+            prompt: `${userPrompt}\n\n[FRESH REPLY]\nDo NOT repeat phrases or sentences from your recent replies. Answer the user's latest message directly in fresh, natural words with an expression that fits your current mood.`,
+            temperature: Math.min(1.15, Number((sampling.temperature + 0.22).toFixed(2))),
+            topK: Math.max(56, sampling.topK),
+            seed: -1,
+          });
+          if (!retryRes.skipped) {
+            const retryMs = Math.max(1, Math.round(retryRes.latencyMs || performance.now() - retryT0));
+            const retryRaw = String(retryRes.text ?? retryRes.rawText ?? '').trim();
+            const retryPacket = parseLiteRtLlmReply(retryRaw, input.mood, input.userMessage);
+            if (
+              retryPacket &&
+              retryPacket.reply.trim().length > 0 &&
+              retryPacket.reply.trim().toLowerCase() !== packet.reply.trim().toLowerCase()
+            ) {
+              packet = retryPacket;
+              rawText = retryRaw;
+              latencyMs += retryMs;
+              attemptUsed = 2;
+              this.log(
+                'info',
+                'LLM',
+                `[LITERT-LM] Repetitive reply detected — regenerated fresh response (+${retryMs}ms).`,
+              );
+            }
+          }
         }
 
         this.liteRtChatTurnCount += 1;
@@ -1845,7 +1884,7 @@ class MiNativeLlmManager {
           modelKey: 'litertlm',
           modelLabel,
           badgeLabel,
-          attemptUsed: 1,
+          attemptUsed,
           httpStatus: 200,
         };
       } catch (err) {

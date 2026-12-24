@@ -6,9 +6,15 @@ import {
   BUILT_IN_PROMPT_PRESETS,
   composeEffectiveSystemPrompt,
   miPromptConfig,
+  PROJECT_CAROUSEL_WORLD_LINE,
+  sanitizeMiPromptConfig,
   sanitizeSamplingConfig,
 } from './miPromptConfig';
-import { buildLiteRtChatPrompts, parseLiteRtLlmReply } from './miLiteRtLlmBridge';
+import {
+  buildLiteRtChatPrompts,
+  isRepetitiveAssistantReply,
+  parseLiteRtLlmReply,
+} from './miLiteRtLlmBridge';
 import { buildSensoryWorldPacket } from './miSensoryContext';
 import { buildChatCompletionsRequestBody } from './miLlamaServerBridge';
 
@@ -17,15 +23,15 @@ test('miPromptConfig defaults to quiet_yumi and switches across all 3 built-in p
   const def = miPromptConfig.getConfig();
   assert.equal(BUILT_IN_PROMPT_PRESETS.length, 3);
   assert.equal(def.activePresetId, 'quiet_yumi');
-  assert.equal(def.sampling.temperature, 0.75);
-  assert.equal(def.sampling.topP, 0.92);
-  assert.equal(def.sampling.topK, 40);
+  assert.equal(def.sampling.temperature, 0.82);
+  assert.equal(def.sampling.topP, 0.94);
+  assert.equal(def.sampling.topK, 48);
   assert.equal(def.sampling.minP, 0.06);
-  assert.equal(def.sampling.repeatPenalty, 1.12);
+  assert.equal(def.sampling.repeatPenalty, 1.15);
   assert.equal(def.sampling.maxTokens, 140);
   assert.equal(def.sampling.seed, -1);
   assert.equal(def.context.includeSky, false);
-  assert.equal(def.context.historyTurns, 6);
+  assert.equal(def.context.historyTurns, 5);
   assert.equal(def.prompts.outputMode, 'directives_3line');
 
   assert.equal(miPromptConfig.loadPreset('gentle_default'), true);
@@ -221,4 +227,109 @@ test('MiLiteRtLlmPlugin.java plumbs topK, topP, temperature, and random/fixed se
   assert.match(src, /call\.getInt\("topK",\s*40\)/);
   assert.match(src, /call\.getFloat\("topP",\s*0\.95f\)/);
   assert.match(src, /call\.getInt\("seed",\s*-1\)/);
+});
+
+test('S25 Ultra log regressions: carousel routing, anti-stuck-shy, repetition detection, and legacy prompt migration', () => {
+  miPromptConfig.resetAllIncludingPresets();
+
+  // 1. Legacy persisted quiet_yumi config auto-migrates off Legacy Meadow props (puddle/chimes)
+  const migrated = sanitizeMiPromptConfig({
+    version: 1,
+    activePresetId: 'quiet_yumi',
+    prompts: {
+      systemPrompt:
+        'You are Mi, a small quiet girl living in a white sketchbook meadow with a bench, easel, wooden carousel, mailbox, ball, puddle, gazebo, garden, chimes, and tree.',
+      exampleDialogue: 'Example 1:\nUser: hi\nEXPR: shy',
+      outputMode: 'directives_3line',
+      authorsNote: '',
+    },
+    sampling: { temperature: 0.75, topP: 0.92, topK: 40, repeatPenalty: 1.12 },
+  });
+  assert.match(migrated.prompts.systemPrompt, /mini carousel/);
+  assert.doesNotMatch(migrated.prompts.systemPrompt, /puddle, gazebo, garden, chimes/);
+
+  // 2. composeEffectiveSystemPrompt adapts Legacy Meadow line when carouselMode is true
+  const adapted = composeEffectiveSystemPrompt(
+    {
+      systemPrompt:
+        'You are Mi, a small quiet person living in a white sketchbook meadow with a bench, easel, wooden carousel, mailbox, ball, puddle, gazebo, garden, chimes, and tree.\nSpeak gently.',
+      exampleDialogue: '',
+      outputMode: 'directives_3line',
+      authorsNote: '',
+    },
+    { carouselMode: true },
+  );
+  assert.ok(adapted.includes(PROJECT_CAROUSEL_WORLD_LINE));
+  assert.ok(adapted.includes('visit_carousel'));
+
+  // 3. ACTION: look_at_carousel maps to visit_carousel and stray play_ball on carousel chat upgrades to visit_carousel
+  const lookCarousel = parseLiteRtLlmReply(
+    'EXPR: curious\nACTION: look_at_carousel\nSAY: it spins slowly. maybe that will change things a little.',
+    'curious',
+    'look at the carousel',
+  );
+  assert.equal(lookCarousel?.directiveIntent, 'visit_carousel');
+
+  const misroutedBall = parseLiteRtLlmReply(
+    'EXPR: shy\nACTION: play_ball\nSAY: it spins slow. maybe we can wind the carousel.',
+    'curious',
+    'can you play the carousel music?',
+  );
+  assert.equal(misroutedBall?.directiveIntent, 'visit_carousel');
+
+  // 4. Degenerate EXPR: shy on non-shy mood without shy cues refines to mood/dialogue expression
+  const stuckShy = parseLiteRtLlmReply(
+    'EXPR: shy\nACTION: none\nSAY: the light is soft now. i can draw at the easel.',
+    'happy',
+    'want to draw something?',
+  );
+  assert.notEqual(stuckShy?.directiveExpr, 'shy_avert');
+
+  // Genuine shy compliment still allows shy_avert
+  const genuineShy = parseLiteRtLlmReply(
+    'EXPR: shy\nACTION: none\nSAY: ...stop calling me cute.',
+    'happy',
+    'you are so cute mi',
+  );
+  assert.equal(genuineShy?.directiveExpr, 'shy_avert');
+
+  // 5. Repetition detector catches S25 Ultra 2B NPU echo loops
+  assert.equal(
+    isRepetitiveAssistantReply(
+      'it just feels too much to touch. i watch it spin. i wish i could just stay still.',
+      [
+        {
+          user: 'try spinning it',
+          assistant: 'it just feels too much to touch. i watch it spin.',
+        },
+      ],
+    ),
+    true,
+  );
+  assert.equal(
+    isRepetitiveAssistantReply('sure, let me wind up the carousel and listen for a minute.', [
+      {
+        user: 'how are you?',
+        assistant: 'pretty calm today, just watching the shadows.',
+      },
+    ]),
+    false,
+  );
+
+  // 6. buildLiteRtChatPrompts deduplicates echoing assistant turns & strips legacy meadow memories
+  const dedupBuilt = buildLiteRtChatPrompts({
+    mode: 'chat',
+    sensoryPacket: '[LIVE SCENE]\nYou are currently: standing idle.',
+    verifiedFact: '',
+    recentExchanges: [
+      { user: 'try it', assistant: 'it just feels too much to touch. i watch it spin.' },
+      { user: 'come on', assistant: 'it just feels too much to touch. i watch it spin. i wish i could stay still.' },
+      { user: 'lets draw', assistant: 'okay, heading to the easel now.' },
+    ],
+    userMessage: 'what will you draw?',
+  });
+  const touchMatches = dedupBuilt.userPrompt.match(/feels too much to touch/gi) ?? [];
+  assert.equal(touchMatches.length, 1);
+
+  miPromptConfig.resetAllIncludingPresets();
 });

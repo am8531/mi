@@ -7,6 +7,7 @@
  */
 
 import { worldStore } from '../store/worldStore';
+import { carouselLiveRef } from '../store/carouselStore';
 import { miConfigRef } from '../config/miTuneConfig';
 import { userAvatarState } from '../character/userAvatarState';
 import { userAvatarPresence } from '../character/userAvatarPresence';
@@ -49,6 +50,7 @@ function resolveCurrentMiActivity(): string {
     }
     if (anim.lastActionIntent === 'sit_together' || label.includes('bench')) return 'walking_to_bench';
     if (anim.lastActionIntent === 'play_ball' || label.includes('ball')) return 'walking_to_ball';
+    if (anim.lastActionIntent === 'visit_carousel' || label.includes('carousel')) return 'walking_to_carousel';
     if (anim.lastActionIntent === 'rest' || label.includes('picnic') || label.includes('blanket')) {
       return 'walking_to_picnic';
     }
@@ -221,5 +223,6 @@ export function collectLiveSensoryPacket(
     grudgeScore,
     nowMs,
     userMessage: options.queryText,
+    excludeLegacyMeadow: carouselLiveRef.enabled,
   });
 }
