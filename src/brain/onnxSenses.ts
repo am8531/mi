@@ -100,6 +100,7 @@ export interface OnnxSensesSnapshot {
   llm: OnnxSenseState;
   lastCrossModalMatches: CrossModalMemoryMatch[];
   runtimeLogs: RuntimeLogEntry[];
+  verboseDiagnostics: boolean;
 }
 
 export interface ClipSketchScoreResult {
@@ -110,7 +111,21 @@ export interface ClipSketchScoreResult {
   latencyMs: number;
 }
 
-const MAX_RUNTIME_LOGS = 80;
+const MAX_RUNTIME_LOGS = 400;
+const VERBOSE_LOG_STORAGE_KEY = 'mi_verbose_logs_v1';
+
+function readInitialVerboseLogs(): boolean {
+  try {
+    if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+      const saved = window.localStorage.getItem(VERBOSE_LOG_STORAGE_KEY);
+      if (saved === '0' || saved === 'false') return false;
+      if (saved === '1' || saved === 'true') return true;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return true;
+}
 
 export function buildBackendFallbackChain(
   pref: ComputeBackendPref,
@@ -169,7 +184,8 @@ export function formatRuntimeLogLine(entry: RuntimeLogEntry): string {
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
   const ss = String(d.getSeconds()).padStart(2, '0');
-  return `[${hh}:${mm}:${ss}] [${entry.category}] ${entry.message}`;
+  const ms = String(d.getMilliseconds()).padStart(3, '0');
+  return `[${hh}:${mm}:${ss}.${ms}] [${entry.level.toUpperCase()}] [${entry.category}] ${entry.message}`;
 }
 
 function hashStr32(str: string, seed = 2166136261): number {
@@ -357,6 +373,7 @@ class NativeSensesFacade {
   private listeners = new Set<() => void>();
   private runtimeLogs: RuntimeLogEntry[] = [];
   private logSeq = 1;
+  private verboseDiagnostics = readInitialVerboseLogs();
   private lastCrossModalMatches: CrossModalMemoryMatch[] = [];
   private snapshotCache: OnnxSensesSnapshot | null = null;
 
@@ -456,6 +473,7 @@ class NativeSensesFacade {
       },
       lastCrossModalMatches: this.lastCrossModalMatches,
       runtimeLogs: this.runtimeLogs,
+      verboseDiagnostics: this.verboseDiagnostics,
     };
     this.listeners.forEach((fn) => fn());
   }
@@ -465,17 +483,47 @@ class NativeSensesFacade {
     return this.snapshotCache!;
   }
 
+  public isVerboseDiagnostics(): boolean {
+    return this.verboseDiagnostics;
+  }
+
+  public setVerboseDiagnostics(enabled: boolean): void {
+    this.verboseDiagnostics = Boolean(enabled);
+    try {
+      if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+        window.localStorage.setItem(VERBOSE_LOG_STORAGE_KEY, this.verboseDiagnostics ? '1' : '0');
+      }
+    } catch {
+      // ignore storage errors
+    }
+    this.pushLog(
+      'info',
+      'HW',
+      `[LOG] Verbose diagnostics ${this.verboseDiagnostics ? 'ENABLED (full prompts, embeddings, guards, scores)' : 'DISABLED (compact mode)'}.`,
+    );
+  }
+
+  public logTrace(
+    category: RuntimeLogEntry['category'],
+    message: string,
+    level: RuntimeLogEntry['level'] = 'info',
+  ): void {
+    if (!this.verboseDiagnostics) return;
+    this.pushLog(level, category, message);
+  }
+
   public pushLog(
     level: RuntimeLogEntry['level'],
     category: RuntimeLogEntry['category'],
     message: string,
   ): void {
+    const safeMsg = message.length > 4000 ? `${message.slice(0, 3997)}...` : message;
     const entry: RuntimeLogEntry = {
       id: this.logSeq++,
       ts: Date.now(),
       level,
       category,
-      message,
+      message: safeMsg,
     };
     this.runtimeLogs = [...this.runtimeLogs.slice(-(MAX_RUNTIME_LOGS - 1)), entry];
     this.emit();
@@ -495,15 +543,20 @@ class NativeSensesFacade {
   }
 
   public logVoiceFact(fact: string): void {
-    this.pushLog('info', 'LLM', `Fact: ${fact.slice(0, 140)}`);
+    this.pushLog('info', 'LLM', `Fact (${fact.length}ch): ${this.verboseDiagnostics ? fact : fact.slice(0, 140)}`);
   }
 
   public logVoiceRaw(modelLabel: string, raw: string): void {
-    this.pushLog('info', 'LLM', `${modelLabel} raw: ${raw.slice(0, 160)}`);
+    const display = this.verboseDiagnostics ? raw.replace(/\r\n?/g, '\n') : raw.slice(0, 160);
+    this.pushLog('info', 'LLM', `${modelLabel} raw (${raw.length}ch): ${display}`);
   }
 
   public logVoiceGuardRejection(raw: string): void {
-    this.pushLog('warn', 'LLM', `Voice guard rejected ungrounded reply: ${raw.slice(0, 120)}`);
+    this.pushLog(
+      'warn',
+      'LLM',
+      `Voice guard rejected ungrounded reply: ${this.verboseDiagnostics ? raw : raw.slice(0, 120)}`,
+    );
   }
 
   public logVoiceReply(modelLabel: string, tokenCount: number, contextTag: string): void {

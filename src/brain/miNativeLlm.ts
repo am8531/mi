@@ -42,6 +42,7 @@ import {
 import {
   buildLiteRtChatPrompts,
   buildLiteRtPromptFromMessages,
+  checkAssistantReplyRepetition,
   formatLiteRtLlmLabel,
   formatSlot1AcceleratorBadge,
   isLiteRtLlmFilename,
@@ -73,6 +74,7 @@ import { estimateTokenCount, type VoiceChatMessage } from './voicePromptAndParse
 export {
   buildLiteRtChatPrompts,
   buildLiteRtPromptFromMessages,
+  checkAssistantReplyRepetition,
   formatLiteRtLlmLabel,
   formatSlot1AcceleratorBadge,
   isLiteRtLlmFilename,
@@ -1747,12 +1749,17 @@ class MiNativeLlmManager {
       return null;
     }
 
-    const { sampling } = miPromptConfig.getConfig();
+    const promptCfg = miPromptConfig.getConfig();
+    const { sampling } = promptCfg;
 
     if (this.activeEngine === 'litertlm') {
       const modelLabel = this.getActiveModelLabel() ?? 'LiteRT-LM';
       const badgeLabel = formatNativeModelBadgeName(modelLabel);
-      const { systemPrompt, userPrompt } = buildLiteRtChatPrompts(input);
+      const { systemPrompt, userPrompt } = buildLiteRtChatPrompts(
+        input,
+        undefined,
+        (msg) => this.log('info', 'LLM', msg),
+      );
       const messages1: VoiceChatMessage[] = [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
@@ -1760,6 +1767,12 @@ class MiNativeLlmManager {
       const maxTokens = Math.max(
         32,
         Math.min(320, Math.round(input.maxTokens ?? sampling.maxTokens)),
+      );
+
+      this.log(
+        'info',
+        'LLM',
+        `[LITERT-LM REQ] model=${modelLabel} backend=${this.activeBackendDisplay || this.activeBackend || '?'} preset=${promptCfg.activePresetId} mode=${input.mode ?? 'chat'} mood=${input.mood} temp=${sampling.temperature} topP=${sampling.topP} topK=${sampling.topK} seed=${sampling.seed} maxTok=${maxTokens} sysLen=${systemPrompt.length}ch userLen=${userPrompt.length}ch (~${estimateTokenCount(systemPrompt + userPrompt)} tok)`,
       );
 
       this.chatInProgress = true;
@@ -1782,6 +1795,7 @@ class MiNativeLlmManager {
         let busyRetries = 0;
         while (genRes.skipped && genRes.reason === 'busy' && busyRetries < 8) {
           busyRetries += 1;
+          this.log('warn', 'LLM', `[LITERT-LM BUSY] retry #${busyRetries}/8 after 180ms (reason=${genRes.reason})`);
           await new Promise((resolve) => setTimeout(resolve, 180));
           genRes = await MiLiteRtLlm.generateOneShot(oneShotReq);
         }
@@ -1801,6 +1815,12 @@ class MiNativeLlmManager {
           this.npuLibsFound = genRes.npuLibsFound;
         }
 
+        this.log(
+          genRes.skipped ? 'warn' : 'info',
+          'LLM',
+          `[LITERT-LM RES] backend=${genRes.activeBackend ?? resolvedBackend} npuLibs=${String(genRes.npuLibsFound ?? this.npuLibsFound)} skipped=${Boolean(genRes.skipped)} reason=${genRes.reason ?? 'none'} busyRetries=${busyRetries} latency=${latencyMs}ms rawLen=${rawText.length}ch`,
+        );
+
         if (genRes.skipped) {
           this.lastLatencyMs = latencyMs;
           this.lastError = `LiteRT-LM one-shot skipped (${genRes.reason || 'busy'}).`;
@@ -1809,50 +1829,90 @@ class MiNativeLlmManager {
           return null;
         }
 
-        let packet = parseLiteRtLlmReply(rawText, input.mood, input.userMessage);
+        let packet = parseLiteRtLlmReply(
+          rawText,
+          input.mood,
+          input.userMessage,
+          (msg) => this.log('info', 'LLM', msg),
+        );
         if (!packet) {
           this.liteRtChatTurnCount = 0;
           this.lastLatencyMs = latencyMs;
           this.lastError = genRes.reason
             ? `LiteRT-LM returned empty output (${genRes.reason}).`
             : 'LiteRT-LM returned an empty response.';
-          this.log('warn', 'LLM', `[LITERT-LM] ${this.lastError} (${latencyMs}ms)`);
+          this.log('warn', 'LLM', `[LITERT-LM] ${this.lastError} (${latencyMs}ms) · raw="${rawText.slice(0, 240)}"`);
           this.emit();
           return null;
         }
 
         // Anti-echo retry for stateless 2B NPU one-shot (LiteRT-LM does not expose repeatPenalty):
         // If the reply echoes a recent turn, regenerate once with higher temperature and a fresh-reply cue.
-        if (
-          input.mode !== 'inspect' &&
-          isRepetitiveAssistantReply(packet.reply, input.recentExchanges)
-        ) {
-          const retryT0 = performance.now();
-          const retryRes = await MiLiteRtLlm.generateOneShot({
-            ...oneShotReq,
-            prompt: `${userPrompt}\n\n[FRESH REPLY]\nDo NOT repeat phrases or sentences from your recent replies. Answer the user's latest message directly in fresh, natural words with an expression that fits your current mood.`,
-            temperature: Math.min(1.15, Number((sampling.temperature + 0.22).toFixed(2))),
-            topK: Math.max(56, sampling.topK),
-            seed: -1,
-          });
-          if (!retryRes.skipped) {
-            const retryMs = Math.max(1, Math.round(retryRes.latencyMs || performance.now() - retryT0));
-            const retryRaw = String(retryRes.text ?? retryRes.rawText ?? '').trim();
-            const retryPacket = parseLiteRtLlmReply(retryRaw, input.mood, input.userMessage);
-            if (
-              retryPacket &&
-              retryPacket.reply.trim().length > 0 &&
-              retryPacket.reply.trim().toLowerCase() !== packet.reply.trim().toLowerCase()
-            ) {
-              packet = retryPacket;
-              rawText = retryRaw;
-              latencyMs += retryMs;
-              attemptUsed = 2;
+        if (input.mode !== 'inspect') {
+          const repCheck = checkAssistantReplyRepetition(packet.reply, input.recentExchanges);
+          this.log(
+            repCheck.repetitive ? 'warn' : 'info',
+            'LLM',
+            `[ANTI-ECHO CHECK] repetitive=${repCheck.repetitive} reason=${repCheck.reason} sim=${repCheck.similarity.toFixed(3)} prev="${(repCheck.matchedPrev ?? '').slice(0, 90)}"`,
+          );
+          if (repCheck.repetitive) {
+            const retryTemp = Math.min(1.15, Number((sampling.temperature + 0.22).toFixed(2)));
+            const retryTopK = Math.max(56, sampling.topK);
+            this.log(
+              'info',
+              'LLM',
+              `[ANTI-ECHO RETRY] regenerating with temp=${retryTemp} topK=${retryTopK} seed=-1`,
+            );
+            const retryT0 = performance.now();
+            const retryRes = await MiLiteRtLlm.generateOneShot({
+              ...oneShotReq,
+              prompt: `${userPrompt}\n\n[FRESH REPLY]\nDo NOT repeat phrases or sentences from your recent replies. Answer the user's latest message directly in fresh, natural words with an expression that fits your current mood.`,
+              temperature: retryTemp,
+              topK: retryTopK,
+              seed: -1,
+            });
+            if (retryRes.skipped) {
+              this.log(
+                'warn',
+                'LLM',
+                `[ANTI-ECHO RETRY SKIPPED] reason=${retryRes.reason ?? 'busy'}`,
+              );
+            } else {
+              const retryMs = Math.max(1, Math.round(retryRes.latencyMs || performance.now() - retryT0));
+              const retryRaw = String(retryRes.text ?? retryRes.rawText ?? '').trim();
               this.log(
                 'info',
                 'LLM',
-                `[LITERT-LM] Repetitive reply detected — regenerated fresh response (+${retryMs}ms).`,
+                `[ANTI-ECHO RETRY RAW] (+${retryMs}ms, ${retryRaw.length}ch): ${retryRaw}`,
               );
+              const retryPacket = parseLiteRtLlmReply(
+                retryRaw,
+                input.mood,
+                input.userMessage,
+                (msg) => this.log('info', 'LLM', `[RETRY] ${msg}`),
+              );
+              if (
+                retryPacket &&
+                retryPacket.reply.trim().length > 0 &&
+                retryPacket.reply.trim().toLowerCase() !== packet.reply.trim().toLowerCase()
+              ) {
+                const retryRep = checkAssistantReplyRepetition(retryPacket.reply, input.recentExchanges);
+                packet = retryPacket;
+                rawText = retryRaw;
+                latencyMs += retryMs;
+                attemptUsed = 2;
+                this.log(
+                  'ok',
+                  'LLM',
+                  `[ANTI-ECHO RETRY ADOPTED] (+${retryMs}ms) newSim=${retryRep.similarity.toFixed(3)} newRepetitive=${retryRep.repetitive} reply="${retryPacket.reply}"`,
+                );
+              } else {
+                this.log(
+                  'warn',
+                  'LLM',
+                  `[ANTI-ECHO RETRY DISCARDED] identical or empty after parse — keeping attempt 1`,
+                );
+              }
             }
           }
         }
@@ -1868,7 +1928,7 @@ class MiNativeLlmManager {
         this.log(
           'ok',
           'LLM',
-          `[LITERT-LM] ${this.activeBackendDisplay || resolvedBackend} · one-shot · ${latencyMs}ms · ~${tokensPerSec ?? '?'} tok/s · reply="${packet.reply.slice(0, 60)}"`,
+          `[LITERT-LM] ${this.activeBackendDisplay || resolvedBackend} · one-shot · attempt=${attemptUsed} · ${latencyMs}ms · ~${tokensPerSec ?? '?'} tok/s · expr=${packet.directiveExpr ?? 'null'} · act=${packet.directiveIntent ?? packet.action} · mood=${packet.mood} · reply="${packet.reply}"`,
         );
         this.emit();
 
@@ -1933,11 +1993,11 @@ class MiNativeLlmManager {
           const timingNote = parsedQuick
             ? ` · prompt=${parsedQuick.promptMs ?? '?'}ms · ${parsedQuick.tokensPerSec ?? '?'} tok/s`
             : '';
-          const bodyPreview = (resp.body ?? '').replace(/[\r\n]+/g, ' ').slice(0, 180);
+          const bodyPreview = (resp.body ?? '').replace(/[\r\n]+/g, ' ').slice(0, 900);
           this.log(
             resp.status >= 200 && resp.status < 300 ? 'ok' : 'warn',
             'LLM',
-            `[NATIVE LLM]${attempt === 2 ? ' [Retry]' : ''} HTTP ${resp.status} · ${latencyMs}ms${timingNote} · body=${bodyPreview}`,
+            `[NATIVE LLM]${attempt === 2 ? ' [Retry]' : ''} HTTP ${resp.status} · ${latencyMs}ms${timingNote} · reqTemp=${String(payload.temperature ?? '?')} topK=${String(payload.top_k ?? '?')} topP=${String(payload.top_p ?? '?')} minP=${String(payload.min_p ?? '?')} rep=${String(payload.repeat_penalty ?? '?')} · body=${bodyPreview}`,
           );
           return {
             status: resp.status,
@@ -2315,6 +2375,11 @@ class MiNativeLlmManager {
     miNativeSenses.setLlmBusy(true);
     try {
       if (this.activeEngine === 'litertlm') {
+        this.log(
+          'info',
+          'LLM',
+          `[BG ONE-SHOT REQ] engine=litertlm temp=${temperature} maxTok=${maxTokens} sysLen=${(options.systemPrompt ?? '').length}ch prompt="${cleanPrompt.slice(0, 260)}${cleanPrompt.length > 260 ? '…' : ''}"`,
+        );
         const t0 = performance.now();
         const res = await MiLiteRtLlm.generateOneShot({
           systemPrompt: options.systemPrompt ?? '',
@@ -2330,6 +2395,7 @@ class MiNativeLlmManager {
         if (resolvedBackend) this.activeBackend = resolvedBackend;
         if (res.activeBackend) this.activeBackendDisplay = res.activeBackend;
         if (res.skipped) {
+          this.log('warn', 'LLM', `[BG ONE-SHOT SKIP] reason=${res.reason ?? 'busy'} latency=${latencyMs}ms`);
           return {
             ok: false,
             skipped: true,
@@ -2343,6 +2409,11 @@ class MiNativeLlmManager {
           };
         }
         const cleaned = stripLiteRtThoughtPreserveLines(String(res.text ?? res.rawText ?? '')).trim();
+        this.log(
+          res.ok && cleaned.length > 0 ? 'info' : 'warn',
+          'LLM',
+          `[BG ONE-SHOT RES] ok=${Boolean(res.ok)} backend=${res.activeBackend ?? resolvedBackend} latency=${latencyMs}ms reason=${res.reason ?? 'none'} out="${cleaned.slice(0, 320)}"`,
+        );
         return {
           ok: Boolean(res.ok && cleaned.length > 0),
           skipped: false,

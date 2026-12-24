@@ -1773,12 +1773,22 @@ class MiNativeSensesManager {
           return null;
         }
         const vec = parseLiteRtEmbeddingVector(resp.embedding, UNIFIED_EMBED_DIM);
-        if (!vec) return null;
+        if (!vec) {
+          this.log('warn', 'EARS', `[EARS] LiteRT embedText returned empty/non-768d vector for purpose=${purpose} text="${text.slice(0, 80)}"`);
+          return null;
+        }
         const resolvedBackend = normalizeActiveBackend(resp.backend);
         if (resolvedBackend) {
           this.activeBackend = resolvedBackend;
         }
         const latencyMs = Math.max(1, Math.round(resp.latencyMs || performance.now() - t0));
+        let normSq = 0;
+        for (let i = 0; i < vec.length; i += 1) normSq += vec[i] * vec[i];
+        this.log(
+          'info',
+          'EARS',
+          `[EMBED TEXT] backend=${resolvedBackend ?? this.activeBackend ?? 'CPU'} purpose=${purpose} dim=${vec.length} norm=${Math.sqrt(normSq).toFixed(3)} ${latencyMs}ms text="${text.slice(0, 110)}${text.length > 110 ? '…' : ''}"`,
+        );
         this.lastLatencyMs = latencyMs;
         this.recordLanePulse('ears', latencyMs);
         return { vector: vec, latencyMs };
@@ -1870,6 +1880,13 @@ class MiNativeSensesManager {
         const latencyMs = Math.max(1, Math.round(resp.latencyMs || performance.now() - t0));
         this.lastLatencyMs = latencyMs;
         this.recordLanePulse('eyes', latencyMs);
+        let normSq = 0;
+        for (let i = 0; i < vec.length; i += 1) normSq += vec[i] * vec[i];
+        this.log(
+          'info',
+          'EYES',
+          `[EMBED IMG] backend=${resolvedBackend ?? this.activeBackend ?? 'CPU'} dim=${vec.length} norm=${Math.sqrt(normSq).toFixed(3)} jpegLen=${base64Jpeg.length}ch ${latencyMs}ms`,
+        );
         if (!this.loggedFirstEyesOk) {
           this.loggedFirstEyesOk = true;
           const badge = formatSlot2AcceleratorBadge({
@@ -2021,6 +2038,16 @@ class MiNativeSensesManager {
       score: r.score,
     }));
     const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+    const topRawStr = rankedAll
+      .slice(0, 6)
+      .map((r) => `${r.label}:${r.score.toFixed(3)}(dot=${r.rawDot.toFixed(3)})`)
+      .join(', ');
+    const keptStr = confident.map((c) => `${c.label}:${c.score.toFixed(3)}`).join(', ') || 'none';
+    this.log(
+      'info',
+      'EYES',
+      `[VISION SCORE] labels=${labels.length} cached=${labelVecs.length} ${latencyMs}ms | rawTop6=[${topRawStr}] | passed=[${keptStr}]`,
+    );
     this.lastLatencyMs = latencyMs;
     return { vector: imgRes.vector, scores: confident, latencyMs };
   }

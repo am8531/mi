@@ -505,25 +505,40 @@ function extractReplyContentTokens(text: string): Set<string> {
   return out;
 }
 
-function areAssistantRepliesTooSimilar(a: string, b: string): boolean {
+export interface RepetitionCheckResult {
+  repetitive: boolean;
+  reason: 'none' | 'exact' | 'prefix_5w' | 'jaccard';
+  similarity: number;
+  matchedPrev: string | null;
+}
+
+function compareAssistantReplies(a: string, b: string): RepetitionCheckResult {
   const wordsA = normalizeReplyWords(a);
   const wordsB = normalizeReplyWords(b);
-  if (wordsA.length === 0 || wordsB.length === 0) return false;
+  if (wordsA.length === 0 || wordsB.length === 0) {
+    return { repetitive: false, reason: 'none', similarity: 0, matchedPrev: null };
+  }
 
   const joinedA = wordsA.join(' ');
   const joinedB = wordsB.join(' ');
-  if (joinedA === joinedB) return true;
+  if (joinedA === joinedB) {
+    return { repetitive: true, reason: 'exact', similarity: 1, matchedPrev: b };
+  }
 
   // Catch identical opening clauses like "it just feels too much to touch..."
   if (wordsA.length >= 5 && wordsB.length >= 5) {
     const prefixA = wordsA.slice(0, 5).join(' ');
     const prefixB = wordsB.slice(0, 5).join(' ');
-    if (prefixA === prefixB) return true;
+    if (prefixA === prefixB) {
+      return { repetitive: true, reason: 'prefix_5w', similarity: 1, matchedPrev: b };
+    }
   }
 
   const tokensA = extractReplyContentTokens(a);
   const tokensB = extractReplyContentTokens(b);
-  if (tokensA.size < 3 || tokensB.size < 3) return false;
+  if (tokensA.size < 3 || tokensB.size < 3) {
+    return { repetitive: false, reason: 'none', similarity: 0, matchedPrev: null };
+  }
 
   let overlap = 0;
   for (const t of tokensA) {
@@ -531,7 +546,44 @@ function areAssistantRepliesTooSimilar(a: string, b: string): boolean {
   }
   const union = tokensA.size + tokensB.size - overlap;
   const jaccard = union > 0 ? overlap / union : 0;
-  return jaccard >= 0.54;
+  if (jaccard >= 0.54) {
+    return { repetitive: true, reason: 'jaccard', similarity: jaccard, matchedPrev: b };
+  }
+  return { repetitive: false, reason: 'none', similarity: jaccard, matchedPrev: null };
+}
+
+function areAssistantRepliesTooSimilar(a: string, b: string): boolean {
+  return compareAssistantReplies(a, b).repetitive;
+}
+
+/**
+ * Detailed repetition check for diagnostics/logging: returns exact match reason & similarity score.
+ */
+export function checkAssistantReplyRepetition(
+  candidate: string,
+  recentExchanges?: ReadonlyArray<{ user: string; assistant: string }> | null,
+): RepetitionCheckResult {
+  const cleanCandidate = (candidate || '').trim();
+  const noneRes: RepetitionCheckResult = {
+    repetitive: false,
+    reason: 'none',
+    similarity: 0,
+    matchedPrev: null,
+  };
+  if (!cleanCandidate || !recentExchanges || recentExchanges.length === 0) return noneRes;
+  const recentAssistant = recentExchanges
+    .slice(-3)
+    .map((turn) => sanitizeChatHistoryTurn(turn.assistant ?? '', 'assistant'))
+    .filter(Boolean);
+  let best = noneRes;
+  for (const prev of recentAssistant) {
+    const cmp = compareAssistantReplies(cleanCandidate, prev);
+    if (cmp.repetitive) return cmp;
+    if (cmp.similarity > best.similarity) {
+      best = { ...cmp, matchedPrev: prev };
+    }
+  }
+  return best;
 }
 
 /**
@@ -542,23 +594,15 @@ export function isRepetitiveAssistantReply(
   candidate: string,
   recentExchanges?: ReadonlyArray<{ user: string; assistant: string }> | null,
 ): boolean {
-  const cleanCandidate = (candidate || '').trim();
-  if (!cleanCandidate || !recentExchanges || recentExchanges.length === 0) return false;
-  const recentAssistant = recentExchanges
-    .slice(-3)
-    .map((turn) => sanitizeChatHistoryTurn(turn.assistant ?? '', 'assistant'))
-    .filter(Boolean);
-  for (const prev of recentAssistant) {
-    if (areAssistantRepliesTooSimilar(cleanCandidate, prev)) {
-      return true;
-    }
-  }
-  return false;
+  return checkAssistantReplyRepetition(candidate, recentExchanges).repetitive;
 }
+
+export type LiteRtTraceFn = (message: string) => void;
 
 export function buildLiteRtChatPrompts(
   input: CognitivePromptInput,
   configOverride?: MiPromptConfig,
+  onTrace?: LiteRtTraceFn,
 ): {
   systemPrompt: string;
   userPrompt: string;
@@ -570,15 +614,22 @@ export function buildLiteRtChatPrompts(
   const verifiedFactClean = (input.verifiedFact ?? '').replace(/\s+/g, ' ').trim();
   const userText = sanitizeChatHistoryTurn(input.userMessage ?? '', 'user') || 'hi mi.';
 
+  onTrace?.(
+    `[PROMPT CFG] preset=${cfg.activePresetId} mode=${input.mode ?? 'chat'} carousel=${carouselMode} outputMode=${cfg.prompts.outputMode} actionGuard=${cfg.context.actionGuardEnabled} historyTurns=${cfg.context.historyTurns} sky=${cfg.context.includeSky} act=${cfg.context.includeActivity} near=${cfg.context.includeNearbyProps} mood=${cfg.context.includeMood} mem=${cfg.context.includeMemories} authorsNote=${(cfg.prompts.authorsNote ?? '').trim().length}ch`,
+  );
+
   if (input.mode === 'inspect' && verifiedFactClean.length > 0) {
+    const inspectPrompt = [
+      '[VERIFIED FACT]',
+      verifiedFactClean,
+      '(Answer the user using this exact fact in 1 short lowercase sentence.)',
+      `User: ${userText}`,
+    ].join('\n');
+    onTrace?.(`[PROMPT SYS inspect] (${systemPrompt.length}ch)\n${systemPrompt}`);
+    onTrace?.(`[PROMPT USER inspect] (${inspectPrompt.length}ch)\n${inspectPrompt}`);
     return {
       systemPrompt,
-      userPrompt: [
-        '[VERIFIED FACT]',
-        verifiedFactClean,
-        '(Answer the user using this exact fact in 1 short lowercase sentence.)',
-        `User: ${userText}`,
-      ].join('\n'),
+      userPrompt: inspectPrompt,
     };
   }
 
@@ -611,15 +662,28 @@ export function buildLiteRtChatPrompts(
     // so stateless one-shot NPU turns never get trapped in a self-reinforcing phrase loop.
     const keptTurnsRev: Array<{ userLine: string; miLine: string }> = [];
     const keptMiReplies: string[] = [];
+    let droppedDupCount = 0;
+    let droppedLegacyCount = 0;
     for (let i = recent.length - 1; i >= 0; i -= 1) {
       const turn = recent[i];
       const userLine = sanitizeChatHistoryTurn(turn.user ?? '', 'user');
       let miLine = sanitizeChatHistoryTurn(turn.assistant ?? '', 'assistant');
       if (miLine && carouselMode && isLegacyMeadowMemoryText(miLine)) {
+        droppedLegacyCount += 1;
+        onTrace?.(`[HISTORY DROP legacy_meadow] "${miLine.slice(0, 120)}"`);
         miLine = '';
       }
-      if (miLine && keptMiReplies.some((newer) => areAssistantRepliesTooSimilar(miLine, newer))) {
-        continue;
+      if (miLine) {
+        const dupHit = keptMiReplies
+          .map((newer) => compareAssistantReplies(miLine, newer))
+          .find((c) => c.repetitive);
+        if (dupHit) {
+          droppedDupCount += 1;
+          onTrace?.(
+            `[HISTORY DROP dup reason=${dupHit.reason} sim=${dupHit.similarity.toFixed(2)}] "${miLine.slice(0, 100)}"`,
+          );
+          continue;
+        }
       }
       if (userLine || miLine) {
         keptTurnsRev.push({ userLine, miLine });
@@ -635,6 +699,11 @@ export function buildLiteRtChatPrompts(
     if (historyLines.length > 0) {
       sections.push(`Recent chat:\n${historyLines.join('\n')}`);
     }
+    onTrace?.(
+      `[HISTORY SUMMARY] available=${input.recentExchanges?.length ?? 0} window=${recent.length} keptTurns=${keptTurnsRev.length} droppedDup=${droppedDupCount} droppedLegacy=${droppedLegacyCount}`,
+    );
+  } else {
+    onTrace?.(`[HISTORY SUMMARY] available=${input.recentExchanges?.length ?? 0} keptTurns=0`);
   }
 
   if (verifiedFactClean.length > 0 && !isRedundantAmbientFactSummary(verifiedFactClean)) {
@@ -642,6 +711,8 @@ export function buildLiteRtChatPrompts(
     if (!alreadyInHeader) {
       sections.push(`[FACT]\n${verifiedFactClean}`);
     }
+  } else if (verifiedFactClean.length > 0 && onTrace) {
+    onTrace(`[FACT SKIPPED redundant] "${verifiedFactClean.slice(0, 160)}"`);
   }
 
   const authorsNoteClean = (cfg.prompts.authorsNote ?? '').trim();
@@ -651,9 +722,13 @@ export function buildLiteRtChatPrompts(
 
   sections.push(`User: ${userText}`);
 
+  const userPrompt = sections.join('\n\n');
+  onTrace?.(`[PROMPT SYS] (${systemPrompt.length}ch)\n${systemPrompt}`);
+  onTrace?.(`[PROMPT USER] (${userPrompt.length}ch)\n${userPrompt}`);
+
   return {
     systemPrompt,
-    userPrompt: sections.join('\n\n'),
+    userPrompt,
   };
 }
 
@@ -879,9 +954,17 @@ export function parseLiteRtLlmReply(
   rawText: string,
   fallbackMood?: string,
   userMessage?: string,
+  onTrace?: LiteRtTraceFn,
 ): CognitivePacket | null {
   const preservedLines = stripLiteRtThoughtPreserveLines(rawText);
-  if (!preservedLines) return null;
+  if (!preservedLines) {
+    onTrace?.(`[PARSE] empty after thought-strip (rawLen=${rawText?.length ?? 0})`);
+    return null;
+  }
+  const strippedChars = (rawText?.length ?? 0) - preservedLines.length;
+  if (strippedChars > 0) {
+    onTrace?.(`[PARSE] stripped ${strippedChars}ch of thought/noise/fences -> "${preservedLines.replace(/\n/g, ' | ').slice(0, 260)}"`);
+  }
 
   const flatCleaned = preservedLines.replace(/\s+/g, ' ').trim();
 
@@ -889,6 +972,7 @@ export function parseLiteRtLlmReply(
   if (flatCleaned.includes('{') && flatCleaned.includes('}')) {
     const jsonPacket = parseCognitiveJsonPacket(flatCleaned);
     if (jsonPacket && (jsonPacket.reply.trim().length > 0 || jsonPacket.action !== 'none')) {
+      onTrace?.(`[PARSE JSON] mood=${jsonPacket.mood} action=${jsonPacket.action} target=${jsonPacket.target} reply="${jsonPacket.reply}"`);
       return jsonPacket;
     }
   }
@@ -1024,6 +1108,10 @@ export function parseLiteRtLlmReply(
   directiveExpr = scrubState.expr;
   directiveIntent = scrubState.intent;
 
+  const rawExtractedExpr = directiveExpr;
+  const rawExtractedIntent = directiveIntent;
+  const guardNotes: string[] = [];
+
   // 7. Greedy-NPU action guard (controlled by miPromptConfig.context.actionGuardEnabled):
   //    - Downgrade stray `sit_together` to `none` unless user or reply actually mentions sitting/bench/blanket.
   //    - Upgrade `none` or misrouted `play_ball` to `visit_carousel` when user or reply clearly targets the carousel.
@@ -1038,6 +1126,7 @@ export function parseLiteRtLlmReply(
       !sitMentionRe.test(candidate)
     ) {
       directiveIntent = 'none';
+      guardNotes.push('sit_together->none(no_sit_cue)');
     }
 
     const carouselMentionRe =
@@ -1052,7 +1141,9 @@ export function parseLiteRtLlmReply(
         replySpinningCarouselRe.test(candidate)) &&
       (directiveIntent === 'none' || directiveIntent === 'play_ball')
     ) {
+      const prevIntent = directiveIntent;
       directiveIntent = 'visit_carousel';
+      guardNotes.push(`${prevIntent}->visit_carousel(carousel_cue)`);
     }
 
     const replyPromisesDraw = /\b(?:i(?:'ll| will| can)|let'?s)\s+(?:draw|sketch)\b/i.test(candidate);
@@ -1065,6 +1156,7 @@ export function parseLiteRtLlmReply(
       directiveIntent = /\b(easel|board)\b/i.test(combinedDrawCtx)
         ? 'sketch_easel'
         : 'draw_ground';
+      guardNotes.push(`none->${directiveIntent}(draw_cue)`);
     }
   }
 
@@ -1083,13 +1175,17 @@ export function parseLiteRtLlmReply(
       });
       if (routed.preset !== 'shy_avert') {
         directiveExpr = routed.preset;
+        guardNotes.push(`shy_avert->${routed.preset}(anti_stuck_shy,base=${fallbackMood})`);
       }
+    } else {
+      guardNotes.push('kept_shy_avert(matched_shy_cue)');
     }
   }
 
   // Fail-safe: if reply is empty and there is no physical action, return null;
   // otherwise accept any clean non-empty text (even a single word like "night.") or silent action.
   if (!candidate && directiveIntent === 'none') {
+    onTrace?.(`[PARSE] null result (no prose & no action; rawExpr=${rawExtractedExpr ?? 'null'})`);
     return null;
   }
 
@@ -1099,6 +1195,10 @@ export function parseLiteRtLlmReply(
     : directiveExpr
       ? inferMoodFromExprPreset(directiveExpr, fallbackMood)
       : coerceCognitiveMood(null, fallbackMood);
+
+  onTrace?.(
+    `[PARSE OK] rawExpr=${rawExtractedExpr ?? 'null'} -> expr=${directiveExpr ?? 'null'} | rawAct=${rawExtractedIntent} -> act=${directiveIntent} | mood=${mood} (fallback=${fallbackMood ?? 'none'}) | guards=[${guardNotes.join(', ') || 'none'}]${extractedThought ? ` | th="${extractedThought}"` : ''}${extractedMem ? ` | mem="${extractedMem}"` : ''} | say="${finalReply}"`,
+  );
 
   return {
     thought: extractedThought,

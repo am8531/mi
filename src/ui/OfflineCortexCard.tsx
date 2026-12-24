@@ -2268,12 +2268,27 @@ export function OfflineCortexCard({
           <div className="flex items-center gap-1">
             <button
               type="button"
+              data-testid="toggle-verbose-log-btn"
+              onClick={() => {
+                onnxSenses.setVerboseDiagnostics(!cortex.onnx.verboseDiagnostics);
+              }}
+              className={`px-1.5 py-0.5 rounded border font-sketch-mono text-[8.8px] inline-flex items-center gap-1 cursor-pointer ${
+                cortex.onnx.verboseDiagnostics
+                  ? 'bg-[#313466] text-[#f8f7f3] border-[#313466]'
+                  : 'bg-[#f8f7f3] hover:bg-[#e8e4da] text-[#6c6a74] border-[#242329]/20'
+              }`}
+              title="Log every prompt, embedding, memory score, cortex state, guard, and retry"
+            >
+              <span>{cortex.onnx.verboseDiagnostics ? 'Verbose: ON' : 'Verbose: OFF'}</span>
+            </button>
+            <button
+              type="button"
               data-testid="copy-runtime-log-btn"
               onClick={() => void handleCopyRuntimeLog()}
               className="px-1.5 py-0.5 rounded bg-[#f8f7f3] hover:bg-[#e8e4da] border border-[#242329]/20 font-sketch-mono text-[8.8px] text-[#242329] inline-flex items-center gap-1 cursor-pointer"
             >
               {copiedLog ? <Check className="w-2.5 h-2.5 text-[#265c3e]" /> : <Copy className="w-2.5 h-2.5" />}
-              <span>{copiedLog ? 'Copied' : 'Copy'}</span>
+              <span>{copiedLog ? 'Copied' : `Copy All (${cortex.onnx.runtimeLogs.length})`}</span>
             </button>
             <button
               type="button"
@@ -2291,18 +2306,18 @@ export function OfflineCortexCard({
 
         <div
           data-testid="cortex-runtime-log-lines"
-          className="max-h-32 overflow-y-auto sketch-scroll rounded-md bg-[#f8f7f3] border border-[#242329]/12 p-2 font-sketch-mono text-[8.8px] space-y-0.5"
+          className="max-h-72 overflow-y-auto sketch-scroll rounded-md bg-[#f8f7f3] border border-[#242329]/12 p-2 font-sketch-mono text-[8.6px] space-y-0.5"
         >
           {cortex.onnx.runtimeLogs.length === 0 ? (
             <div className="text-[#6c6a74]">No runtime events logged yet.</div>
           ) : (
             cortex.onnx.runtimeLogs
-              .slice(-24)
+              .slice(-120)
               .reverse()
               .map((entry) => (
                 <div
                   key={entry.id}
-                  className={`leading-snug break-words ${
+                  className={`leading-snug break-words whitespace-pre-wrap ${
                     entry.level === 'error'
                       ? 'text-[#8f3636]'
                       : entry.level === 'warn'

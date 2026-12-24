@@ -347,7 +347,7 @@ test('buildLiteRtChatPrompts preserves verifiedFact alongside sensoryPacket, iso
     userMessage: 'what is on the board?',
   });
   assert.match(withFact.systemPrompt, /Use ACTION: none for normal conversation/i);
-  assert.match(withFact.systemPrompt, /Example 1:\nUser: how are you feeling\?\nEXPR: gentle_smile\nACTION: none/);
+  assert.match(withFact.systemPrompt, /Example 1:\nUser: how are you feeling\?\nEXPR: curious\nACTION: none/);
   assert.match(withFact.userPrompt, /\[LIVE SCENE\]/);
   assert.match(withFact.userPrompt, /\[FACT\]\nThe drawing board has a tiny sleeping cat sketched on it\.\n\nUser: what is on the board\?/);
 

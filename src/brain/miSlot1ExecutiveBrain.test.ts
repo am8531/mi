@@ -175,7 +175,7 @@ test('Stateless LiteRT-LM chat uses generateOneShot and rolling 6-8 sanitized tu
   assert.ok(genPacketStart > 0, 'generateCognitivePacket should exist in miNativeLlm.ts');
   const litertBranchStart = nativeLlmSrc.indexOf("if (this.activeEngine === 'litertlm')", genPacketStart);
   assert.ok(litertBranchStart > genPacketStart, 'litertlm branch should exist in generateCognitivePacket');
-  const litertBranchSlice = nativeLlmSrc.slice(litertBranchStart, litertBranchStart + 1800);
+  const litertBranchSlice = nativeLlmSrc.slice(litertBranchStart, litertBranchStart + 3200);
   assert.match(litertBranchSlice, /MiLiteRtLlm\.generateOneShot\(/);
   assert.doesNotMatch(litertBranchSlice, /MiLiteRtLlm\.generate\(/);
 

@@ -838,6 +838,11 @@ class ActionRunner {
           verifiedFact: params.verifiedFact,
           isPositiveFact: params.isPositiveFact,
         });
+        onnxSenses.logTrace(
+          'LLM',
+          `[INSPECT VERDICT] accepted=${verdict.accepted} reason=${verdict.reason} isPositive=${String(params.isPositiveFact)} enforcedKw=[${enforcedKeywords.join(',')}] reply="${nativeGen.packet.reply}"`,
+          verdict.accepted ? 'ok' : 'warn',
+        );
         if (verdict.accepted && nativeGen.packet.reply.length >= 2) {
           const plan = cognitivePacketToExecutionPlan(nativeGen.packet, {
             allowWorldActions: true,
@@ -1020,6 +1025,10 @@ class ActionRunner {
       const recalledHits = excludeLegacy
         ? rawRecalledHits.filter((h) => !isLegacyMeadowMemoryText(h.memory.text))
         : rawRecalledHits;
+      onnxSenses.logTrace(
+        'MEM',
+        `[MEMORY RECALL] excludeLegacy=${excludeLegacy} totalStored=${stNow.memories.length} | semHits=${semanticResSlot1.hits.length}->${semanticHitsSlot1.length}: [${semanticResSlot1.hits.map((h) => `${h.record.tier}(score=${h.score.toFixed(2)},sem=${h.semanticSimilarity.toFixed(2)}${excludeLegacy && isLegacyMeadowMemoryText(h.record.text) ? ',FILTERED_LEGACY' : ''}):"${h.record.text.slice(0, 48)}"`).join(' | ') || 'none'}] | vecHits=${rawRecalledHits.length}->${recalledHits.length}: [${rawRecalledHits.map((h) => `${h.memory.kind}(sim=${h.similarity.toFixed(2)}${excludeLegacy && isLegacyMeadowMemoryText(h.memory.text) ? ',FILTERED_LEGACY' : ''}):"${h.memory.text.slice(0, 48)}"`).join(' | ') || 'none'}]`,
+      );
       const recalledMem = recalledHits[0] && recalledHits[0].similarity >= 0.62
         ? recalledHits[0].memory
         : null;
@@ -1151,6 +1160,17 @@ class ActionRunner {
           highConfSemanticMemories.length > 0 ? highConfSemanticMemories : undefined,
       });
 
+      const topMoeStr = Object.entries(cortexTurn.output.moeWeights ?? {})
+        .sort((a, b) => Number(b[1]) - Number(a[1]))
+        .slice(0, 4)
+        .map(([k, v]) => `${k}:${Number(v).toFixed(2)}`)
+        .join(', ');
+      onnxSenses.logTrace(
+        'LLM',
+        `[TURN CONTEXT] mood=${mood} sentiment=${sentiment} grudge=${miEmotionState.getGrudgeScore().toFixed(2)} | emotionHdr="${emotionContext}" | topMemories="${topMemories ?? 'none'}" | highConfMem=[${highConfSemanticMemories.map((m) => `"${m.slice(0, 48)}"`).join(', ') || 'none'}] | surprise=${activeInfSnap.currentSurprisePct ?? 0}% | cortex=${cortexTurn.output.forwardMs.toFixed(1)}ms moe=[${topMoeStr}] hopfield=${cortexTurn.hopfieldHits.length} | ctxTag="${cortexCtx}" | packetTokens~${liveSensoryPacket.approxTokens}`,
+      );
+      onnxSenses.logTrace('LLM', `[LIVE SCENE PACKET]\n${liveSensoryPacket.text}`);
+
       const nativeGen = await miNativeLlm.generateCognitivePacket({
         verifiedFact,
         mood,
@@ -1192,6 +1212,11 @@ class ActionRunner {
               });
 
         // Accept any clean non-empty reply OR an intentional silent physical action (`r === ""` with `a !== 'none'`)
+        onnxSenses.logTrace(
+          'LLM',
+          `[CHAT VERDICT] accepted=${verdict.accepted} reason=${verdict.reason} isLiteRtNatural=${isLiteRtNaturalReply} isSilentAction=${isSilentActionTurn} replyLen=${nativeGen.packet.reply.length} rawAction=${nativeGen.packet.action} directiveIntent=${nativeGen.packet.directiveIntent ?? 'none'} directiveExpr=${nativeGen.packet.directiveExpr ?? 'null'}`,
+          verdict.accepted ? 'ok' : 'warn',
+        );
         if (verdict.accepted && (isSilentActionTurn || nativeGen.packet.reply.length >= 2)) {
           worldStore.setThinking(false);
           const plan = cognitivePacketToExecutionPlan(nativeGen.packet, {
@@ -1201,6 +1226,10 @@ class ActionRunner {
             allowWorldActions: true,
             fromUserChat: true,
           });
+          onnxSenses.logTrace(
+            'LLM',
+            `[EXEC PLAN] mood=${plan.mood} gesture=${plan.gesture} reply="${plan.reply}" sideEffectSteps=[${actionSteps.map((s) => s.type).join(',') || 'none'}]`,
+          );
           const effectiveActionLabel =
             nativeGen.packet.directiveIntent && nativeGen.packet.directiveIntent !== 'none'
               ? nativeGen.packet.directiveIntent
@@ -1410,6 +1439,10 @@ class ActionRunner {
     });
 
     const tok = estimateTokenCount(built.reply);
+    onnxSenses.logTrace(
+      'LLM',
+      `[FALLBACK BRAIN] engine=${carouselLiveRef.enabled ? 'Carousel Mi Net' : 'Built-In Cortex'} strategy=${built.strategy} expr=${built.expressionPreset ?? 'none'} hand=${built.handPose ?? 'none'} hopfieldHits=${built.hopfieldHits.length} fwdMs=${built.cortexOutput.forwardMs.toFixed(1)}ms thought="${(built.thought ?? '').slice(0, 120)}" reply="${built.reply}"`,
+    );
     onnxSenses.logVoiceReply(
       carouselLiveRef.enabled ? 'Carousel Mi Net' : 'Built-In Cortex',
       tok,
@@ -1802,6 +1835,12 @@ class ActionRunner {
       const route = embedRes
         ? miCortexRuntime.ears.classify(cleanInput, embedRes.vector)
         : null;
+      if (cleanInput) {
+        onnxSenses.logTrace(
+          'EARS',
+          `[TURN START] user="${cleanInput}" carousel=${carouselLiveRef.enabled} slot1Ready=${miNativeLlm.isReady()} slot2Ready=${onnxSenses.isUnifiedReady()} embedBackend=${embedRes?.backend ?? 'none'} embedMs=${embedRes?.latencyMs ?? 0} | earsIntent=${route?.intent ?? 'none'} conf=${route ? route.confidence.toFixed(3) : '?'} margin=${route ? route.margin.toFixed(3) : '?'} sentiment=${route?.sentiment.dominantSentiment ?? 'none'} valenceDelta=${route ? route.sentiment.valenceDelta.toFixed(3) : '?'}`,
+        );
+      }
 
       if (embedRes) {
         miCortexRuntime.processSemanticMessage(
