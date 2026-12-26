@@ -1529,10 +1529,124 @@ export function synthesizeCarouselYumiReply(
       lower,
     );
 
-  // ---- Route 0a: Active 20 Questions Game Brain (offline / built-in parity) ----
+  // ---- Route 0a: Active 20 Questions (both roles) & Sketch Pictionary (offline / built-in parity) ----
   const gameSnapNow = miGameStateEngine.getSnapshot();
+  const gameJustUpdated = Date.now() - gameSnapNow.twentyQ.updatedAt < 4500;
+  if (
+    !gameSnapNow.twentyQ.active &&
+    gameSnapNow.twentyQ.role === 'user_guesses' &&
+    gameSnapNow.twentyQ.lastUserGuessOutcome === 'won' &&
+    gameSnapNow.twentyQ.secretWord &&
+    gameJustUpdated
+  ) {
+    return {
+      reply: `woah!! you actually got it—it was ${gameSnapNow.twentyQ.secretWord.word}! alright, that's one point for you.`,
+      mood: 'happy',
+      gesture: 'hop',
+      strategy: 'play_invite',
+      thought: `20 Questions won by friend (${gameSnapNow.twentyQ.secretWord.word})`,
+      cortexOutput: cortexTurn.output,
+      hopfieldHits: cortexTurn.hopfieldHits,
+      expressionPreset: 'beaming_joy',
+      secondaryTint: 'playful_spark',
+      handPose: 'hands_rest',
+      emoteCue: 'sparkle',
+      rigEmotion: 'happy',
+      lingeringCategory: 'playful',
+      heartsAllowed: false,
+      dominantExpert: 'mischievous',
+      actionSummary: 'Carousel Mi Net · 20 Questions (Solved!)',
+    };
+  }
+
+  if (gameSnapNow.activeKind === 'sketch_pictionary' && gameSnapNow.pictionary.active) {
+    const pic = gameSnapNow.pictionary;
+    if (pic.solved && Date.now() - pic.updatedAt < 4500) {
+      return {
+        reply: `yep!! you recognized my ${pic.targetLabel} right away—my sketchbook skills are unbeaten.`,
+        mood: 'happy',
+        gesture: 'hop',
+        strategy: 'play_invite',
+        thought: `Sketch Pictionary solved (${pic.targetLabel})`,
+        cortexOutput: cortexTurn.output,
+        hopfieldHits: cortexTurn.hopfieldHits,
+        expressionPreset: 'proud_puff',
+        secondaryTint: 'smug_cat',
+        handPose: 'hands_rest',
+        emoteCue: 'sparkle',
+        rigEmotion: 'happy',
+        lingeringCategory: 'playful',
+        heartsAllowed: false,
+        dominantExpert: 'mischievous',
+        actionSummary: 'Carousel Mi Net · Sketch Pictionary (Solved!)',
+      };
+    }
+    if (
+      !pic.solved &&
+      pic.guesses.length > 0 &&
+      /\b(is\s+(?:that|it)|looks\s+like|did\s+you\s+draw|guess)\b/i.test(lower)
+    ) {
+      return {
+        reply: `hmm, not quite—look a little closer at the ${pic.canvas}! i'm not spoiling it yet.`,
+        mood: 'happy',
+        gesture: 'tilt',
+        strategy: 'play_invite',
+        thought: `Sketch Pictionary teasing guess against "${pic.targetLabel}"`,
+        cortexOutput: cortexTurn.output,
+        hopfieldHits: cortexTurn.hopfieldHits,
+        expressionPreset: 'teasing_wink',
+        secondaryTint: 'smug_cat',
+        handPose: 'hands_rest',
+        emoteCue: 'none',
+        rigEmotion: 'happy',
+        lingeringCategory: 'playful',
+        heartsAllowed: false,
+        dominantExpert: 'mischievous',
+        actionSummary: 'Carousel Mi Net · Sketch Pictionary',
+      };
+    }
+  }
+
   if (gameSnapNow.activeKind === 'twenty_questions' && gameSnapNow.twentyQ.active) {
     const tq = gameSnapNow.twentyQ;
+    if (tq.role === 'user_guesses' && tq.secretWord) {
+      let secretReply: string;
+      let secretExpr: MiExpressionPresetId = 'smug_cat';
+      if (tq.turnCount <= 1) {
+        secretReply = "ooh okay, i picked a secret word! ask me yes or no questions—i won't slip up.";
+        secretExpr = 'playful_spark';
+      } else if (tq.lastUserGuessOutcome === 'yes') {
+        secretReply = 'yup! getting warmer—what else do you wanna ask?';
+        secretExpr = 'beaming_joy';
+      } else if (tq.lastUserGuessOutcome === 'no') {
+        secretReply = 'nope! not quite—try another angle.';
+        secretExpr = 'smug_cat';
+      } else if (tq.lastUserGuessOutcome === 'hint') {
+        secretReply = `alright, tiny hint: ${tq.secretWord.hint1}.`;
+        secretExpr = 'teasing_wink';
+      } else {
+        secretReply = 'hmm, not that one—ask a yes or no question or ask for a hint!';
+        secretExpr = 'curious_headtilt';
+      }
+      return {
+        reply: secretReply,
+        mood: 'happy',
+        gesture: 'tilt',
+        strategy: 'play_invite',
+        thought: `20 Questions (holding secret "${tq.secretWord.word}")`,
+        cortexOutput: cortexTurn.output,
+        hopfieldHits: cortexTurn.hopfieldHits,
+        expressionPreset: secretExpr,
+        secondaryTint: 'playful_spark',
+        handPose: 'hands_rest',
+        emoteCue: tq.lastUserGuessOutcome === 'yes' ? 'sparkle' : 'none',
+        rigEmotion: 'happy',
+        lingeringCategory: 'playful',
+        heartsAllowed: false,
+        dominantExpert: 'mischievous',
+        actionSummary: 'Carousel Mi Net · 20 Questions (Mi Secret)',
+      };
+    }
     const askedPool: ReadonlyArray<{ key: string; q: string }> = [
       { key: 'alive', q: 'ooh okay, game on! is it something alive?' },
       { key: 'small', q: 'hmm... is it smaller than a breadbox?' },

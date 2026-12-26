@@ -111,6 +111,8 @@ export interface SensoryWorldPacketInput {
   interruptedActivity?: string | null;
   /** Optional compact relationship/bond summary (name, tier, preferences). */
   bondSummary?: string | null;
+  /** Optional one-shot return-after-absence note from miPresence. */
+  returnNote?: string | null;
 }
 
 export interface SensoryWorldPacketOutput {
@@ -484,12 +486,16 @@ export function buildSensoryWorldPacket(
   const liveSketchClean = cleanLine(input.liveSketchLine ?? '', 130);
   const interruptedClean = cleanLine(input.interruptedActivity ?? '', 96);
   const bondClean = cleanLine(input.bondSummary ?? '', 96);
+  const returnNoteClean = cleanLine(input.returnNote ?? '', 96);
   const lines: string[] = ['[LIVE SCENE]'];
   if (includeSky) {
     lines.push(`Sky: ${cleanLine(input.skyPhase || 'bright daylight', 72)}`);
   }
   if (sceneFactsClean) {
     lines.push(`Around you: ${sceneFactsClean}`);
+  }
+  if (returnNoteClean) {
+    lines.push(`Return: ${returnNoteClean}`);
   }
   if (bodyDetails.length > 0) {
     lines.push(`${bodyDetails.join('; ')}.`);

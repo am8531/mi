@@ -739,6 +739,60 @@ class SoundEngine {
     osc.stop(now + 0.15);
   }
 
+  /** Delicate crisp glass chime-tap when Mi or the user taps the Ep 11 standing mirror */
+  public playMirrorTap(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const scale = this.gainScale();
+    if (scale <= 0.001) return;
+
+    const jitter = 0.96 + Math.random() * 0.08;
+    const freqs = [1940 * jitter, 3120 * jitter];
+    for (let i = 0; i < freqs.length; i++) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = i === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(freqs[i], now);
+      osc.frequency.exponentialRampToValueAtTime(freqs[i] * 0.985, now + 0.09);
+      const peak = (i === 0 ? 0.042 : 0.018) * scale;
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(peak, now + 0.004);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + (i === 0 ? 0.11 : 0.065));
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.13);
+    }
+  }
+
+  /** Soft warm amber ember hum/click when Mi warms by or toggles the Ep 12 lantern */
+  public playLanternWarmth(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const scale = this.gainScale();
+    if (scale <= 0.001) return;
+
+    // Gentle latch click + warm low ember swell
+    const osc = ctx.createOscillator();
+    const lp = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(248, now);
+    osc.frequency.exponentialRampToValueAtTime(164, now + 0.11);
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(620, now);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.048 * scale, now + 0.014);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+    osc.connect(lp);
+    lp.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.16);
+  }
+
   /** Crisp paper crinkle & pop with subtle pitch/velocity variation */
   public playPaperPop(): void {
     const ctx = this.getContext();

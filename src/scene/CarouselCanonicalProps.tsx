@@ -31,6 +31,7 @@ import {
 import { useWorldStore, worldStore, type CanvasBridge } from '../store/worldStore';
 import { worldEditStore } from '../store/worldEditStore';
 import { soundEngine } from '../audio/soundEngine';
+import { miWorldContinuity } from '../brain/miWorldContinuity';
 import {
   buildOperationPaths,
   drawInkStroke,
@@ -2000,7 +2001,7 @@ function CarouselStandingMirror() {
         if (worldStore.getState().drawMode || e.delta > 6) return;
         e.stopPropagation();
         soundEngine.unlock();
-        soundEngine.playPaperPop();
+        soundEngine.playMirrorTap();
 
         const now = performance.now();
         if (mirrorFallen) {
@@ -2226,6 +2227,7 @@ function CarouselAmberLantern() {
           if (worldStore.getState().drawMode || e.delta > 6) return;
           e.stopPropagation();
           soundEngine.unlock();
+          soundEngine.playLanternWarmth();
           worldStore.togglePortableLantern('toggle_carry');
         }}
       >
@@ -2646,6 +2648,7 @@ function CarouselShellCupsBallAndBlocks() {
       if (kind === 'ball') {
         ballVelRef.current.set(throwVx, 2.2, throwVz);
         soundEngine.playBallKick();
+        miWorldContinuity.recordBallMoved('user');
         worldStore.recordPhysicalEvent('[user lifted and tossed the white halftone ball]');
         speakCarouselPropReaction('ball', 'surprised', { durationMs: 3200 });
       } else if (kind === 'block' && bIdx >= 0) {
@@ -2653,6 +2656,7 @@ function CarouselShellCupsBallAndBlocks() {
         if (b) {
           blocksScatteredRef.current = true;
           blocksRestackingRef.current = false;
+          miWorldContinuity.setBlocksState('toppled');
           b.vx = throwVx;
           b.vy = 1.1;
           b.vz = throwVz;
@@ -3469,6 +3473,7 @@ function CarouselShellCupsBallAndBlocks() {
             ballPosRef.current.x - worldStore.anim.position[0],
           ) + (Math.random() - 0.5) * 0.7;
           ballVelRef.current.set(Math.cos(ang) * 4.4, 3.4, Math.sin(ang) * 4.4);
+          miWorldContinuity.recordBallMoved('user');
           worldStore.anim.lookTarget = [ballPosRef.current.x, 0.28, ballPosRef.current.z];
           worldStore.recordPhysicalEvent('[user kicked the white halftone ball across the disc]');
           speakCarouselPropReaction('ball', 'happy', { durationMs: 3400 });

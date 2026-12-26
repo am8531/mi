@@ -32,6 +32,7 @@ import { miWorkingMemory } from '../brain/miWorkingMemory';
 import { miMindStream } from '../brain/miMindStream';
 import { pickFreshFromPool } from '../brain/miDialogueBank';
 import { miAgencyEngine } from '../brain/miAgencyEngine';
+import { miGameStateEngine } from '../brain/miGameStateEngine';
 
 const INK_DARK = '#1E2442';
 const INK_WARM_CORAL = '#c45335';
@@ -1124,6 +1125,7 @@ class MiAutoSketcher {
 
       // Store in both Working Memory ("what did you draw?") and Hopfield Episodic Memory
       miWorkingMemory.setLastAutoDoodle(doodle.label, canvas);
+      miGameStateEngine.startSketchPictionary(doodle.shortName, canvas);
       miBuiltInCortex.storeHopfieldMemory(
         `sketched ${doodle.label} on the ${surfaceName}`,
         {

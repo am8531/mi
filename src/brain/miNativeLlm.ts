@@ -43,6 +43,7 @@ import {
   buildLiteRtChatPrompts,
   buildLiteRtPromptFromMessages,
   checkAssistantReplyRepetition,
+  detectStiffOrRoboticReply,
   formatLiteRtLlmLabel,
   formatSlot1AcceleratorBadge,
   isLiteRtLlmFilename,
@@ -78,6 +79,7 @@ export {
   buildLiteRtChatPrompts,
   buildLiteRtPromptFromMessages,
   checkAssistantReplyRepetition,
+  detectStiffOrRoboticReply,
   formatLiteRtLlmLabel,
   formatSlot1AcceleratorBadge,
   isLiteRtLlmFilename,
@@ -1861,28 +1863,42 @@ class MiNativeLlmManager {
         }
 
         let lastAntiEchoSim = 0;
-        // Anti-echo retry for stateless 2B NPU one-shot (LiteRT-LM does not expose repeatPenalty):
-        // If the reply echoes a recent turn, regenerate once with higher temperature and a fresh-reply cue.
+        // Anti-echo & voice quality retry for stateless 2B NPU one-shot (LiteRT-LM does not expose repeatPenalty):
+        // If the reply echoes a recent turn OR slips into stiff/robotic AI phrasing, regenerate once cleanly.
         if (input.mode !== 'inspect') {
           const repCheck = checkAssistantReplyRepetition(packet.reply, input.recentExchanges);
+          const stiffCheck = detectStiffOrRoboticReply(packet.reply);
           lastAntiEchoSim = repCheck.similarity;
           this.log(
             repCheck.repetitive ? 'warn' : 'info',
             'LLM',
             `[ANTI-ECHO CHECK] repetitive=${repCheck.repetitive} reason=${repCheck.reason} sim=${repCheck.similarity.toFixed(3)} prev="${(repCheck.matchedPrev ?? '').slice(0, 90)}"`,
           );
-          if (repCheck.repetitive) {
+          if (stiffCheck.stiff) {
+            this.log(
+              'warn',
+              'LLM',
+              `[VOICE GUARD CHECK] stiff=true phrase="${stiffCheck.matchedPhrase}" reply="${packet.reply.slice(0, 90)}"`,
+            );
+          }
+          if (repCheck.repetitive || stiffCheck.stiff) {
+            const retryReason = stiffCheck.stiff
+              ? `stiff(${stiffCheck.matchedPhrase})`
+              : `echo(${repCheck.reason})`;
             const retryTemp = Math.min(1.15, Number((sampling.temperature + 0.22).toFixed(2)));
             const retryTopK = Math.max(56, sampling.topK);
             this.log(
               'info',
               'LLM',
-              `[ANTI-ECHO RETRY] regenerating with temp=${retryTemp} topK=${retryTopK} seed=-1`,
+              `[VOICE GUARD RETRY] reason=${retryReason} regenerating with temp=${retryTemp} topK=${retryTopK} seed=-1`,
             );
+            const retryHint = stiffCheck.stiff
+              ? `Speak casually and naturally like Mi — never use robotic or stiff phrasing like "${stiffCheck.matchedPhrase}". Respond directly to the user in 1-2 breezy lowercase sentences.`
+              : `Do NOT repeat phrases or sentences from your recent replies. Answer the user's latest message directly in fresh, natural words with an expression that fits your current mood.`;
             const retryT0 = performance.now();
             const retryRes = await MiLiteRtLlm.generateOneShot({
               ...oneShotReq,
-              prompt: `${userPrompt}\n\n[FRESH REPLY]\nDo NOT repeat phrases or sentences from your recent replies. Answer the user's latest message directly in fresh, natural words with an expression that fits your current mood.`,
+              prompt: `${userPrompt}\n\n[FRESH REPLY]\n${retryHint}`,
               temperature: retryTemp,
               topK: retryTopK,
               seed: -1,
@@ -1891,7 +1907,7 @@ class MiNativeLlmManager {
               this.log(
                 'warn',
                 'LLM',
-                `[ANTI-ECHO RETRY SKIPPED] reason=${retryRes.reason ?? 'busy'}`,
+                `[VOICE GUARD RETRY SKIPPED] reason=${retryRes.reason ?? 'busy'}`,
               );
             } else {
               const retryMs = Math.max(1, Math.round(retryRes.latencyMs || performance.now() - retryT0));
@@ -1899,7 +1915,7 @@ class MiNativeLlmManager {
               this.log(
                 'info',
                 'LLM',
-                `[ANTI-ECHO RETRY RAW] (+${retryMs}ms, ${retryRaw.length}ch): ${retryRaw}`,
+                `[VOICE GUARD RETRY RAW] (+${retryMs}ms, ${retryRaw.length}ch): ${retryRaw}`,
               );
               const retryPacket = parseLiteRtLlmReply(
                 retryRaw,
@@ -1913,20 +1929,30 @@ class MiNativeLlmManager {
                 retryPacket.reply.trim().toLowerCase() !== packet.reply.trim().toLowerCase()
               ) {
                 const retryRep = checkAssistantReplyRepetition(retryPacket.reply, input.recentExchanges);
-                packet = retryPacket;
-                rawText = retryRaw;
-                latencyMs += retryMs;
-                attemptUsed = 2;
-                this.log(
-                  'ok',
-                  'LLM',
-                  `[ANTI-ECHO RETRY ADOPTED] (+${retryMs}ms) newSim=${retryRep.similarity.toFixed(3)} newRepetitive=${retryRep.repetitive} reply="${retryPacket.reply}"`,
-                );
+                const retryStiff = detectStiffOrRoboticReply(retryPacket.reply);
+                const improvedVoice = !retryStiff.stiff || stiffCheck.stiff;
+                if (improvedVoice) {
+                  packet = retryPacket;
+                  rawText = retryRaw;
+                  latencyMs += retryMs;
+                  attemptUsed = 2;
+                  this.log(
+                    'ok',
+                    'LLM',
+                    `[VOICE GUARD RETRY ADOPTED] (+${retryMs}ms) reason=${retryReason} newSim=${retryRep.similarity.toFixed(3)} newRepetitive=${retryRep.repetitive} newStiff=${retryStiff.stiff} reply="${retryPacket.reply}"`,
+                  );
+                } else {
+                  this.log(
+                    'warn',
+                    'LLM',
+                    `[VOICE GUARD RETRY DISCARDED] retry introduced stiff phrase "${retryStiff.matchedPhrase}" — keeping attempt 1`,
+                  );
+                }
               } else {
                 this.log(
                   'warn',
                   'LLM',
-                  `[ANTI-ECHO RETRY DISCARDED] identical or empty after parse — keeping attempt 1`,
+                  `[VOICE GUARD RETRY DISCARDED] identical or empty after parse — keeping attempt 1`,
                 );
               }
             }

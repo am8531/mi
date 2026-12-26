@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { soundEngine } from '../audio/soundEngine';
 import { miGameStateEngine } from '../brain/miGameStateEngine';
 import { miBondStore } from '../brain/miEpisodicDistiller';
+import { miWorldContinuity } from '../brain/miWorldContinuity';
 
 export type CarouselEra = 'ep12_winter' | 'daylight_void' | 'white_void' | 'twilight';
 export type CarouselCarriedObject = 'none' | 'ball' | 'block' | 'lantern' | 'watering_can';
@@ -438,6 +439,7 @@ class CarouselStore {
 
   public setYumiWearHat(yumiWearHat: boolean): void {
     this.commit({ yumiWearHat }, true);
+    miWorldContinuity.setWearingSunHat(yumiWearHat);
   }
 
   public setCreatorDrawerOpen(creatorDrawerOpen: boolean): void {
@@ -506,14 +508,17 @@ class CarouselStore {
 
   public triggerBlocksTopple(): void {
     carouselLiveRef.blocksToppleSeq += 1;
+    miWorldContinuity.setBlocksState('toppled');
   }
 
   public triggerBlocksRestack(): void {
     carouselLiveRef.blocksRestackSeq += 1;
+    miWorldContinuity.setBlocksState('stacked');
   }
 
-  public triggerWaterFlowers(): void {
+  public triggerWaterFlowers(actor: 'user' | 'mi' = 'mi'): void {
     carouselLiveRef.waterFlowersSeq += 1;
+    miWorldContinuity.recordFlowersWatered(actor);
   }
 
   public triggerBodyRecoil(squash = -0.09, pitch = 0.12): void {
@@ -563,6 +568,11 @@ class CarouselStore {
       carouselLiveRef.throwDir[2] = nz;
       carouselLiveRef.throwPower = mode === 'throw' ? power : 1.15;
       carouselLiveRef.throwObjectSeq += 1;
+      if (prev === 'ball') {
+        miWorldContinuity.recordBallMoved('mi');
+      } else if (prev === 'block') {
+        miWorldContinuity.setBlocksState('toppled');
+      }
     }
 
     carouselLiveRef.carriedObject = 'none';
@@ -582,6 +592,7 @@ class CarouselStore {
   public toggleMirrorFallen(fallen?: boolean): boolean {
     const next = fallen !== undefined ? fallen : !this.state.mirrorFallen;
     this.commit({ mirrorFallen: next });
+    miWorldContinuity.setMirrorFallen(next);
     return next;
   }
 
@@ -633,6 +644,14 @@ class CarouselStore {
       shellLastResult:
         result === 'won' ? 'user_correct' : result === 'missed' ? 'user_wrong' : 'yumi_cheated',
       shellUpdatedAt: Date.now(),
+    });
+    miGameStateEngine.recordWorldGameOutcome({
+      kind:
+        result === 'won'
+          ? 'shell_friend_win'
+          : result === 'yumi_cheated'
+            ? 'shell_cheat'
+            : 'shell_mi_win',
     });
     miBondStore.recordGameMilestone();
     return result;
@@ -712,7 +731,13 @@ class CarouselStore {
       tttCheatKind: cheatKind === 'none' ? null : cheatKind,
       tttUpdatedAt: Date.now(),
     });
+    if (cheatKind !== 'none') {
+      miGameStateEngine.recordWorldGameOutcome({ kind: 'ttt_cheat' });
+    }
     if (winner !== '') {
+      miGameStateEngine.recordWorldGameOutcome({
+        kind: winner === 'O' ? 'ttt_win_mi' : winner === 'X' ? 'ttt_win_friend' : 'ttt_draw',
+      });
       miBondStore.recordGameMilestone();
     }
     return { accepted: true, winner, yumiMove, cheatKind };
@@ -737,6 +762,7 @@ class CarouselStore {
   public bumpMirrorInspect(): number {
     const next = this.state.mirrorInspectSeq + 1;
     this.commit({ mirrorInspectSeq: next });
+    miWorldContinuity.recordMirrorInspect();
     return next;
   }
 }

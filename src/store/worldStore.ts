@@ -1176,6 +1176,9 @@ class WorldStore {
           soundEngine.playVoiceBlip(mood, full.charCodeAt(idx - 1), voiceHint);
         }
         letterStep += 1;
+      } else if (ch === '?' || ch === '!') {
+        // Expressive sentence-ending prosody inflection blip (rising '?' or crisp '!')
+        soundEngine.playVoiceBlip(mood, ch.charCodeAt(0), voiceHint);
       }
 
       this.setState({ speechText: full.slice(0, idx), speechVisible: true });

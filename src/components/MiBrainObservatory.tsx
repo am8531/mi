@@ -49,16 +49,18 @@ import { useDistillationSnapshot } from '../brain/miDistillationStore';
 import { miWorkingMemory } from '../brain/miWorkingMemory';
 import { onnxSenses } from '../brain/onnxSenses';
 import { useLastTurnInspection } from '../brain/miLastTurnInspector';
-import { resolveBondTier, useMiBondProfile } from '../brain/miEpisodicDistiller';
+import { miBondStore, resolveBondTier, useMiBondProfile } from '../brain/miEpisodicDistiller';
 import { useMiGameBrainSnapshot } from '../brain/miGameStateEngine';
 import {
   formatCortexParamBadge,
   useBuiltInCortexSnapshot,
 } from '../brain/miBuiltInCortex';
 import {
+  miBrainWorker,
   useBrainWorkerSnapshot,
   useSemanticMemorySnapshot,
 } from '../brain/miBrainWorker';
+import { normalizeMemoryItemsToRecords } from '../brain/miSemanticMemory';
 import { useEmotionStateSnapshot } from '../brain/miEmotionState';
 import { useAgencySnapshot } from '../brain/miAgencyEngine';
 import {
@@ -428,6 +430,7 @@ export function MiBrainObservatory() {
   const [logsExpanded, setLogsExpanded] = useState(false);
   const [copiedLogs, setCopiedLogs] = useState(false);
   const [turnInspectorOpen, setTurnInspectorOpen] = useState(false);
+  const [newMemoryDraft, setNewMemoryDraft] = useState('');
   const lastTurn = useLastTurnInspection();
   const bondProfile = useMiBondProfile();
   const gameBrain = useMiGameBrainSnapshot();
@@ -984,6 +987,140 @@ export function MiBrainObservatory() {
         {/* ======================== TAB 3: ENGRAMS ======================== */}
         {activeTab === 'memory' && (
           <div className="space-y-3">
+            {/* Live Stored Memories, Bond Profile & Persistent Rivalry Editor */}
+            <section
+              data-testid="engrams-memory-editor"
+              className="obsidian-hud-card rounded-xl p-3 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-sketch-mono text-[10.5px] font-semibold uppercase tracking-wider text-violet-300">
+                  MEMORY, BOND & RIVALRY EDITOR
+                </h3>
+                <span className="font-sketch-mono text-[9.5px] text-violet-200/85 tabular-nums">
+                  {memories.length} MEM · {resolveBondTier(bondProfile).label}
+                </span>
+              </div>
+
+              {/* Bond Profile Chips */}
+              <div className="rounded-lg bg-[#060B18] border border-violet-400/20 px-2.5 py-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap font-sketch-mono text-[10px]">
+                  <span className="text-slate-300">
+                    Bond: <strong className="text-violet-200">{resolveBondTier(bondProfile).label}</strong> ·{' '}
+                    {bondProfile.turnsTogether} turns · {bondProfile.sessionsCount} session{bondProfile.sessionsCount === 1 ? '' : 's'}
+                  </span>
+                  {bondProfile.userName ? (
+                    <button
+                      type="button"
+                      onClick={() => miBondStore.setUserName(null)}
+                      title="Clear remembered friend name"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-sky-400/35 bg-sky-500/15 text-sky-200 hover:bg-rose-500/20 hover:border-rose-400/40 transition-colors"
+                    >
+                      name: {bondProfile.userName}
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  ) : (
+                    <span className="text-slate-500 text-[9.5px]">name: not shared yet</span>
+                  )}
+                </div>
+
+                {bondProfile.favoriteThings.length > 0 && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="font-sketch-mono text-[9px] uppercase text-slate-400">Likes:</span>
+                    {bondProfile.favoriteThings.map((fav) => (
+                      <button
+                        key={fav}
+                        type="button"
+                        data-testid={`remove-favorite-${fav}`}
+                        onClick={() => miBondStore.removeFavoriteThing(fav)}
+                        title={`Remove "${fav}"`}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-emerald-400/30 bg-emerald-500/10 text-emerald-200 font-sketch-mono text-[9.5px] hover:bg-rose-500/20 hover:border-rose-400/40 transition-colors"
+                      >
+                        {fav}
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Persistent Game Rivalry Scoreboard */}
+                <div className="flex items-center gap-2 flex-wrap font-sketch-mono text-[9.5px] text-amber-200/90 pt-0.5 border-t border-white/5">
+                  <span>TTT: Mi {gameBrain.rivalry.tttMiWins}–{gameBrain.rivalry.tttFriendWins} You</span>
+                  {gameBrain.rivalry.tttCheats > 0 && (
+                    <span className="text-rose-300">({gameBrain.rivalry.tttCheats} cheat{gameBrain.rivalry.tttCheats === 1 ? '' : 's'})</span>
+                  )}
+                  <span className="text-slate-600">·</span>
+                  <span>Cups: You {gameBrain.rivalry.shellFriendWins}–{gameBrain.rivalry.shellMiWins} Mi</span>
+                  <span className="text-slate-600">·</span>
+                  <span>20Q: {gameBrain.rivalry.twentyQWins}</span>
+                  <span className="text-slate-600">·</span>
+                  <span>Sketch: {gameBrain.rivalry.pictionaryWins}</span>
+                </div>
+              </div>
+
+              {/* Quick-add memory form */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const txt = newMemoryDraft.trim();
+                  if (!txt) return;
+                  worldStore.addMemory(txt, 'fact');
+                  miBrainWorker.syncMemories(normalizeMemoryItemsToRecords(worldStore.getState().memories));
+                  setNewMemoryDraft('');
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  value={newMemoryDraft}
+                  onChange={(e) => setNewMemoryDraft(e.target.value)}
+                  placeholder="Add a memory for Mi to remember..."
+                  className="flex-1 rounded-lg bg-[#060B18] border border-white/15 px-2.5 py-1.5 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-400/50"
+                />
+                <button
+                  type="submit"
+                  disabled={!newMemoryDraft.trim()}
+                  className="px-2.5 py-1.5 rounded-lg border border-violet-400/35 bg-violet-500/20 text-violet-100 font-sketch-mono text-[10px] hover:bg-violet-500/30 disabled:opacity-40 transition-colors"
+                >
+                  Save
+                </button>
+              </form>
+
+              {/* Stored Memories List with 1-tap Delete */}
+              {memories.length > 0 ? (
+                <div className="space-y-1.5 max-h-[180px] overflow-y-auto pr-0.5">
+                  {[...memories].reverse().map((mem) => (
+                    <div
+                      key={mem.id}
+                      className="flex items-center justify-between gap-2 rounded-lg bg-[#060B18] border border-white/10 px-2.5 py-1.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[11.5px] text-slate-200 leading-snug break-words">{mem.text}</p>
+                        <span className="font-sketch-mono text-[8.5px] uppercase text-slate-500">{mem.kind}</span>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid={`delete-memory-${mem.id}`}
+                        onClick={() => {
+                          worldStore.removeMemory(mem.id);
+                          miBrainWorker.syncMemories(
+                            normalizeMemoryItemsToRecords(worldStore.getState().memories),
+                          );
+                        }}
+                        title="Forget this memory"
+                        className="p-1.5 rounded-md border border-white/10 text-slate-400 hover:text-rose-300 hover:border-rose-400/40 hover:bg-rose-500/15 transition-colors shrink-0"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="font-sketch-mono text-[10.5px] text-slate-400">
+                  No stored memories yet — chat with Mi or add one above.
+                </p>
+              )}
+            </section>
+
             {/* Recalled Memories as Glowing Neural Cards */}
             <section className="obsidian-hud-card rounded-xl p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">

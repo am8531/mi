@@ -56,9 +56,65 @@ export function computeAbsenceReturnNote(
   return `user returned after ${dur}`;
 }
 
+export const PROACTIVE_WELCOME_THRESHOLD_MS = 10 * 60 * 1000; // 10 minutes
+
+export interface WelcomeBackGreeting {
+  line: string;
+  expr: 'happy' | 'curious' | 'surprised' | 'cozy';
+  mood: 'happy' | 'curious';
+}
+
+/**
+ * Pure helper: composes a warm, Project-Carousel-grounded welcome-back greeting
+ * tailored to how long the friend was away, their saved name, and world state.
+ */
+export function buildWelcomeBackGreeting(
+  absenceMs: number,
+  options?: {
+    userName?: string | null;
+    leftWhileCarouselPlaying?: boolean;
+    era?: string | null;
+  },
+): WelcomeBackGreeting | null {
+  if (!Number.isFinite(absenceMs) || absenceMs < PROACTIVE_WELCOME_THRESHOLD_MS) {
+    return null;
+  }
+  const nameSuffix = options?.userName ? `, ${options.userName.toLowerCase()}` : '';
+  const dur = formatAbsenceDuration(absenceMs);
+  const hours = absenceMs / 3_600_000;
+
+  if (hours >= 12) {
+    return {
+      line: `oh!! you're finally back${nameSuffix}! felt like ages (${dur})—the snow kept falling while i waited.`,
+      expr: 'surprised',
+      mood: 'happy',
+    };
+  }
+  if (hours >= 2) {
+    return {
+      line: options?.leftWhileCarouselPlaying
+        ? `welcome back${nameSuffix}. i kept listening to the carousel after you left.`
+        : `hey${nameSuffix}, you're back! it's been ${dur}—wanna play something or draw?`,
+      expr: 'happy',
+      mood: 'happy',
+    };
+  }
+  return {
+    line:
+      options?.era === 'twilight'
+        ? `oh, hey${nameSuffix}—just keeping warm by the amber lantern while you were gone.`
+        : `oh, back already${nameSuffix}? nice timing, i was just looking around.`,
+    expr: 'cozy',
+    mood: 'curious',
+  };
+}
+
 class MiPresenceTracker {
   private started = false;
   private pendingReturnNote: string | null = null;
+  private pendingAbsenceMs = 0;
+  private proactiveWelcomeConsumed = false;
+  private leftWhileCarouselPlaying = false;
   private sessionCount = 1;
   private heartbeatTimer: number | null = null;
   private onVisibilityChange: (() => void) | null = null;
@@ -107,6 +163,9 @@ class MiPresenceTracker {
     const prev = this.readPersisted();
     this.sessionCount = (prev?.sessionCount ?? 0) + 1;
     this.pendingReturnNote = computeAbsenceReturnNote(prev, now);
+    this.pendingAbsenceMs = prev && prev.lastActiveAt > 0 ? Math.max(0, now - prev.lastActiveAt) : 0;
+    this.leftWhileCarouselPlaying = Boolean(prev?.leftWhileCarouselPlaying);
+    this.proactiveWelcomeConsumed = false;
     this.writePersisted(now);
 
     this.heartbeatTimer = window.setInterval(() => {
@@ -120,11 +179,16 @@ class MiPresenceTracker {
         this.writePersisted(Date.now());
       } else {
         const stored = this.readPersisted();
-        const note = computeAbsenceReturnNote(stored, Date.now());
+        const nowResume = Date.now();
+        const note = computeAbsenceReturnNote(stored, nowResume);
         if (note) {
           this.pendingReturnNote = note;
+          this.pendingAbsenceMs =
+            stored && stored.lastActiveAt > 0 ? Math.max(0, nowResume - stored.lastActiveAt) : 0;
+          this.leftWhileCarouselPlaying = Boolean(stored?.leftWhileCarouselPlaying);
+          this.proactiveWelcomeConsumed = false;
         }
-        this.writePersisted(Date.now());
+        this.writePersisted(nowResume);
       }
     };
 
@@ -166,6 +230,22 @@ class MiPresenceTracker {
     const note = this.pendingReturnNote;
     this.pendingReturnNote = null;
     return note;
+  }
+
+  /** Consumes a one-shot proactive welcome-back greeting when returning after >= 10 minutes. */
+  public consumeProactiveWelcomeGreeting(options?: {
+    userName?: string | null;
+    era?: string | null;
+  }): WelcomeBackGreeting | null {
+    if (this.proactiveWelcomeConsumed) return null;
+    const greeting = buildWelcomeBackGreeting(this.pendingAbsenceMs, {
+      userName: options?.userName,
+      leftWhileCarouselPlaying: this.leftWhileCarouselPlaying,
+      era: options?.era,
+    });
+    if (!greeting) return null;
+    this.proactiveWelcomeConsumed = true;
+    return greeting;
   }
 
   public getSessionCount(): number {

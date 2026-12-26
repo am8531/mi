@@ -1895,6 +1895,14 @@ class ActionRunner {
             'ok',
           );
         }
+        if (gameTransition.solvedPictionary) {
+          miBondStore.recordGameMilestone();
+          onnxSenses.logTrace(
+            'MEM',
+            `[GAME BRAIN] Sketch Pictionary SOLVED ("${miGameStateEngine.getSnapshot().pictionary.targetLabel}")`,
+            'ok',
+          );
+        }
         const distilledFacts = miBondStore.recordChatTurn(
           cleanInput,
           route?.sentiment.dominantSentiment ?? 'neutral',

@@ -305,6 +305,24 @@ export function computeVoiceBlipParams(
     }
   }
 
+  // Punctuation prosody inflection: rising contour on '?', crisp joyful pop on '!', soft drop on '.'
+  if (charCode === 63) {
+    moodOffsetHz += 44;
+    midMult = Math.max(midMult, 1.09);
+    endMult = Math.max(endMult, 1.24);
+    contour = 'rise';
+    harmonicMix = Math.max(harmonicMix, 0.1);
+    filterCutoffMul *= 1.12;
+  } else if (charCode === 33) {
+    moodOffsetHz += 62;
+    midMult = Math.max(midMult, 1.12);
+    endMult = Math.max(endMult, 1.15);
+    gain = Math.min(0.052, gain * 1.08);
+    harmonicMix = Math.max(harmonicMix, 0.14);
+    contour = 'bounce';
+    durationSec = Math.max(0.03, durationSec * 0.9);
+  }
+
   const registerHz = Math.max(545, Math.min(675, baseHz + charHash));
   const freqHz = Math.max(420, Math.min(860, (registerHz + moodOffsetHz) * pitchMult));
   const midFreqHz = Math.max(390, Math.min(980, freqHz * midMult));

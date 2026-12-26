@@ -11,10 +11,102 @@
 
 import { useSyncExternalStore } from 'react';
 
-export type ActiveGameKind = 'twenty_questions' | 'tic_tac_toe' | 'shell_cups' | 'none';
+export type ActiveGameKind = 'twenty_questions' | 'sketch_pictionary' | 'tic_tac_toe' | 'shell_cups' | 'none';
+export type TwentyQRole = 'mi_guesses' | 'user_guesses';
+
+export interface SecretWordEntry {
+  word: string;
+  aliases: readonly string[];
+  alive: boolean;
+  small: boolean;
+  edible: boolean;
+  inWorld: boolean;
+  makesSound: boolean;
+  soft: boolean;
+  cold: boolean;
+  warm: boolean;
+  hint1: string;
+  hint2: string;
+}
+
+export const MI_SECRET_WORD_BANK: readonly SecretWordEntry[] = [
+  {
+    word: 'cat',
+    aliases: ['kitty', 'kitten', 'feline'],
+    alive: true, small: true, edible: false, inWorld: false, makesSound: true, soft: true, cold: false, warm: true,
+    hint1: 'it loves naps and knocks things off tables',
+    hint2: 'it purrs when happy',
+  },
+  {
+    word: 'snowflake',
+    aliases: ['snow', 'snowflakes'],
+    alive: false, small: true, edible: false, inWorld: true, makesSound: false, soft: true, cold: true, warm: false,
+    hint1: 'it drifts down quietly from the winter sky',
+    hint2: 'no two shapes are quite identical',
+  },
+  {
+    word: 'carousel',
+    aliases: ['mini carousel', 'merry go round', 'music box'],
+    alive: false, small: false, edible: false, inWorld: true, makesSound: true, soft: false, cold: false, warm: false,
+    hint1: 'it spins in circles and plays a tiny waltz',
+    hint2: 'red and white striped roof right here on the disc',
+  },
+  {
+    word: 'lantern',
+    aliases: ['lamp', 'amber lantern', 'warm lantern'],
+    alive: false, small: true, edible: false, inWorld: true, makesSound: false, soft: false, cold: false, warm: true,
+    hint1: 'it glows warm amber when things get dim',
+    hint2: 'you can carry it by its little handle',
+  },
+  {
+    word: 'butterfly',
+    aliases: ['butterflies', 'moth'],
+    alive: true, small: true, edible: false, inWorld: true, makesSound: false, soft: true, cold: false, warm: false,
+    hint1: 'it flutters around with patterned wings',
+    hint2: 'sometimes one perches right on my head',
+  },
+  {
+    word: 'penguin',
+    aliases: ['penguins'],
+    alive: true, small: true, edible: false, inWorld: false, makesSound: true, soft: true, cold: true, warm: false,
+    hint1: 'a tiny bird dressed like it is wearing a tuxedo',
+    hint2: 'it waddles on ice and swims super fast',
+  },
+  {
+    word: 'cookie',
+    aliases: ['biscuit', 'cookies'],
+    alive: false, small: true, edible: true, inWorld: false, makesSound: false, soft: true, cold: false, warm: true,
+    hint1: 'sweet, round, and best fresh out of the oven',
+    hint2: 'often spotted with chocolate chips',
+  },
+  {
+    word: 'moon',
+    aliases: ['crescent moon', 'full moon'],
+    alive: false, small: false, edible: false, inWorld: false, makesSound: false, soft: false, cold: true, warm: false,
+    hint1: 'it hangs up in the night sky and changes shape',
+    hint2: 'it glows pale silver after sunset',
+  },
+  {
+    word: 'crayon',
+    aliases: ['pencil', 'wax crayon'],
+    alive: false, small: true, edible: false, inWorld: true, makesSound: false, soft: false, cold: false, warm: false,
+    hint1: 'you hold it in your hand to draw colorful flowers',
+    hint2: 'made of colored wax',
+  },
+  {
+    word: 'umbrella',
+    aliases: ['parasol'],
+    alive: false, small: false, edible: false, inWorld: false, makesSound: false, soft: false, cold: false, warm: false,
+    hint1: 'it opens up overhead to keep rain or snow off you',
+    hint2: 'folds shut when the sky clears',
+  },
+];
 
 export interface TwentyQuestionsState {
   active: boolean;
+  role: TwentyQRole;
+  secretWord: SecretWordEntry | null;
+  lastUserGuessOutcome: 'none' | 'won' | 'yes' | 'no' | 'hint' | 'wrong_guess';
   turnCount: number;
   lastMiQuestion: string | null;
   yesClues: string[];
@@ -23,6 +115,56 @@ export interface TwentyQuestionsState {
   userHints: string[];
   startedAt: number;
   updatedAt: number;
+}
+
+export interface SketchPictionaryState {
+  active: boolean;
+  targetLabel: string;
+  canvas: 'easel' | 'floor';
+  guesses: string[];
+  solved: boolean;
+  startedAt: number;
+  updatedAt: number;
+}
+
+export interface GameRivalryScoreboard {
+  tttMiWins: number;
+  tttFriendWins: number;
+  tttDraws: number;
+  tttCheats: number;
+  shellMiWins: number;
+  shellFriendWins: number;
+  shellCheats: number;
+  twentyQWins: number;
+  pictionaryWins: number;
+}
+
+export const MI_RIVALRY_STORAGE_KEY = 'mi_game_rivalry_v1';
+
+export function createInitialRivalryScoreboard(): GameRivalryScoreboard {
+  return {
+    tttMiWins: 0,
+    tttFriendWins: 0,
+    tttDraws: 0,
+    tttCheats: 0,
+    shellMiWins: 0,
+    shellFriendWins: 0,
+    shellCheats: 0,
+    twentyQWins: 0,
+    pictionaryWins: 0,
+  };
+}
+
+export function createInitialSketchPictionary(): SketchPictionaryState {
+  return {
+    active: false,
+    targetLabel: '',
+    canvas: 'easel',
+    guesses: [],
+    solved: false,
+    startedAt: 0,
+    updatedAt: 0,
+  };
 }
 
 export interface WorldGameEventContext {
@@ -40,17 +182,23 @@ export interface WorldGameEventContext {
 export interface GameBrainSnapshot {
   activeKind: ActiveGameKind;
   twentyQ: TwentyQuestionsState;
+  pictionary: SketchPictionaryState;
+  rivalry: GameRivalryScoreboard;
   lastSummaryLine: string | null;
   updatedAt: number;
 }
 
 const MAX_CLUE_LIST = 8;
 const GAME_IDLE_EXPIRE_MS = 10 * 60_000; // 10 min inactivity expires 20Q cleanly
+const PICTIONARY_EXPIRE_MS = 120_000;
 const WORLD_GAME_RECENT_MS = 95_000;
 
 export function createInitialTwentyQ(): TwentyQuestionsState {
   return {
     active: false,
+    role: 'mi_guesses',
+    secretWord: null,
+    lastUserGuessOutcome: 'none',
     turnCount: 0,
     lastMiQuestion: null,
     yesClues: [],
@@ -62,8 +210,56 @@ export function createInitialTwentyQ(): TwentyQuestionsState {
   };
 }
 
+const START_20Q_USER_GUESSES_RE =
+  /\b(you\s+(?:think\s+of|pick|choose)\s+a\s+word|your\s+turn\s+to\s+(?:think\s+of|pick)\s+a\s+word|let\s+me\s+guess\s+(?:your\s+)?word|i(?:'ll| will)\s+guess\s+(?:your\s+)?word|think\s+of\s+something\s+(?:and|so)\s+i(?:'ll| will| can)\s+guess)\b/i;
+
 const START_20Q_RE =
   /\b(20\s*questions|twenty\s*questions|question\s+game|guessing\s+game|guess\s+(?:the\s+|my\s+)?word|i\s+have\s+a\s+(?:word|thing|object)\s+in\s+(?:my\s+)?mind|think(?:ing)?\s+of\s+(?:a\s+word|something).{0,40}(?:yes|no|guess)|answer\s+with\s+yes\s+(?:and|or)\s+no|you\s+(?:should\s+)?guess\s+it)\b/i;
+
+/**
+ * Evaluates a user's question or guess against Mi's secret word in `user_guesses` 20Q mode.
+ */
+export function evaluateUserTurnAgainstSecretWord(
+  secret: SecretWordEntry,
+  userText: string,
+): { outcome: 'won' | 'yes' | 'no' | 'hint' | 'wrong_guess'; detail: string } {
+  const lower = (userText || '').toLowerCase().trim();
+  const targets = [secret.word, ...secret.aliases];
+  for (const t of targets) {
+    const escaped = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`\\b${escaped}\\b`, 'i').test(lower)) {
+      return { outcome: 'won', detail: `friend guessed the secret word "${secret.word}"!` };
+    }
+  }
+  if (/\b(hint|clue|give\s+me\s+a\s+hint|help)\b/i.test(lower)) {
+    return { outcome: 'hint', detail: secret.hint1 };
+  }
+  if (/\b(alive|living|animal|creature|person|pet)\b/i.test(lower)) {
+    return { outcome: secret.alive ? 'yes' : 'no', detail: secret.alive ? 'it IS alive' : 'it is NOT alive' };
+  }
+  if (/\b(small|tiny|little|hold|hand|pocket|fit)\b/i.test(lower)) {
+    return { outcome: secret.small ? 'yes' : 'no', detail: secret.small ? 'it IS small' : 'it is NOT small' };
+  }
+  if (/\b(eat|edible|food|drink|taste|sweet|snack)\b/i.test(lower)) {
+    return { outcome: secret.edible ? 'yes' : 'no', detail: secret.edible ? 'you CAN eat it' : 'you CANNOT eat it' };
+  }
+  if (/\b(here|world|disc|around|see\s+it|sketchbook|nearby)\b/i.test(lower)) {
+    return { outcome: secret.inWorld ? 'yes' : 'no', detail: secret.inWorld ? 'it IS in this sketchbook world' : 'it is NOT on this disc' };
+  }
+  if (/\b(sound|noise|music|loud|quiet|hear)\b/i.test(lower)) {
+    return { outcome: secret.makesSound ? 'yes' : 'no', detail: secret.makesSound ? 'it DOES make sound' : 'it is silent' };
+  }
+  if (/\b(soft|fluffy|furry|fuzzy)\b/i.test(lower)) {
+    return { outcome: secret.soft ? 'yes' : 'no', detail: secret.soft ? 'it IS soft' : 'it is NOT soft' };
+  }
+  if (/\b(cold|ice|icy|winter|snow|freeze|chilly)\b/i.test(lower)) {
+    return { outcome: secret.cold ? 'yes' : 'no', detail: secret.cold ? 'it IS cold/wintry' : 'it is NOT cold' };
+  }
+  if (/\b(warm|hot|glow|light|fire|cozy)\b/i.test(lower)) {
+    return { outcome: secret.warm ? 'yes' : 'no', detail: secret.warm ? 'it IS warm' : 'it is NOT warm' };
+  }
+  return { outcome: 'wrong_guess', detail: 'not the secret word yet' };
+}
 
 const END_20Q_RE =
   /\b(stop\s+(?:the\s+)?game|quit\s+(?:the\s+)?game|end\s+(?:the\s+)?game|done\s+playing|let'?s\s+stop\s+playing|you\s+got\s+it|you\s+guessed\s+it|you\s+win|bingo|correct!!?|that'?s\s+(?:the\s+word|right!!?)|i\s+give\s+up|the\s+word\s+was)\b/i;
@@ -160,9 +356,29 @@ export function updateTwentyQFromUserTurn(
   }
 
   if (!base.active) {
+    if (START_20Q_USER_GUESSES_RE.test(clean)) {
+      const idx = Math.abs(Math.floor(nowMs / 137)) % MI_SECRET_WORD_BANK.length;
+      return {
+        active: true,
+        role: 'user_guesses',
+        secretWord: MI_SECRET_WORD_BANK[idx],
+        lastUserGuessOutcome: 'none',
+        turnCount: 1,
+        lastMiQuestion: null,
+        yesClues: [],
+        noClues: [],
+        wrongGuesses: [],
+        userHints: [],
+        startedAt: nowMs,
+        updatedAt: nowMs,
+      };
+    }
     if (START_20Q_RE.test(clean)) {
       return {
         active: true,
+        role: 'mi_guesses',
+        secretWord: null,
+        lastUserGuessOutcome: 'none',
         turnCount: 1,
         lastMiQuestion: null,
         yesClues: [],
@@ -174,6 +390,26 @@ export function updateTwentyQFromUserTurn(
       };
     }
     return base;
+  }
+
+  // Active 20Q where Mi holds the secret word and the user guesses!
+  if (base.role === 'user_guesses' && base.secretWord) {
+    const evalRes = evaluateUserTurnAgainstSecretWord(base.secretWord, clean);
+    if (evalRes.outcome === 'won') {
+      return {
+        ...createInitialTwentyQ(),
+        lastUserGuessOutcome: 'won',
+        secretWord: base.secretWord,
+        updatedAt: nowMs,
+      };
+    }
+    return {
+      ...base,
+      turnCount: base.turnCount + 1,
+      lastUserGuessOutcome: evalRes.outcome,
+      userHints: pushUniqueCapped(base.userHints, `${clean.slice(0, 30)} -> ${evalRes.detail}`),
+      updatedAt: nowMs,
+    };
   }
 
   // Active 20Q game turn: classify YES / NO / hint / nudge
@@ -263,8 +499,25 @@ export function formatActiveGamePromptLine(
   twentyQ: TwentyQuestionsState,
   worldGame?: Partial<WorldGameEventContext> | null,
   nowMs = Date.now(),
+  pictionary?: SketchPictionaryState | null,
+  rivalry?: GameRivalryScoreboard | null,
 ): string | null {
   if (twentyQ.active && nowMs - twentyQ.updatedAt <= GAME_IDLE_EXPIRE_MS) {
+    if (twentyQ.role === 'user_guesses' && twentyQ.secretWord) {
+      const s = twentyQ.secretWord;
+      const facts = [
+        s.alive ? 'alive' : 'not alive',
+        s.small ? 'small' : 'not small',
+        s.edible ? 'edible' : 'not edible',
+        s.inWorld ? 'visible on this disc' : 'outside this disc',
+        s.cold ? 'cold' : s.warm ? 'warm' : null,
+      ]
+        .filter(Boolean)
+        .join(', ');
+      const lastNote = twentyQ.userHints[twentyQ.userHints.length - 1];
+      return `20 Questions (turn ${twentyQ.turnCount}, SECRET WORD="${s.word}" — NEVER say "${s.word}" unless guessed! Facts: ${facts}; hint: "${s.hint1}"${lastNote ? `; latest: ${lastNote}` : ''})`;
+    }
+
     const parts: string[] = [`20 Questions (turn ${twentyQ.turnCount}, YOU are guessing your friend's secret word)`];
     if (twentyQ.yesClues.length > 0) {
       parts.push(`YES: ${twentyQ.yesClues.slice(-4).join(', ')}`);
@@ -281,6 +534,25 @@ export function formatActiveGamePromptLine(
     parts.push('Ask 1 new yes/no question or make 1 fresh guess (never repeat ruled-out guesses)');
     return parts.join(' | ');
   }
+
+  if (pictionary && pictionary.active && nowMs - pictionary.updatedAt <= PICTIONARY_EXPIRE_MS) {
+    return pictionary.solved
+      ? `Sketch Pictionary: friend just guessed Mi's "${pictionary.targetLabel}" drawing on the ${pictionary.canvas}!`
+      : `Sketch Pictionary: Mi just drew "${pictionary.targetLabel}" on the ${pictionary.canvas} (don't spoil unless guessed${pictionary.guesses.length > 0 ? `; tried: ${pictionary.guesses.slice(-3).join(', ')}` : ''})`;
+  }
+
+  const rivalryParts: string[] = [];
+  if (rivalry) {
+    if (rivalry.tttMiWins + rivalry.tttFriendWins > 0) {
+      rivalryParts.push(
+        `TTT Mi ${rivalry.tttMiWins}-${rivalry.tttFriendWins} Friend${rivalry.tttCheats > 0 ? ` (${rivalry.tttCheats} cheat${rivalry.tttCheats === 1 ? '' : 's'})` : ''}`,
+      );
+    }
+    if (rivalry.shellMiWins + rivalry.shellFriendWins > 0) {
+      rivalryParts.push(`Cups Friend ${rivalry.shellFriendWins}-${rivalry.shellMiWins} Mi`);
+    }
+  }
+  const rivalryTail = rivalryParts.length > 0 ? ` [Score: ${rivalryParts.join(', ')}]` : '';
 
   if (worldGame) {
     if (
@@ -301,7 +573,7 @@ export function formatActiveGamePromptLine(
           ? ' (Mi cheekily drew an O outside the 3x3 grid!)'
           : ' (Mi cheekily scribbled over an X!)'
         : '';
-      return `Ground Tic-Tac-Toe: ${status}${cheatNote}`;
+      return `Ground Tic-Tac-Toe: ${status}${cheatNote}${rivalryTail}`;
     }
 
     if (
@@ -318,15 +590,43 @@ export function formatActiveGamePromptLine(
             : worldGame.shellLastResult === 'user_wrong'
               ? 'friend picked the wrong cup'
               : `cups are ${worldGame.shellPhase.replace(/_/g, ' ')}`;
-      return `3-Cup Shell Game: ${outcome}`;
+      return `3-Cup Shell Game: ${outcome}${rivalryTail}`;
     }
   }
 
   return null;
 }
 
+function readPersistedRivalry(): GameRivalryScoreboard {
+  try {
+    if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+      const raw = window.localStorage.getItem(MI_RIVALRY_STORAGE_KEY);
+      if (raw) {
+        const p = JSON.parse(raw) as Partial<GameRivalryScoreboard>;
+        return {
+          ...createInitialRivalryScoreboard(),
+          tttMiWins: Math.max(0, Number(p.tttMiWins) || 0),
+          tttFriendWins: Math.max(0, Number(p.tttFriendWins) || 0),
+          tttDraws: Math.max(0, Number(p.tttDraws) || 0),
+          tttCheats: Math.max(0, Number(p.tttCheats) || 0),
+          shellMiWins: Math.max(0, Number(p.shellMiWins) || 0),
+          shellFriendWins: Math.max(0, Number(p.shellFriendWins) || 0),
+          shellCheats: Math.max(0, Number(p.shellCheats) || 0),
+          twentyQWins: Math.max(0, Number(p.twentyQWins) || 0),
+          pictionaryWins: Math.max(0, Number(p.pictionaryWins) || 0),
+        };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return createInitialRivalryScoreboard();
+}
+
 class MiGameStateEngine {
   private twentyQ: TwentyQuestionsState = createInitialTwentyQ();
+  private pictionary: SketchPictionaryState = createInitialSketchPictionary();
+  private rivalry: GameRivalryScoreboard = readPersistedRivalry();
   private worldGame: WorldGameEventContext = {
     tttMovesCount: 0,
     tttWinner: null,
@@ -348,19 +648,39 @@ class MiGameStateEngine {
     };
   };
 
+  private persistRivalry(): void {
+    try {
+      if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+        window.localStorage.setItem(MI_RIVALRY_STORAGE_KEY, JSON.stringify(this.rivalry));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
   private emit(): void {
     const nowMs = Date.now();
-    const summary = formatActiveGamePromptLine(this.twentyQ, this.worldGame, nowMs);
+    const summary = formatActiveGamePromptLine(
+      this.twentyQ,
+      this.worldGame,
+      nowMs,
+      this.pictionary,
+      this.rivalry,
+    );
     const activeKind: ActiveGameKind = this.twentyQ.active
       ? 'twenty_questions'
-      : summary?.startsWith('Ground Tic-Tac-Toe')
-        ? 'tic_tac_toe'
-        : summary?.startsWith('3-Cup Shell Game')
-          ? 'shell_cups'
-          : 'none';
+      : this.pictionary.active && nowMs - this.pictionary.updatedAt <= PICTIONARY_EXPIRE_MS
+        ? 'sketch_pictionary'
+        : summary?.startsWith('Ground Tic-Tac-Toe')
+          ? 'tic_tac_toe'
+          : summary?.startsWith('3-Cup Shell Game')
+            ? 'shell_cups'
+            : 'none';
     this.snapshotCache = {
       activeKind,
       twentyQ: { ...this.twentyQ },
+      pictionary: { ...this.pictionary },
+      rivalry: { ...this.rivalry },
       lastSummaryLine: summary,
       updatedAt: nowMs,
     };
@@ -372,18 +692,75 @@ class MiGameStateEngine {
     return this.snapshotCache!;
   };
 
+  public startSketchPictionary(targetLabel: string, canvas: 'easel' | 'floor', nowMs = Date.now()): void {
+    const clean = (targetLabel || '').trim().toLowerCase();
+    if (!clean) return;
+    this.pictionary = {
+      active: true,
+      targetLabel: clean,
+      canvas,
+      guesses: [],
+      solved: false,
+      startedAt: nowMs,
+      updatedAt: nowMs,
+    };
+    this.emit();
+  }
+
   public onUserTurn(userText: string, nowMs = Date.now()): {
     started20Q: boolean;
     ended20Q: boolean;
     active20Q: boolean;
+    solvedPictionary: boolean;
   } {
     const wasActive = this.twentyQ.active;
     this.twentyQ = updateTwentyQFromUserTurn(this.twentyQ, userText, nowMs);
+    if (wasActive && !this.twentyQ.active && this.twentyQ.lastUserGuessOutcome === 'won') {
+      this.rivalry = { ...this.rivalry, twentyQWins: this.rivalry.twentyQWins + 1 };
+      this.persistRivalry();
+    }
+
+    let solvedPictionary = false;
+    if (
+      this.pictionary.active &&
+      !this.pictionary.solved &&
+      nowMs - this.pictionary.updatedAt <= PICTIONARY_EXPIRE_MS
+    ) {
+      const lower = userText.toLowerCase();
+      const target = this.pictionary.targetLabel;
+      const coreNouns = target
+        .split(/\s+/)
+        .map((w) => w.replace(/[^a-z]/g, ''))
+        .filter(
+          (w) =>
+            w.length >= 3 &&
+            !/^(?:the|and|with|tiny|little|warm|soft|meadow|paper|swirling|grumpy|sleepy|sparkle|crescent|storybook|mini|doodle)$/.test(
+              w,
+            ),
+        );
+      const matchedTarget =
+        lower.includes(target) ||
+        coreNouns.some((noun) => new RegExp(`\\b${noun}s?\\b`, 'i').test(lower));
+      if (matchedTarget) {
+        solvedPictionary = true;
+        this.pictionary = { ...this.pictionary, solved: true, updatedAt: nowMs };
+        this.rivalry = { ...this.rivalry, pictionaryWins: this.rivalry.pictionaryWins + 1 };
+        this.persistRivalry();
+      } else if (/\b(is\s+(?:that|it)|looks\s+like|did\s+you\s+draw|guess)\b/i.test(lower)) {
+        this.pictionary = {
+          ...this.pictionary,
+          guesses: pushUniqueCapped(this.pictionary.guesses, userText.slice(0, 32), 5),
+          updatedAt: nowMs,
+        };
+      }
+    }
+
     this.emit();
     return {
       started20Q: !wasActive && this.twentyQ.active,
       ended20Q: wasActive && !this.twentyQ.active,
       active20Q: this.twentyQ.active,
+      solvedPictionary,
     };
   }
 
@@ -393,17 +770,43 @@ class MiGameStateEngine {
     this.emit();
   }
 
+  public recordWorldGameOutcome(event: {
+    kind: 'ttt_win_mi' | 'ttt_win_friend' | 'ttt_draw' | 'ttt_cheat' | 'shell_friend_win' | 'shell_mi_win' | 'shell_cheat';
+  }): void {
+    const r = { ...this.rivalry };
+    switch (event.kind) {
+      case 'ttt_win_mi': r.tttMiWins += 1; break;
+      case 'ttt_win_friend': r.tttFriendWins += 1; break;
+      case 'ttt_draw': r.tttDraws += 1; break;
+      case 'ttt_cheat': r.tttCheats += 1; break;
+      case 'shell_friend_win': r.shellFriendWins += 1; break;
+      case 'shell_mi_win': r.shellMiWins += 1; break;
+      case 'shell_cheat': r.shellCheats += 1; r.shellMiWins += 1; break;
+    }
+    this.rivalry = r;
+    this.persistRivalry();
+    this.emit();
+  }
+
   public syncWorldGameState(patch: Partial<WorldGameEventContext>): void {
     this.worldGame = { ...this.worldGame, ...patch };
     this.emit();
   }
 
   public formatForLiveScene(nowMs = Date.now()): string | null {
-    return formatActiveGamePromptLine(this.twentyQ, this.worldGame, nowMs);
+    return formatActiveGamePromptLine(
+      this.twentyQ,
+      this.worldGame,
+      nowMs,
+      this.pictionary,
+      this.rivalry,
+    );
   }
 
   public reset(): void {
     this.twentyQ = createInitialTwentyQ();
+    this.pictionary = createInitialSketchPictionary();
+    this.rivalry = createInitialRivalryScoreboard();
     this.worldGame = {
       tttMovesCount: 0,
       tttWinner: null,

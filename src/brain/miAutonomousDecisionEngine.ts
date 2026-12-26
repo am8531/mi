@@ -23,6 +23,7 @@ import {
 } from './miReflectionEngine';
 import { collectLiveSensoryPacket } from './miSensoryCollector';
 import { normalizeSlot1ExpressionPreset } from './miSlot1Directives';
+import { carouselLiveRef } from '../store/carouselStore';
 
 export const AUTONOMOUS_DECISION_ACTIONS = [
   'roam',
@@ -35,6 +36,13 @@ export const AUTONOMOUS_DECISION_ACTIONS = [
   'admire_user_drawing',
   'visit_chimes',
   'visit_carousel',
+  'water_flowers',
+  'look_mirror',
+  'check_mailbox',
+  'play_cups',
+  'play_blocks',
+  'read_pine_notes',
+  'warm_lantern',
   'wave_user',
   'rest_sleep',
   'keep_distance',
@@ -85,6 +93,25 @@ const ACTION_ALIASES: Record<string, AutonomousDecisionAction> = {
   wind_chimes: 'visit_chimes',
   visit_carousel: 'visit_carousel',
   carousel: 'visit_carousel',
+  wind_carousel: 'visit_carousel',
+  water_flowers: 'water_flowers',
+  water_garden: 'water_flowers',
+  flowers: 'water_flowers',
+  look_mirror: 'look_mirror',
+  inspect_mirror: 'look_mirror',
+  mirror: 'look_mirror',
+  check_mailbox: 'check_mailbox',
+  mailbox: 'check_mailbox',
+  play_cups: 'play_cups',
+  shell_cups: 'play_cups',
+  play_blocks: 'play_blocks',
+  count_blocks: 'play_blocks',
+  blocks: 'play_blocks',
+  read_pine_notes: 'read_pine_notes',
+  pine_notes: 'read_pine_notes',
+  pine_tree: 'read_pine_notes',
+  warm_lantern: 'warm_lantern',
+  lantern: 'warm_lantern',
   wave_user: 'wave_user',
   wave: 'wave_user',
   rest_sleep: 'rest_sleep',
@@ -211,13 +238,29 @@ export const AUTONOMOUS_DECISION_SYSTEM_PROMPT = [
   'SAY: <optional brief lowercase remark max 14 words, or none>',
 ].join('\n');
 
-export function buildAutonomousDecisionPrompts(sensoryPacketText: string): {
+export const CAROUSEL_AUTONOMOUS_DECISION_SYSTEM_PROMPT = [
+  'You are Mi deciding what to do next on your white sketchbook disc (mini carousel, gazebo bench, ink easel, standing mirror, tin mailbox, winter pine tree, amber lantern, 3 shell cups, blocks, crayon flowers, grey ball).',
+  'Pick ONE natural action grounded in your live mood, nearby props, and snow/sky.',
+  'Reply ONLY with these 4 flat lines (no markdown, no JSON):',
+  'ACTION: roam | sketch_ground | sketch_easel | invite_ball | sit_bench | visit_carousel | water_flowers | look_mirror | check_mailbox | play_cups | play_blocks | read_pine_notes | warm_lantern | wave_user | stay_quiet',
+  'EXPR: curious | happy | playful | smug | proud | gentle_smile | shy | pouty | surprised | sleepy',
+  'THOUGHT: <short private lowercase reason, max 14 words>',
+  'SAY: <optional brief lowercase remark max 14 words, or none>',
+].join('\n');
+
+export function buildAutonomousDecisionPrompts(
+  sensoryPacketText: string,
+  options?: { carouselMode?: boolean },
+): {
   systemPrompt: string;
   prompt: string;
 } {
+  const isCarousel = options?.carouselMode ?? false;
   return {
-    systemPrompt: AUTONOMOUS_DECISION_SYSTEM_PROMPT,
-    prompt: `${sensoryPacketText}\nChoose your next meadow action now.`,
+    systemPrompt: isCarousel
+      ? CAROUSEL_AUTONOMOUS_DECISION_SYSTEM_PROMPT
+      : AUTONOMOUS_DECISION_SYSTEM_PROMPT,
+    prompt: `${sensoryPacketText}\n${isCarousel ? 'Choose your next sketchbook disc action now.' : 'Choose your next meadow action now.'}`,
   };
 }
 
@@ -239,11 +282,14 @@ export async function requestLlmAutonomousDecision(
     return null;
   }
 
+  const isCarousel = carouselLiveRef.enabled;
   const sensory = collectLiveSensoryPacket({
-    queryText: 'what should i do next in the meadow',
+    queryText: isCarousel
+      ? 'what should i do next on the sketchbook disc'
+      : 'what should i do next in the meadow',
     nowMs,
   });
-  const prompts = buildAutonomousDecisionPrompts(sensory.text);
+  const prompts = buildAutonomousDecisionPrompts(sensory.text, { carouselMode: isCarousel });
 
   const res = await runNativeLlmOneShot({
     systemPrompt: prompts.systemPrompt,

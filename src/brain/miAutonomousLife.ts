@@ -66,6 +66,8 @@ import { miNativeLlm } from './miNativeLlm';
 import { miReflectionEngine } from './miReflectionEngine';
 import { miSensoryContext } from './miSensoryContext';
 import { miAutonomousArcDirector } from './miAutonomousArcs';
+import { miPresence } from './miPresence';
+import { miBondStore } from './miEpisodicDistiller';
 import {
   requestLlmAutonomousDecision,
   shouldAllowProactiveSpeech,
@@ -600,6 +602,34 @@ class MiAutonomousLife {
     if (!brainCfg.freeWillActivitiesEnabled) return false;
     if (this.isRunning()) return true;
 
+    // Gentle one-shot welcome-back greeting after >= 10 minutes away
+    if (
+      !isRunnerBusy &&
+      !st.isThinking &&
+      !st.speechVisible &&
+      worldStore.canAcceptSpeech('ambient')
+    ) {
+      const welcome = miPresence.consumeProactiveWelcomeGreeting({
+        userName: miBondStore.getSnapshot().userName,
+        era: carouselLiveRef.enabled ? carouselLiveRef.era : null,
+      });
+      if (welcome) {
+        const preset =
+          welcome.expr === 'surprised'
+            ? 'dramatic_gasp'
+            : welcome.expr === 'cozy'
+              ? 'cozy_warm'
+              : 'beaming_joy';
+        worldStore.triggerTimedReaction(preset, 4200, 'sparkle');
+        worldStore.typeSpeech(welcome.line, welcome.mood, {
+          autoHideMs: 5200,
+          priority: 'ambient',
+          expressionHint: preset,
+        });
+        miMindStream.pushThought('FEEL', `Welcomed friend back: "${welcome.line}"`);
+      }
+    }
+
     const nowPerf = typeof performance !== 'undefined' ? performance.now() : nowMs;
     const isUserChattingOrTyping =
       Boolean(worldStore.anim.chatFocused) ||
@@ -840,6 +870,7 @@ class MiAutonomousLife {
           const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
           if (!ok || signal.aborted) break;
           carouselStore.bumpMirrorInspect();
+          soundEngine.playMirrorTap();
           this.speakCarouselActivity('mirror', 'curious');
           await sleepAbortable(2600, signal);
           break;
@@ -943,6 +974,7 @@ class MiAutonomousLife {
             carouselStore.dropOrThrowCarriedObject('drop');
           } else {
             worldStore.anim.isCrouching = true;
+            soundEngine.playLanternWarmth();
             this.speakCarouselActivity('lantern', 'happy');
             await sleepAbortable(2600, signal);
             worldStore.anim.isCrouching = false;
@@ -2636,7 +2668,9 @@ class MiAutonomousLife {
         const clamped = clampToIsland(Math.cos(angle) * radius, Math.sin(angle) * radius);
         worldStore.anim.targetPosition = [clamped.x, 0, clamped.z];
         worldStore.anim.isMoving = true;
-        worldStore.anim.autonomousActivityLabel = 'Wandering the meadow';
+        worldStore.anim.autonomousActivityLabel = carouselLiveRef.enabled
+          ? 'Wandering the sketchbook disc'
+          : 'Wandering the meadow';
         worldStore.anim.autonomousActivityCategory = 'Wandering';
         this.scheduleNextCooldown(nowMs);
         break;
@@ -2674,6 +2708,45 @@ class MiAutonomousLife {
         break;
       case 'visit_carousel':
         void this.executeActivity('spin_carousel_watch');
+        break;
+      case 'water_flowers':
+        if (carouselLiveRef.enabled) {
+          void this.executeCarouselAction('admire_crayon_garden', { forceInteract: true });
+        } else {
+          void this.executeActivity('smell_garden_flower');
+        }
+        break;
+      case 'look_mirror':
+        if (carouselLiveRef.enabled) {
+          void this.executeCarouselAction('inspect_mirror', { forceInteract: true });
+        }
+        break;
+      case 'check_mailbox':
+        if (carouselLiveRef.enabled) {
+          void this.executeCarouselAction('check_mailbox', { forceInteract: true });
+        } else {
+          void this.executeActivity('check_mailbox');
+        }
+        break;
+      case 'play_cups':
+        if (carouselLiveRef.enabled) {
+          void this.executeCarouselAction('play_shell_cups', { forceInteract: true });
+        }
+        break;
+      case 'play_blocks':
+        if (carouselLiveRef.enabled) {
+          void this.executeCarouselAction('count_blocks', { forceInteract: true });
+        }
+        break;
+      case 'read_pine_notes':
+        if (carouselLiveRef.enabled) {
+          void this.executeCarouselAction('read_pine_notes', { forceInteract: true });
+        }
+        break;
+      case 'warm_lantern':
+        if (carouselLiveRef.enabled) {
+          void this.executeCarouselAction('warm_by_lantern', { forceInteract: true });
+        }
         break;
       case 'wave_user':
         void this.executeSocialInitiative('mi_greet_wave');

@@ -22,6 +22,8 @@ import { miGameStateEngine } from './miGameStateEngine';
 import { miBondStore } from './miEpisodicDistiller';
 import { miLiveSketchObserver } from './miLiveSketchObserver';
 import { miAutonomousArcDirector } from './miAutonomousArcs';
+import { miPresence } from './miPresence';
+import { miWorldContinuity } from './miWorldContinuity';
 import {
   mergeCoreAndEpisodicRecall,
   miSemanticMemoryStore,
@@ -207,6 +209,13 @@ export function collectLiveSensoryPacket(
     if (carouselLiveRef.carriedObject !== 'none') {
       carouselSceneParts.push(`holding the ${carouselLiveRef.carriedObject.replace(/_/g, ' ')}`);
     }
+    miWorldContinuity.setWearingSunHat(csSnap.yumiWearHat);
+    miWorldContinuity.setMirrorFallen(csSnap.mirrorFallen);
+    miWorldContinuity.setLanternLit(st.portableLanternLit);
+    const continuityClause = miWorldContinuity.formatClause(nowMs);
+    if (continuityClause) {
+      carouselSceneParts.push(continuityClause);
+    }
   }
   const sceneFacts = carouselSceneParts.length > 0 ? carouselSceneParts.join('; ') : null;
 
@@ -281,5 +290,6 @@ export function collectLiveSensoryPacket(
     liveSketchLine: miLiveSketchObserver.formatForLiveScene(nowMs),
     interruptedActivity: miAutonomousArcDirector.getInterruptedSummary(nowMs),
     bondSummary: miBondStore.formatForPrompt(),
+    returnNote: miPresence.peekReturnNote(),
   });
 }

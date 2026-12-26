@@ -596,6 +596,39 @@ export function isRepetitiveAssistantReply(
   return checkAssistantReplyRepetition(candidate, recentExchanges).repetitive;
 }
 
+const STIFF_OR_ROBOTIC_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
+  { label: 'first query', re: /\b(?:first\s+query|your\s+query|next\s+query)\b/i },
+  { label: 'hit me with your', re: /\bhit\s+me\s+with\s+your\b/i },
+  { label: 'visual anchor', re: /\bvisual\s+anchor\b/i },
+  { label: 'as an ai', re: /\b(?:as\s+an\s+ai|language\s+model|i\s+am\s+an\s+ai|ai\s+assistant)\b/i },
+  { label: 'how can i assist', re: /\b(?:how\s+can\s+i\s+(?:help|assist)|i'?m\s+here\s+to\s+help)\b/i },
+  { label: 'the stillness is heavy', re: /\bthe\s+(?:stillness|quiet|silence)\s+is\s+heavy\b/i },
+  { label: 'empty without someone else', re: /\bempty\s+without\s+someone\s+else\b/i },
+  { label: 'share the quiet', re: /\b(?:share\s+the\s+quiet|fill\s+the\s+space)\b/i },
+  { label: 'feels too much to touch', re: /\bfeels\s+too\s+much\s+to\s+touch\b/i },
+  { label: 'my sensors', re: /\b(?:my\s+sensors|processing\s+your)\b/i },
+];
+
+export interface StiffReplyCheckResult {
+  stiff: boolean;
+  matchedPhrase: string | null;
+}
+
+/**
+ * Pure guardrail catching robotic assistant phrasing or melodramatic 2B clichés
+ * so the one-shot retry can regenerate a natural, lively Mi reply.
+ */
+export function detectStiffOrRoboticReply(reply: string): StiffReplyCheckResult {
+  const clean = (reply || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return { stiff: false, matchedPhrase: null };
+  for (const pat of STIFF_OR_ROBOTIC_PATTERNS) {
+    if (pat.re.test(clean)) {
+      return { stiff: true, matchedPhrase: pat.label };
+    }
+  }
+  return { stiff: false, matchedPhrase: null };
+}
+
 export type LiteRtTraceFn = (message: string) => void;
 
 /**

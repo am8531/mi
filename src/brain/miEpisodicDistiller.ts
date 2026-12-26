@@ -383,6 +383,29 @@ class MiBondStore {
     this.emit();
   }
 
+  public setUserName(name: string | null): void {
+    const clean = (name ?? '').trim().slice(0, 28);
+    this.profile = {
+      ...this.profile,
+      userName: clean || null,
+      updatedAt: Date.now(),
+    };
+    this.emit();
+  }
+
+  public removeFavoriteThing(item: string): void {
+    const target = item.trim().toLowerCase();
+    if (!target) return;
+    this.profile = {
+      ...this.profile,
+      favoriteThings: this.profile.favoriteThings.filter(
+        (x) => x.toLowerCase() !== target,
+      ),
+      updatedAt: Date.now(),
+    };
+    this.emit();
+  }
+
   public formatForPrompt(): string | null {
     return formatBondSummaryForPrompt(this.profile);
   }

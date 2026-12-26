@@ -27,6 +27,9 @@ import {
   isEligibleFactualMemory,
   normalizeMemoryItemsToRecords,
 } from './miSemanticMemory';
+import { isLegacyMeadowMemoryText } from './miMemoryUtils';
+import { miBondStore } from './miEpisodicDistiller';
+import { carouselLiveRef, carouselStore } from '../store/carouselStore';
 import { worldStore } from '../store/worldStore';
 
 export const MAX_REFLECTION_DRIVE_SHIFT = 0.08;
@@ -205,10 +208,20 @@ export const REFLECTION_SYSTEM_PROMPT = [
   'CORE_MEM: <optional 1 lasting personal memory worth keeping, or none>',
 ].join('\n');
 
+export const CAROUSEL_REFLECTION_SYSTEM_PROMPT = [
+  "You are Mi's private inner thought on her white sketchbook disc (mini carousel, snow, lantern, standing mirror, shell cups, blocks, easel, mailbox, pine tree).",
+  'Reflect briefly in sharp, lively first-person lowercase on what just happened (zero meadow/clover/chime/puddle words).',
+  'Reply with these flat lines only (no markdown, no JSON):',
+  'THOUGHT: <1 short private sentence, max 20 words>',
+  'DRIVE_SHIFT: <optional 1-2 gentle shifts between -0.08 and +0.08, e.g. warmth +0.04, curiosity +0.03, or none>',
+  'CORE_MEM: <optional 1 lasting personal memory worth keeping, or none>',
+].join('\n');
+
 export function buildReflectionPrompts(params: {
   sensoryPacketText: string;
   recentQuietTurns?: readonly string[];
   reason?: string;
+  carouselMode?: boolean;
 }): { systemPrompt: string; prompt: string } {
   const parts: string[] = [params.sensoryPacketText];
   if (params.reason) {
@@ -223,7 +236,9 @@ export function buildReflectionPrompts(params: {
   }
   parts.push('Reflect quietly now.');
   return {
-    systemPrompt: REFLECTION_SYSTEM_PROMPT,
+    systemPrompt: params.carouselMode
+      ? CAROUSEL_REFLECTION_SYSTEM_PROMPT
+      : REFLECTION_SYSTEM_PROMPT,
     prompt: parts.join('\n'),
   };
 }
@@ -235,12 +250,24 @@ export const MAILBOX_LETTER_SYSTEM_PROMPT = [
   'LETTER: <your short personal mailbox note, max 42 words>',
 ].join('\n');
 
+export const CAROUSEL_MAILBOX_LETTER_SYSTEM_PROMPT = [
+  'You are Mi tucking a short handwritten postcard into the tin mailbox on your white sketchbook disc for your friend.',
+  'Write 1-2 warm, cheeky, grounded lowercase sentences mentioning a real shared memory, game, sketch, snow, or the mini carousel.',
+  'Reply with one line only:',
+  'LETTER: <your short personal mailbox note, max 42 words>',
+].join('\n');
+
 export function buildMailboxLetterPrompts(params: {
   sensoryPacketText: string;
   recalledMemories?: readonly string[];
   absenceNote?: string | null;
+  bondSummary?: string | null;
+  carouselMode?: boolean;
 }): { systemPrompt: string; prompt: string } {
   const parts: string[] = [params.sensoryPacketText];
+  if (params.bondSummary) {
+    parts.push(`FRIEND PROFILE: ${params.bondSummary}`);
+  }
   const mems = (params.recalledMemories ?? [])
     .map((m) => m.replace(/\s+/g, ' ').trim())
     .filter(Boolean)
@@ -253,9 +280,38 @@ export function buildMailboxLetterPrompts(params: {
   }
   parts.push('Write your mailbox letter now.');
   return {
-    systemPrompt: MAILBOX_LETTER_SYSTEM_PROMPT,
+    systemPrompt: params.carouselMode
+      ? CAROUSEL_MAILBOX_LETTER_SYSTEM_PROMPT
+      : MAILBOX_LETTER_SYSTEM_PROMPT,
     prompt: parts.join('\n'),
   };
+}
+
+/**
+ * Pure local fallback mailbox note composer grounded in real distilled bond/memories
+ * and Project Carousel era (zero Legacy Meadow leaks).
+ */
+export function buildLocalPersonalMailboxLetter(params: {
+  userName?: string | null;
+  favoriteThing?: string | null;
+  gamesPlayed?: number;
+  era?: string;
+  absenceNote?: string | null;
+}): string {
+  const greet = params.userName ? `hey ${params.userName.toLowerCase()}, ` : 'hey, ';
+  if (params.absenceNote) {
+    return `${greet}left the warm lantern on while you were away. wind the carousel with me when you read this!`;
+  }
+  if (params.favoriteThing) {
+    return `${greet}remembered you like ${params.favoriteThing.toLowerCase()} while watching the snow drift past the pine tree.`;
+  }
+  if ((params.gamesPlayed ?? 0) > 0) {
+    return `${greet}rematch soon? i promise i'll only bend the rules a tiny bit next time.`;
+  }
+  if (params.era === 'twilight') {
+    return `${greet}tucked this in the tin mailbox under the indigo sky. saved you a spot by the amber lantern.`;
+  }
+  return `${greet}left a quick note by the pine tree—the mini carousel sounds nicer when you're here.`;
 }
 
 function readAutoReflectPref(): boolean {
@@ -375,7 +431,12 @@ class MiReflectionEngine {
       .getPerceivedObjects()
       .filter((o) => o.category !== 'sky')
       .slice(0, 1)[0];
-    const nearLabel = nearby?.taughtNickname ?? nearby?.canonicalName ?? 'the paper meadow';
+    const isCarousel = carouselLiveRef.enabled;
+    const csEra = isCarousel ? carouselStore.getSnapshot().era : null;
+    const nearLabel =
+      nearby?.taughtNickname ??
+      nearby?.canonicalName ??
+      (isCarousel ? 'the mini carousel' : 'the paper meadow');
 
     if (grudge >= 0.45) {
       return {
@@ -387,7 +448,9 @@ class MiReflectionEngine {
     }
     if (reason && /hug/i.test(reason)) {
       return {
-        thought: `that hug felt super warm and steady… my sketchbook clearing feels nicer when you stay close.`,
+        thought: isCarousel
+          ? `that hug felt super warm… the sketchbook disc feels brighter when you stay close.`
+          : `that hug felt super warm and steady… my sketchbook clearing feels nicer when you stay close.`,
         driveShifts: { warmth: 0.05, loneliness: -0.05 },
         coreMem: null,
         letter: null,
@@ -395,14 +458,18 @@ class MiReflectionEngine {
     }
     if (worker.drives.curiosity >= 0.62) {
       return {
-        thought: `the light over ${nearLabel} makes me want to sketch a little doodle before ${ws.settings.timeOfDay} fades.`,
+        thought: isCarousel
+          ? `eyeballing ${nearLabel} in the ${csEra === 'ep12_winter' ? 'snow' : 'paper light'}—might sketch something on the easel soon.`
+          : `the light over ${nearLabel} makes me want to sketch a little doodle before ${ws.settings.timeOfDay} fades.`,
         driveShifts: { curiosity: 0.03, energy: -0.01 },
         coreMem: null,
         letter: null,
       };
     }
     return {
-      thought: `quiet ${ws.settings.timeOfDay} breeze around ${nearLabel}… nice just breathing here and keeping track of our memories.`,
+      thought: isCarousel
+        ? `hanging out near ${nearLabel}—keeping track of our games and little notes.`
+        : `quiet ${ws.settings.timeOfDay} breeze around ${nearLabel}… nice just breathing here and keeping track of our memories.`,
       driveShifts: { warmth: 0.02, loneliness: -0.02 },
       coreMem: null,
       letter: null,
@@ -467,14 +534,16 @@ class MiReflectionEngine {
 
     try {
       if (slot1Ready) {
+        const isCarousel = carouselLiveRef.enabled;
         const sensory = collectLiveSensoryPacket({
-          queryText: options?.reason ?? 'quiet meadow reflection',
+          queryText: options?.reason ?? (isCarousel ? 'quiet sketchbook disc reflection' : 'quiet meadow reflection'),
           nowMs,
         });
         const prompts = buildReflectionPrompts({
           sensoryPacketText: sensory.text,
           recentQuietTurns: this.getRecentQuietTurns(),
           reason: options?.reason,
+          carouselMode: isCarousel,
         });
 
         const res = await runNativeLlmOneShot({
@@ -556,16 +625,29 @@ class MiReflectionEngine {
    * Slot 1 is unloaded/busy so callers can fall back seamlessly.
    */
   public async generatePersonalMailboxLetter(absenceNote?: string | null): Promise<string | null> {
+    const isCarousel = carouselLiveRef.enabled;
+    const bond = miBondStore.getSnapshot();
+    const era = isCarousel ? carouselStore.getSnapshot().era : undefined;
+
     if (!miNativeLlm.isReady() || miNativeLlm.isChatInProgress() || miNativeLlm.isBusy()) {
-      return null;
+      return isCarousel
+        ? buildLocalPersonalMailboxLetter({
+            userName: bond.userName,
+            favoriteThing: bond.favoriteThings[bond.favoriteThings.length - 1] ?? null,
+            gamesPlayed: bond.gamesPlayed,
+            era,
+            absenceNote,
+          })
+        : null;
     }
     const nowMs = Date.now();
     const memories = worldStore
       .getState()
-      .memories.slice(0, 4)
-      .map((m) => m.text);
+      .memories.map((m) => m.text)
+      .filter((t) => !isCarousel || !isLegacyMeadowMemoryText(t))
+      .slice(0, 4);
     const sensory = collectLiveSensoryPacket({
-      queryText: absenceNote ?? 'mailbox letter favorite meadow memory',
+      queryText: absenceNote ?? (isCarousel ? 'tin mailbox letter shared memory' : 'mailbox letter favorite meadow memory'),
       recalledMemoriesOverride: memories,
       nowMs,
     });
@@ -573,6 +655,8 @@ class MiReflectionEngine {
       sensoryPacketText: sensory.text,
       recalledMemories: memories,
       absenceNote,
+      bondSummary: miBondStore.formatForPrompt(),
+      carouselMode: isCarousel,
     });
 
     const res = await runNativeLlmOneShot({
@@ -581,7 +665,17 @@ class MiReflectionEngine {
       temperature: 0.75,
       maxTokens: 96,
     });
-    if (!res.ok || !res.text) return null;
+    if (!res.ok || !res.text) {
+      return isCarousel
+        ? buildLocalPersonalMailboxLetter({
+            userName: bond.userName,
+            favoriteThing: bond.favoriteThings[bond.favoriteThings.length - 1] ?? null,
+            gamesPlayed: bond.gamesPlayed,
+            era,
+            absenceNote,
+          })
+        : null;
+    }
     const parsed = parseReflectionOutput(res.text);
     const note = parsed.letter ?? parsed.thought;
     if (!note || note.length < 6) return null;
