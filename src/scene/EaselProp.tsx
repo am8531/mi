@@ -18,6 +18,8 @@ import {
 import { soundEngine } from '../audio/soundEngine';
 import { miBrainRuntime } from '../brain/miBrainRuntime';
 import { miCortexRuntime } from '../brain/miCortexRuntime';
+import { miLiveSketchObserver } from '../brain/miLiveSketchObserver';
+import { miBondStore } from '../brain/miEpisodicDistiller';
 import {
   ESPRESSO_INK,
   getHalftonePaperTexture,
@@ -351,6 +353,14 @@ export function EaselProp() {
     texture.needsUpdate = true;
     miCortexRuntime.onUserStrokeStarted('easel');
     miBrainRuntime.recordUserDrawing(true, [e.point.x, e.point.y, e.point.z]);
+    miLiveSketchObserver.onStrokeStart(
+      'easel',
+      [e.point.x, e.point.y, e.point.z],
+      st.inkColor,
+      st.eraserMode,
+      worldStore.anim.position,
+    );
+    worldStore.anim.lookTarget = [e.point.x, e.point.y, e.point.z];
   };
 
   const handlePointerMove = (e: ThreeEvent<PointerEvent>) => {
@@ -398,6 +408,16 @@ export function EaselProp() {
     }
     miBrainRuntime.recordUserDrawing(false, null);
     miCortexRuntime.onUserStrokeFinished('easel');
+    miLiveSketchObserver.onStrokeFinish(
+      'easel',
+      recentUserStrokesRef.current,
+      inkCentroidWorldRef.current,
+      worldStore.anim.position,
+      worldStore.getState().eraserMode,
+    );
+    if (!worldStore.getState().eraserMode) {
+      miBondStore.recordDrawingShared();
+    }
   };
 
   return (

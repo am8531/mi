@@ -48,6 +48,9 @@ import { useUserAvatarPresence } from '../character/userAvatarPresence';
 import { useDistillationSnapshot } from '../brain/miDistillationStore';
 import { miWorkingMemory } from '../brain/miWorkingMemory';
 import { onnxSenses } from '../brain/onnxSenses';
+import { useLastTurnInspection } from '../brain/miLastTurnInspector';
+import { resolveBondTier, useMiBondProfile } from '../brain/miEpisodicDistiller';
+import { useMiGameBrainSnapshot } from '../brain/miGameStateEngine';
 import {
   formatCortexParamBadge,
   useBuiltInCortexSnapshot,
@@ -424,6 +427,10 @@ export function MiBrainObservatory() {
   const [llmDiagBusy, setLlmDiagBusy] = useState(false);
   const [logsExpanded, setLogsExpanded] = useState(false);
   const [copiedLogs, setCopiedLogs] = useState(false);
+  const [turnInspectorOpen, setTurnInspectorOpen] = useState(false);
+  const lastTurn = useLastTurnInspection();
+  const bondProfile = useMiBondProfile();
+  const gameBrain = useMiGameBrainSnapshot();
 
   const landmarks = useMemo(
     () => buildNamedLandmarkExpectations(activeInf.expectations),
@@ -820,7 +827,90 @@ export function MiBrainObservatory() {
               </div>
             </section>
 
-            {/* Module 4: Active Agency Desire & 7 Homeostatic Drives (Off-Thread Worker) */}
+            {/* Module 4: Last-Turn Inspector + Active Game & Bond Telemetry */}
+            <section
+              aria-label="Last Turn Inspector"
+              data-testid="cortex-last-turn-inspector"
+              className="obsidian-hud-card rounded-xl p-3 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Eye className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                  <span className="font-sketch-mono text-[10px] font-semibold uppercase tracking-wider text-sky-300 truncate">
+                    LAST-TURN INSPECTOR{lastTurn ? ` #${lastTurn.turnSeq}` : ''}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {gameBrain.activeKind !== 'none' && (
+                    <span className="px-1.5 py-0.5 rounded border border-amber-400/45 bg-amber-500/15 text-amber-200 font-sketch-mono text-[9px] font-semibold">
+                      {gameBrain.activeKind === 'twenty_questions'
+                        ? `20Q · T${gameBrain.twentyQ.turnCount}`
+                        : gameBrain.activeKind.replace(/_/g, ' ')}
+                    </span>
+                  )}
+                  <span className="px-1.5 py-0.5 rounded border border-sky-400/30 bg-sky-500/10 text-sky-200 font-sketch-mono text-[9px]">
+                    {resolveBondTier(bondProfile).label}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="toggle-turn-inspector-btn"
+                    onClick={() => setTurnInspectorOpen((v) => !v)}
+                    className="px-2 py-0.5 rounded border border-sky-400/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-100 font-sketch-mono text-[9px] font-semibold cursor-pointer"
+                  >
+                    {turnInspectorOpen ? 'Hide' : 'Inspect'}
+                  </button>
+                </div>
+              </div>
+
+              {turnInspectorOpen && (
+                <div className="rounded-lg bg-[#050812] border border-sky-400/18 px-2.5 py-2 font-sketch-mono text-[9.5px] text-slate-200 space-y-1">
+                  {!lastTurn ? (
+                    <p className="text-slate-400">
+                      Send a chat message to inspect live scene context, game state, memories, and guards.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap gap-x-2 text-sky-300 font-semibold">
+                        <span>{lastTurn.engine} ({lastTurn.backend})</span>
+                        <span>· {lastTurn.latencyMs}ms</span>
+                        {lastTurn.promptTokensEst > 0 && <span>· ~{lastTurn.promptTokensEst} tok</span>}
+                        <span>· {lastTurn.presetId}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-400">USER: </span>
+                        <span>{lastTurn.userText}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-400">PARSED: </span>
+                        <span>
+                          expr={lastTurn.parsedExpr ?? 'none'} · act={lastTurn.parsedAction}
+                          {lastTurn.guardsFired.length > 0 ? ` · guards=[${lastTurn.guardsFired.join(', ')}]` : ''}
+                        </span>
+                      </div>
+                      {lastTurn.activeGameLine && (
+                        <div className="text-amber-200">
+                          <span>GAME: </span>
+                          <span>{lastTurn.activeGameLine}</span>
+                        </div>
+                      )}
+                      {lastTurn.bondLine && (
+                        <div className="text-emerald-300">
+                          <span>BOND: </span>
+                          <span>{lastTurn.bondLine}</span>
+                        </div>
+                      )}
+                      {lastTurn.liveSceneText && (
+                        <pre className="whitespace-pre-wrap break-words text-[8.8px] text-slate-300 bg-[#080E1E] rounded p-1.5 border border-sky-400/12">
+                          {lastTurn.liveSceneText}
+                        </pre>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </section>
+
+            {/* Module 5: Active Agency Desire & 7 Homeostatic Drives (Off-Thread Worker) */}
             <section
               aria-label="Active Agency Desire and Homeostatic Drives"
               data-testid="active-agency-desire"

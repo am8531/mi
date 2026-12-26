@@ -1327,3 +1327,215 @@ export function sampleOrganicBreath(
   return out;
 }
 
+// =============================================================================
+// Phase 4 Embodied Presence Helpers (100% Zero-Allocation for 60 FPS useFrame)
+// =============================================================================
+
+export interface ListeningBodyState {
+  blend: Spring1D;
+  nodPhase: number;
+  lastTypingAtMs: number;
+  nodImpulse: Spring1D;
+}
+
+export interface ListeningBodyOutput {
+  blend: number;
+  leanFwdRad: number;
+  nodPitchRad: number;
+  handClaspHeight: number;
+  handSpreadDelta: number;
+  blinkRateScale: number;
+}
+
+export function createListeningBodyState(): ListeningBodyState {
+  return {
+    blend: createSpring1D(0),
+    nodPhase: 0,
+    lastTypingAtMs: 0,
+    nodImpulse: createSpring1D(0),
+  };
+}
+
+/**
+ * Attentive conversational listening micro-choreography:
+ * While the user is focused on chat or typing, Mi leans in gently, breathes calmer,
+ * blinks slower, lifts her puff hands slightly inward in an attentive clasp, and gives
+ * tiny soft listening nods on fresh keystroke bursts.
+ */
+export function stepListeningBodyLanguage(
+  state: ListeningBodyState,
+  chatFocused: boolean,
+  userTypingAtMs: number,
+  nowPerfMs: number,
+  isBusyOrWalking: boolean,
+  dt: number,
+  out: ListeningBodyOutput,
+): ListeningBodyOutput {
+  const safeDt = clampNumber(dt, 0, 0.08);
+  const typingAgeMs = userTypingAtMs > 0 ? Math.max(0, nowPerfMs - userTypingAtMs) : 99_999;
+  const activelyTyping = typingAgeMs < 2_600;
+  const targetBlend = !isBusyOrWalking && (chatFocused || activelyTyping) ? 1 : 0;
+
+  if (activelyTyping && userTypingAtMs > state.lastTypingAtMs + 950) {
+    state.lastTypingAtMs = userTypingAtMs;
+    state.nodImpulse.vel += 0.55;
+  }
+
+  stepSpring1D(state.blend, targetBlend, 44, 12.5, safeDt);
+  stepSpring1D(state.nodImpulse, 0, 72, 14, safeDt);
+  state.nodPhase += safeDt * (activelyTyping ? 2.4 : 1.15);
+
+  const b = clampNumber(state.blend.pos, 0, 1);
+  const gentleNod = Math.sin(state.nodPhase) * 0.018 + clampNumber(state.nodImpulse.pos, -0.04, 0.075);
+
+  out.blend = b;
+  out.leanFwdRad = b * (activelyTyping ? 0.044 : 0.026);
+  out.nodPitchRad = b * gentleNod;
+  out.handClaspHeight = b * 0.032;
+  out.handSpreadDelta = b * -0.045;
+  out.blinkRateScale = 1 - b * 0.28;
+  return out;
+}
+
+export interface SnowflakeCatchState {
+  active: boolean;
+  elapsedSec: number;
+  durationSec: number;
+  cooldownSec: number;
+  blend: Spring1D;
+}
+
+export interface SnowflakeCatchOutput {
+  blend: number;
+  headPitchUpRad: number;
+  headRollRad: number;
+  handHeightOffset: number;
+  handAsymmetry: number;
+}
+
+export function createSnowflakeCatchState(initialCooldown = 14): SnowflakeCatchState {
+  return {
+    active: false,
+    elapsedSec: 0,
+    durationSec: 2.65,
+    cooldownSec: initialCooldown,
+    blend: createSpring1D(0),
+  };
+}
+
+/**
+ * Winter snow micro-gesture (`ep12_winter`):
+ * Occasionally pauses while standing outdoors to gaze gently up at a drifting snowflake
+ * and hold out one white puff hand to catch it before softly lowering it.
+ */
+export function stepSnowflakeCatchGesture(
+  state: SnowflakeCatchState,
+  canCatchSnow: boolean,
+  dt: number,
+  out: SnowflakeCatchOutput,
+): SnowflakeCatchOutput {
+  const safeDt = clampNumber(dt, 0, 0.08);
+  if (!canCatchSnow) {
+    state.active = false;
+    state.elapsedSec = 0;
+  } else if (state.active) {
+    state.elapsedSec += safeDt;
+    if (state.elapsedSec >= state.durationSec) {
+      state.active = false;
+      state.elapsedSec = 0;
+      state.cooldownSec = 22 + ((state.durationSec * 17.3) % 14);
+    }
+  } else {
+    state.cooldownSec -= safeDt;
+    if (state.cooldownSec <= 0) {
+      state.active = true;
+      state.elapsedSec = 0;
+      state.durationSec = 2.55;
+    }
+  }
+
+  const targetBlend = state.active
+    ? Math.sin(clampNumber(state.elapsedSec / Math.max(0.1, state.durationSec), 0, 1) * Math.PI)
+    : 0;
+  stepSpring1D(state.blend, targetBlend, 48, 12, safeDt);
+  const b = clampNumber(state.blend.pos, 0, 1);
+
+  out.blend = b;
+  out.headPitchUpRad = -0.22 * b;
+  out.headRollRad = 0.095 * b;
+  out.handHeightOffset = 0.095 * b;
+  out.handAsymmetry = 0.65 * b;
+  return out;
+}
+
+export interface BallRecoilState {
+  prevBallX: number;
+  prevBallZ: number;
+  hasPrev: boolean;
+  recoilUntilMs: number;
+  cooldownUntilMs: number;
+  blend: Spring1D;
+}
+
+export interface BallRecoilOutput {
+  justTriggered: boolean;
+  blend: number;
+  pitchDownRad: number;
+  hopBoost: number;
+}
+
+export function createBallRecoilState(): BallRecoilState {
+  return {
+    prevBallX: 0,
+    prevBallZ: 0,
+    hasPrev: false,
+    recoilUntilMs: 0,
+    cooldownUntilMs: 0,
+    blend: createSpring1D(0),
+  };
+}
+
+/**
+ * Physical ball-proximity micro-recoil:
+ * When the rolling 3D ball whizzes near Mi's feet while she isn't carrying it,
+ * triggers a tiny startled hop & downward glance (6s cooldown so it never spams).
+ */
+export function stepBallProximityRecoil(
+  state: BallRecoilState,
+  miX: number,
+  miZ: number,
+  ballX: number,
+  ballZ: number,
+  isCarryingBall: boolean,
+  nowMs: number,
+  dt: number,
+  out: BallRecoilOutput,
+): BallRecoilOutput {
+  const safeDt = clampNumber(dt, 0.001, 0.08);
+  let justTriggered = false;
+
+  if (state.hasPrev && !isCarryingBall && nowMs >= state.cooldownUntilMs) {
+    const ballSpeed = Math.hypot(ballX - state.prevBallX, ballZ - state.prevBallZ) / safeDt;
+    const dist = Math.hypot(ballX - miX, ballZ - miZ);
+    if (dist < 1.15 && ballSpeed > 1.35) {
+      justTriggered = true;
+      state.recoilUntilMs = nowMs + 680;
+      state.cooldownUntilMs = nowMs + 6000;
+    }
+  }
+  state.prevBallX = ballX;
+  state.prevBallZ = ballZ;
+  state.hasPrev = true;
+
+  const target = nowMs < state.recoilUntilMs ? 1 : 0;
+  stepSpring1D(state.blend, target, 140, 17, safeDt);
+  const b = clampNumber(state.blend.pos, 0, 1);
+
+  out.justTriggered = justTriggered;
+  out.blend = b;
+  out.pitchDownRad = b * 0.24;
+  out.hopBoost = justTriggered ? 0.065 : 0;
+  return out;
+}
+
+

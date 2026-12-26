@@ -18,10 +18,10 @@ import {
 import { buildSensoryWorldPacket } from './miSensoryContext';
 import { buildChatCompletionsRequestBody } from './miLlamaServerBridge';
 
-test('miPromptConfig defaults to quiet_yumi and switches across all 3 built-in presets cleanly', () => {
+test('miPromptConfig defaults to quiet_yumi and switches across all 4 built-in presets cleanly', () => {
   miPromptConfig.resetAllIncludingPresets();
   const def = miPromptConfig.getConfig();
-  assert.equal(BUILT_IN_PROMPT_PRESETS.length, 3);
+  assert.equal(BUILT_IN_PROMPT_PRESETS.length, 4);
   assert.equal(def.activePresetId, 'quiet_yumi');
   assert.equal(def.sampling.temperature, 0.82);
   assert.equal(def.sampling.topP, 0.94);
@@ -33,6 +33,10 @@ test('miPromptConfig defaults to quiet_yumi and switches across all 3 built-in p
   assert.equal(def.context.includeSky, false);
   assert.equal(def.context.historyTurns, 5);
   assert.equal(def.prompts.outputMode, 'directives_3line');
+
+  assert.equal(miPromptConfig.loadPreset('cheeky_game_partner'), true);
+  assert.equal(miPromptConfig.getConfig().sampling.temperature, 0.78);
+  assert.match(miPromptConfig.getConfig().prompts.systemPrompt, /20 Questions/i);
 
   assert.equal(miPromptConfig.loadPreset('gentle_default'), true);
   assert.equal(miPromptConfig.getConfig().context.includeSky, true);
@@ -374,6 +378,22 @@ test('S25 Ultra log regressions: carousel routing, anti-stuck-shy, repetition de
   assert.match(activeScene.text, /Sky: bright white winter sky with soft snow gently falling/i);
   assert.match(activeScene.text, /Around you: soft snow is falling from the sky/i);
   assert.match(activeScene.text, /white sketchbook disc/i);
+
+  // 11. NPU token budget trimmer keeps prompt compact by trimming oldest long history turns while keeping latest 2
+  const longHistory = Array.from({ length: 6 }, (_, i) => ({
+    user: `turn ${i + 1} `.padEnd(180, 'a'),
+    assistant: `reply ${i + 1} `.padEnd(180, 'b'),
+  }));
+  const budgetBuilt = buildLiteRtChatPrompts({
+    mode: 'chat',
+    sensoryPacket: activeScene.text,
+    verifiedFact: '',
+    recentExchanges: longHistory,
+    userMessage: 'next question!',
+  });
+  assert.match(budgetBuilt.userPrompt, /turn 6/);
+  assert.match(budgetBuilt.userPrompt, /turn 5/);
+  assert.doesNotMatch(budgetBuilt.userPrompt, /turn 1 /);
 
   miPromptConfig.resetAllIncludingPresets();
 });

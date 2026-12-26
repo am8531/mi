@@ -69,6 +69,9 @@ import {
 } from './miLiteRtLlmBridge';
 import { miNativeSenses } from './miNativeSenses';
 import { miPromptConfig } from './miPromptConfig';
+import { miLastTurnInspector } from './miLastTurnInspector';
+import { miGameStateEngine } from './miGameStateEngine';
+import { miBondStore } from './miEpisodicDistiller';
 import { estimateTokenCount, type VoiceChatMessage } from './voicePromptAndParser';
 
 export {
@@ -1755,10 +1758,21 @@ class MiNativeLlmManager {
     if (this.activeEngine === 'litertlm') {
       const modelLabel = this.getActiveModelLabel() ?? 'LiteRT-LM';
       const badgeLabel = formatNativeModelBadgeName(modelLabel);
+      let trimmedHistoryTurns = 0;
+      const guardsCaptured: string[] = [];
+      const captureTrace = (msg: string) => {
+        this.log('info', 'LLM', msg);
+        const trimM = msg.match(/trimmedBudget=(\d+)/);
+        if (trimM) trimmedHistoryTurns = Number(trimM[1]) || 0;
+        const guardM = msg.match(/guards=\[([^\]]+)\]/);
+        if (guardM && guardM[1] && guardM[1] !== 'none') {
+          guardsCaptured.push(...guardM[1].split(',').map((s) => s.trim()).filter(Boolean));
+        }
+      };
       const { systemPrompt, userPrompt } = buildLiteRtChatPrompts(
         input,
         undefined,
-        (msg) => this.log('info', 'LLM', msg),
+        captureTrace,
       );
       const messages1: VoiceChatMessage[] = [
         { role: 'system', content: systemPrompt },
@@ -1833,7 +1847,7 @@ class MiNativeLlmManager {
           rawText,
           input.mood,
           input.userMessage,
-          (msg) => this.log('info', 'LLM', msg),
+          captureTrace,
         );
         if (!packet) {
           this.liteRtChatTurnCount = 0;
@@ -1846,10 +1860,12 @@ class MiNativeLlmManager {
           return null;
         }
 
+        let lastAntiEchoSim = 0;
         // Anti-echo retry for stateless 2B NPU one-shot (LiteRT-LM does not expose repeatPenalty):
         // If the reply echoes a recent turn, regenerate once with higher temperature and a fresh-reply cue.
         if (input.mode !== 'inspect') {
           const repCheck = checkAssistantReplyRepetition(packet.reply, input.recentExchanges);
+          lastAntiEchoSim = repCheck.similarity;
           this.log(
             repCheck.repetitive ? 'warn' : 'info',
             'LLM',
@@ -1930,6 +1946,27 @@ class MiNativeLlmManager {
           'LLM',
           `[LITERT-LM] ${this.activeBackendDisplay || resolvedBackend} · one-shot · attempt=${attemptUsed} · ${latencyMs}ms · ~${tokensPerSec ?? '?'} tok/s · expr=${packet.directiveExpr ?? 'null'} · act=${packet.directiveIntent ?? packet.action} · mood=${packet.mood} · reply="${packet.reply}"`,
         );
+        miLastTurnInspector.recordTurn({
+          userText: input.userMessage ?? '',
+          engine: modelLabel,
+          backend: this.activeBackendDisplay || resolvedBackend,
+          presetId: promptCfg.activePresetId,
+          latencyMs,
+          tokensPerSec,
+          promptTokensEst: estimateTokenCount(systemPrompt + userPrompt),
+          trimmedHistoryTurns,
+          activeGameLine: miGameStateEngine.formatForLiveScene(),
+          bondLine: miBondStore.formatForPrompt(),
+          liveSceneText: input.sensoryPacket ?? '',
+          recalledMemories: input.recalled ? input.recalled.split(' / ').filter(Boolean) : [],
+          rawOutput: rawText,
+          parsedExpr: packet.directiveExpr ?? null,
+          parsedAction: packet.directiveIntent ?? packet.action,
+          guardsFired: Array.from(new Set(guardsCaptured)),
+          antiEchoSim: lastAntiEchoSim,
+          retryAdopted: attemptUsed === 2,
+          finalReply: packet.reply,
+        });
         this.emit();
 
         return {

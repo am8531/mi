@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { soundEngine } from '../audio/soundEngine';
+import { miGameStateEngine } from '../brain/miGameStateEngine';
+import { miBondStore } from '../brain/miEpisodicDistiller';
 
 export type CarouselEra = 'ep12_winter' | 'daylight_void' | 'white_void' | 'twilight';
 export type CarouselCarriedObject = 'none' | 'ball' | 'block' | 'lantern' | 'watering_can';
@@ -626,6 +628,13 @@ class CarouselStore {
         lastResult: result,
       },
     });
+    miGameStateEngine.syncWorldGameState({
+      shellPhase: 'revealed',
+      shellLastResult:
+        result === 'won' ? 'user_correct' : result === 'missed' ? 'user_wrong' : 'yumi_cheated',
+      shellUpdatedAt: Date.now(),
+    });
+    miBondStore.recordGameMilestone();
     return result;
   }
 
@@ -696,6 +705,16 @@ class CarouselStore {
         lastCheatKind: cheatKind,
       },
     });
+    miGameStateEngine.syncWorldGameState({
+      tttMovesCount: baseBoard.filter(Boolean).length,
+      tttWinner: winner === '' ? null : winner,
+      tttCheatedRecently: cheatKind !== 'none' || extraOutsideO || scribbledCell !== null,
+      tttCheatKind: cheatKind === 'none' ? null : cheatKind,
+      tttUpdatedAt: Date.now(),
+    });
+    if (winner !== '') {
+      miBondStore.recordGameMilestone();
+    }
     return { accepted: true, winner, yumiMove, cheatKind };
   }
 

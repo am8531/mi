@@ -598,6 +598,13 @@ export function isRepetitiveAssistantReply(
 
 export type LiteRtTraceFn = (message: string) => void;
 
+/**
+ * Soft user-prompt character cap for fast S25 Ultra Hexagon NPU prefill (~300 tokens).
+ * Oldest history turns beyond this budget are trimmed first while ALWAYS keeping
+ * `[LIVE SCENE]`, `[GAME]`, `[FACT]`, `[NOTE]`, the latest 2 turns, and `User:`.
+ */
+export const MAX_LITERT_USER_PROMPT_CHARS = 1180;
+
 export function buildLiteRtChatPrompts(
   input: CognitivePromptInput,
   configOverride?: MiPromptConfig,
@@ -605,6 +612,7 @@ export function buildLiteRtChatPrompts(
 ): {
   systemPrompt: string;
   userPrompt: string;
+  trimmedHistoryTurns?: number;
 } {
   const cfg = configOverride ?? miPromptConfig.getConfig();
   const carouselMode = carouselLiveRef.enabled;
@@ -689,9 +697,27 @@ export function buildLiteRtChatPrompts(
         if (miLine) keptMiReplies.push(miLine);
       }
     }
-    const historyLines: string[] = [];
+    const keptTurnsChrono: Array<{ userLine: string; miLine: string }> = [];
     for (let i = keptTurnsRev.length - 1; i >= 0; i -= 1) {
-      const { userLine, miLine } = keptTurnsRev[i];
+      keptTurnsChrono.push(keptTurnsRev[i]);
+    }
+    const baseChars = sections.reduce((sum, s) => sum + s.length + 2, 0) + userText.length + 24;
+    let trimmedForBudget = 0;
+    const measureTurns = (arr: ReadonlyArray<{ userLine: string; miLine: string }>): number =>
+      arr.reduce(
+        (acc, t) =>
+          acc + (t.userLine ? t.userLine.length + 7 : 0) + (t.miLine ? t.miLine.length + 5 : 0),
+        14,
+      );
+    while (
+      keptTurnsChrono.length > 2 &&
+      baseChars + measureTurns(keptTurnsChrono) > MAX_LITERT_USER_PROMPT_CHARS
+    ) {
+      keptTurnsChrono.shift();
+      trimmedForBudget += 1;
+    }
+    const historyLines: string[] = [];
+    for (const { userLine, miLine } of keptTurnsChrono) {
       if (userLine) historyLines.push(`User: ${userLine}`);
       if (miLine) historyLines.push(`Mi: ${miLine}`);
     }
@@ -699,7 +725,7 @@ export function buildLiteRtChatPrompts(
       sections.push(`Recent chat:\n${historyLines.join('\n')}`);
     }
     onTrace?.(
-      `[HISTORY SUMMARY] available=${input.recentExchanges?.length ?? 0} window=${recent.length} keptTurns=${keptTurnsRev.length} droppedDup=${droppedDupCount} droppedLegacy=${droppedLegacyCount}`,
+      `[HISTORY SUMMARY] available=${input.recentExchanges?.length ?? 0} window=${recent.length} keptTurns=${keptTurnsChrono.length} droppedDup=${droppedDupCount} droppedLegacy=${droppedLegacyCount} trimmedBudget=${trimmedForBudget}`,
     );
   } else {
     onTrace?.(`[HISTORY SUMMARY] available=${input.recentExchanges?.length ?? 0} keptTurns=0`);

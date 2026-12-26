@@ -25,6 +25,9 @@ import { buildFloorScanSequence } from '../utils/organicMotion';
 import { soundEngine } from '../audio/soundEngine';
 import { miBrainRuntime } from '../brain/miBrainRuntime';
 import { miCortexRuntime } from '../brain/miCortexRuntime';
+import { miLiveSketchObserver } from '../brain/miLiveSketchObserver';
+import { miBondStore } from '../brain/miEpisodicDistiller';
+import { clampToIsland } from '../utils/navigation';
 import { ESPRESSO_INK } from './StudioMaterials';
 import {
   computeInkStrokeCentroidNormalized,
@@ -497,6 +500,17 @@ export function FloorCanvas() {
     scheduleTextureUpload(rt);
     miCortexRuntime.onUserStrokeStarted('floor');
     miBrainRuntime.recordUserDrawing(true, [e.point.x, e.point.y, e.point.z]);
+    const startObs = miLiveSketchObserver.onStrokeStart(
+      'floor',
+      [e.point.x, 0.04, e.point.z],
+      st.inkColor,
+      st.eraserMode,
+      worldStore.anim.position,
+    );
+    worldStore.anim.lookTarget = [e.point.x, 0.08, e.point.z];
+    if (startObs.nearMiBoots && !st.eraserMode) {
+      worldStore.triggerTimedReaction('dramatic_gasp', 2200, 'exclaim');
+    }
   };
 
   const handlePatchPointerMove = (slotIndex: number, e: ThreeEvent<PointerEvent>) => {
@@ -550,6 +564,25 @@ export function FloorCanvas() {
     miCortexRuntime.onUserStrokeFinished('floor');
     if (rt.inkCentroidWorld) {
       worldStore.anim.gazeQueue = buildFloorScanSequence(rt.inkCentroidWorld[2], true);
+    }
+    const sketchObs = miLiveSketchObserver.onStrokeFinish(
+      'floor',
+      rt.recentUserStrokes,
+      rt.inkCentroidWorld,
+      worldStore.anim.position,
+      worldStore.getState().eraserMode,
+    );
+    if (!worldStore.getState().eraserMode) {
+      miBondStore.recordDrawingShared();
+    }
+    if (sketchObs.shouldWalkToPeek && sketchObs.peekPoint && !worldStore.anim.isDrawing) {
+      const clampedPeek = clampToIsland(sketchObs.peekPoint[0], sketchObs.peekPoint[1]);
+      worldStore.anim.targetPosition = [clampedPeek.x, 0, clampedPeek.z];
+      worldStore.anim.isMoving = true;
+      if (rt.inkCentroidWorld) {
+        worldStore.anim.lookTarget = [rt.inkCentroidWorld[0], 0.08, rt.inkCentroidWorld[2]];
+      }
+      worldStore.triggerTimedReaction('curious_headtilt', 3200, 'none');
     }
   };
 

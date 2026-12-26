@@ -54,6 +54,10 @@ import { miWorkingMemory } from '../brain/miWorkingMemory';
 import { miDistillationStore } from '../brain/miDistillationStore';
 import { miPresence } from '../brain/miPresence';
 import { miBuiltInCortex } from '../brain/miBuiltInCortex';
+import { miGameStateEngine } from '../brain/miGameStateEngine';
+import { miBondStore } from '../brain/miEpisodicDistiller';
+import { miAutonomousArcDirector } from '../brain/miAutonomousArcs';
+import { miLastTurnInspector } from '../brain/miLastTurnInspector';
 import {
   detectUserOffenseSeverity,
   detectUserWarmthKind,
@@ -1257,6 +1261,10 @@ class ActionRunner {
             promptMs: nativeGen.promptMs ?? nativeGen.latencyMs,
           });
           miPresence.consumeReturnNote();
+          miAutonomousArcDirector.clearInterrupted();
+          if (plan.reply) {
+            miGameStateEngine.onMiReply(plan.reply);
+          }
 
           const steps: ActionStep[] = [
             ...actionSteps,
@@ -1448,6 +1456,31 @@ class ActionRunner {
       tok,
       built.strategy,
     );
+    miAutonomousArcDirector.clearInterrupted();
+    if (built.reply) {
+      miGameStateEngine.onMiReply(built.reply);
+    }
+    miLastTurnInspector.recordTurn({
+      userText: cleanInput,
+      engine: carouselLiveRef.enabled ? 'Carousel Mi Net' : 'Built-In Cortex',
+      backend: 'Local JS',
+      presetId: 'built_in',
+      latencyMs: Math.max(1, Math.round(built.cortexOutput.forwardMs)),
+      tokensPerSec: null,
+      promptTokensEst: 0,
+      trimmedHistoryTurns: 0,
+      activeGameLine: miGameStateEngine.formatForLiveScene(),
+      bondLine: miBondStore.formatForPrompt(),
+      liveSceneText: collectLiveSensoryPacket({ queryText: cleanInput }).text,
+      recalledMemories: built.hopfieldHits.slice(0, 3).map((h) => h.meta.snippet),
+      rawOutput: built.reply,
+      parsedExpr: built.expressionPreset ?? null,
+      parsedAction: built.strategy,
+      guardsFired: [],
+      antiEchoSim: 0,
+      retryAdopted: false,
+      finalReply: built.reply,
+    });
 
     // Lock the exact nuanced 39-preset expression, hand pose, and emote chosen by Carousel Yumi Net / Built-In Cortex
     // so downstream `case 'speak'` never overwrites `cheeky_blep`, `proud_puff`, `fascinated_sparkle`, or `giggling_squint`!
@@ -1853,6 +1886,28 @@ class ActionRunner {
       }
 
       if (cleanInput) {
+        const gameTransition = miGameStateEngine.onUserTurn(cleanInput);
+        if (gameTransition.started20Q || gameTransition.ended20Q) {
+          miBondStore.recordGameMilestone();
+          onnxSenses.logTrace(
+            'MEM',
+            `[GAME BRAIN] 20 Questions ${gameTransition.started20Q ? 'STARTED' : 'ENDED'}`,
+            'ok',
+          );
+        }
+        const distilledFacts = miBondStore.recordChatTurn(
+          cleanInput,
+          route?.sentiment.dominantSentiment ?? 'neutral',
+          { excludeLegacyMeadow: carouselLiveRef.enabled },
+        );
+        if (distilledFacts.length > 0) {
+          for (const fact of distilledFacts) {
+            worldStore.addMemory(fact.text, fact.kind);
+            void miWorldModel.teachFact(fact.text, 'remembered', embedRes?.vector);
+            onnxSenses.logTrace('MEM', `[AUTO-MEM SAVED] (${fact.category}) "${fact.text}"`, 'ok');
+          }
+          miBrainWorker.syncMemories(normalizeMemoryItemsToRecords(worldStore.getState().memories));
+        }
         miWorkingMemory.updateFromUserTurn(cleanInput, {
           userMoodHint: route?.sentiment.dominantSentiment ?? null,
         });

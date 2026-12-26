@@ -18,6 +18,10 @@ import { miFirstPersonVision } from './miFirstPersonVision';
 import { miBrainWorker } from './miBrainWorker';
 import { miBuiltInCortex } from './miBuiltInCortex';
 import { miEmotionState } from './miEmotionState';
+import { miGameStateEngine } from './miGameStateEngine';
+import { miBondStore } from './miEpisodicDistiller';
+import { miLiveSketchObserver } from './miLiveSketchObserver';
+import { miAutonomousArcDirector } from './miAutonomousArcs';
 import {
   mergeCoreAndEpisodicRecall,
   miSemanticMemoryStore,
@@ -273,5 +277,9 @@ export function collectLiveSensoryPacket(
     userMessage: options.queryText,
     excludeLegacyMeadow: isCarousel,
     sceneFacts,
+    activeGameLine: miGameStateEngine.formatForLiveScene(nowMs),
+    liveSketchLine: miLiveSketchObserver.formatForLiveScene(nowMs),
+    interruptedActivity: miAutonomousArcDirector.getInterruptedSummary(nowMs),
+    bondSummary: miBondStore.formatForPrompt(),
   });
 }

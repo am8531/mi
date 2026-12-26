@@ -27,6 +27,9 @@ import { useBrainSnapshot } from '../brain/miBrainRuntime';
 import { useCortexSnapshot } from '../brain/miCortexRuntime';
 import { EXPERT_META } from '../brain/miNeuralBrain';
 import { formatRuntimeLogLine, onnxSenses } from '../brain/onnxSenses';
+import { useLastTurnInspection } from '../brain/miLastTurnInspector';
+import { useMiBondProfile, resolveBondTier } from '../brain/miEpisodicDistiller';
+import { useMiGameBrainSnapshot } from '../brain/miGameStateEngine';
 import { useWorldStore, worldStore } from '../store/worldStore';
 import {
   formatGgufSize,
@@ -230,6 +233,10 @@ export function OfflineCortexCard({
     (s) => s.settings.earsEscalationThreshold,
   );
   const [copiedLog, setCopiedLog] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const lastTurn = useLastTurnInspection();
+  const bondProfile = useMiBondProfile();
+  const gameBrain = useMiGameBrainSnapshot();
   const [testingLlm, setTestingLlm] = useState(false);
   const [llmTestResult, setLlmTestResult] = useState<NativeLlmDiagnosticResult | null>(null);
   const [showHfToken, setShowHfToken] = useState(false);
@@ -2251,6 +2258,98 @@ export function OfflineCortexCard({
             Auto-Save Cloud API Turns
           </button>
         </div>
+      </div>
+
+      {/* =================================================================== */}
+      {/* LAST-TURN INSPECTOR + ACTIVE GAME & BOND TELEMETRY                  */}
+      {/* =================================================================== */}
+      <div
+        data-testid="cortex-last-turn-inspector"
+        className="p-2.5 rounded-lg bg-white border border-[#242329]/16 space-y-1.5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 font-sketch-mono text-[9.5px] font-semibold text-[#242329] min-w-0">
+            <Eye className="w-3.5 h-3.5 text-[#313466] shrink-0" />
+            <span className="truncate">
+              Last-Turn Inspector{lastTurn ? ` (#${lastTurn.turnSeq})` : ''}
+            </span>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            {gameBrain.activeKind !== 'none' && (
+              <span className="px-1.5 py-0.5 rounded bg-[#313466]/10 text-[#313466] font-sketch-mono text-[8.3px] font-semibold">
+                {gameBrain.activeKind === 'twenty_questions'
+                  ? `20Q · T${gameBrain.twentyQ.turnCount}`
+                  : gameBrain.activeKind.replace(/_/g, ' ')}
+              </span>
+            )}
+            <span className="px-1.5 py-0.5 rounded bg-[#f8f7f3] border border-[#242329]/15 text-[#43414c] font-sketch-mono text-[8.3px]">
+              {resolveBondTier(bondProfile).label}
+            </span>
+            <button
+              type="button"
+              data-testid="toggle-turn-inspector-btn"
+              onClick={() => setInspectorOpen((v) => !v)}
+              className="px-1.5 py-0.5 rounded bg-[#f8f7f3] hover:bg-[#e8e4da] border border-[#242329]/20 font-sketch-mono text-[8.5px] text-[#242329] cursor-pointer"
+            >
+              {inspectorOpen ? 'Hide' : 'Inspect'}
+            </button>
+          </div>
+        </div>
+
+        {inspectorOpen && (
+          <div className="rounded-md bg-[#f8f7f3] border border-[#242329]/12 p-2 font-sketch-mono text-[8.6px] text-[#242329] space-y-1">
+            {!lastTurn ? (
+              <div className="text-[#6c6a74]">
+                Send a message with Slot 1 active to inspect exact prompt budget, game state, memories, and guards.
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[#313466] font-semibold">
+                  <span>{lastTurn.engine} ({lastTurn.backend})</span>
+                  <span>· {lastTurn.latencyMs}ms</span>
+                  {lastTurn.tokensPerSec && <span>· ~{lastTurn.tokensPerSec} tok/s</span>}
+                  <span>· ~{lastTurn.promptTokensEst} prompt tok</span>
+                  <span>· preset: {lastTurn.presetId}</span>
+                </div>
+                <div>
+                  <span className="text-[#6c6a74]">User: </span>
+                  <span>{lastTurn.userText}</span>
+                </div>
+                <div>
+                  <span className="text-[#6c6a74]">Parsed: </span>
+                  <span>
+                    expr={lastTurn.parsedExpr ?? 'none'} · act={lastTurn.parsedAction} · echoSim={lastTurn.antiEchoSim.toFixed(2)}
+                    {lastTurn.retryAdopted ? ' · RETRY ADOPTED' : ''}
+                    {lastTurn.trimmedHistoryTurns > 0 ? ` · trimmed=${lastTurn.trimmedHistoryTurns} turns` : ''}
+                  </span>
+                </div>
+                {lastTurn.guardsFired.length > 0 && (
+                  <div className="text-[#805224]">
+                    <span>Guards: </span>
+                    <span>{lastTurn.guardsFired.join(', ')}</span>
+                  </div>
+                )}
+                {lastTurn.activeGameLine && (
+                  <div className="text-[#265c3e]">
+                    <span>Game: </span>
+                    <span>{lastTurn.activeGameLine}</span>
+                  </div>
+                )}
+                {lastTurn.recalledMemories.length > 0 && (
+                  <div>
+                    <span className="text-[#6c6a74]">Memories: </span>
+                    <span>{lastTurn.recalledMemories.join(' | ')}</span>
+                  </div>
+                )}
+                {lastTurn.liveSceneText && (
+                  <pre className="whitespace-pre-wrap break-words text-[8.2px] text-[#43414c] bg-white/80 rounded p-1.5 border border-[#242329]/10">
+                    {lastTurn.liveSceneText}
+                  </pre>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {/* =================================================================== */}

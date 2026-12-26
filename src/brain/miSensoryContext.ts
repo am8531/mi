@@ -103,6 +103,14 @@ export interface SensoryWorldPacketInput {
   excludeLegacyMeadow?: boolean;
   /** Optional compact live scene state line (e.g. falling snow, carousel spinning, carried object). */
   sceneFacts?: string | null;
+  /** Optional active game state directive (20 Questions clues, live Tic-Tac-Toe, Shell Cups). */
+  activeGameLine?: string | null;
+  /** Optional real-time user drawing summary ("friend is sketching on the floor..."). */
+  liveSketchLine?: string | null;
+  /** Optional interrupted solo activity note ("winding the carousel (was about to sit...)"). */
+  interruptedActivity?: string | null;
+  /** Optional compact relationship/bond summary (name, tier, preferences). */
+  bondSummary?: string | null;
 }
 
 export interface SensoryWorldPacketOutput {
@@ -472,6 +480,10 @@ export function buildSensoryWorldPacket(
 
   const lastActionClean = includeActivity ? cleanLine(input.lastActionSummary ?? '', 84) : '';
   const sceneFactsClean = cleanLine(input.sceneFacts ?? '', 120);
+  const activeGameClean = cleanLine(input.activeGameLine ?? '', 210);
+  const liveSketchClean = cleanLine(input.liveSketchLine ?? '', 130);
+  const interruptedClean = cleanLine(input.interruptedActivity ?? '', 96);
+  const bondClean = cleanLine(input.bondSummary ?? '', 96);
   const lines: string[] = ['[LIVE SCENE]'];
   if (includeSky) {
     lines.push(`Sky: ${cleanLine(input.skyPhase || 'bright daylight', 72)}`);
@@ -482,8 +494,20 @@ export function buildSensoryWorldPacket(
   if (bodyDetails.length > 0) {
     lines.push(`${bodyDetails.join('; ')}.`);
   }
-  if (lastActionClean) {
+  if (interruptedClean) {
+    lines.push(`Just interrupted from: ${interruptedClean}`);
+  }
+  if (liveSketchClean) {
+    lines.push(`Live drawing: ${liveSketchClean}`);
+  }
+  if (activeGameClean) {
+    lines.push(`Game: ${activeGameClean}`);
+  }
+  if (lastActionClean && !interruptedClean) {
     lines.push(`Last action: ${lastActionClean}`);
+  }
+  if (bondClean) {
+    lines.push(`Friend: ${bondClean}`);
   }
   if (includeMood) {
     lines.push(`Mood: ${driveSummary}`);

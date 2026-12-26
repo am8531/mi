@@ -66,6 +66,7 @@ import {
   type LingeringCategory,
 } from './miEmotionState';
 import { miBrainWorker } from './miBrainWorker';
+import { miGameStateEngine } from './miGameStateEngine';
 import type { BuiltInReplyResult, BuiltInSceneContext } from './miBuiltInResponder';
 import {
   pickCarouselActivityBundle,
@@ -1527,6 +1528,67 @@ export function synthesizeCarouselYumiReply(
     /\b(what\s+(?:did\s+you|are\s+you|have\s+you)\s+(?:draw|sketch|doodl)|your\s+(?:drawing|sketch|doodle)|show\s+me\s+(?:what\s+you\s+drew|your\s+drawing)|what\s+is\s+that\s+(?:drawing|sketch|doodle))\b/i.test(
       lower,
     );
+
+  // ---- Route 0a: Active 20 Questions Game Brain (offline / built-in parity) ----
+  const gameSnapNow = miGameStateEngine.getSnapshot();
+  if (gameSnapNow.activeKind === 'twenty_questions' && gameSnapNow.twentyQ.active) {
+    const tq = gameSnapNow.twentyQ;
+    const askedPool: ReadonlyArray<{ key: string; q: string }> = [
+      { key: 'alive', q: 'ooh okay, game on! is it something alive?' },
+      { key: 'small', q: 'hmm... is it smaller than a breadbox?' },
+      { key: 'hold', q: 'interesting. can you hold it in one hand?' },
+      { key: 'eat', q: 'okay, next clue—is it something you can eat or drink?' },
+      { key: 'here', q: 'wait... is it something right here in my sketchbook world?' },
+      { key: 'noise', q: 'does it make a sound or play music?' },
+      { key: 'soft', q: 'is it soft or fluffy to touch?' },
+      { key: 'cat', q: 'wait—i have a hunch! is it a cat?' },
+      { key: 'snow', q: 'ooh wait... is it snow?' },
+      { key: 'carousel', q: 'my guess: is it the mini carousel?' },
+    ];
+    const usedText = [
+      ...tq.yesClues,
+      ...tq.noClues,
+      ...tq.wrongGuesses,
+      tq.lastMiQuestion ?? '',
+    ]
+      .join(' ')
+      .toLowerCase();
+    const nextItem =
+      askedPool.find((item) => !usedText.includes(item.key)) ??
+      askedPool[tq.turnCount % askedPool.length];
+    const isYesReaction = /^(?:yes|yeah|yep|yup|correct|right)\b/i.test(lower);
+    const isNoReaction = /^(?:no|nope|nah|wrong)\b/i.test(lower);
+    const leadIn =
+      tq.turnCount <= 1
+        ? ''
+        : isYesReaction
+          ? 'aha, knew it! '
+          : isNoReaction
+            ? 'ooh, tricky... '
+            : '';
+    const qReply =
+      tq.turnCount <= 1
+        ? nextItem.q
+        : `${leadIn}${nextItem.q.replace(/^ooh okay, game on!\s*/i, '')}`;
+    return {
+      reply: qReply,
+      mood: isNoReaction ? 'curious' : 'happy',
+      gesture: 'tilt',
+      strategy: 'play_invite',
+      thought: `20 Questions turn ${tq.turnCount}: narrowing down clues`,
+      cortexOutput: cortexTurn.output,
+      hopfieldHits: cortexTurn.hopfieldHits,
+      expressionPreset: isNoReaction ? 'pondering_hmm' : 'playful_spark',
+      secondaryTint: 'curious_headtilt',
+      handPose: 'hands_rest',
+      emoteCue: isYesReaction ? 'sparkle' : 'none',
+      rigEmotion: isNoReaction ? 'curious' : 'happy',
+      lingeringCategory: 'playful',
+      heartsAllowed: false,
+      dominantExpert: 'mischievous',
+      actionSummary: 'Carousel Mi Net · 20 Questions',
+    };
+  }
 
   // ---- Route 0: Avatar Co-Play, Hug & Auto-Doodle Working Memory ----
   if (isHugPrompt) {

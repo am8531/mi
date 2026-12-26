@@ -65,6 +65,7 @@ import type { Slot1DirectiveIntent } from './miSlot1Directives';
 import { miNativeLlm } from './miNativeLlm';
 import { miReflectionEngine } from './miReflectionEngine';
 import { miSensoryContext } from './miSensoryContext';
+import { miAutonomousArcDirector } from './miAutonomousArcs';
 import {
   requestLlmAutonomousDecision,
   shouldAllowProactiveSpeech,
@@ -469,6 +470,9 @@ class MiAutonomousLife {
    * and pauses autonomous scheduling for 5.5s so Mi focuses 100% on the user.
    */
   public yieldToUser(_reason = 'user'): void {
+    if (this.running && worldStore.anim.autonomousActivityLabel) {
+      miAutonomousArcDirector.noteInterrupted(worldStore.anim.autonomousActivityLabel);
+    }
     this.pausedUntilMs = Math.max(this.pausedUntilMs, Date.now() + 5_500);
     miAutoSketcher.cancel();
     if (this.controller) {
@@ -687,12 +691,22 @@ class MiAutonomousLife {
       return false;
     }
 
-    // Project Carousel mode: drive autonomous life strictly from rebuilt CarouselYumiNet
-    // across the r = 10.2m disc (ZERO legacy meadow props, ZERO Ko-fi stone, ZERO flower names, ZERO avatar hugs).
+    // Project Carousel mode: blend coherent multi-step daily mini-arcs (70%) with
+    // fresh CarouselYumiNet impulses (30%) across the r = 10.2m disc (zero legacy props/Ko-fi).
     if (carouselLiveRef.enabled) {
       const cs = carouselStore.getSnapshot();
-      const sampled = carouselYumiNet.sampleAction({ era: cs.era });
-      void this.executeCarouselAction(sampled.action);
+      const useArc = cs.era === 'white_void' || Math.random() < 0.72;
+      if (useArc) {
+        const arcStep = miAutonomousArcDirector.advance(cs.era);
+        miMindStream.pushThought(
+          'DECIDE',
+          `Mini-arc (${arcStep.stepNum}/${arcStep.totalSteps}): ${arcStep.arcLabel ?? arcStep.action}`,
+        );
+        void this.executeCarouselAction(arcStep.action);
+      } else {
+        const sampled = carouselYumiNet.sampleAction({ era: cs.era });
+        void this.executeCarouselAction(sampled.action);
+      }
       return true;
     }
 

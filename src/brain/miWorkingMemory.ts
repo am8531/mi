@@ -92,6 +92,9 @@ function detectActiveGame(text: string, prevGame: string | null): string | null 
   if (/\bhangman\b/.test(lower)) {
     return 'hangman';
   }
+  if (/\b(20\s*questions|twenty\s*questions|question\s+game|word\s+in\s+(?:my\s+)?mind|guess\s+(?:the\s+|my\s+)?word)\b/.test(lower)) {
+    return '20 questions';
+  }
   if (/\b(pictionary|guessing game|guess what i drew|guess my drawing)\b/.test(lower)) {
     return 'guessing game';
   }

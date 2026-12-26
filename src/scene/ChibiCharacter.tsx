@@ -95,20 +95,29 @@ import {
   HEAD_YAW_MAX_RAD as YUMI_HEAD_YAW_MAX_RAD,
   clampOrbHandPosition,
   computeMoodMotionPhysics,
+  createBallRecoilState,
   createGazeHysteresisState,
+  createListeningBodyState,
   createPoutTurnAwayState,
+  createSnowflakeCatchState,
   createSpring1D,
   createStartleFlinchState,
   createWalkMotionPolishState,
   samplePoutTurnAway,
   stepAngleSpring,
+  stepBallProximityRecoil,
   stepGazeHysteresis,
+  stepListeningBodyLanguage,
+  stepSnowflakeCatchGesture,
   stepStartleFlinch,
   stepWalkMotionPolish,
   triggerPoutTurnAway,
   triggerStartleFlinch,
+  type BallRecoilOutput,
+  type ListeningBodyOutput,
   type MoodMotionPhysics,
   type MoodMotionPhysicsInput,
+  type SnowflakeCatchOutput,
   type StartleFlinchOutput,
   type WalkMotionPolishInput,
   type WalkMotionPolishOutput,
@@ -501,6 +510,30 @@ export function ChibiCharacter() {
     isStartleFlashNow: false,
     shoulderHikeOffset: 0,
     torsoRecoilPitchRad: 0,
+  });
+  const listeningBodyRef = useRef(createListeningBodyState());
+  const listeningOutRef = useRef<ListeningBodyOutput>({
+    blend: 0,
+    leanFwdRad: 0,
+    nodPitchRad: 0,
+    handClaspHeight: 0,
+    handSpreadDelta: 0,
+    blinkRateScale: 1,
+  });
+  const snowCatchRef = useRef(createSnowflakeCatchState(14));
+  const snowCatchOutRef = useRef<SnowflakeCatchOutput>({
+    blend: 0,
+    headPitchUpRad: 0,
+    headRollRad: 0,
+    handHeightOffset: 0,
+    handAsymmetry: 0,
+  });
+  const ballRecoilRef = useRef(createBallRecoilState());
+  const ballRecoilOutRef = useRef<BallRecoilOutput>({
+    justTriggered: false,
+    blend: 0,
+    pitchDownRad: 0,
+    hopBoost: 0,
   });
   const moodPhysicsInRef = useRef<MoodMotionPhysicsInput>({
     mood: 'curious',
@@ -1771,6 +1804,48 @@ export function ChibiCharacter() {
     const nowPerfMs = performance.now();
     const nowWallMs = Date.now();
 
+    // Zero-GC Phase 4 embodied presence: listening posture, winter snowflake catch, ball recoil
+    const listeningOut = stepListeningBodyLanguage(
+      listeningBodyRef.current,
+      Boolean(anim.chatFocused),
+      anim.userTypingAt ?? 0,
+      nowPerfMs,
+      walkingNow || anim.isDrawing || anim.isNapping,
+      dt,
+      listeningOutRef.current,
+    );
+    const canCatchWinterSnow =
+      carouselLiveRef.enabled &&
+      carouselLiveRef.era === 'ep12_winter' &&
+      !walkingNow &&
+      !isUserEngagedInChat &&
+      !anim.isDrawing &&
+      !anim.isNapping &&
+      !anim.isSitting &&
+      carouselLiveRef.carriedObject === 'none';
+    const snowOut = stepSnowflakeCatchGesture(
+      snowCatchRef.current,
+      canCatchWinterSnow,
+      dt,
+      snowCatchOutRef.current,
+    );
+    const bPosNow = anim.ballWorldPos;
+    const ballRecoilOut = stepBallProximityRecoil(
+      ballRecoilRef.current,
+      anim.position[0],
+      anim.position[2],
+      bPosNow ? bPosNow[0] : 99,
+      bPosNow ? bPosNow[2] : 99,
+      carouselLiveRef.carriedObject === 'ball',
+      nowPerfMs,
+      dt,
+      ballRecoilOutRef.current,
+    );
+    if (ballRecoilOut.justTriggered && !isUserEngagedInChat && !anim.isDrawing) {
+      worldStore.triggerTimedReaction('startled_pinprick', 1100, 'exclaim');
+    }
+    contextLeanFwd += listeningOut.leanFwdRad;
+
     // Live "Thinking" tell (gentle ±9° roll, +4° upward pitch, eyes up-and-away, subtle weight shift & hand fidget)
     const thinkingOut = stepThinkingTell(
       thinkingTellRef.current,
@@ -1906,6 +1981,7 @@ export function ChibiCharacter() {
     const targetHeadRoll = THREE.MathUtils.clamp(
       moodTilt +
         thinkingOut.headRollRad +
+        snowOut.headRollRad +
         gestureTilt +
         waypointTilt +
         caressLeanRoll +
@@ -1923,7 +1999,10 @@ export function ChibiCharacter() {
       smMood.baselineChinDipRad +
       shyOut.chinDipPitchRad +
       postDrawOut.chinDipRad +
-      thinkingOut.headPitchRad;
+      thinkingOut.headPitchRad +
+      listeningOut.nodPitchRad +
+      snowOut.headPitchUpRad +
+      ballRecoilOut.pitchDownRad;
     const clampedPitch = hasPitchOverride
       ? THREE.MathUtils.clamp(anim.headPitchOverride!, HEAD_PITCH_MIN_RAD, 0.52)
       : activeLookPoint
@@ -2461,7 +2540,7 @@ export function ChibiCharacter() {
       mouthCurve: sf.mouthCurve,
       mouthOpen: faceTargets.mouthOpen,
       blushIntensity: sf.blushIntensity,
-      blinkRateScale: sf.blinkRateScale,
+      blinkRateScale: sf.blinkRateScale * listeningOut.blinkRateScale,
 
       torsoLeanForward: THREE.MathUtils.clamp(
         safeNum(rig.torsoLeanForward, 0, -0.24, 0.28) +
@@ -2494,14 +2573,19 @@ export function ChibiCharacter() {
         safeNum(rig.handHeightOffset, 0, -0.16, 0.2) +
         shrugAmount * 0.12 +
         thinkingOut.handHeightOffset +
+        listeningOut.handClaspHeight +
+        snowOut.handHeightOffset +
         startleOut.shoulderHikeOffset +
         totalShoulderTuck * 0.04,
       handSpread:
         safeNum(rig.handSpread, 0, -0.2, 0.26) +
-        shrugAmount * 0.14 -
+        shrugAmount * 0.14 +
+        listeningOut.handSpreadDelta -
         totalShoulderTuck * 0.09,
       handAsymmetry: THREE.MathUtils.clamp(
-        safeNum(rig.handAsymmetry, 0, -1, 1) + thinkingOut.handAsymmetry,
+        safeNum(rig.handAsymmetry, 0, -1, 1) +
+          thinkingOut.handAsymmetry +
+          snowOut.handAsymmetry,
         -1,
         1,
       ),

@@ -161,11 +161,33 @@ const FREEFORM_CHAT_EXAMPLES = [
   'Mi: just standing around watching the grass move. did you want to do something?',
 ].join('\n');
 
+const CHEEKY_GAME_PARTNER_SYSTEM_PROMPT = [
+  PROJECT_CAROUSEL_WORLD_LINE,
+  'Your friend is right here playing and bantering with you. Be extra snappy, witty, playfully competitive, and sharp — short casual lowercase (4-15 words), zero melodrama.',
+  'Rules:',
+  '- During 20 Questions or word games, strictly follow the Game: clues in [LIVE SCENE] and ask 1 clever yes/no question or bold guess without repeating ruled-out guesses.',
+  '- Tease playfully about tic-tac-toe, shell cups, or doodles; stay genuinely warm underneath.',
+  '- Match [LIVE SCENE] strictly and pick the real EXPR & ACTION when doing something.',
+].join('\n');
+
+const CHEEKY_GAME_PARTNER_EXAMPLES = [
+  'Example 1:',
+  'User: guess what word i am thinking of',
+  'EXPR: smug',
+  'ACTION: none',
+  'SAY: easy, i got this. is it something you can hold in one hand?',
+  'Example 2:',
+  'User: you cheated at tic tac toe!',
+  'EXPR: playful',
+  'ACTION: none',
+  'SAY: hey, that extra O was totally artistic freedom.',
+].join('\n');
+
 export const BUILT_IN_PROMPT_PRESETS: readonly MiPromptPreset[] = [
   {
     id: 'quiet_yumi',
     name: 'Quiet Mi · Grounded',
-    description: 'Short, slightly guarded lowercase voice with emotional edges, no AI filler, sky omitted unless asked.',
+    description: 'Lively, sharp lowercase Project Carousel Mi voice with real reactions, game continuity, and zero filler.',
     builtIn: true,
     sampling: {
       temperature: 0.82,
@@ -179,6 +201,36 @@ export const BUILT_IN_PROMPT_PRESETS: readonly MiPromptPreset[] = [
     prompts: {
       systemPrompt: QUIET_YUMI_SYSTEM_PROMPT,
       exampleDialogue: QUIET_YUMI_EXAMPLES,
+      authorsNote: '',
+      outputMode: 'directives_3line',
+    },
+    context: {
+      historyTurns: 5,
+      includeSky: false,
+      includeActivity: true,
+      includeNearbyProps: true,
+      includeMood: true,
+      includeMemories: true,
+      actionGuardEnabled: true,
+    },
+  },
+  {
+    id: 'cheeky_game_partner',
+    name: 'Cheeky Mi · Games & Banter',
+    description: 'Extra sharp, witty, competitive tuning built for 20 Questions, tic-tac-toe, shell cups, and fast banter.',
+    builtIn: true,
+    sampling: {
+      temperature: 0.78,
+      topP: 0.92,
+      topK: 44,
+      minP: 0.06,
+      repeatPenalty: 1.16,
+      maxTokens: 130,
+      seed: -1,
+    },
+    prompts: {
+      systemPrompt: CHEEKY_GAME_PARTNER_SYSTEM_PROMPT,
+      exampleDialogue: CHEEKY_GAME_PARTNER_EXAMPLES,
       authorsNote: '',
       outputMode: 'directives_3line',
     },
