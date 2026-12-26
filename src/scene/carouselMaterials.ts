@@ -864,44 +864,44 @@ export function resolveSeasonAtmosphereSpec(
   switch (season) {
     case 'spring':
       return {
-        skyHex: '#edf3f7',
-        ambientTintHex: '#fff6f8',
+        skyHex: '#e3f1f8',
+        ambientTintHex: '#f6fcf4',
         ambientMix: 0.08,
         sunIntensity: 1.48,
         sunColorHex: '#fff9f2',
         hemiIntensity: 1.26,
         lanternBoost: 0.55,
-        discTintHex: '#ffffff',
-        treeFoliageHex: '#cde0c9',
-        treeTrunkHex: '#c8bdb5',
+        discTintHex: '#f8fcf5',
+        treeFoliageHex: '#9ec99a',
+        treeTrunkHex: '#b99d88',
         showSketchSun: true,
       };
     case 'summer':
       return {
-        skyHex: '#e4f1fb',
-        ambientTintHex: '#fffdf2',
-        ambientMix: 0.05,
+        skyHex: '#cde6fa',
+        ambientTintHex: '#fdfbe8',
+        ambientMix: 0.06,
         sunIntensity: 1.62,
-        sunColorHex: '#fffaf0',
+        sunColorHex: '#fff9e8',
         hemiIntensity: 1.32,
         lanternBoost: 0.35,
-        discTintHex: '#ffffff',
-        treeFoliageHex: '#9ec498',
-        treeTrunkHex: '#bfa992',
+        discTintHex: '#f8fbe8',
+        treeFoliageHex: '#73b072',
+        treeTrunkHex: '#a98a6e',
         showSketchSun: true,
       };
     case 'autumn':
       return {
-        skyHex: '#efe2d3',
-        ambientTintHex: '#fce8d4',
+        skyHex: '#ecdac6',
+        ambientTintHex: '#fce4cc',
         ambientMix: 0.16,
         sunIntensity: 1.44,
-        sunColorHex: '#ffe9cf',
+        sunColorHex: '#ffe7c7',
         hemiIntensity: 1.20,
         lanternBoost: 1.25,
-        discTintHex: '#fffaf2',
-        treeFoliageHex: '#e09b63',
-        treeTrunkHex: '#b59a84',
+        discTintHex: '#f9f0e2',
+        treeFoliageHex: '#db8a4c',
+        treeTrunkHex: '#a5846c',
         showSketchSun: true,
       };
     case 'winter':
@@ -924,8 +924,8 @@ export function resolveSeasonAtmosphereSpec(
 
 let cachedSpringGroundTex: THREE.CanvasTexture | null = null;
 /**
- * Spring ground texture: soft sunlit ivory-cream paper with pastel sage washes,
- * scattered delicate pink cherry blossom petals, and pale botanical bevel rim.
+ * Spring ground texture: lush pastel watercolor spring grass meadow with clover washes,
+ * sunlit chartreuse glades, tiny sketched grass tufts, and scattered pink cherry petals.
  */
 export function getSpringGroundTexture(): THREE.CanvasTexture {
   if (cachedSpringGroundTex) return cachedSpringGroundTex;
@@ -935,28 +935,52 @@ export function getSpringGroundTexture(): THREE.CanvasTexture {
   canvas.height = size;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = '#fbfaf4';
+    // Rich fresh pastel spring grass base (unmistakably green meadow, never white snow)
+    const baseGrad = ctx.createRadialGradient(
+      size * 0.5,
+      size * 0.5,
+      size * 0.06,
+      size * 0.5,
+      size * 0.5,
+      size * 0.5,
+    );
+    baseGrad.addColorStop(0, '#d8eac8');
+    baseGrad.addColorStop(0.62, '#c8e2b8');
+    baseGrad.addColorStop(1, '#b5d6a6');
+    ctx.fillStyle = baseGrad;
     ctx.fillRect(0, 0, size, size);
     const rng = createRng(4041);
 
-    for (let i = 0; i < 42; i++) {
+    // Layered watercolor grass, clover, and soft blossom drifts
+    for (let i = 0; i < 56; i++) {
       const ang = rng() * Math.PI * 2;
-      const dist = Math.sqrt(rng()) * (size * 0.42);
+      const dist = Math.sqrt(rng()) * (size * 0.43);
       const cx = size * 0.5 + Math.cos(ang) * dist;
       const cy = size * 0.5 + Math.sin(ang) * dist;
-      const rx = 46 + rng() * 120;
-      const ry = 30 + rng() * 88;
+      const rx = 52 + rng() * 130;
+      const ry = 34 + rng() * 94;
       ctx.save();
       ctx.translate(cx, cy);
       ctx.rotate(rng() * Math.PI);
       const grad = ctx.createRadialGradient(0, 0, 12, 0, 0, Math.max(rx, ry));
-      const isBlossom = i % 3 === 0;
+      const mode = i % 4;
       grad.addColorStop(
         0,
-        isBlossom ? 'rgba(247, 198, 212, 0.34)' : 'rgba(176, 212, 178, 0.36)',
+        mode === 0
+          ? 'rgba(246, 186, 206, 0.42)'
+          : mode === 1
+            ? 'rgba(138, 196, 126, 0.52)'
+            : mode === 2
+              ? 'rgba(214, 232, 162, 0.46)'
+              : 'rgba(156, 206, 146, 0.48)',
       );
-      grad.addColorStop(0.65, isBlossom ? 'rgba(247, 210, 222, 0.12)' : 'rgba(190, 220, 190, 0.14)');
-      grad.addColorStop(1, 'rgba(251, 250, 244, 0)');
+      grad.addColorStop(
+        0.65,
+        mode === 0
+          ? 'rgba(248, 202, 218, 0.16)'
+          : 'rgba(154, 204, 142, 0.18)',
+      );
+      grad.addColorStop(1, 'rgba(200, 226, 184, 0)');
       ctx.fillStyle = grad;
       ctx.beginPath();
       ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
@@ -964,17 +988,36 @@ export function getSpringGroundTexture(): THREE.CanvasTexture {
       ctx.restore();
     }
 
-    // Soft pastel sage outer rim bevel
+    // Lush mossy spring outer rim bevel
     ctx.save();
     ctx.beginPath();
     ctx.arc(size * 0.5, size * 0.5, size * 0.475, 0, Math.PI * 2);
-    ctx.lineWidth = 34;
-    ctx.strokeStyle = 'rgba(184, 212, 186, 0.48)';
+    ctx.lineWidth = 38;
+    ctx.strokeStyle = 'rgba(122, 174, 114, 0.62)';
     ctx.stroke();
     ctx.restore();
 
-    // Scattered resting tiny pink cherry petals on the paper
-    for (let i = 0; i < 95; i++) {
+    // Subtle hand-sketched 3-blade spring grass tufts & tiny white clover blossoms
+    ctx.strokeStyle = 'rgba(72, 114, 68, 0.34)';
+    ctx.lineWidth = 1.6;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 110; i++) {
+      const ang = rng() * Math.PI * 2;
+      const dist = Math.sqrt(rng()) * (size * 0.44);
+      const gx = size * 0.5 + Math.cos(ang) * dist;
+      const gy = size * 0.5 + Math.sin(ang) * dist;
+      ctx.beginPath();
+      ctx.moveTo(gx, gy);
+      ctx.lineTo(gx - 3, gy - 6);
+      ctx.moveTo(gx, gy);
+      ctx.lineTo(gx + 0.5, gy - 8);
+      ctx.moveTo(gx, gy);
+      ctx.lineTo(gx + 3.5, gy - 5.5);
+      ctx.stroke();
+    }
+
+    // Scattered resting pink cherry blossom petals on the meadow
+    for (let i = 0; i < 115; i++) {
       const ang = rng() * Math.PI * 2;
       const dist = Math.sqrt(rng()) * (size * 0.44);
       const px = size * 0.5 + Math.cos(ang) * dist;
@@ -982,11 +1025,11 @@ export function getSpringGroundTexture(): THREE.CanvasTexture {
       ctx.save();
       ctx.translate(px, py);
       ctx.rotate(rng() * Math.PI * 2);
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(244, 174, 194, 0.72)' : 'rgba(252, 206, 219, 0.78)';
-      ctx.strokeStyle = 'rgba(30, 29, 32, 0.32)';
-      ctx.lineWidth = 1.4;
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(246, 162, 190, 0.88)' : 'rgba(255, 206, 222, 0.92)';
+      ctx.strokeStyle = 'rgba(30, 29, 32, 0.36)';
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.ellipse(0, 0, 6.5, 3.8, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, 0, 7, 4.1, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
       ctx.restore();
@@ -1002,8 +1045,8 @@ export function getSpringGroundTexture(): THREE.CanvasTexture {
 
 let cachedSummerGroundTex: THREE.CanvasTexture | null = null;
 /**
- * Summer ground texture: bright radiant sunlit cream paper with warm golden sun-pools,
- * crisp meadow-green accents, and warm honey rim bevel.
+ * Summer ground texture: vibrant sun-drenched grassy meadow green with golden sun-pools,
+ * deeper emerald clover shadows, sketched grass strokes, and tiny sunlit buttercups.
  */
 export function getSummerGroundTexture(): THREE.CanvasTexture {
   if (cachedSummerGroundTex) return cachedSummerGroundTex;
@@ -1013,28 +1056,50 @@ export function getSummerGroundTexture(): THREE.CanvasTexture {
   canvas.height = size;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = '#fffdf5';
+    // Rich sunlit summer meadow base (lush warm green, never white)
+    const baseGrad = ctx.createRadialGradient(
+      size * 0.5,
+      size * 0.5,
+      size * 0.05,
+      size * 0.5,
+      size * 0.5,
+      size * 0.5,
+    );
+    baseGrad.addColorStop(0, '#c8e39a');
+    baseGrad.addColorStop(0.58, '#b1d685');
+    baseGrad.addColorStop(1, '#98c472');
+    ctx.fillStyle = baseGrad;
     ctx.fillRect(0, 0, size, size);
     const rng = createRng(7702);
 
-    for (let i = 0; i < 38; i++) {
+    // Sun-dappled golden pools + deep lush summer grass washes
+    for (let i = 0; i < 54; i++) {
       const ang = rng() * Math.PI * 2;
-      const dist = Math.sqrt(rng()) * (size * 0.42);
+      const dist = Math.sqrt(rng()) * (size * 0.43);
       const cx = size * 0.5 + Math.cos(ang) * dist;
       const cy = size * 0.5 + Math.sin(ang) * dist;
-      const rx = 50 + rng() * 130;
-      const ry = 36 + rng() * 96;
+      const rx = 56 + rng() * 138;
+      const ry = 38 + rng() * 98;
       ctx.save();
       ctx.translate(cx, cy);
       ctx.rotate(rng() * Math.PI);
       const grad = ctx.createRadialGradient(0, 0, 14, 0, 0, Math.max(rx, ry));
-      const isGold = i % 2 === 0;
+      const mode = i % 3;
       grad.addColorStop(
         0,
-        isGold ? 'rgba(248, 224, 146, 0.34)' : 'rgba(164, 212, 152, 0.30)',
+        mode === 0
+          ? 'rgba(242, 218, 122, 0.48)'
+          : mode === 1
+            ? 'rgba(116, 182, 92, 0.54)'
+            : 'rgba(148, 202, 108, 0.46)',
       );
-      grad.addColorStop(0.65, isGold ? 'rgba(252, 236, 178, 0.14)' : 'rgba(182, 222, 170, 0.12)');
-      grad.addColorStop(1, 'rgba(255, 253, 245, 0)');
+      grad.addColorStop(
+        0.65,
+        mode === 0
+          ? 'rgba(246, 226, 144, 0.18)'
+          : 'rgba(128, 188, 98, 0.18)',
+      );
+      grad.addColorStop(1, 'rgba(177, 214, 133, 0)');
       ctx.fillStyle = grad;
       ctx.beginPath();
       ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
@@ -1042,19 +1107,53 @@ export function getSummerGroundTexture(): THREE.CanvasTexture {
       ctx.restore();
     }
 
-    // Warm sunlit golden-meadow outer rim bevel
+    // Lush deep summer grass outer rim bevel
     ctx.save();
     ctx.beginPath();
     ctx.arc(size * 0.5, size * 0.5, size * 0.475, 0, Math.PI * 2);
-    ctx.lineWidth = 34;
-    ctx.strokeStyle = 'rgba(232, 216, 158, 0.52)';
+    ctx.lineWidth = 38;
+    ctx.strokeStyle = 'rgba(98, 156, 78, 0.65)';
     ctx.stroke();
     ctx.restore();
 
-    // Crisp sunny stipple
+    // Hand-inked summer grass strokes
+    ctx.strokeStyle = 'rgba(56, 102, 48, 0.36)';
+    ctx.lineWidth = 1.7;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 130; i++) {
+      const ang = rng() * Math.PI * 2;
+      const dist = Math.sqrt(rng()) * (size * 0.44);
+      const gx = size * 0.5 + Math.cos(ang) * dist;
+      const gy = size * 0.5 + Math.sin(ang) * dist;
+      ctx.beginPath();
+      ctx.moveTo(gx, gy);
+      ctx.lineTo(gx - 3.5, gy - 7);
+      ctx.moveTo(gx, gy);
+      ctx.lineTo(gx + 0.5, gy - 9);
+      ctx.moveTo(gx, gy);
+      ctx.lineTo(gx + 4, gy - 6.5);
+      ctx.stroke();
+    }
+
+    // Scattered tiny sunlit wildflower buttercups & white daisies
+    for (let i = 0; i < 64; i++) {
+      const ang = rng() * Math.PI * 2;
+      const dist = Math.sqrt(rng()) * (size * 0.44);
+      const fx = size * 0.5 + Math.cos(ang) * dist;
+      const fy = size * 0.5 + Math.sin(ang) * dist;
+      ctx.fillStyle = i % 3 === 0 ? '#fffbe6' : '#ffe26a';
+      ctx.strokeStyle = 'rgba(30, 29, 32, 0.32)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(fx, fy, 3.6 + rng() * 1.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Crisp sunny watercolor paper grain stipple
     for (let i = 0; i < 700; i++) {
       ctx.fillStyle =
-        rng() > 0.5 ? 'rgba(222, 198, 122, 0.14)' : 'rgba(148, 194, 138, 0.13)';
+        rng() > 0.5 ? 'rgba(232, 204, 102, 0.18)' : 'rgba(84, 146, 72, 0.16)';
       ctx.fillRect(rng() * size, rng() * size, 2, 2);
     }
   }
@@ -1068,8 +1167,8 @@ export function getSummerGroundTexture(): THREE.CanvasTexture {
 
 let cachedAutumnGroundTex: THREE.CanvasTexture | null = null;
 /**
- * Autumn ground texture: warm parchment paper with ochre & terracotta watercolor washes,
- * tiny resting ink-outlined fallen autumn leaves, and cozy russet rim bevel.
+ * Autumn ground texture: rich golden-ochre parchment meadow with warm amber & terracotta
+ * watercolor washes, tiny resting ink-outlined fallen autumn leaves, and cozy russet rim bevel.
  */
 export function getAutumnGroundTexture(): THREE.CanvasTexture {
   if (cachedAutumnGroundTex) return cachedAutumnGroundTex;
@@ -1079,17 +1178,28 @@ export function getAutumnGroundTexture(): THREE.CanvasTexture {
   canvas.height = size;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = '#faf3e9';
+    const baseGrad = ctx.createRadialGradient(
+      size * 0.5,
+      size * 0.5,
+      size * 0.06,
+      size * 0.5,
+      size * 0.5,
+      size * 0.5,
+    );
+    baseGrad.addColorStop(0, '#f2dfc2');
+    baseGrad.addColorStop(0.62, '#e8cfa9');
+    baseGrad.addColorStop(1, '#dcba8d');
+    ctx.fillStyle = baseGrad;
     ctx.fillRect(0, 0, size, size);
     const rng = createRng(9915);
 
-    for (let i = 0; i < 44; i++) {
+    for (let i = 0; i < 48; i++) {
       const ang = rng() * Math.PI * 2;
       const dist = Math.sqrt(rng()) * (size * 0.42);
       const cx = size * 0.5 + Math.cos(ang) * dist;
       const cy = size * 0.5 + Math.sin(ang) * dist;
-      const rx = 46 + rng() * 124;
-      const ry = 28 + rng() * 90;
+      const rx = 50 + rng() * 128;
+      const ry = 32 + rng() * 94;
       ctx.save();
       ctx.translate(cx, cy);
       ctx.rotate(rng() * Math.PI);
@@ -1098,12 +1208,12 @@ export function getAutumnGroundTexture(): THREE.CanvasTexture {
       grad.addColorStop(
         0,
         mode === 0
-          ? 'rgba(232, 162, 98, 0.34)'
+          ? 'rgba(226, 146, 78, 0.46)'
           : mode === 1
-            ? 'rgba(208, 118, 86, 0.28)'
-            : 'rgba(235, 196, 120, 0.32)',
+            ? 'rgba(202, 106, 72, 0.38)'
+            : 'rgba(232, 186, 102, 0.44)',
       );
-      grad.addColorStop(1, 'rgba(250, 243, 233, 0)');
+      grad.addColorStop(1, 'rgba(232, 207, 169, 0)');
       ctx.fillStyle = grad;
       ctx.beginPath();
       ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);

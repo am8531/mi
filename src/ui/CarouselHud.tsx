@@ -2190,12 +2190,12 @@ export function CarouselHud() {
         </div>
       )}
 
-      {/* 6. Tilted Sketchbook Polaroid Preview Toast (6.8s after shutter snap — cleanly clears top-right status card & action dock) */}
+      {/* 6. Tilted Sketchbook Polaroid Preview Toast (6.8s after shutter snap — cleanly clears speech bubbles, status card & action dock) */}
       {latestPolaroid && !anySystemModalOpen && !carousel.creatorDrawerOpen && (
         <aside
           data-testid="polaroid-preview-toast"
           aria-label="New Sketchbook Polaroid snapshot"
-          className="fixed z-30 left-3 sm:left-4 top-[68px] w-[158px] sm:w-[178px] rounded-[10px] bg-[#FAF8F2] border-[1.5px] border-[#1E1D20] p-2 shadow-[0_12px_28px_rgba(30,29,32,0.2)] -rotate-[1.8deg] animate-bubble-pop"
+          className="fixed z-30 left-3 top-[68px] md:top-auto md:bottom-5 md:left-4 w-[156px] sm:w-[172px] rounded-[10px] bg-[#FAF8F2] border-[1.5px] border-[#1E1D20] p-2 shadow-[0_12px_28px_rgba(30,29,32,0.2)] -rotate-[1.8deg] animate-bubble-pop"
         >
           <button
             type="button"
