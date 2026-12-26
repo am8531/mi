@@ -45,6 +45,31 @@ import {
   type PostureTransitionState,
 } from '../scene/yumiSpringRig';
 import {
+  computeCurvedHandArc,
+  createCarouselFaceMorphState,
+  createOcularKinematicsOutput,
+  createOcularKinematicsState,
+  createSecondaryMotionV3Output,
+  createSecondaryMotionV3State,
+  createSpeakingMicroOutput,
+  createSpeakingMicroState,
+  stepCarouselFaceMorph,
+  stepOcularKinematics,
+  stepSecondaryMotionV3,
+  stepSpeakingMicroChoreography,
+  type CarouselFaceMorphState,
+  type CarouselFaceMorphTargets,
+  type CurvedHandArcOutput,
+  type OcularKinematicsInput,
+  type OcularKinematicsOutput,
+  type OcularKinematicsState,
+  type SecondaryMotionV3Input,
+  type SecondaryMotionV3Output,
+  type SecondaryMotionV3State,
+  type SpeakingMicroOutput,
+  type SpeakingMicroState,
+} from '../scene/miFluidAnimationV3';
+import {
   CH_BLUSH,
   CH_BROW_CURVE,
   CH_BROW_HEIGHT_L,
@@ -175,6 +200,11 @@ export interface MiRigInput {
   isThinking?: boolean;
   isSpeaking?: boolean;
   speakOpen?: number;
+  speechChar?: string;
+  speechCharIndex?: number;
+  isConversing?: boolean;
+  isTrackingMovingTarget?: boolean;
+  isWinterBreeze?: boolean;
   heldProp?: MiHeldProp;
 
   // Appearance overrides
@@ -1196,6 +1226,21 @@ class MiFaceCanvas {
   public readonly ctx: CanvasRenderingContext2D;
   public readonly texture: THREE.CanvasTexture;
   private lastDrawKey = '';
+  private readonly morphState: CarouselFaceMorphState = createCarouselFaceMorphState();
+  private readonly morphTargets: CarouselFaceMorphTargets = {
+    lidDropL: 0,
+    lidDropR: 0,
+    lidTiltL: 0,
+    lidTiltR: 0,
+    lashLiftL: 0,
+    lashLiftR: 0,
+    eyeScaleY: 1,
+    smugPupilX: 1,
+    speakMouthOpen: 0,
+    blushAlpha: 0.58,
+    blinkClosed: 0,
+    isSharpTransition: false,
+  };
 
   constructor() {
     this.canvas = document.createElement('canvas');
@@ -1231,6 +1276,13 @@ class MiFaceCanvas {
     isDizzy?: boolean;
     isPeeking?: boolean;
     isCheering?: boolean;
+    dt?: number;
+    gazeLidDrop?: number;
+    gazeLashLiftPx?: number;
+    gazeEyeScaleY?: number;
+    leftRxScale?: number;
+    rightRxScale?: number;
+    speakLashLiftPx?: number;
   }): void {
     // Always render Yumi's authentic Project Carousel face (ZERO white pupil dots, ZERO floating grey eyebrows!)
     this.renderCarouselFace(params);
@@ -1687,12 +1739,19 @@ class MiFaceCanvas {
     isDizzy?: boolean;
     isPeeking?: boolean;
     isCheering?: boolean;
+    dt?: number;
+    gazeLidDrop?: number;
+    gazeLashLiftPx?: number;
+    gazeEyeScaleY?: number;
+    leftRxScale?: number;
+    rightRxScale?: number;
+    speakLashLiftPx?: number;
   }): void {
     const emo = (params.emotion || 'neutral').toLowerCase();
     const secEmo = (params.secondaryEmotion || '').toLowerCase();
     const secW = clamp(params.secondaryWeight ?? 0, 0, 0.45);
     const rigBlink = params.rigView ? params.rigView.blinkClosed : 0;
-    const blinkAmt = Math.max(params.blinkClosed, rigBlink);
+    const blinkAmt = clamp(Math.max(params.blinkClosed, rigBlink), 0, 1);
     const isDizzy = Boolean(params.isDizzy || emo === 'dizzy_overwhelmed');
     const isPeeking = Boolean(params.isPeeking);
     const isCheering = Boolean(params.isCheering);
@@ -1701,53 +1760,6 @@ class MiFaceCanvas {
     const tearAmt = ch ? clamp(ch[CH_TEAR_GLINT], 0, 1) : 0;
     const gloomAmt = ch ? clamp(ch[CH_GLOOM_SHADOW], 0, 1) : 0;
     const puffAmt = ch ? clamp(ch[CH_CHEEK_PUFF], 0, 1) : 0;
-
-    const blinkStage = blinkAmt > 0.70 ? 2 : blinkAmt > 0.26 ? 1 : 0;
-    const speakStep = Math.round(clamp(params.speakOpen, 0, 1) * 3);
-    const key = [
-      'carousel_v11_expressive_upgrade',
-      emo,
-      secEmo,
-      Math.round(secW * 10),
-      isDizzy ? 1 : 0,
-      isPeeking ? 1 : 0,
-      isCheering ? 1 : 0,
-      Math.round(params.eyeDartX * 16),
-      Math.round(params.eyeDartY * 16),
-      Math.round(params.eyeSquintHappy * 10),
-      Math.round(params.blushIntensity * 12),
-      Math.round(sweatAmt * 8),
-      Math.round(tearAmt * 8),
-      Math.round(gloomAmt * 8),
-      Math.round(puffAmt * 8),
-      blinkStage,
-      speakStep,
-    ].join('|');
-
-    if (key === this.lastDrawKey) return;
-    this.lastDrawKey = key;
-
-    const ctx = this.ctx;
-    const W = 512;
-    const H = 512;
-    ctx.clearRect(0, 0, W, H);
-
-    const ink = '#1d1a2b';
-    const gx = clamp(params.eyeDartX, -1, 1) * 14;
-    const gy = clamp(params.eyeDartY, -1, 1) * 9;
-
-    // Approved canonical Yumi eye & blush geometry (`rx=37, ry=52`, `eyeSpan=100`, `eyeY=240`,
-    // lowered warm rosy-pink oval cheek blushes `rx=37, ry=17.5` at `eyeY + 76`)
-    const eyeSpan = 100;
-    const eyeY = 240 + gy;
-    const leftX = W * 0.5 - eyeSpan + gx;
-    const rightX = W * 0.5 + eyeSpan + gx;
-    const sides: ReadonlyArray<{ x: number; sign: 1 | -1 }> = [
-      { x: leftX, sign: 1 },
-      { x: rightX, sign: -1 },
-    ];
-    const pillRx = 37;
-    const pillRy = 52;
 
     // Authentic `@moopy33` Project Carousel Yumi Expression Classification:
     // - Real Yumi is MOUTHLESS on neutral, curious, calm, warm/soft_content, deadpan, shy, and sleepy.
@@ -1850,7 +1862,97 @@ class MiFaceCanvas {
     const secSmug = secEmo === 'smug' || secEmo === 'mischievous';
     const secCurious = secEmo === 'curious';
 
-    // Smooth continuous blush intensity blending (approved size 37x17.5 at eyeY+76, readable across all eras!)
+    // Compute continuous spring-morph targets for silky liquid eyelid, pupil, lash, blush & speech transitions
+    const gazeLidDrop = clamp(params.gazeLidDrop ?? 0, 0, 0.26);
+    const gazeLashLift = clamp(params.gazeLashLiftPx ?? 0, -6.5, 2.5);
+    const speakLashLift = clamp(params.speakLashLiftPx ?? 0, -6.5, 2.5);
+    const extraLashLift = gazeLashLift + speakLashLift;
+
+    let tDropL = gazeLidDrop;
+    let tDropR = gazeLidDrop;
+    let tTiltL = 0;
+    let tTiltR = 0;
+    let tLiftL = extraLashLift;
+    let tLiftR = extraLashLift;
+    let tScaleY = 1.0;
+
+    if (isDrowsyLidded) {
+      tDropL = 0.60;
+      tDropR = 0.60;
+      tTiltL = -0.04;
+      tTiltR = -0.04;
+    } else if (isSkeptical) {
+      tDropL = 0.48;
+      tDropR = 0.30;
+      tTiltL = 0.08;
+      tTiltR = -0.02;
+    } else if (isMad) {
+      const drop = isVeryMad ? 0.42 : isTsundere ? 0.37 : 0.35;
+      const tilt = isVeryMad ? 0.33 : isTsundere ? 0.28 : 0.25;
+      tDropL = drop;
+      tDropR = drop;
+      tTiltL = tilt;
+      tTiltR = tilt;
+    } else if (isSad) {
+      const drop = isTeary ? 0.24 : isGloomy ? 0.42 : 0.34;
+      const tilt = isTeary ? -0.18 : -0.26;
+      tDropL = drop;
+      tDropR = drop;
+      tTiltL = tilt;
+      tTiltR = tilt;
+    } else if (isDaydream) {
+      tDropL = 0.26;
+      tDropR = 0.26;
+      tTiltL = -0.05;
+      tTiltR = -0.05;
+    } else if (isQuizzical) {
+      tDropL = gazeLidDrop * 0.5;
+      tDropR = 0.40;
+      tTiltR = 0.05;
+      tLiftL = -2 + extraLashLift;
+    } else if (isDeadpan) {
+      tDropL = 0.42;
+      tDropR = 0.42;
+      tTiltL = 0.02;
+      tTiltR = 0.02;
+    } else if (isSurprised) {
+      tDropL = 0;
+      tDropR = 0;
+      tLiftL = -7 + extraLashLift;
+      tLiftR = -7 + extraLashLift;
+      tScaleY = emo === 'dramatic_gasp' ? 1.135 : 1.095;
+    } else if (isAdoreWarm) {
+      tDropL = gazeLidDrop * 0.65;
+      tDropR = gazeLidDrop * 0.65;
+      tLiftL = -3 + extraLashLift;
+      tLiftR = -3 + extraLashLift;
+    } else if (isWarmFond) {
+      const lf = secWistful ? 1.5 : -2.5;
+      tDropL = gazeLidDrop * 0.75;
+      tDropR = gazeLidDrop * 0.75;
+      tLiftL = lf + extraLashLift;
+      tLiftR = lf + extraLashLift;
+    } else if (isCuriousTilt) {
+      tDropL = gazeLidDrop * 0.55;
+      tDropR = gazeLidDrop * 0.85;
+      tLiftL = -6.5 + extraLashLift;
+      tLiftR = 1.5 + extraLashLift;
+      tScaleY = 1.02;
+    } else if (isShyOpen) {
+      tDropL = Math.max(gazeLidDrop, 0.10);
+      tDropR = Math.max(gazeLidDrop, 0.10);
+      tLiftL = 2 + extraLashLift;
+      tLiftR = 2 + extraLashLift;
+      tScaleY = 0.96;
+    } else {
+      tLiftL = (secCurious ? -2.5 * secW : secWistful ? 2.0 * secW : 0) + extraLashLift;
+      tLiftR = (secWistful ? 2.0 * secW : 0) + extraLashLift;
+      if (secSmug && secW >= 0.22) {
+        tDropR = Math.max(gazeLidDrop, 0.24 + secW * 0.22);
+        tTiltR = 0.04;
+      }
+    }
+
     const blushBaseAlpha = isSad
       ? 0.31
       : isDizzy ||
@@ -1868,17 +1970,111 @@ class MiFaceCanvas {
         ? 0.80
         : 0.58;
     const secBlushBoost = secShy ? secW * 0.26 : secWistful ? -secW * 0.20 : 0;
-    const continuousBlush = clamp(
+    const targetBlush = clamp(
       blushBaseAlpha * 0.78 + clamp(params.blushIntensity, 0, 1) * 0.26 + secBlushBoost,
       0.26,
       0.90,
     );
+
+    const mt = this.morphTargets;
+    mt.lidDropL = tDropL;
+    mt.lidDropR = tDropR;
+    mt.lidTiltL = tTiltL;
+    mt.lidTiltR = tTiltR;
+    mt.lashLiftL = tLiftL;
+    mt.lashLiftR = tLiftR;
+    mt.eyeScaleY = tScaleY;
+    // Continuous smooth side-glance pupil target inside white sclera (no harsh left/right jump!)
+    mt.smugPupilX =
+      Math.abs(params.eyeDartX) > 0.10 ? clamp(params.eyeDartX * 1.15, -1, 1) : 0.88;
+    mt.speakMouthOpen = clamp(params.speakOpen, 0, 1);
+    mt.blushAlpha = targetBlush;
+    mt.blinkClosed = blinkAmt;
+    mt.isSharpTransition = isSurprised || isVeryMad;
+    stepCarouselFaceMorph(this.morphState, mt, params.dt ?? 0.016);
+
+    const ms = this.morphState;
+    const liveDropL = clamp(ms.lidDropL.pos, 0, 0.85);
+    const liveDropR = clamp(ms.lidDropR.pos, 0, 0.85);
+    const liveTiltL = clamp(ms.lidTiltL.pos, -0.45, 0.45);
+    const liveTiltR = clamp(ms.lidTiltR.pos, -0.45, 0.45);
+    const reboundPx = clamp(ms.blinkRebound.pos, -4.5, 2.0);
+    const liveLiftL = clamp(ms.lashLiftL.pos + reboundPx, -12, 9);
+    const liveLiftR = clamp(ms.lashLiftR.pos + reboundPx, -12, 9);
+    const liveScaleY = clamp(ms.eyeScaleY.pos * (params.gazeEyeScaleY ?? 1), 0.78, 1.18);
+    const liveSmugPupilX = clamp(ms.smugPupilX.pos, -1, 1);
+    const liveSpeakMouth = clamp(ms.speakMouthOpen.pos, 0, 1);
+    const continuousBlush = clamp(ms.blushAlpha, 0.24, 0.92);
+
+    // Wider, silky-smooth high-resolution eye travel (±26px horiz, ±16px vert)
+    const gx = clamp(params.eyeDartX, -1.05, 1.05) * 26;
+    const gy = clamp(params.eyeDartY, -1.0, 1.0) * 16;
+    const leftRxScale = clamp(params.leftRxScale ?? 1, 0.88, 1.06);
+    const rightRxScale = clamp(params.rightRxScale ?? 1, 0.88, 1.06);
+
+    const key = [
+      'carousel_v12_fluid_eyes',
+      emo,
+      secEmo,
+      Math.round(secW * 10),
+      isDizzy ? 1 : 0,
+      isPeeking ? 1 : 0,
+      isCheering ? 1 : 0,
+      Math.round(gx * 2),
+      Math.round(gy * 2),
+      Math.round(blinkAmt * 28),
+      Math.round(liveDropL * 36),
+      Math.round(liveDropR * 36),
+      Math.round(liveTiltL * 28),
+      Math.round(liveTiltR * 28),
+      Math.round(liveLiftL * 2),
+      Math.round(liveLiftR * 2),
+      Math.round(liveScaleY * 30),
+      Math.round(liveSmugPupilX * 24),
+      Math.round(liveSpeakMouth * 18),
+      Math.round(continuousBlush * 24),
+      Math.round(sweatAmt * 8),
+      Math.round(tearAmt * 8),
+      Math.round(gloomAmt * 8),
+      Math.round(puffAmt * 8),
+    ].join('|');
+
+    if (key === this.lastDrawKey) return;
+    this.lastDrawKey = key;
+
+    const ctx = this.ctx;
+    const W = 512;
+    const H = 512;
+    ctx.clearRect(0, 0, W, H);
+
+    const ink = '#1d1a2b';
+
+    // Approved canonical Yumi eye & blush geometry (`rx=37, ry=52`, `eyeSpan=100`, `eyeY=240`)
+    // Cheeks stay anchored on the face with gentle 14% parallax so eyes clearly glide across the face!
+    const eyeSpan = 100;
+    const eyeY = 240 + gy;
+    const leftX = W * 0.5 - eyeSpan + gx;
+    const rightX = W * 0.5 + eyeSpan + gx;
+    const pillRx = 37;
+    const pillRy = 52;
+    const rxL = pillRx * leftRxScale;
+    const rxR = pillRx * rightRxScale;
+    const ryLive = pillRy * liveScaleY;
+    const sides: ReadonlyArray<{ x: number; sign: 1 | -1; rx: number; drop: number; tilt: number; lift: number }> = [
+      { x: leftX, sign: 1, rx: rxL, drop: liveDropL, tilt: liveTiltL, lift: liveLiftL },
+      { x: rightX, sign: -1, rx: rxR, drop: liveDropR, tilt: liveTiltR, lift: liveLiftR },
+    ];
+
+    const blushLeftX = W * 0.5 - eyeSpan - 28 + gx * 0.14;
+    const blushRightX = W * 0.5 + eyeSpan + 28 + gx * 0.14;
+    const blushY = 240 + 76 + gy * 0.14 - blinkAmt * 2.5;
+
     const drawPinkOvalBlush = () => {
       ctx.save();
       ctx.fillStyle = `rgba(238, 138, 152, ${continuousBlush.toFixed(3)})`;
       ctx.beginPath();
-      ctx.ellipse(leftX - 28, eyeY + 76, 37, 17.5, 0, 0, Math.PI * 2);
-      ctx.ellipse(rightX + 28, eyeY + 76, 37, 17.5, 0, 0, Math.PI * 2);
+      ctx.ellipse(blushLeftX, blushY, 37, 17.5, 0, 0, Math.PI * 2);
+      ctx.ellipse(blushRightX, blushY, 37, 17.5, 0, 0, Math.PI * 2);
       ctx.fill();
 
       // Delicate hand-drawn diagonal blush hash lines (///) when deeply flustered/embarrassed/adoring!
@@ -1887,10 +2083,10 @@ class MiFaceCanvas {
         ctx.strokeStyle = `rgba(198, 76, 100, ${hatchAlpha.toFixed(2)})`;
         ctx.lineWidth = 4.4;
         ctx.lineCap = 'round';
-        for (const bx of [leftX - 28, rightX + 28]) {
+        for (const bx of [blushLeftX, blushRightX]) {
           for (let h = -1; h <= 1; h++) {
             const hx = bx + h * 11.5;
-            const hy = eyeY + 76;
+            const hy = blushY;
             ctx.beginPath();
             ctx.moveTo(hx - 5, hy + 8.5);
             ctx.lineTo(hx + 6, hy - 8.5);
@@ -1931,22 +2127,24 @@ class MiFaceCanvas {
       ctx.fill();
     };
 
-    // Approved canonical upper lash hugging right on top of the 37x52 oval with a soft upturned outer wing
-    const drawHuggedLash = (cx: number, cy: number, sign: 1 | -1, liftY = 0) => {
+    // Approved canonical upper lash hugging right on top of the oval with a soft upturned outer wing
+    const drawHuggedLash = (cx: number, cy: number, sign: 1 | -1, liftY = 0, rx = pillRx, ry = ryLive) => {
+      const rxRatio = rx / pillRx;
+      const ryDiff = ry - pillRy;
       ctx.save();
       ctx.strokeStyle = ink;
       ctx.lineWidth = 13.5;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.beginPath();
-      ctx.moveTo(cx + sign * 37, cy - 35 + liftY);
-      ctx.quadraticCurveTo(cx, cy - 58 + liftY, cx - sign * 39, cy - 47 + liftY);
-      ctx.quadraticCurveTo(cx - sign * 49, cy - 46 + liftY, cx - sign * 56, cy - 55 + liftY);
+      ctx.moveTo(cx + sign * 37 * rxRatio, cy - 35 - ryDiff * 0.72 + liftY);
+      ctx.quadraticCurveTo(cx, cy - 58 - ryDiff + liftY, cx - sign * 39 * rxRatio, cy - 47 - ryDiff * 0.82 + liftY);
+      ctx.quadraticCurveTo(cx - sign * 49 * rxRatio, cy - 46 - ryDiff * 0.8 + liftY, cx - sign * 56 * rxRatio, cy - 55 - ryDiff * 0.82 + liftY);
       ctx.stroke();
       ctx.restore();
     };
 
-    // Authentic `@moopy33` smooth top-sliced oval (Ep 4 mail card grumpy, Ep 6 deadpan, Ep 7/11 lonely/sad, drowsy)
+    // Smooth continuous top-sliced oval supporting liquid blink curtains & morphed expression lids
     const drawSlicedPill = (
       cx: number,
       cy: number,
@@ -1954,32 +2152,58 @@ class MiFaceCanvas {
       dropFrac: number,
       tiltRad: number,
       outerFlickUp = 5,
+      rx = pillRx,
+      ry = ryLive,
     ) => {
-      const lidY = cy - pillRy + dropFrac * (pillRy * 2.0);
+      const lidY = cy - ry + dropFrac * (ry * 2.0);
       ctx.save();
       ctx.translate(cx, lidY);
       ctx.rotate(tiltRad * sign);
       ctx.save();
       ctx.beginPath();
-      ctx.rect(-pillRx - 18, 0, (pillRx + 18) * 2, pillRy * 2.4);
+      ctx.rect(-rx - 18, 0, (rx + 18) * 2, ry * 2.4);
       ctx.clip();
       ctx.fillStyle = ink;
-      drawSolidOvalEye(0, cy - lidY, pillRx, pillRy);
+      drawSolidOvalEye(0, cy - lidY, rx, ry);
       ctx.restore();
       ctx.strokeStyle = ink;
       ctx.lineWidth = 13.2;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.beginPath();
-      ctx.moveTo(sign * (pillRx + 3), 0);
-      ctx.quadraticCurveTo(0, 1.2, -sign * (pillRx + 6), 0);
-      ctx.quadraticCurveTo(-sign * (pillRx + 13), -0.5, -sign * (pillRx + 18), -outerFlickUp);
+      ctx.moveTo(sign * (rx + 3), 0);
+      ctx.quadraticCurveTo(0, 1.2, -sign * (rx + 6), 0);
+      ctx.quadraticCurveTo(-sign * (rx + 13), -0.5, -sign * (rx + 18), -outerFlickUp);
       ctx.stroke();
       ctx.restore();
     };
 
-    const mouthX = W * 0.5 + gx * 0.28;
-    const mouthY = eyeY + 72;
+    // Unified liquid oval/lid eye drawer combining smooth expression morph + gaze lid + liquid blink curtain!
+    const blinkCurve = blinkAmt > 0.02 ? Math.pow(clamp(blinkAmt / 0.86, 0, 1), 0.82) : 0;
+    const drawLiquidOvalEye = (
+      cx: number,
+      cy: number,
+      sign: 1 | -1,
+      rx: number,
+      ry: number,
+      baseDrop: number,
+      baseTilt: number,
+      lashLift: number,
+      outerFlickUp = 4.5,
+    ) => {
+      const effDrop = lerp(baseDrop, 0.94, blinkCurve);
+      const effTilt = lerp(baseTilt, -0.02, blinkCurve);
+      const effFlick = lerp(outerFlickUp, 1.8, blinkCurve);
+      if (effDrop > 0.045) {
+        drawSlicedPill(cx, cy + blinkCurve * 3.0, sign, effDrop, effTilt, effFlick, rx, ry);
+      } else {
+        drawSolidOvalEye(cx, cy, rx, ry);
+        drawHuggedLash(cx, cy, sign, lashLift, rx, ry);
+      }
+    };
+
+    const mouthX = W * 0.5 + gx * 0.24;
+    const mouthY = 240 + 72 + gy * 0.24;
     let mouthOccupied = false;
 
     const drawFourPointSparkle = (cx: number, cy: number, r: number, fillHex: string) => {
@@ -2019,25 +2243,20 @@ class MiFaceCanvas {
       ctx.beginPath();
       ctx.arc(mouthX, mouthY - 4, 7.5, 0, Math.PI * 2);
       ctx.fill();
-    } else if (isPeeking || blinkStage === 2 || isSleepingClosed) {
+    } else if (isPeeking || blinkAmt >= 0.86 || isSleepingClosed) {
       // 2. Full Blink / Peeking / Napping: smooth calm closed ink lashes with soft outer wing, mouthless
       ctx.lineWidth = 11.5;
       for (const s of sides) {
         ctx.beginPath();
         ctx.moveTo(s.x + s.sign * 33, eyeY + 8);
-        ctx.quadraticCurveTo(s.x, eyeY + 15, s.x - s.sign * 35, eyeY + 7);
+        ctx.quadraticCurveTo(s.x, eyeY + 15.5, s.x - s.sign * 35, eyeY + 7);
         ctx.quadraticCurveTo(s.x - s.sign * 43, eyeY + 5, s.x - s.sign * 48, eyeY - 1);
         ctx.stroke();
       }
-    } else if (blinkStage === 1) {
-      // 2b. Weighted Half-Blink Transition Frame (gives every blink tangible eyelid weight!)
-      for (const s of sides) {
-        drawSlicedPill(s.x, eyeY + 3, s.sign, 0.62, -0.02, 2.2);
-      }
     } else if (isDrowsyLidded) {
-      // 3. Sleepy / Drowsy (awake): heavy low-lidded flat ovals shifted slightly down, mouthless
+      // 3. Sleepy / Drowsy (awake): smoothly morphed low-lidded flat ovals with liquid blink curtain
       for (const s of sides) {
-        drawSlicedPill(s.x, eyeY + 5, s.sign, 0.60, -0.04, 2);
+        drawLiquidOvalEye(s.x, eyeY + 4, s.sign, s.rx, ryLive, s.drop, s.tilt, s.lift, 2.0);
       }
     } else if (isProudPuff) {
       // 4a. Proud Puff: confident upturned closed happy-smug arches + rosy cheek puffs + tiny proud smirk + gold sparkle!
@@ -2178,30 +2397,29 @@ class MiFaceCanvas {
       ctx.stroke();
     } else if (isShyOpen) {
       // 7. Authentic Yumi Shy / Avert: open matte ovals looking slightly down-and-aside + rosy cheeks, mouthless
-      const shyShiftX = gx < 0 ? -10 : 10;
+      const shyShiftX = gx < -2 ? -8 : 8;
       for (const s of sides) {
-        drawSolidOvalEye(s.x + shyShiftX, eyeY + 5, pillRx - 1, pillRy - 2);
-        drawHuggedLash(s.x + shyShiftX, eyeY + 5, s.sign, 2);
+        drawLiquidOvalEye(s.x + shyShiftX, eyeY + 4, s.sign, s.rx - 1, ryLive - 1.5, s.drop, s.tilt, s.lift, 3.5);
       }
     } else if (isSkeptical) {
-      // 8b. Skeptical Squint / Detective Peer: sharp asymmetric half-lid scrutiny, mouthless
-      drawSlicedPill(leftX, eyeY + 2, 1, 0.48, 0.08, 3);
-      drawSlicedPill(rightX, eyeY, -1, 0.30, -0.02, 6);
+      // 8b. Skeptical Squint / Detective Peer: sharp asymmetric half-lid scrutiny with liquid morph & blink
+      drawLiquidOvalEye(leftX, eyeY + 2, 1, rxL, ryLive, liveDropL, liveTiltL, liveLiftL, 3);
+      drawLiquidOvalEye(rightX, eyeY, -1, rxR, ryLive, liveDropR, liveTiltR, liveLiftR, 6);
     } else if (isSmugSideGlance) {
-      // 8. Smug Side-Glance (Short "Cheater"): crisp white sclera + side-shifted dark pupil + flat winged upper lid
-      const lookDir = params.eyeDartX < -0.15 ? -1 : 1;
+      // 8. Smug Side-Glance (Short "Cheater"): crisp white sclera + smoothly gliding dark pupil + winged upper lid
+      const pupilSlide = liveSmugPupilX;
       for (const s of sides) {
-        const lidY = eyeY - 14;
-        const wRx = 37;
+        const lidY = eyeY - 14 + blinkCurve * 34;
+        const wRx = 37 * (s.rx / pillRx);
         const wRy = 36;
 
         ctx.save();
         ctx.beginPath();
-        ctx.rect(s.x - wRx - 6, lidY, (wRx + 6) * 2, wRy * 2.2);
+        ctx.rect(s.x - wRx - 6, lidY, (wRx + 6) * 2, Math.max(2, wRy * 2.2 - blinkCurve * 34));
         ctx.clip();
 
         ctx.beginPath();
-        ctx.ellipse(s.x, lidY + 8, wRx, wRy, 0, 0, Math.PI * 2);
+        ctx.ellipse(s.x, eyeY - 6, wRx, wRy, 0, 0, Math.PI * 2);
         ctx.fillStyle = '#ffffff';
         ctx.fill();
 
@@ -2209,12 +2427,12 @@ class MiFaceCanvas {
         ctx.clip();
         ctx.fillStyle = ink;
         ctx.beginPath();
-        ctx.ellipse(s.x + lookDir * 14, lidY + 14, 19.5, 25, 0, 0, Math.PI * 2);
+        ctx.ellipse(s.x + pupilSlide * 14.5, eyeY, 19.5, 25, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
 
         ctx.beginPath();
-        ctx.ellipse(s.x, lidY + 8, wRx, wRy, 0, 0, Math.PI * 2);
+        ctx.ellipse(s.x, eyeY - 6, wRx, wRy, 0, 0, Math.PI * 2);
         ctx.strokeStyle = ink;
         ctx.lineWidth = 5.5;
         ctx.stroke();
@@ -2224,8 +2442,13 @@ class MiFaceCanvas {
         ctx.lineWidth = 11.8;
         ctx.beginPath();
         ctx.moveTo(s.x + s.sign * (wRx + 3), lidY);
-        ctx.quadraticCurveTo(s.x, lidY + 1, s.x - s.sign * (wRx + 5), lidY);
-        ctx.quadraticCurveTo(s.x - s.sign * (wRx + 12), lidY - 1, s.x - s.sign * (wRx + 17), lidY - 7);
+        ctx.quadraticCurveTo(s.x, lidY + 1 + blinkCurve * 3, s.x - s.sign * (wRx + 5), lidY);
+        ctx.quadraticCurveTo(
+          s.x - s.sign * (wRx + 12),
+          lidY - 1,
+          s.x - s.sign * (wRx + 17),
+          lidY - lerp(7, 2, blinkCurve),
+        );
         ctx.stroke();
       }
       // Draw a crisp smug grin / cheeky cat-smirk for smug, smug_cat, scheming_grin & mischievous
@@ -2251,7 +2474,7 @@ class MiFaceCanvas {
         ctx.strokeStyle = ink;
         ctx.lineWidth = 7.6;
         ctx.lineCap = 'round';
-        const smirkDir = lookDir >= 0 ? 1 : -1;
+        const smirkDir = pupilSlide >= 0 ? 1 : -1;
         ctx.beginPath();
         ctx.moveTo(mouthX - smirkDir * 14, mouthY + 4);
         ctx.quadraticCurveTo(
@@ -2265,12 +2488,10 @@ class MiFaceCanvas {
       }
     } else if (isMad) {
       // 9. Grumpy / Pouty / Sulky / Tsundere Avert (Ep 2–4):
-      //    Distinct visual progression across pouty_cheeks, huffy_glare, and tsundere_avert!
-      const drop = isVeryMad ? 0.42 : isTsundere ? 0.37 : 0.35;
-      const tilt = isVeryMad ? 0.33 : isTsundere ? 0.28 : 0.25;
-      const avertShiftX = isTsundere ? (gx < 0 ? -13 : 13) : secShy ? Math.round(secW * 10) : 0;
+      //    Smoothly morphed eyelid drop & tilt + liquid blink curtain!
+      const avertShiftX = isTsundere ? (gx < -2 ? -10 : 10) : secShy ? Math.round(secW * 8) : 0;
       for (const s of sides) {
-        drawSlicedPill(s.x + avertShiftX, eyeY + 1, s.sign, drop, tilt, 4);
+        drawLiquidOvalEye(s.x + avertShiftX, eyeY + 1, s.sign, s.rx, ryLive, s.drop, s.tilt, s.lift, 4);
       }
       if (isVeryMad) {
         mouthOccupied = true;
@@ -2304,11 +2525,11 @@ class MiFaceCanvas {
         ctx.stroke();
       }
     } else if (isSad) {
-      // 10. Lonely / Sad / Wistful / Touched Teary / Gloomy Shadow: lowered eyes, outward-drooping (/ \) soft lids + subtle frown/smile
+      // 10. Lonely / Sad / Wistful / Touched Teary / Gloomy Shadow: smoothly morphed outward-drooping (/ \) soft lids
       mouthOccupied = true;
       for (const s of sides) {
-        drawSlicedPill(s.x, eyeY + 6, s.sign, isTeary ? 0.24 : isGloomy ? 0.42 : 0.34, isTeary ? -0.18 : -0.26, 1.5);
-        if (isTeary || tearAmt > 0.35) {
+        drawLiquidOvalEye(s.x, eyeY + 5, s.sign, s.rx, ryLive, s.drop, s.tilt, s.lift, 1.8);
+        if ((isTeary || tearAmt > 0.35) && blinkCurve < 0.65) {
           ctx.save();
           ctx.fillStyle = 'rgba(210, 232, 255, 0.92)';
           ctx.beginPath();
@@ -2332,29 +2553,26 @@ class MiFaceCanvas {
       }
       ctx.stroke();
     } else if (isDaydream) {
-      // 10b. Daydreaming / Spacing Out: soft slightly raised dreamy gaze & relaxed lids (distinct from closed sleep!)
+      // 10b. Daydreaming / Spacing Out: soft slightly raised dreamy gaze & relaxed morphed lids
       for (const s of sides) {
-        drawSlicedPill(s.x + 6, eyeY - 4, s.sign, 0.26, -0.05, 4);
+        drawLiquidOvalEye(s.x + 5, eyeY - 3, s.sign, s.rx, ryLive, s.drop, s.tilt, s.lift, 4);
       }
     } else if (isQuizzical) {
-      // 11. Confused / Quizzical (Ep 11 Mirror): one open matte oval + one flat half-lidded eye, mouthless
-      drawSolidOvalEye(leftX, eyeY, pillRx, pillRy);
-      drawHuggedLash(leftX, eyeY, 1, -2);
-      drawSlicedPill(rightX, eyeY + 1, -1, 0.40, 0.05, 5);
+      // 11. Confused / Quizzical (Ep 11 Mirror): one open matte oval + one morphed half-lidded eye, mouthless
+      drawLiquidOvalEye(leftX, eyeY, 1, rxL, ryLive, liveDropL, liveTiltL, liveLiftL, 4.5);
+      drawLiquidOvalEye(rightX, eyeY + 1, -1, rxR, ryLive, liveDropR, liveTiltR, liveLiftR, 5);
     } else if (isDeadpan) {
-      // 12. Half-Lidded Deadpan / Focused (Ep 6 `until it stops`): clean flat horizontal top-sliced dark ovals, mouthless
+      // 12. Half-Lidded Deadpan / Focused (Ep 6 `until it stops`): clean flat horizontal top-sliced dark ovals
       for (const s of sides) {
-        drawSlicedPill(s.x, eyeY + 1, s.sign, 0.42, 0.02, 5);
+        drawLiquidOvalEye(s.x, eyeY + 1, s.sign, s.rx, ryLive, s.drop, s.tilt, s.lift, 5);
       }
     } else if (isSurprised) {
       // 13. Surprised / Startled / Awe / Fascinated Sparkle / Eureka:
       //     Awe/Eureka/Fascinated get taller matte ovals + crisp 4-point star sparkles inside (✦)!
-      //     Startled/Pinprick/Gasp add a tiny dark 'o' mouth!
-      const ry = emo === 'dramatic_gasp' ? 59 : 57;
+      const surpRy = Math.max(ryLive, emo === 'dramatic_gasp' ? 59 : 57);
       for (const s of sides) {
-        drawSolidOvalEye(s.x, eyeY - 2, 38.5, ry);
-        drawHuggedLash(s.x, eyeY - 2, s.sign, -7);
-        if (isAweWonder) {
+        drawLiquidOvalEye(s.x, eyeY - 2, s.sign, s.rx * 1.04, surpRy, s.drop, s.tilt, s.lift, 5);
+        if (isAweWonder && blinkCurve < 0.45) {
           drawFourPointSparkle(s.x - 9, eyeY - 15, emo === 'fascinated_sparkle' ? 14 : 11.5, '#fff8dc');
           ctx.save();
           ctx.fillStyle = '#fffdf8';
@@ -2384,14 +2602,15 @@ class MiFaceCanvas {
       // 14a. Cozy Warm / Adore / Tender: open matte ovals + soft warm eye glints + delicate fond smile!
       mouthOccupied = true;
       for (const s of sides) {
-        drawSolidOvalEye(s.x, eyeY, pillRx, pillRy);
-        drawHuggedLash(s.x, eyeY, s.sign, -3);
-        ctx.save();
-        ctx.fillStyle = 'rgba(255, 250, 240, 0.82)';
-        ctx.beginPath();
-        ctx.arc(s.x - 10, eyeY - 15, 5.2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
+        drawLiquidOvalEye(s.x, eyeY, s.sign, s.rx, ryLive, s.drop, s.tilt, s.lift, 4.5);
+        if (blinkCurve < 0.45) {
+          ctx.save();
+          ctx.fillStyle = 'rgba(255, 250, 240, 0.82)';
+          ctx.beginPath();
+          ctx.arc(s.x - 10, eyeY - 15, 5.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
       }
       ctx.lineWidth = 5.6;
       ctx.beginPath();
@@ -2400,40 +2619,27 @@ class MiFaceCanvas {
       ctx.stroke();
     } else if (isWarmFond) {
       // 14b. Warm / Soft Content / Gentle Smile: authentic open matte Yumi ovals + warm uplifted lashes, mouthless!
-      const lashLift = secWistful ? 1.5 : -2.5;
       for (const s of sides) {
-        drawSolidOvalEye(s.x, eyeY, pillRx, pillRy);
-        drawHuggedLash(s.x, eyeY, s.sign, lashLift);
+        drawLiquidOvalEye(s.x, eyeY, s.sign, s.rx, ryLive, s.drop, s.tilt, s.lift, 4.8);
       }
     } else if (isCuriousTilt) {
-      // 14c. Curious Headtilt / Listening Intently: attentive asymmetric brow-lash lift + subtle focused shine
-      drawSolidOvalEye(leftX, eyeY - 1, pillRx, pillRy + 1.5);
-      drawHuggedLash(leftX, eyeY - 1, 1, -6.5);
-      drawSolidOvalEye(rightX, eyeY + 1, pillRx, pillRy - 1);
-      drawHuggedLash(rightX, eyeY + 1, -1, 1.5);
+      // 14c. Curious Headtilt / Listening Intently: attentive asymmetric brow-lash lift + liquid gaze lids
+      drawLiquidOvalEye(leftX, eyeY - 1, 1, rxL, ryLive + 1.5, liveDropL, liveTiltL, liveLiftL, 5.2);
+      drawLiquidOvalEye(rightX, eyeY + 1, -1, rxR, ryLive - 1, liveDropR, liveTiltR, liveLiftR, 4.2);
     } else {
-      // 15. CANONICAL TARGET NEUTRAL FACE (with subtle secondary-undertone micro-blend!):
-      //     Approved plump solid matte #1d1a2b vertical ovals + bold hugged upturned-wing lash + warm pink blushes, MOUTHLESS!
-      const shiftX = secShy ? Math.round(secW * 8) : 0;
-      const liftL = secCurious ? -2.5 * secW : secWistful ? 2.0 * secW : 0;
-      const liftR = secWistful ? 2.0 * secW : 0;
-      if (secSmug && secW >= 0.22) {
-        drawSolidOvalEye(leftX + shiftX, eyeY, pillRx, pillRy);
-        drawHuggedLash(leftX + shiftX, eyeY, 1, liftL);
-        drawSlicedPill(rightX + shiftX, eyeY, -1, 0.24 + secW * 0.22, 0.04, 5);
-      } else {
-        drawSolidOvalEye(leftX + shiftX, eyeY, pillRx, pillRy);
-        drawHuggedLash(leftX + shiftX, eyeY, 1, liftL);
-        drawSolidOvalEye(rightX + shiftX, eyeY, pillRx, pillRy);
-        drawHuggedLash(rightX + shiftX, eyeY, -1, liftR);
-      }
+      // 15. CANONICAL TARGET NEUTRAL FACE (with liquid spring-morphed eyelids, gaze-coupled droop,
+      //     rebound lashes & perspective foreshortening — strictly mouthless at rest!)
+      const shiftX = secShy ? Math.round(secW * 7) : 0;
+      drawLiquidOvalEye(leftX + shiftX, eyeY, 1, rxL, ryLive, liveDropL, liveTiltL, liveLiftL, 4.5);
+      drawLiquidOvalEye(rightX + shiftX, eyeY, -1, rxR, ryLive, liveDropR, liveTiltR, liveLiftR, 4.5);
     }
 
-    // Living Subtle Lip-Sync Pulse during slow typewriter voice blips (tiny tasteful hand-drawn ink syllable dot/oval,
-    // never a giant D-mouth, automatically fades cleanly to mouthless/resting when typing pauses!)
-    if (speakStep >= 1 && !mouthOccupied && blinkStage < 2 && !isSleepingClosed) {
-      const mRx = speakStep === 1 ? 4.4 : speakStep === 2 ? 5.8 : 6.8;
-      const mRy = speakStep === 1 ? 3.2 : speakStep === 2 ? 4.8 : 6.2;
+    // Living Subtle Spring-Eased Lip-Sync Micro-Pulse during typewriter voice blips (tasteful miniature
+    // hand-drawn ink syllable dot/oval; strictly mouthless at rest!)
+    if (liveSpeakMouth > 0.14 && !mouthOccupied && blinkAmt < 0.86 && !isSleepingClosed) {
+      const m = clamp((liveSpeakMouth - 0.14) / 0.86, 0, 1);
+      const mRx = 3.2 + m * 3.8;
+      const mRy = 2.0 + m * 4.4;
       ctx.save();
       ctx.fillStyle = ink;
       ctx.beginPath();
@@ -3573,6 +3779,7 @@ export class MiCharacterRig {
   public readonly hitboxes: THREE.Mesh[] = [];
 
   private readonly contactShadowMat: THREE.MeshBasicMaterial;
+  private readonly cloakSwayGroup: THREE.Group;
   private readonly collarBreathGroup: THREE.Group;
   private readonly bowGroup: THREE.Group;
   private readonly hairSwayGroup: THREE.Group;
@@ -3689,6 +3896,38 @@ export class MiCharacterRig {
   private blinkPhaseTimer = 0;
   private blinkActive = false;
   private blinkDoublePending = false;
+  // Pre-allocated v3 fluid ocular kinematics, speaking micro-choreography, secondary motion & curved hand arcs (ZERO GC)
+  private readonly ocularState: OcularKinematicsState = createOcularKinematicsState();
+  private readonly ocularIn: OcularKinematicsInput = {
+    dt: 0.016,
+    targetGazeX: 0,
+    targetGazeY: 0,
+    headYawVel: 0,
+    headPitchVel: 0,
+    isConversing: false,
+    isTrackingMovingTarget: false,
+    isLowEnergy: false,
+    microFixationScale: 1,
+  };
+  private readonly ocularOut: OcularKinematicsOutput = createOcularKinematicsOutput();
+  private readonly speakingMicroState: SpeakingMicroState = createSpeakingMicroState();
+  private readonly speakingMicroOut: SpeakingMicroOutput = createSpeakingMicroOutput();
+  private readonly secondaryV3State: SecondaryMotionV3State = createSecondaryMotionV3State();
+  private readonly secondaryV3In: SecondaryMotionV3Input = {
+    dt: 0.016,
+    headYawVel: 0,
+    headRollVel: 0,
+    bodyYawRate: 0,
+    walkWaddle: 0,
+    walkBlend: 0,
+    hopVel: 0,
+    elapsed: 0,
+    isCarouselWaltzing: false,
+    isWinterBreeze: false,
+  };
+  private readonly secondaryV3Out: SecondaryMotionV3Output = createSecondaryMotionV3Output();
+  private readonly leftHandArcOut: CurvedHandArcOutput = { arcOffsetX: 0, arcOffsetY: 0, arcOffsetZ: 0, rollZ: 0 };
+  private readonly rightHandArcOut: CurvedHandArcOutput = { arcOffsetX: 0, arcOffsetY: 0, arcOffsetZ: 0, rollZ: 0 };
   // Independent 2nd-order 3D mass-spring-damper per hand (natural left/right asymmetry & turn lag!)
   private smoothLeftHand = new THREE.Vector3(-0.33, 0.47, 0.23);
   private leftHandVel = new THREE.Vector3(0, 0, 0);
@@ -3758,11 +3997,14 @@ export class MiCharacterRig {
     this.bodyGroup.name = 'mi_body_group';
     this.root.add(this.bodyGroup);
 
-    // 2a. 10-sided faceted dusty-plum inner dress & royal-indigo split cloak
-    this.bodyGroup.add(
+    // 2a. 10-sided faceted dusty-plum inner dress & royal-indigo split cloak inside secondary twist/sway group
+    this.cloakSwayGroup = new THREE.Group();
+    this.cloakSwayGroup.name = 'mi_cloak_sway_group';
+    this.cloakSwayGroup.add(
       createFacetedAndOutlinePair(buildFacetedDressGeometry(), this.dressMat, this.outlineMat),
       createFacetedAndOutlinePair(buildFacetedSplitCloakGeometry(), this.cloakMat, this.outlineMat)
     );
+    this.bodyGroup.add(this.cloakSwayGroup);
 
     // 2b. Living breathing shawl collar + front ribbon bow group (subtle chest rise & inertial bow bob!)
     this.collarBreathGroup = new THREE.Group();
@@ -4286,15 +4528,43 @@ export class MiCharacterRig {
       (isCarouselMode ? 0.0025 : 0.012) *
       clamp(input.cloakSwayAmp ?? 1.0, 0, 1.4);
 
-    // Subtle living chest rise on collar & soft inertial ribbon-bow micro-bob
+    const waltzActive = Boolean(input.isCarouselSwaying) && !isWalking && emoCategory !== 'mad';
+
+    // Speaking micro-choreography (punctuation ?/! lash lift & head tilt, soft syllable nods, natural think-glances)
+    const speakMicro = stepSpeakingMicroChoreography(
+      this.speakingMicroState,
+      isSpeaking,
+      input.speechChar ?? '',
+      input.speechCharIndex ?? -1,
+      dt,
+      this.speakingMicroOut,
+    );
+
+    // Subtle living chest rise on collar & 2-axis inertial ribbon-bow micro-flutter
     const chestRise = breathSample.chestRise;
-    this.collarBreathGroup.position.y = chestRise * 0.0048;
-    this.collarBreathGroup.rotation.x = (0.5 - chestRise) * 0.016;
-    const bowTargetPitch = chestRise * 0.032 + clamp(this.smoothAccelPitch * 0.35, -0.05, 0.05);
-    const bowAccel = -130.0 * (this.bowPitch - bowTargetPitch) - 13.5 * this.bowPitchVel - hopVel * 0.32;
+    this.collarBreathGroup.position.y = chestRise * 0.0056;
+    this.collarBreathGroup.rotation.x = (0.5 - chestRise) * 0.022;
+    const bowTargetPitch = chestRise * 0.042 + clamp(this.smoothAccelPitch * 0.42, -0.06, 0.06);
+    const bowAccel = -125.0 * (this.bowPitch - bowTargetPitch) - 12.2 * this.bowPitchVel - hopVel * 0.42;
     this.bowPitchVel += bowAccel * dt;
-    this.bowPitch = clamp(this.bowPitch + this.bowPitchVel * dt, -0.09, 0.11);
-    this.bowGroup.rotation.x = this.bowPitch;
+    this.bowPitch = clamp(this.bowPitch + this.bowPitchVel * dt, -0.12, 0.14);
+
+    // Secondary fluid motion v3 (3-axis hair yaw lag, 2-axis bow roll, cloak skirt twist/sway & 3/4 waltz pulse)
+    const secIn = this.secondaryV3In;
+    secIn.dt = dt;
+    secIn.headYawVel = this.headYawVel;
+    secIn.headRollVel = this.headRollVel;
+    secIn.bodyYawRate = (this.smoothBodyYaw - this.prevBodyYaw) / Math.max(dt, 0.004);
+    secIn.walkWaddle = walkWaddle;
+    secIn.walkBlend = this.smoothWalkBlend;
+    secIn.hopVel = hopVel;
+    secIn.elapsed = this.elapsed;
+    secIn.isCarouselWaltzing = waltzActive;
+    secIn.isWinterBreeze = Boolean(input.isWinterBreeze);
+    const secV3 = stepSecondaryMotionV3(this.secondaryV3State, secIn, this.secondaryV3Out);
+
+    this.bowGroup.rotation.set(this.bowPitch, 0, secV3.bowRollRad);
+    this.cloakSwayGroup.rotation.set(0, secV3.cloakTwistYRad, secV3.cloakSwayZRad);
 
     const slump = clamp(input.torsoSlump ?? 0, 0, 1);
     const leanFwd =
@@ -4308,9 +4578,9 @@ export class MiCharacterRig {
     const finalScaleY = scaleBase * popY * (1.0 + breath + walkStepSquash + squatScaleY - slump * 0.025);
     const finalScaleXZ = scaleBase * popXZ * (1.0 - (breath + walkStepSquash + squatScaleY) * 0.48);
     this.bodyGroup.scale.set(finalScaleXZ, finalScaleY, finalScaleXZ);
-    this.bodyGroup.position.y = Math.max(-0.115, walkHop + squatDropY);
+    this.bodyGroup.position.y = Math.max(-0.115, walkHop + squatDropY + secV3.waltzLiftY);
     const maxTiltRad = (clamp(input.maxCloakTiltDeg ?? 9.5, 4.0, 14.0) * Math.PI) / 180;
-    this.bodyGroup.rotation.z = clamp(walkWaddle + idleSway + this.bodyLeanZ, -maxTiltRad, maxTiltRad);
+    this.bodyGroup.rotation.z = clamp(walkWaddle + idleSway + this.bodyLeanZ + secV3.waltzRollRad * 0.35, -maxTiltRad, maxTiltRad);
     this.bodyGroup.rotation.x = clamp(leanFwd, -0.22, 0.34);
 
     // Show & gently swing cute dangling legs while sitting on the bench!
@@ -4356,19 +4626,20 @@ export class MiCharacterRig {
     const isProudHead = emoLower === 'proud_puff' || emoLower === 'proud';
     const isGiggleHead = emoLower === 'giggling_squint' || emoLower === 'giggling' || emoLower === 'beaming_joy';
     const isBlepOrSmugHead = emoLower === 'cheeky_blep' || emoLower === 'playful_cheeky' || emoLower === 'smug_cat' || emoLower === 'scheming_grin';
-    const waltzActive = Boolean(input.isCarouselSwaying) && !isWalking && emoCategory !== 'mad';
-    const waltzRoll = waltzActive ? Math.sin(this.elapsed * 2.15) * 0.068 : 0;
-    const waltzPitch = waltzActive ? Math.cos(this.elapsed * 4.3) * 0.018 : 0;
+    const waltzRoll = secV3.waltzRollRad;
+    const waltzPitch = secV3.waltzPitchRad;
     const emotionPitchDelta =
       (isSadHead ? 0.095 : 0) +
       (isProudHead ? -0.075 : 0) +
       (isGiggleHead ? Math.sin(this.elapsed * 11.2) * 0.024 : 0) +
-      waltzPitch;
+      waltzPitch +
+      speakMicro.headNodPitchRad;
     const emotionRollDelta =
       (isBlepOrSmugHead ? -0.085 : 0) +
       (isProudHead ? 0.055 : 0) +
       (isGiggleHead ? Math.sin(this.elapsed * 5.6) * 0.042 : 0) +
-      waltzRoll;
+      waltzRoll +
+      speakMicro.headTiltRollRad;
     const targetHeadPitch =
       clamp((input.headPitchOffset ?? 0) + exprPitchBias + hugPitchBias + emotionPitchDelta, -0.34, 0.40) + slump * 0.05;
     const targetHeadRoll = clamp(
@@ -4414,16 +4685,16 @@ export class MiCharacterRig {
       this.smoothHeadRoll - walkWaddle * 0.42 - this.bodyLeanZ * 0.35
     );
 
-    // Subtle Hair-Bob Secondary Follow-Through (reacts to head turns, walk stops, and footfalls; zero cheek clipping!)
-    const hairTurnImpulse = clamp(-(this.headYawVel * 0.014 + this.headRollVel * 0.018 + bodyYawRate * 0.012), -0.35, 0.35);
-    const hairPitchImpulse = clamp(-(this.headPitchVel * 0.012 + this.smoothAccelPitch * 0.24), -0.25, 0.25);
-    this.hairRollVel += (-145.0 * this.hairRoll - 15.2 * this.hairRollVel + hairTurnImpulse * 16.0) * dt;
-    this.hairRoll = clamp(this.hairRoll + this.hairRollVel * dt, -0.028, 0.028);
-    this.hairPitchVel += (-138.0 * this.hairPitch - 14.8 * this.hairPitchVel + hairPitchImpulse * 14.0) * dt;
-    this.hairPitch = clamp(this.hairPitch + this.hairPitchVel * dt, -0.022, 0.022);
-    this.hairBounceVel += (-175.0 * this.hairBounceY - 16.0 * this.hairBounceVel - hopVel * 0.14) * dt;
-    this.hairBounceY = clamp(this.hairBounceY + this.hairBounceVel * dt, -0.016, 0.020);
-    this.hairSwayGroup.rotation.set(this.hairPitch, 0, this.hairRoll);
+    // Fluid 3-Axis Hair-Bob Secondary Follow-Through (reacts organically to head turns, tilts, walk stops & hops; zero cheek clipping!)
+    const hairTurnImpulse = clamp(-(this.headYawVel * 0.024 + this.headRollVel * 0.032 + bodyYawRate * 0.020), -0.58, 0.58);
+    const hairPitchImpulse = clamp(-(this.headPitchVel * 0.022 + this.smoothAccelPitch * 0.36), -0.44, 0.44);
+    this.hairRollVel += (-132.0 * this.hairRoll - 13.4 * this.hairRollVel + hairTurnImpulse * 18.0) * dt;
+    this.hairRoll = clamp(this.hairRoll + this.hairRollVel * dt, -0.056, 0.056);
+    this.hairPitchVel += (-126.0 * this.hairPitch - 13.0 * this.hairPitchVel + hairPitchImpulse * 16.0) * dt;
+    this.hairPitch = clamp(this.hairPitch + this.hairPitchVel * dt, -0.046, 0.046);
+    this.hairBounceVel += (-162.0 * this.hairBounceY - 14.2 * this.hairBounceVel - hopVel * 0.22) * dt;
+    this.hairBounceY = clamp(this.hairBounceY + this.hairBounceVel * dt, -0.024, 0.028);
+    this.hairSwayGroup.rotation.set(this.hairPitch, secV3.hairYawRad, this.hairRoll);
     this.hairSwayGroup.scale.set(1.0 - this.hairBounceY * 0.35, 1.0 + this.hairBounceY, 1.0 - this.hairBounceY * 0.35);
 
     // Update butterfly hat perch anchor height smoothly based on hat state
@@ -4807,7 +5078,46 @@ export class MiCharacterRig {
       rz = baseZ - swingZ + pRz;
     }
 
-    // Independent 2nd-Order 3D Mass-Spring-Damper per Hand (natural left/right asymmetry + body-turn inertial drag!)
+    // Curved Non-Linear Hand Transition Arcs + Independent 2nd-Order 3D Mass-Spring-Damper per Hand
+    const allowArcFlare = carriedWorldObj === 'none' && activeProp === 'none' && !isWinding;
+    const lArc = allowArcFlare
+      ? computeCurvedHandArc(
+          this.smoothLeftHand.x,
+          this.smoothLeftHand.y,
+          this.smoothLeftHand.z,
+          lx,
+          ly,
+          lz,
+          this.leftHandVel.x,
+          -1,
+          this.leftHandArcOut,
+        )
+      : ((this.leftHandArcOut.arcOffsetX = 0),
+        (this.leftHandArcOut.arcOffsetY = 0),
+        (this.leftHandArcOut.arcOffsetZ = 0),
+        (this.leftHandArcOut.rollZ = 0),
+        this.leftHandArcOut);
+    const rArc = allowArcFlare
+      ? computeCurvedHandArc(
+          this.smoothRightHand.x,
+          this.smoothRightHand.y,
+          this.smoothRightHand.z,
+          rx,
+          ry,
+          rz,
+          this.rightHandVel.x,
+          1,
+          this.rightHandArcOut,
+        )
+      : ((this.rightHandArcOut.arcOffsetX = 0),
+        (this.rightHandArcOut.arcOffsetY = 0),
+        (this.rightHandArcOut.arcOffsetZ = 0),
+        (this.rightHandArcOut.rollZ = 0),
+        this.rightHandArcOut);
+
+    const waltzHandLiftL = waltzActive ? secV3.waltzRollRad * 0.18 + secV3.waltzLiftY * 1.4 : 0;
+    const waltzHandLiftR = waltzActive ? -secV3.waltzRollRad * 0.18 + secV3.waltzLiftY * 1.4 : 0;
+
     const handWeightScale = emoCategory === 'sad' || emoCategory === 'sleepy' ? 0.68 : 1.0 - carryWeight * 0.25;
     const kHandL = 56.0 * handWeightScale;
     const dHandL = 10.6 * Math.sqrt(handWeightScale);
@@ -4815,17 +5125,17 @@ export class MiCharacterRig {
     const dHandR = 11.4 * Math.sqrt(handWeightScale);
 
     // Centrifugal/inertial trail when Yumi turns her cloak!
-    const turnDragX = clamp(-bodyYawRate * 0.042, -0.45, 0.45);
-    this.leftHandVel.x += (-kHandL * (this.smoothLeftHand.x - lx) - dHandL * this.leftHandVel.x + turnDragX) * dt;
-    this.leftHandVel.y += (-kHandL * (this.smoothLeftHand.y - ly) - dHandL * this.leftHandVel.y) * dt;
-    this.leftHandVel.z += (-kHandL * (this.smoothLeftHand.z - lz) - dHandL * this.leftHandVel.z) * dt;
+    const turnDragX = clamp(-bodyYawRate * 0.048, -0.52, 0.52);
+    this.leftHandVel.x += (-kHandL * (this.smoothLeftHand.x - (lx + lArc.arcOffsetX)) - dHandL * this.leftHandVel.x + turnDragX) * dt;
+    this.leftHandVel.y += (-kHandL * (this.smoothLeftHand.y - (ly + lArc.arcOffsetY + waltzHandLiftL)) - dHandL * this.leftHandVel.y) * dt;
+    this.leftHandVel.z += (-kHandL * (this.smoothLeftHand.z - (lz + lArc.arcOffsetZ)) - dHandL * this.leftHandVel.z) * dt;
     this.smoothLeftHand.x += this.leftHandVel.x * dt;
     this.smoothLeftHand.y += this.leftHandVel.y * dt;
     this.smoothLeftHand.z += this.leftHandVel.z * dt;
 
-    this.rightHandVel.x += (-kHandR * (this.smoothRightHand.x - rx) - dHandR * this.rightHandVel.x + turnDragX) * dt;
-    this.rightHandVel.y += (-kHandR * (this.smoothRightHand.y - ry) - dHandR * this.rightHandVel.y) * dt;
-    this.rightHandVel.z += (-kHandR * (this.smoothRightHand.z - rz) - dHandR * this.rightHandVel.z) * dt;
+    this.rightHandVel.x += (-kHandR * (this.smoothRightHand.x - (rx + rArc.arcOffsetX)) - dHandR * this.rightHandVel.x + turnDragX) * dt;
+    this.rightHandVel.y += (-kHandR * (this.smoothRightHand.y - (ry + rArc.arcOffsetY + waltzHandLiftR)) - dHandR * this.rightHandVel.y) * dt;
+    this.rightHandVel.z += (-kHandR * (this.smoothRightHand.z - (rz + rArc.arcOffsetZ)) - dHandR * this.rightHandVel.z) * dt;
     this.smoothRightHand.x += this.rightHandVel.x * dt;
     this.smoothRightHand.y += this.rightHandVel.y * dt;
     this.smoothRightHand.z += this.rightHandVel.z * dt;
@@ -4843,9 +5153,11 @@ export class MiCharacterRig {
 
     const handRotLerp = 1.0 - Math.exp(-9.5 * dt);
     this.leftHand.position.copy(this.smoothLeftHand);
+    this.leftHand.rotation.z = lerp(this.leftHand.rotation.z, lArc.rollZ, handRotLerp);
     this.rightHand.position.copy(this.smoothRightHand);
     this.rightHand.rotation.x = lerp(this.rightHand.rotation.x, rightRotX, handRotLerp);
     this.rightHand.rotation.y = lerp(this.rightHand.rotation.y, rightRotY, handRotLerp);
+    this.rightHand.rotation.z = lerp(this.rightHand.rotation.z, rArc.rollZ, handRotLerp);
 
     // Floating 6 FPS comic emote glyph
     const glyphKind = this.resolveEmoteGlyph(input);
@@ -4914,16 +5226,18 @@ export class MiCharacterRig {
       effectiveBlink = this.blinkClosed;
     }
 
-    // Subtle Living Micro-Saccade Eye Holds (holds rock-steady 2.4–5.4s, then snaps softly by tiny natural ±0.08)
-    this.microEyeHoldTimer -= dt;
-    if (this.microEyeHoldTimer <= 0) {
-      this.microEyeHoldTimer = 2.4 + Math.random() * 3.0;
-      this.microEyeTargetX = (Math.random() - 0.5) * 0.16;
-      this.microEyeTargetY = (Math.random() - 0.5) * 0.10;
-    }
-    const microEyeEase = 1.0 - Math.exp(-22.0 * dt);
-    this.microEyeX = lerp(this.microEyeX, this.microEyeTargetX, microEyeEase);
-    this.microEyeY = lerp(this.microEyeY, this.microEyeTargetY, microEyeEase);
+    // Ballistic Ocular Kinematics (fast saccades + rock-steady micro-fixations + smooth pursuit + VOR + gaze-coupled lids)
+    const oIn = this.ocularIn;
+    oIn.dt = dt;
+    oIn.targetGazeX = clamp((input.eyeDartX ?? 0) + speakMicro.eyeGlanceX, -1, 1);
+    oIn.targetGazeY = clamp((input.eyeDartY ?? 0) + speakMicro.eyeGlanceY, -1, 1);
+    oIn.headYawVel = this.headYawVel;
+    oIn.headPitchVel = this.headPitchVel;
+    oIn.isConversing = Boolean(input.isConversing || isSpeaking);
+    oIn.isTrackingMovingTarget = Boolean(input.isTrackingMovingTarget);
+    oIn.isLowEnergy = emoCategory === 'sleepy' || emoCategory === 'sad';
+    oIn.microFixationScale = input.isDrawing ? 0.25 : 1.0;
+    const oOut = stepOcularKinematics(this.ocularState, oIn, this.ocularOut);
 
     let speakOpen = clamp(input.speakOpen ?? 0, 0, 1);
     if (isSpeaking && input.speakOpen === undefined) {
@@ -4934,14 +5248,14 @@ export class MiCharacterRig {
     this.faceCanvas.render({
       emotion: emo,
       inkHex: this.currentPalette.outline,
-      eyeDartX: clamp((input.eyeDartX ?? 0) + (isCarouselMode ? this.microEyeX : 0), -1, 1),
-      eyeDartY: clamp((input.eyeDartY ?? 0) + (isCarouselMode ? this.microEyeY : 0), -1, 1),
+      eyeDartX: oOut.gazeX,
+      eyeDartY: oOut.gazeY,
       eyelidDroop: input.eyelidDroop ?? 0,
       eyeSquintHappy: input.eyeSquintHappy ?? 0,
       browTilt: input.browTilt ?? 0,
       mouthCurve: input.mouthCurve ?? 0,
       mouthOpen: input.mouthOpen ?? 0,
-      speakOpen: isCarouselMode ? 0 : input.expressionRig ? 0 : speakOpen,
+      speakOpen: isSpeaking ? speakOpen : 0,
       blushIntensity: input.blushIntensity ?? 0.30,
       blinkClosed: effectiveBlink,
       rigView: input.expressionRig,
@@ -4951,6 +5265,13 @@ export class MiCharacterRig {
       isDizzy: showDizzyStars,
       isPeeking: Boolean(input.isPeeking),
       isCheering: Boolean(input.isCheering),
+      dt,
+      gazeLidDrop: oOut.gazeLidDrop,
+      gazeLashLiftPx: oOut.gazeLashLiftPx,
+      gazeEyeScaleY: oOut.gazeEyeScaleY,
+      leftRxScale: oOut.leftRxScale,
+      rightRxScale: oOut.rightRxScale,
+      speakLashLiftPx: speakMicro.lashLiftPx,
     });
   }
 

@@ -165,6 +165,7 @@ const _walkLookTuple: [number, number, number] = [0, 0.72, 0];
 const _mailLookTuple: [number, number, number] = [0, 0.56, 0];
 const _camPosTuple: [number, number, number] = [0, 1.2, 4];
 const _peripheralGlanceTuple: [number, number, number] = [0, 0.5, 0];
+const _ballPursuitTuple: [number, number, number] = [0, 0.28, 0];
 const _easelLookTuple: [number, number, number] = [-3.85, 1.45, -2.1];
 const _proj = new THREE.Vector3();
 const _miScreenProj = new THREE.Vector3();
@@ -529,6 +530,8 @@ export function ChibiCharacter() {
     handAsymmetry: 0,
   });
   const ballRecoilRef = useRef(createBallRecoilState());
+  // Zero-GC rolling-ball smooth pursuit tracker: [prevBallX, prevBallZ, pursueUntilPerfMs]
+  const ballPursuitRef = useRef<[number, number, number]>([99, 99, 0]);
   const ballRecoilOutRef = useRef<BallRecoilOutput>({
     justTriggered: false,
     blend: 0,
@@ -1193,11 +1196,28 @@ export function ChibiCharacter() {
     const motionTilt = computeVelocityTiltAndBank(horizSpeed, baseWalkSpeed, headingRate);
     bankRollSpringRef.current.value = dampSpring(
       bankRollSpringRef.current.value,
-      motionTilt.bankRollRad,
+      THREE.MathUtils.clamp(motionTilt.bankRollRad * 1.25, -0.10, 0.10),
       bankRollSpringRef.current.vel,
-      0.16,
+      0.13,
       dt,
     );
+
+    // Zero-GC rolling-ball smooth pursuit detection (locks Mi's eyes onto a kicked/tossed ball!)
+    let ballPursuitActive = false;
+    const bTrack = anim.ballWorldPos;
+    if (bTrack && carouselLiveRef.enabled && carouselLiveRef.carriedObject !== 'ball') {
+      const bp = ballPursuitRef.current;
+      if (bp[0] < 90) {
+        const bMoveSpeed = Math.hypot(bTrack[0] - bp[0], bTrack[2] - bp[1]) / safeDt;
+        const bDistToMi = Math.hypot(bTrack[0] - anim.position[0], bTrack[2] - anim.position[2]);
+        if (bMoveSpeed > 0.55 && bDistToMi < 6.5) {
+          bp[2] = nowPhysMs + 1350;
+        }
+      }
+      bp[0] = bTrack[0];
+      bp[1] = bTrack[2];
+      ballPursuitActive = nowPhysMs < bp[2];
+    }
 
     const walkingNow = (anim.isMoving || isKeyWalking) && horizSpeed >= 0.05;
     const seatedNow = anim.isSitting && !walkingNow;
@@ -1441,6 +1461,21 @@ export function ChibiCharacter() {
       rawLookPoint = _gazeWorldTuple;
       miGazeIsOnAvatar = true;
       rawGazeSource = 'user_avatar';
+    } else if (
+      ballPursuitActive &&
+      bTrack &&
+      !walkingNow &&
+      !isUserEngagedInChat &&
+      !anim.isDrawing &&
+      !anim.isNapping
+    ) {
+      _ballPursuitTuple[0] = bTrack[0];
+      _ballPursuitTuple[1] = Math.max(0.24, bTrack[1]);
+      _ballPursuitTuple[2] = bTrack[2];
+      rawLookPoint = _ballPursuitTuple;
+      immediateGaze = true;
+      shouldLingerGaze = true;
+      rawGazeSource = 'focus_target';
     } else if (!walkingNow && anim.butterflyFocusPos) {
       rawLookPoint = anim.butterflyFocusPos;
       rawGazeSource = 'butterfly';
@@ -2054,13 +2089,13 @@ export function ChibiCharacter() {
     idleGlanceCurrentRef.current[0] = THREE.MathUtils.damp(
       idleGlanceCurrentRef.current[0],
       effectiveGazeX,
-      26.0,
+      55.0,
       dt,
     );
     idleGlanceCurrentRef.current[1] = THREE.MathUtils.damp(
       idleGlanceCurrentRef.current[1],
       effectiveGazeY,
-      26.0,
+      55.0,
       dt,
     );
 
@@ -2500,6 +2535,20 @@ export function ChibiCharacter() {
       isThinking: storeState.isThinking,
       isSpeaking: anim.isTypingSpeech,
       speakOpen,
+      speechChar: anim.speechChar,
+      speechCharIndex: anim.speechCharIndex,
+      isConversing: isUserEngagedInChat,
+      isTrackingMovingTarget:
+        ballPursuitActive ||
+        anim.liveGazeSource === 'butterfly' ||
+        anim.liveGazeSource === 'butterfly_perch' ||
+        anim.liveGazeSource === 'cursor' ||
+        (anim.liveGazeSource === 'user_avatar' && userAvatarState.speed > 0.12) ||
+        carouselLiveRef.userDraggingProp ||
+        ballRecoilOut.blend > 0.05,
+      isWinterBreeze:
+        carouselLiveRef.enabled &&
+        (carouselLiveRef.era === 'ep12_winter' || carouselLiveRef.era === 'twilight'),
 
       cloakStyle: carouselLiveRef.enabled ? 'split' : storeState.settings.cloakStyle,
       wearHat: effectiveWearHat,
