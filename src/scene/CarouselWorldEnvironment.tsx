@@ -4,15 +4,21 @@ import * as THREE from 'three';
 import {
   CAROUSEL_DAYLIGHT_VOID,
   CAROUSEL_INK,
-  CAROUSEL_TWILIGHT_SKY,
   CAROUSEL_WINTER_SKY,
   createCarouselHalftoneMaterial,
+  getAutumnGroundTexture,
+  getAutumnLeafTexture,
   getCarouselOutlineMaterial,
   getCarouselSketchSunBoilFrames,
-  getDaylightDiscTexture,
   getFootprintDecalTexture,
   getHollowSnowflakeTexture,
+  getSakuraPetalTexture,
+  getSketchStarTexture,
+  getSpringGroundTexture,
+  getSummerFireflyTexture,
+  getSummerGroundTexture,
   getWinterSnowGroundTexture,
+  resolveSeasonAtmosphereSpec,
   sharedCarouselUniforms,
 } from './carouselMaterials';
 import { getSoftContactShadowTexture } from './StudioMaterials';
@@ -20,6 +26,7 @@ import {
   CAROUSEL_DISC_RADIUS,
   CAROUSEL_WALKABLE_RADIUS,
   carouselLiveRef,
+  carouselStore,
   useCarouselStore,
 } from '../store/carouselStore';
 import { worldStore } from '../store/worldStore';
@@ -34,6 +41,8 @@ const NOOP_RAYCAST: THREE.Object3D['raycast'] = () => {};
 // Pre-allocated scratch helpers outside useFrame (zero per-frame GC)
 const _bgTarget = new THREE.Color(CAROUSEL_WINTER_SKY);
 const _ambientTintTarget = new THREE.Color('#ffffff');
+const _sunColorTarget = new THREE.Color('#ffffff');
+const _discTintTarget = new THREE.Color('#f4f5f3');
 const _dummy = new THREE.Object3D();
 
 /**
@@ -70,38 +79,16 @@ export function CarouselAtmosphere({ shadowsEnabled }: { shadowsEnabled: boolean
 
   useFrame((_, rawDelta) => {
     const dt = Math.min(rawDelta, 0.08);
-    const alpha = 1 - Math.exp(-5.5 * dt);
+    const alpha = 1 - Math.exp(-5.0 * dt);
     const era = carouselLiveRef.era;
+    const isWhiteVoid = era === 'white_void';
+    const isTwilight = !isWhiteVoid && (carouselLiveRef.twilightMode || era === 'twilight');
+    const spec = resolveSeasonAtmosphereSpec(carouselLiveRef.season, isTwilight, isWhiteVoid);
     sharedCarouselUniforms.uPixelRatio.value = Math.max(1.0, Math.min(3.0, gl.getPixelRatio()));
 
-    let targetSunInt = 1.45;
-    let targetHemiInt = 1.2;
-    let targetAmbientMix = 0.0;
-    let targetLanternBoost = 1.0;
-
-    if (era === 'ep12_winter') {
-      _bgTarget.set(CAROUSEL_WINTER_SKY);
-      _ambientTintTarget.set('#eef1f6');
-      targetAmbientMix = 0.14;
-      targetSunInt = 1.25;
-      targetHemiInt = 1.18;
-      targetLanternBoost = 1.25;
-    } else if (era === 'twilight') {
-      _bgTarget.set(CAROUSEL_TWILIGHT_SKY);
-      _ambientTintTarget.set('#9ba5cc');
-      targetAmbientMix = 0.42;
-      targetSunInt = 0.75;
-      targetHemiInt = 0.72;
-      targetLanternBoost = 1.9;
-    } else {
-      // `daylight_void` or `white_void`
-      _bgTarget.set(CAROUSEL_DAYLIGHT_VOID);
-      _ambientTintTarget.set('#ffffff');
-      targetAmbientMix = 0.0;
-      targetSunInt = 1.52;
-      targetHemiInt = 1.28;
-      targetLanternBoost = 0.75;
-    }
+    _bgTarget.set(spec.skyHex);
+    _ambientTintTarget.set(spec.ambientTintHex);
+    _sunColorTarget.set(spec.sunColorHex);
 
     if (scene.background instanceof THREE.Color) {
       scene.background.lerp(_bgTarget, alpha);
@@ -112,24 +99,25 @@ export function CarouselAtmosphere({ shadowsEnabled }: { shadowsEnabled: boolean
 
     sharedCarouselUniforms.uAmbientTint.value.lerp(_ambientTintTarget, alpha);
     sharedCarouselUniforms.uAmbientMix.value +=
-      (targetAmbientMix - sharedCarouselUniforms.uAmbientMix.value) * alpha;
+      (spec.ambientMix - sharedCarouselUniforms.uAmbientMix.value) * alpha;
 
     // Sync live amber lantern position & glow to every halftone shader in the world
     const st = worldStore.getState();
     const lp = carouselLiveRef.lanternPos;
     sharedCarouselUniforms.uLanternPos.value.set(lp[0], lp[1], lp[2]);
     const desiredLantern =
-      era === 'white_void' || !st.portableLanternLit
+      isWhiteVoid || !st.portableLanternLit
         ? 0
-        : carouselLiveRef.lanternIntensity * targetLanternBoost;
+        : carouselLiveRef.lanternIntensity * spec.lanternBoost;
     sharedCarouselUniforms.uLanternIntensity.value +=
       (desiredLantern - sharedCarouselUniforms.uLanternIntensity.value) * alpha;
 
     if (sunRef.current) {
-      sunRef.current.intensity += (targetSunInt - sunRef.current.intensity) * alpha;
+      sunRef.current.intensity += (spec.sunIntensity - sunRef.current.intensity) * alpha;
+      sunRef.current.color.lerp(_sunColorTarget, alpha);
     }
     if (hemiRef.current) {
-      hemiRef.current.intensity += (targetHemiInt - hemiRef.current.intensity) * alpha;
+      hemiRef.current.intensity += (spec.hemiIntensity - hemiRef.current.intensity) * alpha;
     }
   });
 
@@ -163,9 +151,11 @@ export function CarouselAtmosphere({ shadowsEnabled }: { shadowsEnabled: boolean
  * and live warm amber lantern falloff. Hidden in `white_void` (Ep 7).
  */
 export function CarouselFloatingDisc() {
-  const era = useCarouselStore().era;
+  const { era, season, twilightMode } = useCarouselStore();
   const winterTex = useMemo(() => getWinterSnowGroundTexture(), []);
-  const daylightTex = useMemo(() => getDaylightDiscTexture(), []);
+  const springTex = useMemo(() => getSpringGroundTexture(), []);
+  const summerTex = useMemo(() => getSummerGroundTexture(), []);
+  const autumnTex = useMemo(() => getAutumnGroundTexture(), []);
 
   const discMat = useMemo(
     () =>
@@ -219,15 +209,18 @@ export function CarouselFloatingDisc() {
   }, [discMat]);
 
   useEffect(() => {
-    discMat.uniforms.uMap.value = era === 'ep12_winter' ? winterTex : daylightTex;
-    if (era === 'twilight') {
-      discMat.uniforms.uTint.value.set('#8087a6');
-    } else if (era === 'ep12_winter') {
-      discMat.uniforms.uTint.value.set('#f4f5f3');
-    } else {
-      discMat.uniforms.uTint.value.set('#ffffff');
-    }
-  }, [era, discMat, winterTex, daylightTex]);
+    discMat.uniforms.uMap.value =
+      season === 'spring'
+        ? springTex
+        : season === 'summer'
+          ? summerTex
+          : season === 'autumn'
+            ? autumnTex
+            : winterTex;
+    const spec = resolveSeasonAtmosphereSpec(season, twilightMode || era === 'twilight', era === 'white_void');
+    _discTintTarget.set(spec.discTintHex);
+    discMat.uniforms.uTint.value.copy(_discTintTarget);
+  }, [era, season, twilightMode, discMat, winterTex, springTex, summerTex, autumnTex]);
 
   const handleGroundClick = (e: ThreeEvent<MouseEvent>) => {
     if (worldEditStore.isEditMode()) return;
@@ -663,28 +656,94 @@ export function CarouselSnowAndFootprints() {
     };
   }, [snowGeo, snowMat, footGeo, footMat, moteGeo, moteMat, breathGeo, breathMat]);
 
+  const seasonParticleTexRef = useRef<{
+    winter: THREE.CanvasTexture;
+    spring: THREE.CanvasTexture;
+    summer: THREE.CanvasTexture;
+    autumn: THREE.CanvasTexture;
+  } | null>(null);
+  const lastSeasonMapRef = useRef<string>('');
+  const gustSwirlRef = useRef(0);
+
   useFrame(({ clock, camera }, rawDelta) => {
+    if (!seasonParticleTexRef.current) {
+      seasonParticleTexRef.current = {
+        winter: getHollowSnowflakeTexture(),
+        spring: getSakuraPetalTexture(),
+        summer: getSummerFireflyTexture(),
+        autumn: getAutumnLeafTexture(),
+      };
+    }
     const liveEra = carouselLiveRef.era;
-    const isWinter = liveEra === 'ep12_winter';
-    const isTwilight = liveEra === 'twilight';
-    const showSnow = isWinter || isTwilight;
+    const liveSeason = carouselLiveRef.season;
+    const isWhiteVoid = liveEra === 'white_void';
+    const isWinter = liveSeason === 'winter';
+    const isSpring = liveSeason === 'spring';
+    const isSummer = liveSeason === 'summer';
+    const isAutumn = liveSeason === 'autumn';
+    const isTwilight = !isWhiteVoid && (carouselLiveRef.twilightMode || liveEra === 'twilight');
     const dt = Math.min(rawDelta, 0.08);
     const t = clock.getElapsedTime();
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const gustTarget = nowPerf < carouselLiveRef.windGustUntil ? carouselLiveRef.windGustStrength : 0;
+    gustSwirlRef.current += (gustTarget - gustSwirlRef.current) * (1 - Math.exp(-5.0 * dt));
+    const gust = gustSwirlRef.current;
 
     if (snowRef.current) {
-      snowRef.current.visible = showSnow;
-      if (showSnow) {
-        snowMat.opacity = isTwilight ? 0.68 : 0.92;
-        const speedMul = isTwilight ? 0.105 : 0.14;
+      snowRef.current.visible = !isWhiteVoid;
+      if (!isWhiteVoid) {
+        if (lastSeasonMapRef.current !== liveSeason) {
+          lastSeasonMapRef.current = liveSeason;
+          snowMat.map = seasonParticleTexRef.current[liveSeason];
+          snowMat.blending = isSummer ? THREE.AdditiveBlending : THREE.NormalBlending;
+          snowMat.needsUpdate = true;
+        }
+        snowMat.opacity = isSummer
+          ? isTwilight
+            ? 0.95
+            : 0.65
+          : isTwilight
+            ? 0.72
+            : 0.94;
+
         for (let i = 0; i < SNOWFLAKE_COUNT; i++) {
           const s = snowSeeds[i];
-          const fall = (t * s.speed * speedMul + s.yOff) % 1;
-          const y = 7.4 - fall * 7.35;
-          const x = s.x + Math.sin(t * 0.7 + s.swayPhase) * 0.42;
-          const z = s.z + Math.cos(t * 0.55 + s.swayPhase) * 0.28;
-          _dummy.position.set(x, y, z);
-          _dummy.quaternion.copy(camera.quaternion);
-          _dummy.scale.setScalar(s.size);
+          if (isSummer) {
+            // Radiant summer pollen motes by day & pulsing glowing fireflies at twilight!
+            const rise = (t * s.speed * 0.055 + s.yOff) % 1;
+            const y = 0.28 + rise * 4.4 + Math.sin(t * 1.4 + s.swayPhase) * 0.35;
+            const gustX = gust * Math.cos(t * 2.4 + s.swayPhase) * 1.1;
+            const gustZ = gust * Math.sin(t * 2.1 + s.swayPhase) * 1.1;
+            const x = s.x * 0.85 + Math.sin(t * 0.65 + s.swayPhase) * 0.65 + gustX;
+            const z = s.z * 0.85 + Math.cos(t * 0.55 + s.swayPhase) * 0.65 + gustZ;
+            const pulse = isTwilight
+              ? 0.45 + 0.85 * Math.pow(0.5 + 0.5 * Math.sin(t * 2.8 + s.swayPhase * 3), 2)
+              : 0.6 + 0.4 * Math.sin(t * 1.6 + s.swayPhase);
+            _dummy.position.set(x, y, z);
+            _dummy.quaternion.copy(camera.quaternion);
+            _dummy.scale.setScalar(s.size * (isTwilight ? 1.15 : 0.82) * pulse);
+          } else {
+            // Winter snowflakes, Spring fluttering sakura petals, Autumn spinning leaves
+            const baseSpeed = isAutumn ? 0.125 : isSpring ? 0.115 : isTwilight ? 0.105 : 0.14;
+            const fall = (t * s.speed * (baseSpeed + gust * 0.06) + s.yOff) % 1;
+            const y = 7.4 - fall * 7.35;
+            const swayMul = (isSpring ? 0.88 : isAutumn ? 0.96 : 0.42) + gust * 1.35;
+            const x = s.x + Math.sin(t * (0.7 + gust * 0.9) + s.swayPhase) * swayMul + gust * 0.85;
+            const z = s.z + Math.cos(t * (0.55 + gust * 0.7) + s.swayPhase) * (swayMul * 0.68);
+            _dummy.position.set(x, y, z);
+            if (isSpring || isAutumn) {
+              // Authentic 3D fluttering tumble for sakura petals & maple leaves!
+              _dummy.rotation.set(
+                t * (1.8 + s.speed) + s.swayPhase,
+                t * (1.2 + s.speed * 0.8) + s.swayPhase * 1.7,
+                Math.sin(t * 2.2 + s.swayPhase) * 0.9,
+              );
+            } else {
+              _dummy.quaternion.copy(camera.quaternion);
+            }
+            const sizeMul = isAutumn ? 1.48 : isSpring ? 1.24 : 1.0;
+            _dummy.scale.setScalar(s.size * sizeMul);
+          }
           _dummy.updateMatrix();
           snowRef.current.setMatrixAt(i, _dummy.matrix);
         }
@@ -693,8 +752,9 @@ export function CarouselSnowAndFootprints() {
     }
 
     if (footRef.current) {
-      footRef.current.visible = showSnow;
-      if (showSnow) {
+      const showSnowFeet = !isWhiteVoid && isWinter;
+      footRef.current.visible = showSnowFeet;
+      if (showSnowFeet) {
         const anim = worldStore.anim;
         const [mx, , mz] = anim.position;
         const last = lastFootPosRef.current;
@@ -790,16 +850,17 @@ export function CarouselSnowAndFootprints() {
       }
     }
 
-    // Warm golden ember motes hovering gently around the lit amber lantern (especially luminous in twilight!)
+    // Warm golden ember motes hovering gently around the lit amber lantern (luminous in Twilight, Winter & Autumn!)
     if (moteRef.current) {
       const showMotes =
-        showSnow &&
+        !isWhiteVoid &&
+        (isTwilight || isWinter || isAutumn) &&
         worldStore.getState().portableLanternLit &&
         carouselLiveRef.lanternIntensity > 0.15;
       moteRef.current.visible = showMotes;
       if (showMotes) {
         const [lx, ly, lz] = carouselLiveRef.lanternPos;
-        moteMat.opacity = isTwilight ? 0.92 : 0.48;
+        moteMat.opacity = isTwilight ? 0.92 : 0.52;
         for (let i = 0; i < LANTERN_MOTE_COUNT; i++) {
           const m = moteSeeds[i];
           const cycle = (t * m.speed * 0.26 + m.phase / (Math.PI * 2)) % 1;
@@ -821,10 +882,11 @@ export function CarouselSnowAndFootprints() {
       }
     }
 
-    // Delicate cold-air winter breath wisps rising gently on Mi's exhales in ep12_winter / twilight
+    // Delicate cold-air winter breath wisps rising gently on Mi's exhales in Winter
     if (breathRef.current) {
-      breathRef.current.visible = showSnow;
-      if (showSnow) {
+      const showBreath = !isWhiteVoid && isWinter;
+      breathRef.current.visible = showBreath;
+      if (showBreath) {
         breathTimerRef.current -= dt;
         if (breathTimerRef.current <= 0) {
           breathTimerRef.current = 3.2 + ((t * 1.7) % 1.4);
@@ -915,45 +977,342 @@ export function CarouselSnowAndFootprints() {
   );
 }
 
+const TWILIGHT_STAR_COUNT = 48;
+const CUSTOM_STAR_MAX = 12;
+
 /**
- * Ep 4–10 Minimalist Hand-Drawn Black-Ink Sun floating in the upper-right sky
- * (visible in `daylight_void`, softly hidden in Ep 12 Winter overcast & Twilight).
+ * Interactive Living Sky:
+ * - Hand-drawn boiling ink sun in Spring, Summer, and Autumn daytime
+ * - 48 twinkling hand-drawn 4-point stars + up to 12 user-drawn twilight stars
+ * - Wishable shooting star streaking across Twilight sky (Mi tracks it & makes a wish!)
+ * - Tapping open daytime sky stirs a playful paper wind gust swirling snow/petals/leaves!
  */
 export function CarouselSketchySun() {
-  const era = useCarouselStore().era;
+  const { era, season, twilightMode } = useCarouselStore();
+  const isWhiteVoid = era === 'white_void';
+  const isTwilight = !isWhiteVoid && (twilightMode || era === 'twilight');
+  const spec = resolveSeasonAtmosphereSpec(season, isTwilight, isWhiteVoid);
+
   const sunFrames = useMemo(() => getCarouselSketchSunBoilFrames(), []);
+  const starTex = useMemo(() => getSketchStarTexture(), []);
   const spriteRef = useRef<THREE.Sprite>(null);
+  const starsRef = useRef<THREE.InstancedMesh>(null);
+  const shootHeadRef = useRef<THREE.Sprite>(null);
+  const shootTailRef = useRef<THREE.Mesh>(null);
   const lastBoilRef = useRef(0);
 
-  useFrame(({ clock }) => {
-    if (!spriteRef.current) return;
+  // Shooting star state (zero-GC mutable ref)
+  const shootRef = useRef({
+    active: false,
+    elapsed: 0,
+    duration: 1.65,
+    cooldown: 14,
+    startX: -12,
+    startY: 8.5,
+    startZ: -14,
+    endX: 11,
+    endY: 4.8,
+    endZ: -12,
+    spokeWish: false,
+  });
+
+  // 48 fixed dome stars + 12 custom user-tapped star slots
+  const starSeeds = useMemo(
+    () =>
+      Array.from({ length: TWILIGHT_STAR_COUNT }, (_, i) => {
+        const h = ((i + 31) * 2654435761) >>> 0;
+        const theta = ((h % 3600) / 3600) * Math.PI * 2;
+        const phi = 0.22 + (((h >>> 8) % 1000) / 1000) * 0.92; // upper dome
+        const r = 18.5 + (((h >>> 16) % 100) / 100) * 3.5;
+        return {
+          x: Math.cos(theta) * Math.sin(phi) * r,
+          y: 2.2 + Math.cos(phi) * r * 0.62,
+          z: Math.sin(theta) * Math.sin(phi) * r,
+          phase: (((h >>> 12) % 1000) / 1000) * Math.PI * 2,
+          speed: 1.3 + (((h >>> 20) % 100) / 100) * 1.8,
+          size: 0.24 + (((h >>> 24) % 100) / 100) * 0.34,
+        };
+      }),
+    [],
+  );
+  const customStarsRef = useRef<Array<{ active: boolean; x: number; y: number; z: number; phase: number }>>(
+    Array.from({ length: CUSTOM_STAR_MAX }, () => ({ active: false, x: 0, y: -20, z: 0, phase: 0 })),
+  );
+  const customStarCursorRef = useRef(0);
+
+  const { starGeo, starMat, tailGeo, tailMat } = useMemo(() => {
+    const sGeo = new THREE.PlaneGeometry(1, 1);
+    const sMat = new THREE.MeshBasicMaterial({
+      map: starTex,
+      transparent: true,
+      opacity: 0.94,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+    });
+    const tGeo = new THREE.PlaneGeometry(2.6, 0.11);
+    const tMat = new THREE.MeshBasicMaterial({
+      color: '#fff6cc',
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    return { starGeo: sGeo, starMat: sMat, tailGeo: tGeo, tailMat: tMat };
+  }, [starTex]);
+
+  useEffect(() => {
+    return () => {
+      starGeo.dispose();
+      starMat.dispose();
+      tailGeo.dispose();
+      tailMat.dispose();
+    };
+  }, [starGeo, starMat, tailGeo, tailMat]);
+
+  useFrame(({ clock, camera }, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.08);
     const t = clock.getElapsedTime();
-    spriteRef.current.position.y = 4.55 + Math.sin(t * 0.45) * 0.08;
-    spriteRef.current.material.rotation = Math.sin(t * 0.32) * 0.05;
-    const boilIdx = Math.floor(t * 5) % sunFrames.length;
-    if (boilIdx !== lastBoilRef.current) {
-      lastBoilRef.current = boilIdx;
-      spriteRef.current.material.map = sunFrames[boilIdx];
-      spriteRef.current.material.needsUpdate = true;
+
+    if (spriteRef.current && spec.showSketchSun) {
+      spriteRef.current.position.y = 4.55 + Math.sin(t * 0.45) * 0.08;
+      spriteRef.current.material.rotation = Math.sin(t * 0.32) * 0.05;
+      const boilIdx = Math.floor(t * 5) % sunFrames.length;
+      if (boilIdx !== lastBoilRef.current) {
+        lastBoilRef.current = boilIdx;
+        spriteRef.current.material.map = sunFrames[boilIdx];
+        spriteRef.current.material.needsUpdate = true;
+      }
+    }
+
+    const liveTw =
+      carouselLiveRef.era !== 'white_void' &&
+      (carouselLiveRef.twilightMode || carouselLiveRef.era === 'twilight');
+
+    if (starsRef.current) {
+      starsRef.current.visible = liveTw;
+      if (liveTw) {
+        for (let i = 0; i < TWILIGHT_STAR_COUNT; i++) {
+          const st = starSeeds[i];
+          const tw = 0.55 + 0.55 * Math.sin(t * st.speed + st.phase);
+          _dummy.position.set(st.x, st.y, st.z);
+          _dummy.quaternion.copy(camera.quaternion);
+          _dummy.scale.setScalar(st.size * tw);
+          _dummy.updateMatrix();
+          starsRef.current.setMatrixAt(i, _dummy.matrix);
+        }
+        const customs = customStarsRef.current;
+        for (let j = 0; j < CUSTOM_STAR_MAX; j++) {
+          const cs = customs[j];
+          const idx = TWILIGHT_STAR_COUNT + j;
+          if (!cs.active) {
+            _dummy.position.set(0, -30, 0);
+            _dummy.scale.setScalar(0.0001);
+          } else {
+            const tw = 0.75 + 0.45 * Math.sin(t * 2.6 + cs.phase);
+            _dummy.position.set(cs.x, cs.y, cs.z);
+            _dummy.quaternion.copy(camera.quaternion);
+            _dummy.scale.setScalar(0.62 * tw);
+          }
+          _dummy.updateMatrix();
+          starsRef.current.setMatrixAt(idx, _dummy.matrix);
+        }
+        starsRef.current.instanceMatrix.needsUpdate = true;
+      }
+    }
+
+    // Rare wishable shooting star across Twilight sky
+    const sh = shootRef.current;
+    if (!liveTw) {
+      sh.active = false;
+      carouselLiveRef.shootingStarActive = false;
+      if (shootHeadRef.current) shootHeadRef.current.visible = false;
+      if (shootTailRef.current) shootTailRef.current.visible = false;
+      return;
+    }
+
+    if (!sh.active) {
+      sh.cooldown -= dt;
+      if (sh.cooldown <= 0) {
+        sh.active = true;
+        sh.elapsed = 0;
+        sh.duration = 1.65;
+        sh.spokeWish = false;
+        const leftToRight = Math.random() < 0.5;
+        sh.startX = leftToRight ? -13.5 : 13.5;
+        sh.endX = leftToRight ? 12.5 : -12.5;
+        sh.startY = 8.4 + Math.random() * 2.2;
+        sh.endY = 4.2 + Math.random() * 1.4;
+        sh.startZ = -13.5 - Math.random() * 2.5;
+        sh.endZ = -11.5 - Math.random() * 2.5;
+      }
+      if (shootHeadRef.current) shootHeadRef.current.visible = false;
+      if (shootTailRef.current) shootTailRef.current.visible = false;
+      carouselLiveRef.shootingStarActive = false;
+    } else {
+      sh.elapsed += dt;
+      const u = sh.elapsed / sh.duration;
+      if (u >= 1) {
+        sh.active = false;
+        sh.cooldown = 26 + Math.random() * 16;
+        carouselLiveRef.shootingStarActive = false;
+        if (shootHeadRef.current) shootHeadRef.current.visible = false;
+        if (shootTailRef.current) shootTailRef.current.visible = false;
+      } else {
+        const px = sh.startX + (sh.endX - sh.startX) * u;
+        const py = sh.startY + (sh.endY - sh.startY) * u;
+        const pz = sh.startZ + (sh.endZ - sh.startZ) * u;
+        const fade = Math.sin(u * Math.PI);
+        carouselLiveRef.shootingStarActive = true;
+        carouselLiveRef.shootingStarPos[0] = px;
+        carouselLiveRef.shootingStarPos[1] = py;
+        carouselLiveRef.shootingStarPos[2] = pz;
+
+        if (shootHeadRef.current) {
+          shootHeadRef.current.visible = true;
+          shootHeadRef.current.position.set(px, py, pz);
+          shootHeadRef.current.scale.setScalar(0.82 * (0.6 + fade * 0.6));
+          shootHeadRef.current.material.opacity = fade;
+        }
+        if (shootTailRef.current) {
+          shootTailRef.current.visible = true;
+          const dx = sh.endX - sh.startX;
+          const dy = sh.endY - sh.startY;
+          const tailLen = 2.6 * fade;
+          const ang = Math.atan2(dy, dx);
+          shootTailRef.current.position.set(
+            px - Math.cos(ang) * (tailLen * 0.45),
+            py - Math.sin(ang) * (tailLen * 0.45),
+            pz,
+          );
+          shootTailRef.current.rotation.set(0, 0, ang);
+          shootTailRef.current.scale.set(Math.max(0.05, fade), 1, 1);
+          tailMat.opacity = fade * 0.68;
+        }
+
+        if (!sh.spokeWish && u > 0.28) {
+          sh.spokeWish = true;
+          worldStore.triggerTimedReaction('fascinated_sparkle', 3800, 'sparkle');
+          if (worldStore.canAcceptSpeech('ambient')) {
+            worldStore.typeSpeech("...a shooting star! don't tell, i just made a wish.", 'surprised', {
+              autoHideMs: 4400,
+              priority: 'ambient',
+              expressionHint: 'fascinated_sparkle',
+            });
+          }
+        }
+      }
     }
   });
 
-  if (era !== 'daylight_void') return null;
+  const handleSkyClick = (e: ThreeEvent<MouseEvent>) => {
+    if (worldEditStore.isEditMode() || worldStore.getState().drawMode || e.delta > 6) return;
+    if (e.point.y < 1.6) return;
+    e.stopPropagation();
+    soundEngine.unlock();
+
+    if (isTwilight) {
+      // Sketch a personal glowing hand-drawn star right where the user tapped!
+      const slot = customStarsRef.current[customStarCursorRef.current % CUSTOM_STAR_MAX];
+      customStarCursorRef.current = (customStarCursorRef.current + 1) % CUSTOM_STAR_MAX;
+      const dist = Math.hypot(e.point.x, e.point.y, e.point.z) || 1;
+      const scale = 19.5 / dist;
+      slot.active = true;
+      slot.x = e.point.x * scale;
+      slot.y = Math.max(2.6, e.point.y * scale);
+      slot.z = e.point.z * scale;
+      slot.phase = Math.random() * Math.PI * 2;
+      soundEngine.playBellChime();
+      worldStore.anim.lookTarget = [slot.x * 0.45, Math.min(5.0, slot.y * 0.45), slot.z * 0.45];
+      worldStore.triggerTimedReaction('fascinated_sparkle', 3000, 'sparkle');
+      if (worldStore.canAcceptSpeech('ambient')) {
+        worldStore.typeSpeech('ooh... you sketched a brand-new star up there.', 'happy', {
+          autoHideMs: 3600,
+          priority: 'ambient',
+          expressionHint: 'fascinated_sparkle',
+        });
+      }
+    } else if (!isWhiteVoid) {
+      // Stir a playful seasonal paper wind gust across snow / sakura / summer motes / autumn leaves!
+      carouselStore.triggerWindGust(1.25, 2500);
+      soundEngine.playWindWhoosh();
+      worldStore.triggerTimedReaction('surprised', 2400, 'sparkle');
+      const gustLine =
+        season === 'spring'
+          ? 'ooh, look at all the cherry petals swirling!'
+          : season === 'autumn'
+            ? 'whoa—a crisp autumn breeze!'
+            : season === 'summer'
+              ? 'nice warm summer breeze...'
+              : 'whoa—snow flurry! cold on my nose.';
+      if (worldStore.canAcceptSpeech('ambient')) {
+        worldStore.typeSpeech(gustLine, 'curious', {
+          autoHideMs: 3400,
+          priority: 'ambient',
+          expressionHint: 'curious_headtilt',
+        });
+      }
+    }
+  };
+
+  if (isWhiteVoid) return null;
 
   return (
-    <sprite
-      ref={spriteRef}
-      position={[4.8, 4.55, -13.5]}
-      scale={[2.6, 2.6, 1]}
-      raycast={NOOP_RAYCAST}
-    >
-      <spriteMaterial
-        map={sunFrames[0]}
-        transparent
-        opacity={0.88}
-        depthWrite={false}
-        toneMapped={false}
+    <group name="carousel_interactive_sky">
+      {/* Invisible background sky dome for interactive stars (twilight) & paper wind gusts (day) */}
+      <mesh onClick={handleSkyClick} renderOrder={-10}>
+        <sphereGeometry args={[26, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.48]} />
+        <meshBasicMaterial transparent opacity={0} depthWrite={false} side={THREE.BackSide} />
+      </mesh>
+
+      {/* Hand-drawn boiling ink sun (Spring, Summer, Autumn daytime) */}
+      {spec.showSketchSun && (
+        <sprite
+          ref={spriteRef}
+          position={[4.8, 4.55, -13.5]}
+          scale={[season === 'summer' ? 2.85 : 2.55, season === 'summer' ? 2.85 : 2.55, 1]}
+          raycast={NOOP_RAYCAST}
+        >
+          <spriteMaterial
+            map={sunFrames[0]}
+            transparent
+            opacity={season === 'autumn' ? 0.80 : 0.90}
+            depthWrite={false}
+            toneMapped={false}
+          />
+        </sprite>
+      )}
+
+      {/* 48 Twinkling Hand-Drawn Twilight Stars + 12 User-Sketched Custom Stars */}
+      <instancedMesh
+        ref={starsRef}
+        args={[starGeo, starMat, TWILIGHT_STAR_COUNT + CUSTOM_STAR_MAX]}
+        frustumCulled={false}
+        raycast={NOOP_RAYCAST}
+        renderOrder={-4}
       />
-    </sprite>
+
+      {/* Wishable Hand-Drawn Shooting Star */}
+      <sprite ref={shootHeadRef} visible={false} raycast={NOOP_RAYCAST} renderOrder={-3}>
+        <spriteMaterial
+          map={starTex}
+          transparent
+          opacity={0.95}
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+          toneMapped={false}
+        />
+      </sprite>
+      <mesh
+        ref={shootTailRef}
+        visible={false}
+        geometry={tailGeo}
+        material={tailMat}
+        raycast={NOOP_RAYCAST}
+        renderOrder={-3}
+      />
+    </group>
   );
 }

@@ -599,6 +599,26 @@ class MiAutonomousLife {
       if (handledCoPlay) return true;
     }
 
+    // Real 2-Way Catch Co-Play: if the user kicked or tossed the ball toward Mi, intercept & pass it right back!
+    const nowPerfCatch = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (
+      carouselLiveRef.enabled &&
+      carouselLiveRef.era !== 'white_void' &&
+      carouselLiveRef.pendingBallCatchAt > 0 &&
+      nowPerfCatch >= carouselLiveRef.pendingBallCatchAt &&
+      !isRunnerBusy &&
+      !st.isThinking &&
+      !st.drawMode &&
+      !st.isDraggingProp &&
+      !worldStore.anim.isDrawing &&
+      !worldStore.anim.isNapping &&
+      carouselLiveRef.carriedObject === 'none'
+    ) {
+      carouselLiveRef.pendingBallCatchAt = 0;
+      void this.runBallCatchAndPassBack();
+      return true;
+    }
+
     const brainCfg = miConfigRef.current.brain;
     if (!brainCfg.freeWillActivitiesEnabled) return false;
     if (this.isRunning()) return true;
@@ -838,6 +858,81 @@ class MiAutonomousLife {
       priority: 'ambient',
       expressionHint: bundle.expression,
     });
+  }
+
+  private async runBallCatchAndPassBack(): Promise<void> {
+    if (this.controller) {
+      this.controller.abort();
+      this.controller = null;
+    }
+    const controller = new AbortController();
+    this.controller = controller;
+    this.running = true;
+    this.currentActivity = 'kick_and_chase_ball';
+    const signal = controller.signal;
+
+    try {
+      const bPos = worldStore.anim.ballWorldPos ?? CAROUSEL_ANCHORS.ball;
+      worldStore.anim.autonomousActivityLabel = 'Chasing your pass!';
+      worldStore.anim.autonomousActivityCategory = 'Playing';
+      const ok = await this.walkTo(bPos[0], bPos[2], [bPos[0], 0.28, bPos[2]], signal, 6_500, 0.78);
+      if (!ok || signal.aborted || carouselLiveRef.carriedObject !== 'none') return;
+
+      // Scoop the real 3D ball up with both puff hands!
+      carouselStore.pickUpWorldObject('ball');
+      soundEngine.playLiftHeave(0.46);
+      const rally = carouselStore.bumpCatchRally();
+      miBondStore.recordGameMilestone();
+
+      const [passerX, , passerZ] = carouselLiveRef.pendingBallPasserPos;
+      const [miX, , miZ] = worldStore.anim.position;
+      const toUserX = passerX - miX;
+      const toUserZ = passerZ - miZ;
+      const len = Math.hypot(toUserX, toUserZ) || 1;
+      const dirX = toUserX / len;
+      const dirZ = toUserZ / len;
+      worldStore.anim.facingAngle = Math.atan2(dirX, dirZ);
+      worldStore.anim.lookTarget = [passerX, 1.05, passerZ];
+
+      const expr =
+        rally >= 5 ? 'proud_puff' : rally >= 3 ? 'beaming_joy' : 'playful_spark';
+      const line =
+        rally >= 5
+          ? `${rally} passes in a row!! we're unstoppable—catch!`
+          : rally >= 3
+            ? `ooh, ${rally} in a row! ready for this one?`
+            : rally === 2
+              ? 'nice pass! sending it right back—catch!'
+              : 'got it! here it comes back to you!';
+      worldStore.triggerTimedReaction(expr, 3400, 'sparkle');
+      if (worldStore.canAcceptSpeech('user')) {
+        worldStore.typeSpeech(line, 'happy', {
+          autoHideMs: 3600,
+          priority: 'user',
+          expressionHint: expr,
+        });
+      }
+
+      await sleepAbortable(580, signal);
+      if (signal.aborted) {
+        carouselStore.dropOrThrowCarriedObject('drop');
+        return;
+      }
+
+      // Physically wind up and throw a clean pass right back toward the user!
+      carouselStore.dropOrThrowCarriedObject('throw', dirX, dirZ, 4.95);
+      soundEngine.playBallKick();
+      worldStore.recordPhysicalEvent(`[Mi caught your pass and threw the ball back (rally ${rally})]`);
+      await sleepAbortable(950, signal);
+    } finally {
+      if (this.controller === controller) {
+        this.controller = null;
+      }
+      this.running = false;
+      this.currentActivity = null;
+      worldStore.anim.autonomousActivityLabel = null;
+      worldStore.anim.autonomousActivityCategory = null;
+    }
   }
 
   private async executeCarouselAction(

@@ -30,11 +30,7 @@ import { useWorldEditStore, worldEditStore } from './store/worldEditStore';
 import { carouselStore, useCarouselStore } from './store/carouselStore';
 import { carouselYumiNet } from './brain/carouselYumiNet';
 import { CarouselHud } from './ui/CarouselHud';
-import {
-  CAROUSEL_DAYLIGHT_VOID,
-  CAROUSEL_TWILIGHT_SKY,
-  CAROUSEL_WINTER_SKY,
-} from './scene/carouselMaterials';
+import { resolveSeasonAtmosphereSpec } from './scene/carouselMaterials';
 
 interface CapacitorAppPluginLike {
   addListener?: (
@@ -49,6 +45,8 @@ function hasAnyOpenOverlay(): boolean {
   const cs = carouselStore.getSnapshot();
   return (
     Boolean(cs.activeMailCard) ||
+    cs.pineNotesOpen ||
+    cs.polaroidAlbumOpen ||
     cs.creatorDrawerOpen ||
     st.zenMode ||
     st.activeDrawer !== 'none' ||
@@ -60,6 +58,14 @@ function hasAnyOpenOverlay(): boolean {
 
 function closeTopOpenOverlay(): boolean {
   const cs = carouselStore.getSnapshot();
+  if (cs.polaroidAlbumOpen) {
+    carouselStore.setPolaroidAlbumOpen(false);
+    return true;
+  }
+  if (cs.pineNotesOpen) {
+    carouselStore.setPineNotesOpen(false);
+    return true;
+  }
   if (cs.activeMailCard) {
     carouselStore.openMailCard(null);
     return true;
@@ -118,6 +124,8 @@ export default function App() {
   const isCarouselHud = carousel.enabled && !carousel.showLegacyHud;
   const anyOverlayOpen =
     Boolean(carousel.activeMailCard) ||
+    carousel.pineNotesOpen ||
+    carousel.polaroidAlbumOpen ||
     carousel.creatorDrawerOpen ||
     zenMode ||
     activeDrawer !== 'none' ||
@@ -125,11 +133,11 @@ export default function App() {
     editMode ||
     inspectorOpen;
   const mainBgHex = carousel.enabled
-    ? carousel.era === 'ep12_winter'
-      ? CAROUSEL_WINTER_SKY
-      : carousel.era === 'twilight'
-        ? CAROUSEL_TWILIGHT_SKY
-        : CAROUSEL_DAYLIGHT_VOID
+    ? resolveSeasonAtmosphereSpec(
+        carousel.season,
+        carousel.twilightMode,
+        carousel.era === 'white_void',
+      ).skyHex
     : '#f8f7f3';
 
   // Push a lightweight history guard state whenever an overlay opens so Android Back / browser Back
@@ -275,6 +283,8 @@ export default function App() {
       className="relative w-full h-full overflow-hidden"
       style={{ backgroundColor: mainBgHex }}
       data-carousel-mode={carousel.enabled ? carousel.era : 'legacy'}
+      data-season={carousel.enabled ? carousel.season : 'legacy'}
+      data-twilight={carousel.enabled && carousel.twilightMode ? 'on' : 'off'}
       data-mood={mood}
       data-draw-mode={drawMode ? 'on' : 'off'}
       data-prop-count={propCount}
@@ -353,7 +363,7 @@ export default function App() {
                 }}
                 className="fixed top-[60px] left-3 z-30 min-h-[38px] px-3 py-1.5 rounded-xl bg-[#FAF8F2]/96 text-[#1E1D20] hover:bg-white text-[11.5px] font-sketch-mono font-semibold border-[1.5px] border-[#1E1D20] shadow-[0_4px_14px_rgba(0,0,0,0.2)] cursor-pointer transition-all"
               >
-                ← Project Carousel
+                ← Sketchbook World
               </button>
             )}
           </>

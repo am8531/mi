@@ -164,19 +164,34 @@ export function collectLiveSensoryPacket(
 
   const resolveCarouselSkyPhase = (): string => {
     if (!csSnap) return 'bright daylight';
-    const snowActive = csSnap.era === 'ep12_winter' || csSnap.era === 'twilight';
-    switch (csSnap.era) {
-      case 'ep12_winter':
-        return 'bright white winter sky with soft snow gently falling';
-      case 'twilight':
-        return snowActive
-          ? 'deep indigo twilight sky with drifting snow and warm lantern glow'
-          : 'deep indigo twilight sky with warm lantern glow';
-      case 'white_void':
-        return 'endless blank white void (nothing else here)';
-      case 'daylight_void':
+    if (csSnap.era === 'white_void') {
+      return 'endless blank white void (nothing else here)';
+    }
+    const season = csSnap.season ?? 'winter';
+    const twilight = Boolean(csSnap.twilightMode || csSnap.era === 'twilight');
+    if (twilight) {
+      switch (season) {
+        case 'spring':
+          return 'starry spring twilight sky with twinkling stars, drifting cherry petals, and warm lantern glow';
+        case 'summer':
+          return 'starry summer twilight sky with twinkling stars, glowing golden fireflies, and warm lantern glow';
+        case 'autumn':
+          return 'starry autumn twilight sky with twinkling stars, drifting amber leaves, and warm lantern glow';
+        case 'winter':
+        default:
+          return 'starry winter twilight sky with twinkling stars, soft drifting snow, and warm lantern glow';
+      }
+    }
+    switch (season) {
+      case 'spring':
+        return 'soft blush-white spring sky with a hand-drawn sun and gently drifting cherry blossom petals';
+      case 'summer':
+        return 'warm sunlit golden summer sky with a bright hand-drawn sun and drifting pollen motes';
+      case 'autumn':
+        return 'warm amber-cream autumn sky with a hand-drawn sun and tumbling maple leaves';
+      case 'winter':
       default:
-        return 'pure white sketchbook sky with a hand-drawn sun';
+        return 'bright white winter sky with soft snow gently falling';
     }
   };
 
@@ -194,14 +209,36 @@ export function collectLiveSensoryPacket(
 
   const carouselSceneParts: string[] = [];
   if (isCarousel && csSnap) {
-    if (csSnap.era === 'ep12_winter') {
-      carouselSceneParts.push('soft snow is falling from the sky');
-    } else if (csSnap.era === 'twilight') {
-      carouselSceneParts.push('twilight snow drifting, amber lantern glowing');
-    } else if (csSnap.era === 'white_void') {
+    if (csSnap.era === 'white_void') {
       carouselSceneParts.push('empty white void');
     } else {
-      carouselSceneParts.push('hand-drawn sun in white sky');
+      const season = csSnap.season ?? 'winter';
+      const twilight = Boolean(csSnap.twilightMode || csSnap.era === 'twilight');
+      if (twilight) {
+        carouselSceneParts.push(
+          season === 'summer'
+            ? 'starry summer twilight with glowing fireflies and warm lantern'
+            : season === 'spring'
+              ? 'starry spring twilight with drifting sakura petals and warm lantern'
+              : season === 'autumn'
+                ? 'starry autumn twilight with falling amber leaves and warm lantern'
+                : 'starry winter twilight with drifting snow and warm lantern',
+        );
+      } else if (season === 'spring') {
+        carouselSceneParts.push('spring blossom season with pink sakura petals drifting');
+      } else if (season === 'summer') {
+        carouselSceneParts.push('warm golden summer afternoon with sunlit motes');
+      } else if (season === 'autumn') {
+        carouselSceneParts.push('crisp autumn afternoon with tumbling amber maple leaves');
+      } else {
+        carouselSceneParts.push('winter season with soft snow falling from the sky');
+      }
+    }
+    if (carouselLiveRef.shootingStarActive) {
+      carouselSceneParts.push('a bright shooting star is streaking across the twilight sky');
+    }
+    if (csSnap.catchRallyCount >= 2) {
+      carouselSceneParts.push(`playing catch with the grey ball (${csSnap.catchRallyCount} passes in a row)`);
     }
     if (st.carouselSpinning) {
       carouselSceneParts.push('mini carousel is spinning and playing music');

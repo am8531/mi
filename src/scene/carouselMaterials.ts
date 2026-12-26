@@ -757,3 +757,536 @@ export function getYumiAbstractPaintingTexture(): THREE.CanvasTexture {
   cachedYumiEaselPaintingTex = tex;
   return tex;
 }
+
+// ============================================================================
+// 4 Stunning Hand-Drawn Seasons Palette & Procedural Sketchbook Textures (v5)
+// ============================================================================
+
+export type CarouselSeasonId = 'winter' | 'spring' | 'summer' | 'autumn';
+
+export interface SeasonAtmosphereSpec {
+  skyHex: string;
+  ambientTintHex: string;
+  ambientMix: number;
+  sunIntensity: number;
+  sunColorHex: string;
+  hemiIntensity: number;
+  lanternBoost: number;
+  discTintHex: string;
+  treeFoliageHex: string;
+  treeTrunkHex: string;
+  showSketchSun: boolean;
+}
+
+export function resolveSeasonAtmosphereSpec(
+  season: CarouselSeasonId,
+  twilight: boolean,
+  isWhiteVoid = false,
+): SeasonAtmosphereSpec {
+  if (isWhiteVoid) {
+    return {
+      skyHex: CAROUSEL_DAYLIGHT_VOID,
+      ambientTintHex: '#ffffff',
+      ambientMix: 0,
+      sunIntensity: 1.52,
+      sunColorHex: '#ffffff',
+      hemiIntensity: 1.28,
+      lanternBoost: 0,
+      discTintHex: '#ffffff',
+      treeFoliageHex: '#ebedea',
+      treeTrunkHex: '#cfd2cf',
+      showSketchSun: false,
+    };
+  }
+
+  if (twilight) {
+    switch (season) {
+      case 'spring':
+        return {
+          skyHex: '#25263d',
+          ambientTintHex: '#b4aad4',
+          ambientMix: 0.40,
+          sunIntensity: 0.78,
+          sunColorHex: '#dbe4ff',
+          hemiIntensity: 0.76,
+          lanternBoost: 1.95,
+          discTintHex: '#8d8cb0',
+          treeFoliageHex: '#8894a8',
+          treeTrunkHex: '#73768a',
+          showSketchSun: false,
+        };
+      case 'summer':
+        return {
+          skyHex: '#1d243b',
+          ambientTintHex: '#95a8d4',
+          ambientMix: 0.38,
+          sunIntensity: 0.80,
+          sunColorHex: '#d4e2ff',
+          hemiIntensity: 0.78,
+          lanternBoost: 2.0,
+          discTintHex: '#7f8cae',
+          treeFoliageHex: '#5c7c74',
+          treeTrunkHex: '#6e6a78',
+          showSketchSun: false,
+        };
+      case 'autumn':
+        return {
+          skyHex: '#2c2338',
+          ambientTintHex: '#c69fa8',
+          ambientMix: 0.42,
+          sunIntensity: 0.76,
+          sunColorHex: '#ffd8ba',
+          hemiIntensity: 0.74,
+          lanternBoost: 2.15,
+          discTintHex: '#918096',
+          treeFoliageHex: '#a16c56',
+          treeTrunkHex: '#766168',
+          showSketchSun: false,
+        };
+      case 'winter':
+      default:
+        return {
+          skyHex: CAROUSEL_TWILIGHT_SKY,
+          ambientTintHex: '#9ba5cc',
+          ambientMix: 0.42,
+          sunIntensity: 0.75,
+          sunColorHex: '#dce6ff',
+          hemiIntensity: 0.72,
+          lanternBoost: 2.0,
+          discTintHex: '#8087a6',
+          treeFoliageHex: '#bfc8dc',
+          treeTrunkHex: '#8b92a8',
+          showSketchSun: false,
+        };
+    }
+  }
+
+  switch (season) {
+    case 'spring':
+      return {
+        skyHex: '#edf3f7',
+        ambientTintHex: '#fff6f8',
+        ambientMix: 0.08,
+        sunIntensity: 1.48,
+        sunColorHex: '#fff9f2',
+        hemiIntensity: 1.26,
+        lanternBoost: 0.55,
+        discTintHex: '#ffffff',
+        treeFoliageHex: '#cde0c9',
+        treeTrunkHex: '#c8bdb5',
+        showSketchSun: true,
+      };
+    case 'summer':
+      return {
+        skyHex: '#e4f1fb',
+        ambientTintHex: '#fffdf2',
+        ambientMix: 0.05,
+        sunIntensity: 1.62,
+        sunColorHex: '#fffaf0',
+        hemiIntensity: 1.32,
+        lanternBoost: 0.35,
+        discTintHex: '#ffffff',
+        treeFoliageHex: '#9ec498',
+        treeTrunkHex: '#bfa992',
+        showSketchSun: true,
+      };
+    case 'autumn':
+      return {
+        skyHex: '#efe2d3',
+        ambientTintHex: '#fce8d4',
+        ambientMix: 0.16,
+        sunIntensity: 1.44,
+        sunColorHex: '#ffe9cf',
+        hemiIntensity: 1.20,
+        lanternBoost: 1.25,
+        discTintHex: '#fffaf2',
+        treeFoliageHex: '#e09b63',
+        treeTrunkHex: '#b59a84',
+        showSketchSun: true,
+      };
+    case 'winter':
+    default:
+      return {
+        skyHex: CAROUSEL_WINTER_SKY,
+        ambientTintHex: '#eef1f6',
+        ambientMix: 0.14,
+        sunIntensity: 1.25,
+        sunColorHex: '#ffffff',
+        hemiIntensity: 1.18,
+        lanternBoost: 1.25,
+        discTintHex: '#f4f5f3',
+        treeFoliageHex: '#ebedea',
+        treeTrunkHex: '#cfd2cf',
+        showSketchSun: false,
+      };
+  }
+}
+
+let cachedSpringGroundTex: THREE.CanvasTexture | null = null;
+/**
+ * Spring ground texture: soft sunlit ivory-cream paper with pastel sage washes,
+ * scattered delicate pink cherry blossom petals, and pale botanical bevel rim.
+ */
+export function getSpringGroundTexture(): THREE.CanvasTexture {
+  if (cachedSpringGroundTex) return cachedSpringGroundTex;
+  const size = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#fbfaf4';
+    ctx.fillRect(0, 0, size, size);
+    const rng = createRng(4041);
+
+    for (let i = 0; i < 42; i++) {
+      const ang = rng() * Math.PI * 2;
+      const dist = Math.sqrt(rng()) * (size * 0.42);
+      const cx = size * 0.5 + Math.cos(ang) * dist;
+      const cy = size * 0.5 + Math.sin(ang) * dist;
+      const rx = 46 + rng() * 120;
+      const ry = 30 + rng() * 88;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(rng() * Math.PI);
+      const grad = ctx.createRadialGradient(0, 0, 12, 0, 0, Math.max(rx, ry));
+      const isBlossom = i % 3 === 0;
+      grad.addColorStop(
+        0,
+        isBlossom ? 'rgba(247, 198, 212, 0.34)' : 'rgba(176, 212, 178, 0.36)',
+      );
+      grad.addColorStop(0.65, isBlossom ? 'rgba(247, 210, 222, 0.12)' : 'rgba(190, 220, 190, 0.14)');
+      grad.addColorStop(1, 'rgba(251, 250, 244, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Soft pastel sage outer rim bevel
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(size * 0.5, size * 0.5, size * 0.475, 0, Math.PI * 2);
+    ctx.lineWidth = 34;
+    ctx.strokeStyle = 'rgba(184, 212, 186, 0.48)';
+    ctx.stroke();
+    ctx.restore();
+
+    // Scattered resting tiny pink cherry petals on the paper
+    for (let i = 0; i < 95; i++) {
+      const ang = rng() * Math.PI * 2;
+      const dist = Math.sqrt(rng()) * (size * 0.44);
+      const px = size * 0.5 + Math.cos(ang) * dist;
+      const py = size * 0.5 + Math.sin(ang) * dist;
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(rng() * Math.PI * 2);
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(244, 174, 194, 0.72)' : 'rgba(252, 206, 219, 0.78)';
+      ctx.strokeStyle = 'rgba(30, 29, 32, 0.32)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 6.5, 3.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  cachedSpringGroundTex = tex;
+  return tex;
+}
+
+let cachedSummerGroundTex: THREE.CanvasTexture | null = null;
+/**
+ * Summer ground texture: bright radiant sunlit cream paper with warm golden sun-pools,
+ * crisp meadow-green accents, and warm honey rim bevel.
+ */
+export function getSummerGroundTexture(): THREE.CanvasTexture {
+  if (cachedSummerGroundTex) return cachedSummerGroundTex;
+  const size = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#fffdf5';
+    ctx.fillRect(0, 0, size, size);
+    const rng = createRng(7702);
+
+    for (let i = 0; i < 38; i++) {
+      const ang = rng() * Math.PI * 2;
+      const dist = Math.sqrt(rng()) * (size * 0.42);
+      const cx = size * 0.5 + Math.cos(ang) * dist;
+      const cy = size * 0.5 + Math.sin(ang) * dist;
+      const rx = 50 + rng() * 130;
+      const ry = 36 + rng() * 96;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(rng() * Math.PI);
+      const grad = ctx.createRadialGradient(0, 0, 14, 0, 0, Math.max(rx, ry));
+      const isGold = i % 2 === 0;
+      grad.addColorStop(
+        0,
+        isGold ? 'rgba(248, 224, 146, 0.34)' : 'rgba(164, 212, 152, 0.30)',
+      );
+      grad.addColorStop(0.65, isGold ? 'rgba(252, 236, 178, 0.14)' : 'rgba(182, 222, 170, 0.12)');
+      grad.addColorStop(1, 'rgba(255, 253, 245, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Warm sunlit golden-meadow outer rim bevel
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(size * 0.5, size * 0.5, size * 0.475, 0, Math.PI * 2);
+    ctx.lineWidth = 34;
+    ctx.strokeStyle = 'rgba(232, 216, 158, 0.52)';
+    ctx.stroke();
+    ctx.restore();
+
+    // Crisp sunny stipple
+    for (let i = 0; i < 700; i++) {
+      ctx.fillStyle =
+        rng() > 0.5 ? 'rgba(222, 198, 122, 0.14)' : 'rgba(148, 194, 138, 0.13)';
+      ctx.fillRect(rng() * size, rng() * size, 2, 2);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  cachedSummerGroundTex = tex;
+  return tex;
+}
+
+let cachedAutumnGroundTex: THREE.CanvasTexture | null = null;
+/**
+ * Autumn ground texture: warm parchment paper with ochre & terracotta watercolor washes,
+ * tiny resting ink-outlined fallen autumn leaves, and cozy russet rim bevel.
+ */
+export function getAutumnGroundTexture(): THREE.CanvasTexture {
+  if (cachedAutumnGroundTex) return cachedAutumnGroundTex;
+  const size = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#faf3e9';
+    ctx.fillRect(0, 0, size, size);
+    const rng = createRng(9915);
+
+    for (let i = 0; i < 44; i++) {
+      const ang = rng() * Math.PI * 2;
+      const dist = Math.sqrt(rng()) * (size * 0.42);
+      const cx = size * 0.5 + Math.cos(ang) * dist;
+      const cy = size * 0.5 + Math.sin(ang) * dist;
+      const rx = 46 + rng() * 124;
+      const ry = 28 + rng() * 90;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(rng() * Math.PI);
+      const grad = ctx.createRadialGradient(0, 0, 12, 0, 0, Math.max(rx, ry));
+      const mode = i % 3;
+      grad.addColorStop(
+        0,
+        mode === 0
+          ? 'rgba(232, 162, 98, 0.34)'
+          : mode === 1
+            ? 'rgba(208, 118, 86, 0.28)'
+            : 'rgba(235, 196, 120, 0.32)',
+      );
+      grad.addColorStop(1, 'rgba(250, 243, 233, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Warm ochre-amber outer rim bevel
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(size * 0.5, size * 0.5, size * 0.475, 0, Math.PI * 2);
+    ctx.lineWidth = 34;
+    ctx.strokeStyle = 'rgba(216, 158, 108, 0.52)';
+    ctx.stroke();
+    ctx.restore();
+
+    // Resting hand-sketched fallen autumn leaves
+    const leafColors = ['#df7b42', '#c8503c', '#e6ad49', '#b8623d'];
+    for (let i = 0; i < 82; i++) {
+      const ang = rng() * Math.PI * 2;
+      const dist = Math.sqrt(rng()) * (size * 0.44);
+      const lx = size * 0.5 + Math.cos(ang) * dist;
+      const ly = size * 0.5 + Math.sin(ang) * dist;
+      ctx.save();
+      ctx.translate(lx, ly);
+      ctx.rotate(rng() * Math.PI * 2);
+      ctx.fillStyle = leafColors[i % leafColors.length];
+      ctx.strokeStyle = 'rgba(30, 29, 32, 0.48)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(0, -8);
+      ctx.quadraticCurveTo(7, -2, 0, 8);
+      ctx.quadraticCurveTo(-7, -2, 0, -8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  cachedAutumnGroundTex = tex;
+  return tex;
+}
+
+let cachedSakuraPetalTex: THREE.CanvasTexture | null = null;
+/** Crisp notched pink sakura cherry blossom petal with hand-drawn charcoal ink outline. */
+export function getSakuraPetalTexture(): THREE.CanvasTexture {
+  if (cachedSakuraPetalTex) return cachedSakuraPetalTex;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    ctx.translate(32, 32);
+    const grad = ctx.createLinearGradient(0, -22, 0, 22);
+    grad.addColorStop(0, '#ffe3ec');
+    grad.addColorStop(1, '#f49cb7');
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = CAROUSEL_INK;
+    ctx.lineWidth = 4.2;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, 22);
+    ctx.bezierCurveTo(-18, 12, -20, -14, -7, -22);
+    ctx.lineTo(0, -14);
+    ctx.lineTo(7, -22);
+    ctx.bezierCurveTo(20, -14, 18, 12, 0, 22);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedSakuraPetalTex = tex;
+  return tex;
+}
+
+let cachedAutumnLeafTex: THREE.CanvasTexture | null = null;
+/** Crisp hand-drawn autumn leaf silhouette with ink outline and center vein. */
+export function getAutumnLeafTexture(): THREE.CanvasTexture {
+  if (cachedAutumnLeafTex) return cachedAutumnLeafTex;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    ctx.translate(32, 32);
+    const grad = ctx.createLinearGradient(-16, -22, 16, 22);
+    grad.addColorStop(0, '#f0b24a');
+    grad.addColorStop(0.55, '#e2743b');
+    grad.addColorStop(1, '#be4434');
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = CAROUSEL_INK;
+    ctx.lineWidth = 4;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, -24);
+    ctx.lineTo(7, -10);
+    ctx.lineTo(22, -12);
+    ctx.lineTo(13, 2);
+    ctx.lineTo(18, 14);
+    ctx.lineTo(4, 11);
+    ctx.lineTo(0, 24);
+    ctx.lineTo(-4, 11);
+    ctx.lineTo(-18, 14);
+    ctx.lineTo(-13, 2);
+    ctx.lineTo(-22, -12);
+    ctx.lineTo(-7, -10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(0, -14);
+    ctx.lineTo(0, 18);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedAutumnLeafTex = tex;
+  return tex;
+}
+
+let cachedSummerFireflyTex: THREE.CanvasTexture | null = null;
+/** Warm radiant golden sunlight mote / summer firefly glow sprite. */
+export function getSummerFireflyTexture(): THREE.CanvasTexture {
+  if (cachedSummerFireflyTex) return cachedSummerFireflyTex;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createRadialGradient(32, 32, 3, 32, 32, 30);
+    grad.addColorStop(0, 'rgba(255, 253, 224, 1)');
+    grad.addColorStop(0.38, 'rgba(255, 218, 108, 0.88)');
+    grad.addColorStop(0.75, 'rgba(246, 182, 72, 0.28)');
+    grad.addColorStop(1, 'rgba(246, 182, 72, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 64);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedSummerFireflyTex = tex;
+  return tex;
+}
+
+let cachedSketchStarTex: THREE.CanvasTexture | null = null;
+/** Hand-drawn twinkling 4-point sketchbook twilight star sprite. */
+export function getSketchStarTexture(): THREE.CanvasTexture {
+  if (cachedSketchStarTex) return cachedSketchStarTex;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    const glow = ctx.createRadialGradient(32, 32, 2, 32, 32, 28);
+    glow.addColorStop(0, 'rgba(255, 253, 232, 0.95)');
+    glow.addColorStop(0.42, 'rgba(255, 240, 184, 0.35)');
+    glow.addColorStop(1, 'rgba(255, 240, 184, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, 64, 64);
+
+    ctx.fillStyle = '#fffef4';
+    ctx.strokeStyle = 'rgba(30, 29, 32, 0.55)';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(32, 6);
+    ctx.quadraticCurveTo(35, 29, 58, 32);
+    ctx.quadraticCurveTo(35, 35, 32, 58);
+    ctx.quadraticCurveTo(29, 35, 6, 32);
+    ctx.quadraticCurveTo(29, 29, 32, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedSketchStarTex = tex;
+  return tex;
+}

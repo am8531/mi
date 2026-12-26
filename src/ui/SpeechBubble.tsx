@@ -39,7 +39,10 @@ export function SpeechBubble() {
     mailboxOpen ||
     inspectorOpen ||
     (isCarouselHud &&
-      (carousel.creatorDrawerOpen || Boolean(carousel.activeMailCard) || carousel.pineNotesOpen));
+      (carousel.creatorDrawerOpen ||
+        Boolean(carousel.activeMailCard) ||
+        carousel.pineNotesOpen ||
+        carousel.polaroidAlbumOpen));
 
   const displayText = formatCompanionSpeechText(speechText, isCarouselHud);
   const hasTransitionSpeech = isThinking && speechVisible && displayText.length > 0;

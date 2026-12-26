@@ -12,6 +12,7 @@ import {
   getCrayonFlowerTexture,
   getCupMotionArcTexture,
   getMailboxEnvelopeIconTexture,
+  resolveSeasonAtmosphereSpec,
 } from './carouselMaterials';
 import {
   ESPRESSO_INK,
@@ -32,6 +33,7 @@ import { useWorldStore, worldStore, type CanvasBridge } from '../store/worldStor
 import { worldEditStore } from '../store/worldEditStore';
 import { soundEngine } from '../audio/soundEngine';
 import { miWorldContinuity } from '../brain/miWorldContinuity';
+import { userAvatarState } from '../character/userAvatarState';
 import {
   buildOperationPaths,
   drawInkStroke,
@@ -1681,7 +1683,7 @@ function getPinnedNoteTexture(noteText: string): THREE.CanvasTexture {
 }
 
 function CarouselHalftonePineTree() {
-  const treeNotes = useCarouselStore().treeNotes;
+  const { treeNotes, season, twilightMode, era } = useCarouselStore();
   const outlineMat = useMemo(() => getCarouselOutlineMaterial(), []);
   const shadowTex = useMemo(() => getSoftContactShadowTexture(), []);
 
@@ -1698,7 +1700,6 @@ function CarouselHalftonePineTree() {
       halftoneStrength: 0.72,
       dotScale: UNIFIED_HALFTONE_DOT_SCALE,
     });
-    // Taller, sleeker evergreen proportions matching ep12_winter_world.png & ep12_07_t3_55.png
     const tiers = [
       buildJaggedPineConeGeo(1.14, 1.15),
       buildJaggedPineConeGeo(0.95, 1.08),
@@ -1708,6 +1709,12 @@ function CarouselHalftonePineTree() {
     ];
     return { pineMat: pMat, trunkMat: tMat, tierGeos: tiers };
   }, []);
+
+  useEffect(() => {
+    const spec = resolveSeasonAtmosphereSpec(season, twilightMode || era === 'twilight', era === 'white_void');
+    pineMat.uniforms.uBaseColor.value.set(spec.treeFoliageHex);
+    trunkMat.uniforms.uBaseColor.value.set(spec.treeTrunkHex);
+  }, [season, twilightMode, era, pineMat, trunkMat]);
 
   useEffect(() => {
     return () => {
@@ -1733,7 +1740,7 @@ function CarouselHalftonePineTree() {
       rotation={[0, -0.35, 0]}
       onPointerOver={(e) => {
         e.stopPropagation();
-        setHover(true, 'winter pine tree · tap to read or pin notes');
+        setHover(true, `${season} pine tree · tap to read or pin notes`);
       }}
       onPointerOut={() => setHover(false)}
       onClick={(e) => {
@@ -2659,6 +2666,10 @@ function CarouselShellCupsBallAndBlocks() {
         ballVelRef.current.set(throwVx, 2.2, throwVz);
         soundEngine.playBallKick();
         miWorldContinuity.recordBallMoved('user');
+        carouselLiveRef.pendingBallCatchAt = performance.now() + 560;
+        carouselLiveRef.pendingBallPasserPos[0] = userAvatarState.active ? userAvatarState.x : camera.position.x;
+        carouselLiveRef.pendingBallPasserPos[1] = 0;
+        carouselLiveRef.pendingBallPasserPos[2] = userAvatarState.active ? userAvatarState.z : camera.position.z;
         worldStore.recordPhysicalEvent('[user lifted and tossed the white halftone ball]');
         speakCarouselPropReaction('ball', 'surprised', { durationMs: 3200 });
       } else if (kind === 'block' && bIdx >= 0) {
@@ -3485,6 +3496,10 @@ function CarouselShellCupsBallAndBlocks() {
           ) + (Math.random() - 0.5) * 0.7;
           ballVelRef.current.set(Math.cos(ang) * 4.4, 3.4, Math.sin(ang) * 4.4);
           miWorldContinuity.recordBallMoved('user');
+          carouselLiveRef.pendingBallCatchAt = performance.now() + 580;
+          carouselLiveRef.pendingBallPasserPos[0] = userAvatarState.active ? userAvatarState.x : camera.position.x;
+          carouselLiveRef.pendingBallPasserPos[1] = 0;
+          carouselLiveRef.pendingBallPasserPos[2] = userAvatarState.active ? userAvatarState.z : camera.position.z;
           worldStore.anim.lookTarget = [ballPosRef.current.x, 0.28, ballPosRef.current.z];
           worldStore.recordPhysicalEvent('[user kicked the white halftone ball across the disc]');
           speakCarouselPropReaction('ball', 'happy', { durationMs: 3400 });
@@ -3605,6 +3620,302 @@ function CarouselShellCupsBallAndBlocks() {
 void _upAxis;
 
 // ============================================================================
+// 8b. Project Carousel 3D Paper Butterflies with Real Hat & Hand Perching (v5)
+// ============================================================================
+
+interface CarouselButterflyState {
+  phase: number;
+  orbitR: number;
+  centerX: number;
+  centerZ: number;
+  baseY: number;
+  speed: number;
+  x: number;
+  y: number;
+  z: number;
+  mode: 'roam' | 'approaching' | 'perched' | 'departing';
+  perchSlot: 'hat' | 'hand';
+  modeTimer: number;
+}
+
+const BUTTERFLY_WING_COLORS = ['#8ec6e8', '#f2cf78', '#f2a8be'] as const;
+
+function CarouselPaperButterflies() {
+  const { season, twilightMode, era } = useCarouselStore();
+  const groupRefs = useRef<Array<THREE.Group | null>>([null, null, null]);
+  const leftWingRefs = useRef<Array<THREE.Mesh | null>>([null, null, null]);
+  const rightWingRefs = useRef<Array<THREE.Mesh | null>>([null, null, null]);
+  const perchCooldownRef = useRef(12);
+
+  const statesRef = useRef<CarouselButterflyState[]>([
+    {
+      phase: 0.4,
+      orbitR: 1.55,
+      centerX: CAROUSEL_ANCHORS.garden[0] + 0.9,
+      centerZ: CAROUSEL_ANCHORS.garden[2] - 0.3,
+      baseY: 1.18,
+      speed: 0.72,
+      x: -2.2,
+      y: 1.2,
+      z: 1.1,
+      mode: 'roam',
+      perchSlot: 'hand',
+      modeTimer: 0,
+    },
+    {
+      phase: 2.3,
+      orbitR: 2.15,
+      centerX: 0.2,
+      centerZ: 0.4,
+      baseY: 1.48,
+      speed: 0.58,
+      x: 1.2,
+      y: 1.5,
+      z: -0.6,
+      mode: 'roam',
+      perchSlot: 'hat',
+      modeTimer: 0,
+    },
+    {
+      phase: 4.1,
+      orbitR: 1.8,
+      centerX: -0.8,
+      centerZ: -1.4,
+      baseY: 1.32,
+      speed: 0.66,
+      x: -1.4,
+      y: 1.3,
+      z: -1.8,
+      mode: 'roam',
+      perchSlot: 'hand',
+      modeTimer: 0,
+    },
+  ]);
+
+  const { wingGeo, bodyGeo, wingMats, inkMat } = useMemo(() => {
+    const shape = new THREE.Shape();
+    shape.moveTo(0, 0);
+    shape.bezierCurveTo(0.06, 0.08, 0.13, 0.06, 0.11, 0.005);
+    shape.bezierCurveTo(0.12, -0.05, 0.05, -0.08, 0, -0.015);
+    shape.closePath();
+    const wGeo = new THREE.ShapeGeometry(shape, 8);
+    const bGeo = new THREE.CapsuleGeometry(0.009, 0.055, 4, 6);
+    const mats = BUTTERFLY_WING_COLORS.map(
+      (hex) =>
+        new THREE.MeshBasicMaterial({
+          color: hex,
+          side: THREE.DoubleSide,
+          toneMapped: false,
+        }),
+    );
+    const iMat = new THREE.MeshBasicMaterial({ color: CAROUSEL_INK, toneMapped: false });
+    return { wingGeo: wGeo, bodyGeo: bGeo, wingMats: mats, inkMat: iMat };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      wingGeo.dispose();
+      bodyGeo.dispose();
+      wingMats.forEach((m) => m.dispose());
+      inkMat.dispose();
+      if (worldStore.anim.butterflyPerchOnMi !== 'none') {
+        worldStore.anim.butterflyPerchOnMi = 'none';
+      }
+      worldStore.anim.butterflyFocusPos = null;
+    };
+  }, [wingGeo, bodyGeo, wingMats, inkMat]);
+
+  const activeCount =
+    era === 'white_void'
+      ? 0
+      : twilightMode || era === 'twilight'
+        ? 1
+        : season === 'winter'
+          ? 1
+          : season === 'autumn'
+            ? 2
+            : 3;
+
+  useFrame(({ clock }, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.06);
+    const t = clock.getElapsedTime();
+    const anim = worldStore.anim;
+    const states = statesRef.current;
+
+    const miCalmStanding =
+      !anim.isMoving &&
+      !anim.isDrawing &&
+      !anim.isNapping &&
+      Math.hypot(anim.velocity[0], anim.velocity[1]) < 0.08;
+
+    let anyPerchedSlot: 'none' | 'hat' | 'hand' = 'none';
+    let focusX = 0;
+    let focusY = 0;
+    let focusZ = 0;
+    let hasFocus = false;
+
+    const anyPerchingNow = states.some((s) => s.mode !== 'roam');
+    if (!anyPerchingNow && activeCount > 0 && miCalmStanding) {
+      perchCooldownRef.current -= dt;
+      if (perchCooldownRef.current <= 0) {
+        perchCooldownRef.current = 18 + Math.random() * 14;
+        const chosen = states[0];
+        chosen.mode = 'approaching';
+        chosen.perchSlot = carouselLiveRef.yumiWearHat && Math.random() < 0.5 ? 'hat' : 'hand';
+        chosen.modeTimer = 0;
+      }
+    }
+
+    for (let i = 0; i < 3; i++) {
+      const grp = groupRefs.current[i];
+      if (!grp) continue;
+      if (i >= activeCount) {
+        grp.visible = false;
+        states[i].mode = 'roam';
+        continue;
+      }
+      grp.visible = true;
+      const st = states[i];
+
+      let targetX: number;
+      let targetY: number;
+      let targetZ: number;
+      let flapRate = 13.5 + i * 1.4;
+      let flapAmp = 0.78;
+
+      if (st.mode === 'approaching') {
+        if (!miCalmStanding) {
+          st.mode = 'departing';
+          st.modeTimer = 0;
+        }
+        const anchor = st.perchSlot === 'hat' ? anim.hatPerchWorldPos : anim.handPerchWorldPos;
+        targetX = anchor[0];
+        targetY = anchor[1] + 0.04;
+        targetZ = anchor[2];
+        const ease = 1 - Math.exp(-3.4 * dt);
+        st.x += (targetX - st.x) * ease;
+        st.y += (targetY - st.y) * ease;
+        st.z += (targetZ - st.z) * ease;
+        if (Math.hypot(targetX - st.x, targetY - st.y, targetZ - st.z) < 0.08) {
+          st.mode = 'perched';
+          st.modeTimer = 5.5 + Math.random() * 3.0;
+          worldStore.triggerTimedReaction('curious_headtilt', 4200, 'sparkle');
+        }
+        focusX = st.x;
+        focusY = st.y;
+        focusZ = st.z;
+        hasFocus = true;
+      } else if (st.mode === 'perched') {
+        const anchor = st.perchSlot === 'hat' ? anim.hatPerchWorldPos : anim.handPerchWorldPos;
+        st.x = anchor[0];
+        st.y = anchor[1] + 0.035;
+        st.z = anchor[2];
+        flapRate = 3.2;
+        flapAmp = 0.34;
+        anyPerchedSlot = st.perchSlot;
+        focusX = st.x;
+        focusY = st.y;
+        focusZ = st.z;
+        hasFocus = true;
+        st.modeTimer -= dt;
+        if (!miCalmStanding || st.modeTimer <= 0) {
+          st.mode = 'departing';
+          st.modeTimer = 1.2;
+        }
+      } else if (st.mode === 'departing') {
+        st.modeTimer -= dt;
+        st.y += dt * 0.95;
+        st.x += Math.cos(t * 2.1 + st.phase) * dt * 0.85;
+        st.z += Math.sin(t * 2.1 + st.phase) * dt * 0.85;
+        flapRate = 17.5;
+        flapAmp = 0.88;
+        if (st.modeTimer <= 0) {
+          st.mode = 'roam';
+        }
+      } else {
+        st.phase += dt * st.speed;
+        targetX = st.centerX + Math.sin(st.phase) * st.orbitR;
+        targetZ = st.centerZ + Math.sin(st.phase * 2.0) * (st.orbitR * 0.58);
+        targetY = st.baseY + Math.sin(st.phase * 2.7 + i) * 0.28;
+        const ease = 1 - Math.exp(-4.2 * dt);
+        const prevX = st.x;
+        const prevZ = st.z;
+        st.x += (targetX - st.x) * ease;
+        st.y += (targetY - st.y) * ease;
+        st.z += (targetZ - st.z) * ease;
+        const vx = st.x - prevX;
+        const vz = st.z - prevZ;
+        if (vx * vx + vz * vz > 1e-6) {
+          grp.rotation.y = Math.atan2(vx, vz);
+        }
+      }
+
+      grp.position.set(st.x, st.y, st.z);
+      const flap = Math.sin(t * flapRate + i * 1.9) * flapAmp;
+      const lw = leftWingRefs.current[i];
+      const rw = rightWingRefs.current[i];
+      if (lw) lw.rotation.y = -0.35 - flap;
+      if (rw) rw.rotation.y = 0.35 + flap;
+    }
+
+    anim.butterflyPerchOnMi = anyPerchedSlot;
+    if (hasFocus) {
+      if (!anim.butterflyFocusPos) {
+        anim.butterflyFocusPos = [focusX, focusY, focusZ];
+      } else {
+        anim.butterflyFocusPos[0] = focusX;
+        anim.butterflyFocusPos[1] = focusY;
+        anim.butterflyFocusPos[2] = focusZ;
+      }
+    } else if (anim.butterflyFocusPos) {
+      anim.butterflyFocusPos = null;
+    }
+  });
+
+  if (activeCount === 0) return null;
+
+  return (
+    <group name="carousel_paper_butterflies">
+      {[0, 1, 2].map((idx) => (
+        <group
+          key={`cbutt_${idx}`}
+          ref={(el) => {
+            groupRefs.current[idx] = el;
+          }}
+          onClick={(e) => {
+            if (worldStore.getState().drawMode || e.delta > 6) return;
+            e.stopPropagation();
+            soundEngine.unlock();
+            soundEngine.playGiggleBoop();
+            const st = statesRef.current[idx];
+            st.mode = 'departing';
+            st.modeTimer = 1.25;
+            worldStore.triggerTimedReaction('giggling_squint', 2600, 'sparkle');
+          }}
+        >
+          <mesh geometry={bodyGeo} material={inkMat} rotation={[Math.PI * 0.42, 0, 0]} />
+          <mesh
+            ref={(el) => {
+              rightWingRefs.current[idx] = el;
+            }}
+            geometry={wingGeo}
+            material={wingMats[idx]}
+          />
+          <mesh
+            ref={(el) => {
+              leftWingRefs.current[idx] = el;
+            }}
+            geometry={wingGeo}
+            material={wingMats[idx]}
+            scale={[-1, 1, 1]}
+          />
+        </group>
+      ))}
+    </group>
+  );
+}
+
+// ============================================================================
 // 9. Master Canonical Project Carousel World Props Group
 //    (Ko-fi stone & flower names completely removed!)
 // ============================================================================
@@ -3623,6 +3934,7 @@ export function CarouselCanonicalProps() {
       <CarouselAmberLantern />
       <CarouselMailbox />
       <CarouselShellCupsBallAndBlocks />
+      <CarouselPaperButterflies />
     </group>
   );
 }

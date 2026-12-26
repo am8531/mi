@@ -1464,6 +1464,20 @@ export function ChibiCharacter() {
       miGazeIsOnAvatar = true;
       rawGazeSource = 'user_avatar';
     } else if (
+      carouselLiveRef.shootingStarActive &&
+      !walkingNow &&
+      !isUserEngagedInChat &&
+      !anim.isDrawing &&
+      !anim.isNapping
+    ) {
+      _gazeWorldTuple[0] = carouselLiveRef.shootingStarPos[0];
+      _gazeWorldTuple[1] = carouselLiveRef.shootingStarPos[1];
+      _gazeWorldTuple[2] = carouselLiveRef.shootingStarPos[2];
+      rawLookPoint = _gazeWorldTuple;
+      immediateGaze = true;
+      shouldLingerGaze = true;
+      rawGazeSource = 'look_target';
+    } else if (
       ballPursuitActive &&
       bTrack &&
       !walkingNow &&
@@ -2541,6 +2555,7 @@ export function ChibiCharacter() {
       speechCharIndex: anim.speechCharIndex,
       isConversing: isUserEngagedInChat,
       isTrackingMovingTarget:
+        carouselLiveRef.shootingStarActive ||
         ballPursuitActive ||
         anim.liveGazeSource === 'butterfly' ||
         anim.liveGazeSource === 'butterfly_perch' ||
@@ -2549,8 +2564,11 @@ export function ChibiCharacter() {
         carouselLiveRef.userDraggingProp ||
         ballRecoilOut.blend > 0.05,
       isWinterBreeze:
-        carouselLiveRef.enabled &&
-        (carouselLiveRef.era === 'ep12_winter' || carouselLiveRef.era === 'twilight'),
+        (carouselLiveRef.enabled &&
+          (carouselLiveRef.season === 'winter' ||
+            carouselLiveRef.season === 'autumn' ||
+            carouselLiveRef.twilightMode ||
+            nowPerfMs < carouselLiveRef.windGustUntil)),
 
       cloakStyle: carouselLiveRef.enabled ? 'split' : storeState.settings.cloakStyle,
       wearHat: effectiveWearHat,

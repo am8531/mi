@@ -5,6 +5,7 @@ import { miBondStore } from '../brain/miEpisodicDistiller';
 import { miWorldContinuity } from '../brain/miWorldContinuity';
 
 export type CarouselEra = 'ep12_winter' | 'daylight_void' | 'white_void' | 'twilight';
+export type CarouselSeason = 'winter' | 'spring' | 'summer' | 'autumn';
 export type CarouselCarriedObject = 'none' | 'ball' | 'block' | 'lantern' | 'watering_can';
 export type CarouselCarryEffortPhase = 'none' | 'squat_grab' | 'holding' | 'windup_throw';
 
@@ -61,9 +62,17 @@ export interface CarouselTicTacToeState {
 export interface CarouselWorldState {
   /** Master toggle for faithful Project Carousel world & HUD (100% reversible). */
   enabled: boolean;
-  /** Default: Ep 12 Winter ("Tomorrow") with snow, footprints, pine tree, mirror, lantern, gazebo & garden. */
+  /** Internal atmosphere era synced cleanly from season + twilightMode (keeps neural/audio parity). */
   era: CarouselEra;
-  /** Ep 1 optional top-right "YUMI · Active" card toggle. */
+  /** Active world season: winter, spring, summer, or autumn. */
+  season: CarouselSeason;
+  /** Starry twilight lighting toggle available across all 4 seasons. */
+  twilightMode: boolean;
+  /** Live back-and-forth catch rally count with Mi. */
+  catchRallyCount: number;
+  /** True when the Sketchbook Polaroid Album modal is open. */
+  polaroidAlbumOpen: boolean;
+  /** Optional top-right mood status card toggle. */
   showEp1StatusCard: boolean;
   /** Toggle to reveal the legacy Meadow HUD at any time. */
   showLegacyHud: boolean;
@@ -256,8 +265,20 @@ export function pickYumiTicTacToeMove(board: ReadonlyArray<'' | 'X' | 'O'>): num
 export const carouselLiveRef = {
   enabled: true,
   era: 'ep12_winter' as CarouselEra,
+  season: 'winter' as CarouselSeason,
+  twilightMode: false,
   yumiWearHat: false,
   hasActiveMail: false,
+  /** Live interactive sky wind-gust impulse (swirls seasonal particles & flutters Mi's hair/bow). */
+  windGustStrength: 0,
+  windGustUntil: 0,
+  /** Live twilight shooting star tracker so Mi gazes up & makes a wish as it arcs across the sky. */
+  shootingStarActive: false,
+  shootingStarPos: [0, 5.2, -9.5] as [number, number, number],
+  /** Live 2-way Catch co-play rally counter & timestamp when user passed the ball toward Mi. */
+  catchRallyCount: 0,
+  pendingBallCatchAt: 0,
+  pendingBallPasserPos: [0, 0, 3.6] as [number, number, number],
   /** Timestamp (performance.now()) until which orbiting yellow dizzy stars + @ @ eyes show. */
   yumiDizzyUntil: 0,
   /** Timestamp until which Yumi shows closed-eye peeking blush (`— —`, Short "Cheater"). */
@@ -312,7 +333,7 @@ export const carouselLiveRef = {
 function loadPersisted(): Partial<
   Pick<
     CarouselWorldState,
-    'enabled' | 'era' | 'showEp1StatusCard' | 'showLegacyHud' | 'yumiWearHat' | 'treeNotes'
+    'enabled' | 'era' | 'season' | 'twilightMode' | 'showEp1StatusCard' | 'showLegacyHud' | 'yumiWearHat' | 'treeNotes'
   >
 > {
   if (typeof window === 'undefined' || !window.localStorage) return {};
@@ -327,6 +348,13 @@ function loadPersisted(): Partial<
       parsed.era === 'twilight'
         ? parsed.era
         : undefined;
+    const season =
+      parsed.season === 'winter' ||
+      parsed.season === 'spring' ||
+      parsed.season === 'summer' ||
+      parsed.season === 'autumn'
+        ? parsed.season
+        : undefined;
     const treeNotes = Array.isArray(parsed.treeNotes)
       ? parsed.treeNotes
           .filter((n): n is string => typeof n === 'string' && n.trim().length > 0)
@@ -335,6 +363,8 @@ function loadPersisted(): Partial<
     return {
       enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : undefined,
       era,
+      season,
+      twilightMode: typeof parsed.twilightMode === 'boolean' ? parsed.twilightMode : undefined,
       showEp1StatusCard:
         typeof parsed.showEp1StatusCard === 'boolean' ? parsed.showEp1StatusCard : undefined,
       showLegacyHud:
@@ -354,9 +384,18 @@ class CarouselStore {
 
   constructor() {
     const saved = loadPersisted();
+    const initSeason: CarouselSeason = saved.season ?? 'winter';
+    const initTwilight = saved.twilightMode ?? (saved.era === 'twilight');
+    const initEra: CarouselEra =
+      saved.era ??
+      (initTwilight ? 'twilight' : initSeason === 'winter' ? 'ep12_winter' : 'daylight_void');
     this.state = {
       enabled: saved.enabled ?? true,
-      era: saved.era ?? 'ep12_winter',
+      era: initEra,
+      season: initSeason,
+      twilightMode: initTwilight,
+      catchRallyCount: 0,
+      polaroidAlbumOpen: false,
       showEp1StatusCard: saved.showEp1StatusCard ?? false,
       showLegacyHud: saved.showLegacyHud ?? false,
       yumiWearHat: saved.yumiWearHat ?? false,
@@ -372,8 +411,8 @@ class CarouselStore {
         shuffleSeq: 0,
       },
       ticTacToe: {
-        // Seed with a quiet mid-game Ep 6 board so the ground grid immediately reads like Project Carousel
-        board: ['X', '', 'O', '', 'X', '', '', '', ''],
+        // Clean empty 3x3 ground grid ready for a fresh match!
+        board: ['', '', '', '', '', '', '', '', ''],
         turn: 'X',
         winner: '',
         extraOutsideO: false,
@@ -391,6 +430,8 @@ class CarouselStore {
     };
     carouselLiveRef.enabled = this.state.enabled;
     carouselLiveRef.era = this.state.era;
+    carouselLiveRef.season = this.state.season;
+    carouselLiveRef.twilightMode = this.state.twilightMode;
     carouselLiveRef.yumiWearHat = this.state.yumiWearHat;
     carouselLiveRef.hasActiveMail = Boolean(this.state.activeMailCard);
     carouselLiveRef.creatorDrawerOpen = this.state.creatorDrawerOpen;
@@ -410,6 +451,9 @@ class CarouselStore {
     this.state = { ...this.state, ...patch };
     carouselLiveRef.enabled = this.state.enabled;
     carouselLiveRef.era = this.state.era;
+    carouselLiveRef.season = this.state.season;
+    carouselLiveRef.twilightMode = this.state.twilightMode;
+    carouselLiveRef.catchRallyCount = this.state.catchRallyCount;
     carouselLiveRef.yumiWearHat = this.state.yumiWearHat;
     carouselLiveRef.hasActiveMail = Boolean(this.state.activeMailCard);
     carouselLiveRef.creatorDrawerOpen = this.state.creatorDrawerOpen;
@@ -420,6 +464,8 @@ class CarouselStore {
           JSON.stringify({
             enabled: this.state.enabled,
             era: this.state.era,
+            season: this.state.season,
+            twilightMode: this.state.twilightMode,
             showEp1StatusCard: this.state.showEp1StatusCard,
             showLegacyHud: this.state.showLegacyHud,
             yumiWearHat: this.state.yumiWearHat,
@@ -438,8 +484,56 @@ class CarouselStore {
   }
 
   public setEra(era: CarouselEra): void {
-    this.commit({ era }, true);
+    const nextSeason: CarouselSeason =
+      era === 'ep12_winter' ? 'winter' : this.state.season;
+    const nextTwilight = era === 'twilight';
+    this.commit({ era, season: nextSeason, twilightMode: nextTwilight }, true);
     soundEngine.setEraAudioProfile(era);
+  }
+
+  public setSeason(season: CarouselSeason): void {
+    const nextEra: CarouselEra = this.state.twilightMode
+      ? 'twilight'
+      : season === 'winter'
+        ? 'ep12_winter'
+        : 'daylight_void';
+    this.commit({ season, era: nextEra }, true);
+    soundEngine.setEraAudioProfile(nextEra);
+  }
+
+  public setTwilightMode(twilightMode: boolean): void {
+    const nextEra: CarouselEra = twilightMode
+      ? 'twilight'
+      : this.state.season === 'winter'
+        ? 'ep12_winter'
+        : 'daylight_void';
+    this.commit({ twilightMode, era: nextEra }, true);
+    soundEngine.setEraAudioProfile(nextEra);
+  }
+
+  public triggerWindGust(strength = 1.0, durationMs = 2400): void {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    carouselLiveRef.windGustStrength = Math.max(0.4, Math.min(1.6, strength));
+    carouselLiveRef.windGustUntil = Math.max(carouselLiveRef.windGustUntil, now + durationMs);
+  }
+
+  public bumpCatchRally(): number {
+    const next = this.state.catchRallyCount + 1;
+    this.commit({ catchRallyCount: next });
+    return next;
+  }
+
+  public resetCatchRally(): void {
+    if (this.state.catchRallyCount === 0) return;
+    this.commit({ catchRallyCount: 0 });
+  }
+
+  public setPolaroidAlbumOpen(polaroidAlbumOpen: boolean): void {
+    this.commit({
+      polaroidAlbumOpen,
+      activeMailCard: polaroidAlbumOpen ? null : this.state.activeMailCard,
+      pineNotesOpen: polaroidAlbumOpen ? false : this.state.pineNotesOpen,
+    });
   }
 
   public setShowEp1StatusCard(showEp1StatusCard: boolean): void {

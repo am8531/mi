@@ -1,7 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { LiveGazeSourceKind } from '../types';
 import { worldStore } from '../store/worldStore';
-import { carouselLiveRef, carouselStore, type CarouselEra } from '../store/carouselStore';
+import {
+  carouselLiveRef,
+  carouselStore,
+  type CarouselEra,
+  type CarouselSeason,
+} from '../store/carouselStore';
 import { miWorldModel, type WorldObjectPerception } from '../brain/miWorldModel';
 import { miFirstPersonVision } from '../brain/miFirstPersonVision';
 import { userAvatarState } from './userAvatarState';
@@ -48,6 +53,9 @@ export interface GazeFocusResolverInput {
   cameraFocusMode: string;
   carouselEnabled: boolean;
   carouselEra: CarouselEra;
+  carouselSeason?: CarouselSeason;
+  carouselTwilight?: boolean;
+  shootingStarActive?: boolean;
   userAvatarActive: boolean;
   userAvatarFirstPerson: boolean;
   visionPrimaryFocusLabel: string | null;
@@ -213,16 +221,28 @@ export function resolveLiveGazeFocus(input: GazeFocusResolverInput): LiveGazeFoc
     return { verb: 'watching', label: 'your drawing', category: 'drawing', locked: true };
   }
 
-  // 3. Sky / Snow / Moon upward gaze
+  if (input.shootingStarActive) {
+    return { verb: 'watching', label: 'shooting star', category: 'world', locked: true };
+  }
+
+  // 3. Sky / Snow / Petals / Leaves / Starry Twilight upward gaze
   if (input.gazePoint[1] >= 2.45) {
+    const isTwilight = Boolean(input.carouselTwilight || input.carouselEra === 'twilight');
+    const season = input.carouselSeason ?? (input.carouselEra === 'ep12_winter' ? 'winter' : undefined);
     const skyLabel =
-      input.carouselEnabled && input.carouselEra === 'ep12_winter'
-        ? 'falling snow'
-        : input.carouselEnabled && input.carouselEra === 'twilight'
-          ? 'twilight sky'
-          : input.carouselEnabled && input.carouselEra === 'white_void'
-            ? 'blank white sky'
-            : 'hand-drawn sky';
+      input.carouselEnabled && input.carouselEra === 'white_void'
+        ? 'blank white sky'
+        : input.carouselEnabled && isTwilight
+          ? 'starry twilight sky'
+          : input.carouselEnabled && season === 'spring'
+            ? 'cherry petals'
+            : input.carouselEnabled && season === 'summer'
+              ? 'summer sky'
+              : input.carouselEnabled && season === 'autumn'
+                ? 'falling autumn leaves'
+                : input.carouselEnabled && season === 'winter'
+                  ? 'falling snow'
+                  : 'hand-drawn sky';
     return {
       verb: 'looking at',
       label: skyLabel,
@@ -282,9 +302,17 @@ export function resolveLiveGazeFocus(input: GazeFocusResolverInput): LiveGazeFoc
   if (input.isMoving) {
     return { verb: 'looking at', label: 'path ahead', category: 'world', locked: false };
   }
+  const seasonFallbackLabel =
+    input.carouselSeason === 'spring'
+      ? 'blossom meadow'
+      : input.carouselSeason === 'summer'
+        ? 'sunlit meadow'
+        : input.carouselSeason === 'autumn'
+          ? 'autumn clearing'
+          : 'the snowy disc';
   return {
     verb: 'looking at',
-    label: input.carouselEnabled ? 'the snowy disc' : 'paper meadow',
+    label: input.carouselEnabled ? seasonFallbackLabel : 'paper meadow',
     category: 'world',
     locked: false,
   };
@@ -333,6 +361,9 @@ export function readLiveGazeFocusSnapshot(): LiveGazeFocusState {
     cameraFocusMode: st.cameraFocus,
     carouselEnabled: carouselLiveRef.enabled,
     carouselEra: cs.era,
+    carouselSeason: cs.season,
+    carouselTwilight: cs.twilightMode,
+    shootingStarActive: carouselLiveRef.shootingStarActive,
     userAvatarActive: userAvatarState.active,
     userAvatarFirstPerson: st.cameraFocus === 'first_person',
     visionPrimaryFocusLabel: vSnap.primaryFocus?.label ?? null,

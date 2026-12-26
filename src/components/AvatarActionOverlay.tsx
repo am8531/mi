@@ -335,7 +335,10 @@ export function AvatarActionOverlay() {
     activeDrawer === 'none' &&
     !(
       isCarouselHud &&
-      (carousel.creatorDrawerOpen || Boolean(carousel.activeMailCard) || carousel.pineNotesOpen)
+      (carousel.creatorDrawerOpen ||
+        Boolean(carousel.activeMailCard) ||
+        carousel.pineNotesOpen ||
+        carousel.polaroidAlbumOpen)
     );
 
   if (!showBar) return null;

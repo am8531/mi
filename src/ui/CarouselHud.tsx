@@ -16,6 +16,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CupSoda,
+  Download,
   Eye,
   EyeOff,
   Flame,
@@ -25,8 +26,11 @@ import {
   Grid3X3,
   Hand,
   Heart,
+  Images,
+  Leaf,
   Mail,
   Menu,
+  Moon,
   Move,
   Music,
   PenTool,
@@ -35,8 +39,11 @@ import {
   RotateCcw,
   Settings,
   SlidersHorizontal,
+  Snowflake,
   Sparkles,
+  Sun,
   Tag,
+  Trash2,
   Upload,
   UserX,
   Users,
@@ -48,8 +55,18 @@ import {
   CAROUSEL_ANCHORS,
   carouselStore,
   useCarouselStore,
-  type CarouselEra,
+  type CarouselSeason,
 } from '../store/carouselStore';
+import {
+  composePolaroidCaption,
+  formatSeasonTag,
+  miPolaroidAlbum,
+  pickPolaroidShutterReaction,
+  renderFramedPolaroidDataUrl,
+  usePolaroidAlbum,
+  type PolaroidSnapshot,
+} from '../store/miPolaroidAlbum';
+import { miBondStore } from '../brain/miEpisodicDistiller';
 import { useWorldStore, worldStore } from '../store/worldStore';
 import { worldEditStore } from '../store/worldEditStore';
 import { miTuneStore, useMiTuneConfig } from '../config/miTuneConfig';
@@ -84,15 +101,16 @@ import {
   type CarouselDialogueMood,
 } from '../brain/carouselDialogueBank';
 
-const ERA_OPTIONS: ReadonlyArray<{
-  id: CarouselEra;
+const SEASON_OPTIONS: ReadonlyArray<{
+  id: CarouselSeason;
   label: string;
   sub: string;
+  dot: string;
 }> = [
-  { id: 'ep12_winter', label: 'Ep 12 Winter', sub: 'snow · pine · mirror · lantern' },
-  { id: 'daylight_void', label: 'Daylight Void', sub: 'pure white · sketchy sun' },
-  { id: 'white_void', label: 'White Void', sub: 'ep 7 · nothing here' },
-  { id: 'twilight', label: 'Twilight', sub: 'indigo sky · warm lantern' },
+  { id: 'winter', label: 'Winter', sub: 'soft snow · frosty pine', dot: '#9ec5e8' },
+  { id: 'spring', label: 'Spring', sub: 'sakura petals · blooms', dot: '#f3a4be' },
+  { id: 'summer', label: 'Summer', sub: 'warm gold · firefly dusk', dot: '#f2c14e' },
+  { id: 'autumn', label: 'Autumn', sub: 'amber leaves · crisp air', dot: '#d97a3a' },
 ];
 
 const CAMERA_LABELS = {
@@ -161,8 +179,12 @@ export function CarouselHud() {
   const heldProp = useWorldStore((s) => s.heldProp);
   const liveMood = useLiveSyncedMood();
   const liveGaze = useLiveGazeFocus(
-    activeDrawer === 'none' && !drawMode && !carousel.creatorDrawerOpen,
+    activeDrawer === 'none' &&
+      !drawMode &&
+      !carousel.creatorDrawerOpen &&
+      !carousel.polaroidAlbumOpen,
   );
+  const polaroids = usePolaroidAlbum();
   const portableLanternCarried = useWorldStore((s) => s.portableLanternCarried);
   const carouselActive = useWorldStore((s) => s.carouselSpinning || s.carouselWinding);
   const statusError = useWorldStore((s) => s.statusError);
@@ -185,6 +207,8 @@ export function CarouselHud() {
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
   const [musicBusySlot, setMusicBusySlot] = useState<CustomMusicSlot | null>(null);
   const [musicNotice, setMusicNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [polaroidFlash, setPolaroidFlash] = useState(false);
+  const [latestPolaroid, setLatestPolaroid] = useState<PolaroidSnapshot | null>(null);
 
   const customMusic = useSyncExternalStore(
     (onChange) => soundEngine.subscribeCustomMusic(onChange),
@@ -196,9 +220,18 @@ export function CarouselHud() {
   const prevPromptRef = useRef(doodlePrompt);
   const defaultAudioInputRef = useRef<HTMLInputElement | null>(null);
   const carouselAudioInputRef = useRef<HTMLInputElement | null>(null);
+  const polaroidToastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (polaroidToastTimerRef.current !== null) {
+        window.clearTimeout(polaroidToastTimerRef.current);
+      }
+    };
+  }, []);
 
   const isTurnActive = isThinking || isChatBusy;
-  const anySystemModalOpen = activeDrawer !== 'none' || drawMode;
+  const anySystemModalOpen = activeDrawer !== 'none' || drawMode || carousel.polaroidAlbumOpen;
 
   const resolvedTeachCanvas: 'easel' | 'floor' =
     lastActiveCanvas === 'easel' && easelDataUrl
@@ -315,18 +348,151 @@ export function CarouselHud() {
     speakSyncedHudReaction('garden', 'happy', 3800);
   };
 
-  const handleSelectEra = (era: CarouselEra) => {
+  const handleSelectSeason = (season: CarouselSeason) => {
     soundEngine.unlock();
-    carouselStore.setEra(era);
-    if (era === 'white_void') {
-      speakSyncedHudReaction('snow_and_edge', 'sad', 4400);
-    } else if (era === 'ep12_winter') {
-      speakSyncedHudReaction('snow_and_edge', 'curious', 3600);
-    } else if (era === 'twilight') {
-      speakSyncedHudReaction('lantern', 'happy', 3800);
+    soundEngine.playPaperPop();
+    carouselStore.setSeason(season);
+    if (season === 'spring') {
+      worldStore.triggerTimedReaction('beaming_joy', 3800, 'sparkle');
+      carouselStore.triggerYumiCheering(1500);
+      worldStore.speakReaction(
+        {
+          text: 'ooh, cherry blossom petals!! everything feels so soft and pink.',
+          mood: 'happy',
+          gesture: 'wave',
+          hearts: true,
+          durationMs: 4000,
+        },
+        'user',
+      );
+    } else if (season === 'summer') {
+      worldStore.triggerTimedReaction('playful_spark', 3600, 'sparkle');
+      worldStore.speakReaction(
+        {
+          text: 'warm golden afternoon~ wanna toss the grey ball or watch butterflies?',
+          mood: 'happy',
+          gesture: 'tilt',
+          hearts: false,
+          durationMs: 4000,
+        },
+        'user',
+      );
+    } else if (season === 'autumn') {
+      worldStore.triggerTimedReaction('gentle_smile', 3600, 'music');
+      worldStore.speakReaction(
+        {
+          text: 'crisp autumn leaves tumbling down... these amber colors suit my cloak.',
+          mood: 'happy',
+          gesture: 'tilt',
+          hearts: false,
+          durationMs: 4000,
+        },
+        'user',
+      );
     } else {
-      speakSyncedHudReaction('snow_and_edge', 'happy', 3600);
+      speakSyncedHudReaction('snow_and_edge', 'curious', 3600);
     }
+  };
+
+  const handleToggleTwilight = () => {
+    soundEngine.unlock();
+    soundEngine.playPaperPop();
+    const next = !carousel.twilightMode;
+    carouselStore.setTwilightMode(next);
+    if (next) {
+      worldStore.triggerTimedReaction('wide_wonder', 3800, 'sparkle');
+      worldStore.speakReaction(
+        {
+          text: 'starry twilight... tap the sky to sketch your own stars, or watch for a shooting star.',
+          mood: 'curious',
+          gesture: 'tilt',
+          hearts: false,
+          durationMs: 4400,
+        },
+        'user',
+      );
+    } else {
+      worldStore.triggerTimedReaction('gentle_smile', 3400, 'none');
+      worldStore.speakReaction(
+        {
+          text: "daylight's back! tap the sky if you want to stir a soft breeze.",
+          mood: 'happy',
+          gesture: 'none',
+          hearts: false,
+          durationMs: 3800,
+        },
+        'user',
+      );
+    }
+  };
+
+  const handleDownloadPolaroid = (snap: PolaroidSnapshot) => {
+    const link = document.createElement('a');
+    link.href = snap.dataUrl;
+    link.download = `mi-polaroid-${snap.season}${snap.twilight ? '-twilight' : ''}-${snap.id}.jpg`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const handleSnapPolaroid = () => {
+    soundEngine.unlock();
+    soundEngine.playShutterClick();
+    setPolaroidFlash(true);
+    window.setTimeout(() => setPolaroidFlash(false), 210);
+
+    const cs = carouselStore.getSnapshot();
+    const canvas = document.querySelector('canvas');
+    const caption = composePolaroidCaption({
+      season: cs.season,
+      twilight: cs.twilightMode,
+      mood: liveMood.dominant,
+      activity: worldStore.anim.autonomousActivityLabel,
+      catchRally: cs.catchRallyCount,
+    });
+    const seasonLabel = formatSeasonTag(cs.season, cs.twilightMode);
+    const dataUrl = canvas ? renderFramedPolaroidDataUrl(canvas, { caption, seasonLabel }) : null;
+
+    if (dataUrl) {
+      const saved = miPolaroidAlbum.addSnapshot({
+        dataUrl,
+        caption,
+        season: cs.season,
+        twilight: cs.twilightMode,
+        mood: liveMood.dominant,
+      });
+      setLatestPolaroid(saved);
+      if (polaroidToastTimerRef.current !== null) {
+        window.clearTimeout(polaroidToastTimerRef.current);
+      }
+      polaroidToastTimerRef.current = window.setTimeout(() => {
+        setLatestPolaroid(null);
+      }, 6800);
+      worldStore.addMemory(`took a sketchbook polaroid in ${seasonLabel}`, 'fact');
+      worldStore.recordPhysicalEvent(`[user snapped a sketchbook Polaroid photo in ${seasonLabel}]`);
+      miBondStore.recordDrawingShared();
+    }
+
+    const react = pickPolaroidShutterReaction();
+    worldStore.anim.lookTarget = [0, 1.38, 3.8];
+    worldStore.triggerTimedReaction(
+      react.expression,
+      3600,
+      react.mood === 'surprised' ? 'exclaim' : 'sparkle',
+    );
+    if (react.cheerMs > 0) {
+      carouselStore.triggerYumiCheering(react.cheerMs);
+    }
+    worldStore.speakReaction(
+      {
+        text: react.line,
+        mood: react.mood === 'surprised' ? 'curious' : 'happy',
+        gesture: react.mood === 'surprised' ? 'tilt' : 'wave',
+        hearts: react.mood === 'happy',
+        durationMs: 3800,
+      },
+      'user',
+    );
   };
 
   const handleUploadCustomTrack = async (
@@ -383,7 +549,7 @@ export function CarouselHud() {
     carouselStore.openMailCard(list[nextIdx]);
   };
 
-  const isDarkSky = carousel.era === 'twilight';
+  const isDarkSky = carousel.twilightMode || carousel.era === 'twilight';
   const avatarEnabled = tuneCfg.avatar.avatarEnabled;
   const hasMobileActionBar =
     avatarEnabled || tuneCfg.avatar.showInteractionBarWhenAvatarOff;
@@ -401,7 +567,15 @@ export function CarouselHud() {
 
   return (
     <>
-      {/* 1. Optional Ep 1 Top-Right `YUMI · Active` Card (stacks cleanly under corner buttons on narrow phones, beside them on sm+) */}
+      {/* 0. Crisp Polaroid Shutter Flash Overlay */}
+      {polaroidFlash && (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 z-[70] pointer-events-none bg-white/85 transition-opacity duration-200"
+        />
+      )}
+
+      {/* 1. Optional Top-Right `MI · Active` Mood Status Card */}
       {carousel.showEp1StatusCard && !anySystemModalOpen && !carousel.creatorDrawerOpen && (
         <div
           className="fixed z-20 flex flex-col items-end gap-1.5 pointer-events-none"
@@ -410,7 +584,7 @@ export function CarouselHud() {
             right: 'max(0.75rem, env(safe-area-inset-right))',
           }}
         >
-          <div className="mt-[48px] sm:mt-0 sm:pr-[98px]">
+          <div className="mt-[48px] sm:mt-0 sm:pr-[148px]">
             <button
               type="button"
               data-testid="carousel-ep1-status"
@@ -483,7 +657,7 @@ export function CarouselHud() {
             top: 'max(0.75rem, env(safe-area-inset-top))',
             left: 'max(0.75rem, env(safe-area-inset-left))',
           }}
-          className={`fixed z-20 pointer-events-auto flex items-center gap-2 rounded-xl border-[1.5px] px-2.5 py-1.5 sm:px-3 max-w-[calc(100vw-118px)] sm:max-w-[232px] select-none cursor-pointer transition-colors ${
+          className={`fixed z-20 pointer-events-auto flex items-center gap-2 rounded-xl border-[1.5px] px-2.5 py-1.5 sm:px-3 max-w-[calc(100vw-164px)] sm:max-w-[232px] select-none cursor-pointer transition-colors ${
             isDarkSky
               ? 'bg-[#212438]/92 hover:bg-[#2a2e47] border-[#f6f5f0]/35 text-[#f6f5f0]'
               : 'bg-white/94 hover:bg-white border-[#1E1D20] text-[#1E1D20]'
@@ -519,7 +693,7 @@ export function CarouselHud() {
         </button>
       )}
 
-      {/* 2. Discreet Top-Right Corner Controls: Cinema Mode Eye + Creator Drawer Menu */}
+      {/* 2. Discreet Top-Right Corner Controls: Polaroid Shutter + Cinema Mode + Creator Drawer */}
       {!anySystemModalOpen && (
         <div
           className="fixed z-30 flex items-center gap-1.5"
@@ -529,24 +703,40 @@ export function CarouselHud() {
           }}
         >
           {!carousel.creatorDrawerOpen && (
-            <button
-              type="button"
-              data-testid="carousel-zen-btn"
-              aria-label="Enter Cinema / Zen mode"
-              title="Cinema / Photo Mode (H)"
-              onClick={() => {
-                soundEngine.unlock();
-                soundEngine.playPaperPop();
-                worldStore.setZenMode(true);
-              }}
-              className={`w-[42px] h-[42px] rounded-xl flex items-center justify-center border-[1.5px] transition-all cursor-pointer ${
-                isDarkSky
-                  ? 'bg-[#272a3e]/80 text-[#f6f5f0] border-[#f6f5f0]/35 hover:bg-[#323650]'
-                  : 'bg-white/75 text-[#1E1D20] border-[#1E1D20]/30 hover:bg-white/95 hover:border-[#1E1D20]'
-              } shadow-[0_2px_10px_rgba(30,29,32,0.08)]`}
-            >
-              <EyeOff className="w-[17px] h-[17px]" />
-            </button>
+            <>
+              <button
+                type="button"
+                data-testid="polaroid-shutter-btn"
+                aria-label="Snap sketchbook Polaroid photo"
+                title="Snap Sketchbook Polaroid"
+                onClick={handleSnapPolaroid}
+                className={`w-[42px] h-[42px] rounded-xl flex items-center justify-center border-[1.5px] transition-all cursor-pointer ${
+                  isDarkSky
+                    ? 'bg-[#272a3e]/80 text-[#f6f5f0] border-[#f6f5f0]/35 hover:bg-[#323650]'
+                    : 'bg-white/75 text-[#1E1D20] border-[#1E1D20]/30 hover:bg-white/95 hover:border-[#1E1D20]'
+                } shadow-[0_2px_10px_rgba(30,29,32,0.08)]`}
+              >
+                <Camera className="w-[17px] h-[17px]" />
+              </button>
+              <button
+                type="button"
+                data-testid="carousel-zen-btn"
+                aria-label="Enter Cinema / Zen mode"
+                title="Cinema / Photo Mode (H)"
+                onClick={() => {
+                  soundEngine.unlock();
+                  soundEngine.playPaperPop();
+                  worldStore.setZenMode(true);
+                }}
+                className={`w-[42px] h-[42px] rounded-xl flex items-center justify-center border-[1.5px] transition-all cursor-pointer ${
+                  isDarkSky
+                    ? 'bg-[#272a3e]/80 text-[#f6f5f0] border-[#f6f5f0]/35 hover:bg-[#323650]'
+                    : 'bg-white/75 text-[#1E1D20] border-[#1E1D20]/30 hover:bg-white/95 hover:border-[#1E1D20]'
+                } shadow-[0_2px_10px_rgba(30,29,32,0.08)]`}
+              >
+                <EyeOff className="w-[17px] h-[17px]" />
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -639,7 +829,7 @@ export function CarouselHud() {
             </p>
 
             <div className="mt-4 flex items-center justify-between gap-2">
-              <span className="text-[10px] font-sketch-mono text-[#8a8890]">project carousel</span>
+              <span className="text-[10px] font-sketch-mono text-[#8a8890]">sketchbook mail</span>
               <span className="font-mail-hand text-[20px] text-[#3a3842] italic">
                 — {activeMail.author}
               </span>
@@ -663,7 +853,7 @@ export function CarouselHud() {
           >
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#1E1D20]/15">
               <div className="flex items-center gap-1.5 text-[11px] font-sketch-mono uppercase tracking-[0.08em] text-[#5e5c64]">
-                <span>winter pine notes</span>
+                <span>{carousel.season} pine notes</span>
                 <span className="text-[#8a8890]">{carousel.treeNotes.length}/6</span>
               </div>
               <button
@@ -1203,7 +1393,7 @@ export function CarouselHud() {
         >
           <aside
             role="dialog"
-            aria-label="Project Carousel Creator Tools"
+            aria-label="Sketchbook World Controls"
             data-testid="carousel-creator-drawer"
             onClick={(e) => e.stopPropagation()}
             className="fixed top-0 right-0 bottom-0 w-[min(346px,90vw)] bg-[#FAF8F2] border-l-[1.5px] border-[#1E1D20] shadow-[-10px_0_32px_rgba(30,29,32,0.16)] flex flex-col"
@@ -1215,10 +1405,10 @@ export function CarouselHud() {
             <div className="flex items-center justify-between px-4 pb-3 border-b border-[#1E1D20]/15">
               <div>
                 <h2 className="text-[15px] font-semibold text-[#1E1D20] tracking-[-0.01em]">
-                  Project Carousel
+                  Sketchbook World
                 </h2>
                 <p className="text-[11px] font-sketch-mono text-[#6a6870]">
-                  creator tools · mi
+                  seasons & tools · mi
                 </p>
               </div>
               <button
@@ -1232,27 +1422,53 @@ export function CarouselHud() {
             </div>
 
             <div className="flex-1 overflow-y-auto sketch-scroll px-4 py-3.5 space-y-5">
-              {/* Section A: World Era */}
+              {/* Section A: 4 Seasons & Starry Twilight */}
               <section>
-                <h3 className="text-[10px] font-sketch-mono uppercase tracking-[0.12em] text-[#6a6870] mb-2">
-                  World Era
-                </h3>
+                <div className="flex items-center justify-between mb-2">
+                  <h3 className="text-[10px] font-sketch-mono uppercase tracking-[0.12em] text-[#6a6870]">
+                    World Seasons & Sky
+                  </h3>
+                  <span className="text-[10px] font-sketch-mono text-[#73707a] lowercase">
+                    {carousel.era === 'white_void'
+                      ? 'blank void'
+                      : formatSeasonTag(carousel.season, carousel.twilightMode)}
+                  </span>
+                </div>
                 <div className="grid grid-cols-2 gap-2">
-                  {ERA_OPTIONS.map((opt) => {
-                    const active = carousel.era === opt.id;
+                  {SEASON_OPTIONS.map((opt) => {
+                    const active = carousel.era !== 'white_void' && carousel.season === opt.id;
+                    const SeasonIcon =
+                      opt.id === 'winter'
+                        ? Snowflake
+                        : opt.id === 'spring'
+                          ? Flower2
+                          : opt.id === 'summer'
+                            ? Sun
+                            : Leaf;
                     return (
                       <button
                         key={opt.id}
                         type="button"
-                        data-testid={`era-btn-${opt.id}`}
-                        onClick={() => handleSelectEra(opt.id)}
+                        data-testid={`season-btn-${opt.id}`}
+                        onClick={() => handleSelectSeason(opt.id)}
                         className={`text-left px-2.5 py-2 rounded-xl border-[1.5px] transition-colors cursor-pointer ${
                           active
                             ? 'bg-[#1E1D20] text-[#FAF8F2] border-[#1E1D20]'
                             : 'bg-white text-[#1E1D20] border-[#1E1D20]/25 hover:border-[#1E1D20]'
                         }`}
                       >
-                        <div className="text-[12px] font-semibold leading-tight">{opt.label}</div>
+                        <div className="flex items-center justify-between gap-1.5">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0 border border-[#1E1D20]/25"
+                              style={{ backgroundColor: opt.dot }}
+                            />
+                            <span className="text-[12px] font-semibold leading-tight">
+                              {opt.label}
+                            </span>
+                          </div>
+                          <SeasonIcon className="w-3.5 h-3.5 opacity-75 shrink-0" />
+                        </div>
                         <div
                           className={`mt-0.5 text-[10px] font-sketch-mono leading-tight ${
                             active ? 'text-[#FAF8F2]/75' : 'text-[#73707a]'
@@ -1264,6 +1480,44 @@ export function CarouselHud() {
                     );
                   })}
                 </div>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    data-testid="toggle-twilight-btn"
+                    onClick={handleToggleTwilight}
+                    className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border-[1.5px] text-[11.5px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      carousel.twilightMode && carousel.era !== 'white_void'
+                        ? 'bg-[#232742] text-[#f6f5f0] border-[#1E1D20]'
+                        : 'bg-white text-[#1E1D20] border-[#1E1D20]/30 hover:border-[#1E1D20]'
+                    }`}
+                  >
+                    {carousel.twilightMode ? (
+                      <Moon className="w-3.5 h-3.5 shrink-0 text-[#fde68a]" />
+                    ) : (
+                      <Sun className="w-3.5 h-3.5 shrink-0 text-[#d97706]" />
+                    )}
+                    <span className="truncate">
+                      {carousel.twilightMode ? 'Starry Twilight' : 'Daylight Sky'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="open-polaroid-album-btn"
+                    onClick={() => {
+                      soundEngine.unlock();
+                      soundEngine.playPaperPop();
+                      carouselStore.setCreatorDrawerOpen(false);
+                      carouselStore.setPolaroidAlbumOpen(true);
+                    }}
+                    className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-white border-[1.5px] border-[#1E1D20]/30 hover:border-[#1E1D20] text-[11.5px] font-medium text-[#1E1D20] flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Images className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Album ({polaroids.length})</span>
+                  </button>
+                </div>
+                <p className="mt-1.5 text-[10px] font-sketch-mono text-[#7c7984] leading-snug">
+                  Tip: tap the Twilight sky to sketch stars, or tap Daylight sky to stir a seasonal breeze.
+                </p>
               </section>
 
               {/* Section B: Co-Play, Avatar & Camera (All Legacy Upgrades!) */}
@@ -1891,9 +2145,28 @@ export function CarouselHud() {
                     }
                     className="w-full min-h-[38px] px-3 rounded-xl bg-white border border-[#1E1D20]/25 text-[12px] font-sketch-mono text-[#1E1D20] flex items-center justify-between cursor-pointer"
                   >
-                    <span>Ep 1 Status Card</span>
+                    <span>Mood Status Card</span>
                     <span className="font-semibold">
                       {carousel.showEp1StatusCard ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="toggle-blank-void-btn"
+                    onClick={() => {
+                      soundEngine.unlock();
+                      soundEngine.playPaperPop();
+                      if (carousel.era === 'white_void') {
+                        carouselStore.setSeason(carousel.season);
+                      } else {
+                        carouselStore.setEra('white_void');
+                      }
+                    }}
+                    className="w-full min-h-[38px] px-3 rounded-xl bg-white border border-[#1E1D20]/25 text-[12px] font-sketch-mono text-[#1E1D20] flex items-center justify-between cursor-pointer"
+                  >
+                    <span>Minimal Blank Void</span>
+                    <span className="font-semibold">
+                      {carousel.era === 'white_void' ? 'ON' : 'OFF'}
                     </span>
                   </button>
                   <button
@@ -1908,12 +2181,163 @@ export function CarouselHud() {
                     <span>Switch to Legacy Meadow</span>
                   </button>
                   <p className="text-[10px] font-sketch-mono text-[#7c7984] text-center">
-                    Use the top-left ← Project Carousel button to return anytime.
+                    Use the top-left ← Sketchbook World button to return anytime.
                   </p>
                 </div>
               </section>
             </div>
           </aside>
+        </div>
+      )}
+
+      {/* 6. Tilted Sketchbook Polaroid Preview Toast (6.8s after shutter snap — cleanly clears top-right status card & action dock) */}
+      {latestPolaroid && !anySystemModalOpen && !carousel.creatorDrawerOpen && (
+        <aside
+          data-testid="polaroid-preview-toast"
+          aria-label="New Sketchbook Polaroid snapshot"
+          className="fixed z-30 left-3 sm:left-4 top-[68px] w-[158px] sm:w-[178px] rounded-[10px] bg-[#FAF8F2] border-[1.5px] border-[#1E1D20] p-2 shadow-[0_12px_28px_rgba(30,29,32,0.2)] -rotate-[1.8deg] animate-bubble-pop"
+        >
+          <button
+            type="button"
+            aria-label="Dismiss Polaroid preview"
+            onClick={() => setLatestPolaroid(null)}
+            className="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-[#1E1D20] text-[#FAF8F2] flex items-center justify-center shadow cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+          <img
+            src={latestPolaroid.dataUrl}
+            alt={latestPolaroid.caption}
+            className="w-full rounded-[6px] border border-[#1E1D20]/20 block"
+          />
+          <div className="mt-1.5 flex items-center gap-1">
+            <button
+              type="button"
+              data-testid="polaroid-toast-save-btn"
+              onClick={() => handleDownloadPolaroid(latestPolaroid)}
+              className="flex-1 py-1 rounded-lg bg-[#1E1D20] text-[#FAF8F2] font-sketch-mono text-[10px] font-medium flex items-center justify-center gap-1 cursor-pointer"
+            >
+              <Download className="w-3 h-3" />
+              <span>Save</span>
+            </button>
+            <button
+              type="button"
+              data-testid="polaroid-toast-album-btn"
+              onClick={() => {
+                setLatestPolaroid(null);
+                carouselStore.setPolaroidAlbumOpen(true);
+              }}
+              className="flex-1 py-1 rounded-lg bg-white border border-[#1E1D20]/35 hover:border-[#1E1D20] text-[#1E1D20] font-sketch-mono text-[10px] font-medium flex items-center justify-center gap-1 cursor-pointer"
+            >
+              <Images className="w-3 h-3" />
+              <span>Album</span>
+            </button>
+          </div>
+        </aside>
+      )}
+
+      {/* 7. Sketchbook Polaroid Keepsake Album Modal */}
+      {carousel.polaroidAlbumOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-[#1E1D20]/28 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-6"
+          onClick={() => carouselStore.setPolaroidAlbumOpen(false)}
+        >
+          <section
+            role="dialog"
+            aria-label="Sketchbook Polaroid Album"
+            data-testid="polaroid-album-modal"
+            onClick={(e) => e.stopPropagation()}
+            className="w-[min(640px,100%)] max-h-[86vh] rounded-2xl bg-[#FAF8F2] border-[1.5px] border-[#1E1D20] shadow-[0_18px_48px_rgba(30,29,32,0.24)] flex flex-col overflow-hidden"
+          >
+            <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[#1E1D20]/15 bg-white/70">
+              <div>
+                <h2 className="text-[15px] font-semibold text-[#1E1D20]">
+                  Sketchbook Polaroid Album
+                </h2>
+                <p className="text-[11px] font-sketch-mono text-[#6a6870]">
+                  {polaroids.length} keepsake{polaroids.length === 1 ? '' : 's'} · stored locally
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="polaroid-album-snap-btn"
+                  onClick={() => {
+                    carouselStore.setPolaroidAlbumOpen(false);
+                    window.setTimeout(() => handleSnapPolaroid(), 80);
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl bg-[#1E1D20] text-[#FAF8F2] text-[11.5px] font-medium flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>Snap New</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="close-polaroid-album-btn"
+                  aria-label="Close Polaroid album"
+                  onClick={() => carouselStore.setPolaroidAlbumOpen(false)}
+                  className="w-9 h-9 rounded-xl flex items-center justify-center border border-[#1E1D20]/25 text-[#1E1D20] hover:bg-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto sketch-scroll p-4">
+              {polaroids.length === 0 ? (
+                <div className="py-12 text-center space-y-2">
+                  <Camera className="w-8 h-8 mx-auto text-[#8a8890]" />
+                  <p className="text-[13px] font-medium text-[#1E1D20]">
+                    No sketchbook Polaroids yet
+                  </p>
+                  <p className="text-[11px] font-sketch-mono text-[#6a6870] max-w-[280px] mx-auto">
+                    Tap the camera button in the top-right corner anytime to capture Mi across all 4 seasons!
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {polaroids.map((snap, idx) => (
+                    <figure
+                      key={snap.id}
+                      data-testid="polaroid-album-item"
+                      className={`rounded-xl bg-white border-[1.5px] border-[#1E1D20]/85 p-2.5 shadow-[0_6px_18px_rgba(30,29,32,0.1)] ${
+                        idx % 2 === 0 ? '-rotate-[0.6deg]' : 'rotate-[0.6deg]'
+                      }`}
+                    >
+                      <img
+                        src={snap.dataUrl}
+                        alt={snap.caption}
+                        className="w-full rounded-md border border-[#1E1D20]/15 block"
+                      />
+                      <div className="mt-2 flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-sketch-mono text-[#6a6870] truncate lowercase">
+                          {formatSeasonTag(snap.season, snap.twilight)}
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadPolaroid(snap)}
+                            className="px-2 py-1 rounded-lg bg-[#FAF8F2] border border-[#1E1D20]/30 hover:border-[#1E1D20] text-[#1E1D20] font-sketch-mono text-[10px] flex items-center gap-1 cursor-pointer"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Save</span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Delete Polaroid"
+                            onClick={() => miPolaroidAlbum.deleteSnapshot(snap.id)}
+                            className="p-1.5 rounded-lg bg-[#FAF8F2] border border-[#1E1D20]/25 hover:border-[#9e2a2b] hover:text-[#9e2a2b] text-[#6a6870] cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    </figure>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
         </div>
       )}
     </>
