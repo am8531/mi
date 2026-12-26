@@ -2872,10 +2872,10 @@ export function synthesizeCarouselYumiReply(
     forcedPreset = 'curious_headtilt';
     reply = pickCarouselLine(
       [
-        "...i'm yumi. i live on this floating disc.",
-        "yumi. mostly quiet. don't poke my cheeks.",
-        "...i'm yumi. still deciding if the mirror is trustworthy.",
-        "...just yumi. i draw, wind the carousel, and remember who talks to me.",
+        "...i'm mi. i live on this floating disc.",
+        "mi. mostly quiet. don't poke my cheeks.",
+        "...i'm mi. still deciding if the mirror is trustworthy.",
+        "...just mi. i draw, wind the carousel, and remember who talks to me.",
       ],
       seedHint,
     );
@@ -2885,6 +2885,8 @@ export function synthesizeCarouselYumiReply(
     emo = 'happy';
     gesture = 'wave';
     forcedPreset = 'gentle_smile';
+    carouselYumiNet.drives.loneliness = Math.max(0.08, carouselYumiNet.drives.loneliness - 0.24);
+    carouselYumiNet.drives.curiosity = Math.min(0.95, carouselYumiNet.drives.curiosity + 0.08);
     reply = pickCarouselLine(
       [
         `...oh, hi${nameTag}. i was just watching ${focusPhrase}.`,

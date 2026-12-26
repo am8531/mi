@@ -62,6 +62,8 @@ class SoundEngine {
   // Shared downstream ducking & era crossfade bus (pianoBus & waltzBus remain isolated upstream!)
   private bgmDuckBus: GainNode | null = null;
   private bgmEraFilter: BiquadFilterNode | null = null;
+  private winterHushSource: AudioBufferSourceNode | null = null;
+  private winterHushGain: GainNode | null = null;
   private duckSpeaking = false;
   private duckMailOpen = false;
   private duckQuietEmotion = false;
@@ -402,6 +404,13 @@ class SoundEngine {
     this.waltzBus = null;
     this.bgmDuckBus = null;
     this.bgmEraFilter = null;
+    try {
+      this.winterHushSource?.stop();
+    } catch {
+      /* already stopped */
+    }
+    this.winterHushSource = null;
+    this.winterHushGain = null;
     this.customTracks.default_bgm.buffer = null;
     this.customTracks.carousel_bgm.buffer = null;
     if (this.ctx) {
@@ -424,6 +433,7 @@ class SoundEngine {
     } else if (this.ambientMusicEnabled && !this.carouselWaltzActive && this.ctx?.state === 'running') {
       this.startAmbientPiano();
     }
+    this.syncWinterAirHush(0.3);
   }
 
   public setVoiceBlipsEnabled(enabled: boolean): void {
@@ -485,6 +495,7 @@ class SoundEngine {
           if (this.ambientMusicEnabled && !this.muted && !this.carouselWaltzActive && this.musicBoxTimer === null) {
             this.startAmbientPiano();
           }
+          this.syncWinterAirHush(0.9);
         })
         .catch(() => {
           /* ignore autoplay rejection until next gesture */
@@ -497,6 +508,9 @@ class SoundEngine {
       this.musicBoxTimer === null
     ) {
       this.startAmbientPiano();
+      this.syncWinterAirHush(0.9);
+    } else if (this.ctx.state === 'running') {
+      this.syncWinterAirHush(0.9);
     }
   }
 
@@ -637,6 +651,61 @@ class SoundEngine {
     this.activeEra = era;
     // Smooth 0.75s atmospheric crossfade across eras
     this.applyBgmDuckSmoothly(0.75);
+    this.syncWinterAirHush(0.8);
+  }
+
+  /** Whisper-soft filtered winter breeze room-tone in ep12_winter & twilight (ducks & mutes cleanly). */
+  private syncWinterAirHush(rampSec = 0.6): void {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running') return;
+    const wantWinterHush =
+      !this.muted && (this.activeEra === 'ep12_winter' || this.activeEra === 'twilight');
+    const scale = this.gainScale();
+
+    if (wantWinterHush && scale > 0.001 && !this.winterHushSource) {
+      try {
+        const len = Math.floor(ctx.sampleRate * 2.0);
+        const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+        const ch = buf.getChannelData(0);
+        let b0 = 0;
+        let b1 = 0;
+        for (let i = 0; i < len; i++) {
+          const w = Math.random() * 2 - 1;
+          b0 = 0.965 * b0 + w * 0.035;
+          b1 = 0.92 * b1 + b0 * 0.08;
+          ch[i] = b1 * 0.85;
+        }
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.loop = true;
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(340, ctx.currentTime);
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+        src.connect(lp);
+        lp.connect(gain);
+        gain.connect(ctx.destination);
+        src.start(ctx.currentTime);
+        this.winterHushSource = src;
+        this.winterHushGain = gain;
+      } catch {
+        /* ignore WebAudio init errors */
+      }
+    }
+
+    if (this.winterHushGain) {
+      const targetGain = wantWinterHush
+        ? (this.activeEra === 'twilight' ? 0.011 : 0.0075) * scale
+        : 0.0001;
+      const now = ctx.currentTime;
+      const tc = Math.max(0.05, rampSec / 3);
+      try {
+        this.winterHushGain.gain.setTargetAtTime(Math.max(0.0001, targetGain), now, tc);
+      } catch {
+        this.winterHushGain.gain.value = targetGain;
+      }
+    }
   }
 
   /** Gentle felt-tip pen scratching noise while user or AI draws (varied per stroke) */
@@ -791,6 +860,121 @@ class SoundEngine {
     gain.connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.16);
+  }
+
+  /** Soft hollow ceramic/wood slide when the 3 shell cups shuffle across the snowy disc */
+  public playCupSlide(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const scale = this.gainScale();
+    if (scale <= 0.001) return;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.getNoiseBuffer(ctx);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(680 + Math.random() * 160, now);
+    bp.Q.setValueAtTime(2.6, now);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.065 * scale, now + 0.025);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(ctx.destination);
+    src.start(now, Math.random() * 0.12, 0.18);
+  }
+
+  /** Crisp hollow ceramic/wood cup lift clack when revealing a shell cup */
+  public playCupLift(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const scale = this.gainScale();
+    if (scale <= 0.001) return;
+
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'triangle';
+    const base = 470 + Math.random() * 70;
+    osc.frequency.setValueAtTime(base, now);
+    osc.frequency.exponentialRampToValueAtTime(base * 1.62, now + 0.055);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.058 * scale, now + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
+    osc.connect(g);
+    g.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.095);
+  }
+
+  /** Crisp ink/graphite stroke scratch when placing an X or O on the ground Tic-Tac-Toe grid */
+  public playChalkMark(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const scale = this.gainScale();
+    if (scale <= 0.001) return;
+
+    for (let stroke = 0; stroke < 2; stroke++) {
+      const t0 = now + stroke * 0.048;
+      const src = ctx.createBufferSource();
+      src.buffer = this.getNoiseBuffer(ctx);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2200 + stroke * 480 + Math.random() * 250, t0);
+      bp.Q.setValueAtTime(2.2, t0);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.068 * scale, t0 + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.058);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(ctx.destination);
+      src.start(t0, Math.random() * 0.2, 0.068);
+    }
+  }
+
+  /** Delicate shimmering watering-can sprinkle cascade over the crayon flower garden */
+  public playWaterPour(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const scale = this.gainScale();
+    if (scale <= 0.001) return;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.getNoiseBuffer(ctx);
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.setValueAtTime(2950, now);
+    hp.Q.setValueAtTime(1.1, now);
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.0001, now);
+    nGain.gain.linearRampToValueAtTime(0.045 * scale, now + 0.04);
+    nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.26);
+    src.connect(hp);
+    hp.connect(nGain);
+    nGain.connect(ctx.destination);
+    src.start(now, 0, 0.28);
+
+    const dropFreqs = [920, 1180, 1460];
+    for (let i = 0; i < dropFreqs.length; i++) {
+      const t0 = now + 0.025 + i * 0.058;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(dropFreqs[i], t0);
+      osc.frequency.exponentialRampToValueAtTime(dropFreqs[i] * 1.28, t0 + 0.042);
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.028 * scale, t0 + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.055);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.065);
+    }
   }
 
   /** Crisp paper crinkle & pop with subtle pitch/velocity variation */

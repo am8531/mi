@@ -16,6 +16,7 @@ export function SpeechBubble() {
   const speechText = useWorldStore((s) => s.speechText);
   const speechVisible = useWorldStore((s) => s.speechVisible);
   const speechSeq = useWorldStore((s) => s.speechSeq);
+  const mood = useWorldStore((s) => s.mood);
   const isThinking = useWorldStore((s) => s.isThinking);
   const drawMode = useWorldStore((s) => s.drawMode);
   const activeDrawer = useWorldStore((s) => s.activeDrawer);
@@ -26,13 +27,19 @@ export function SpeechBubble() {
 
   const bubbleRef = useRef<HTMLDivElement>(null);
   const tailRef = useRef<SVGSVGElement>(null);
+  const smoothAnchorRef = useRef<{ x: number; y: number; init: boolean }>({
+    x: 0,
+    y: 0,
+    init: false,
+  });
 
   const isCarouselHud = carousel.enabled && !carousel.showLegacyHud;
   const isObscuredByOverlay =
     activeDrawer !== 'none' ||
     mailboxOpen ||
     inspectorOpen ||
-    (isCarouselHud && (carousel.creatorDrawerOpen || Boolean(carousel.activeMailCard)));
+    (isCarouselHud &&
+      (carousel.creatorDrawerOpen || Boolean(carousel.activeMailCard) || carousel.pineNotesOpen));
 
   const displayText = formatCompanionSpeechText(speechText, isCarouselHud);
   const hasTransitionSpeech = isThinking && speechVisible && displayText.length > 0;
@@ -73,7 +80,17 @@ export function SpeechBubble() {
         bottomClearance,
       });
 
-      el.style.transform = `translate3d(${clamped.x}px, ${clamped.y}px, 0) translate(-50%, -100%)`;
+      const sa = smoothAnchorRef.current;
+      if (!sa.init || Math.hypot(clamped.x - sa.x, clamped.y - sa.y) > 140) {
+        sa.x = clamped.x;
+        sa.y = clamped.y;
+        sa.init = true;
+      } else {
+        sa.x += (clamped.x - sa.x) * 0.38;
+        sa.y += (clamped.y - sa.y) * 0.38;
+      }
+
+      el.style.transform = `translate3d(${sa.x.toFixed(1)}px, ${sa.y.toFixed(1)}px, 0) translate(-50%, -100%)`;
       el.style.opacity = pos.visible && !isObscuredByOverlay ? '1' : '0';
 
       if (tailRef.current) {
@@ -164,15 +181,25 @@ export function SpeechBubble() {
           </div>
         )
       ) : (
-        /* Crisp pure-white Project Carousel pill with bold #1E1D20 ink border & dynamic tail */
+        /* Crisp pure-white Project Carousel pill with subtle mood-matched paper nuance & dynamic tail */
         <div
           key={speechSeq}
-          className={`relative max-w-[min(320px,calc(100vw-32px))] sm:max-w-[348px] px-4 py-2 rounded-[22px] bg-white border-[2px] border-[#1E1D20] shadow-[0_3px_0_rgba(30,29,32,0.12)] animate-bubble-pop`}
+          className={`relative max-w-[min(320px,calc(100vw-32px))] sm:max-w-[348px] px-4 py-2 rounded-[22px] border-[2px] shadow-[0_3px_0_rgba(30,29,32,0.12)] animate-bubble-pop ${
+            mood === 'sleepy' || mood === 'sad'
+              ? 'bg-[#FAF9F5]/95 border-[#1E1D20]/70'
+              : mood === 'surprised'
+                ? 'bg-white border-[#1E1D20] shadow-[0_4px_0_rgba(30,29,32,0.16)]'
+                : 'bg-white border-[#1E1D20]'
+          }`}
         >
           <p
             className={
               isCarouselHud
-                ? 'text-[14px] font-medium leading-[1.38] tracking-[-0.005em] text-[#1E1D20] text-center break-words'
+                ? `text-[14px] font-medium leading-[1.38] tracking-[-0.005em] text-center break-words ${
+                    mood === 'sleepy' || mood === 'sad'
+                      ? 'text-[#4a4854] italic'
+                      : 'text-[#1E1D20]'
+                  }`
                 : 'font-sketch-mono text-[13px] font-medium leading-[1.42] text-[#222026] text-center break-words'
             }
           >

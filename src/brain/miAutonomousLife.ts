@@ -34,6 +34,7 @@ import { meadowPropInteractions } from '../scene/MeadowPlayProps';
 import { soundEngine } from '../audio/soundEngine';
 import { miBuiltInCortex } from './miBuiltInCortex';
 import { miEmotionState } from './miEmotionState';
+import { miWorldContinuity } from './miWorldContinuity';
 import { miMindStream } from './miMindStream';
 import { pickFreshFromPool } from './miDialogueBank';
 import { miAutoSketcher } from '../character/miAutoSketcher';
@@ -1064,7 +1065,21 @@ class MiAutonomousLife {
           const target = resolveMoveTarget('tictactoe', undefined, undefined, st.props);
           const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
           if (!ok || signal.aborted) break;
-          this.speakCarouselActivity('tictactoe', 'curious');
+          const tttSnap = carouselStore.getSnapshot().ticTacToe;
+          if (tttSnap.winner !== '' && grudge < 0.45) {
+            carouselStore.resetTicTacToe();
+            soundEngine.playChalkMark();
+            worldStore.triggerTimedReaction('playful_spark', 3200, 'sparkle');
+            if (worldStore.canAcceptSpeech('ambient')) {
+              worldStore.typeSpeech("fresh board—your move, X.", 'curious', {
+                autoHideMs: 4200,
+                priority: 'ambient',
+                expressionHint: 'playful_spark',
+              });
+            }
+          } else {
+            this.speakCarouselActivity('tictactoe', 'curious');
+          }
           await sleepAbortable(2200, signal);
           break;
         }
@@ -1072,11 +1087,22 @@ class MiAutonomousLife {
           const target = resolveMoveTarget('shell_cups', undefined, undefined, st.props);
           const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
           if (!ok || signal.aborted) break;
-          if (carouselYumiNet.drives.mischief > 0.45 && Math.random() < 0.35) {
+          const sgPhase = carouselStore.getSnapshot().shellGame.phase;
+          if ((sgPhase === 'idle' || sgPhase === 'revealed') && grudge < 0.45) {
+            soundEngine.playCupSlide();
             carouselStore.startShellGame();
-            carouselStore.triggerYumiDizzy(2400);
+            carouselStore.triggerYumiPeeking(1900);
+            worldStore.triggerTimedReaction('smug_cat', 3600, 'none', 'hands_scheming_rub');
+            if (worldStore.canAcceptSpeech('ambient')) {
+              worldStore.typeSpeech("pick a cup—i swear i didn't peek.", 'smug', {
+                autoHideMs: 4400,
+                priority: 'ambient',
+                expressionHint: 'smug_cat',
+              });
+            }
+          } else {
+            this.speakCarouselActivity('shell_cups', 'smug');
           }
-          this.speakCarouselActivity('shell_cups', 'smug');
           await sleepAbortable(2400, signal);
           break;
         }
@@ -1084,7 +1110,16 @@ class MiAutonomousLife {
           const target = resolveMoveTarget('pine_tree', undefined, undefined, st.props);
           const ok = await this.walkTo(target.dest.x, target.dest.z, target.lookAt, signal);
           if (!ok || signal.aborted) break;
-          this.speakCarouselActivity('pine_tree', 'happy');
+          const latestNote = carouselStore.getSnapshot().treeNotes[0];
+          if (latestNote && worldStore.canAcceptSpeech('ambient') && Math.random() < 0.65) {
+            worldStore.typeSpeech(`"${latestNote}"... glad that note's still on the pine.`, 'happy', {
+              autoHideMs: 4400,
+              priority: 'ambient',
+              expressionHint: 'gentle_smile',
+            });
+          } else {
+            this.speakCarouselActivity('pine_tree', 'happy');
+          }
           await sleepAbortable(2500, signal);
           break;
         }
@@ -1098,6 +1133,28 @@ class MiAutonomousLife {
             this.speakCarouselActivity('blocks', 'annoyed');
             await sleepAbortable(1600, signal);
             worldStore.anim.soloActionPose = 'none';
+          } else if (
+            miWorldContinuity.getSnapshot().blocksState === 'toppled' &&
+            carouselLiveRef.carriedObject === 'none'
+          ) {
+            // Self-tidying world continuity: Mi tidies toppled wooden blocks back into a neat stack!
+            worldStore.anim.autonomousActivityLabel = 'Tidying up the wooden blocks';
+            worldStore.anim.isCrouching = true;
+            await sleepAbortable(700, signal);
+            if (!signal.aborted) {
+              carouselStore.triggerBlocksRestack();
+              soundEngine.playBlockThud();
+              worldStore.triggerTimedReaction('proud_puff', 3200, 'sparkle');
+              if (worldStore.canAcceptSpeech('ambient')) {
+                worldStore.typeSpeech("there—stacked 'em back up nice and neat.", 'happy', {
+                  autoHideMs: 4200,
+                  priority: 'ambient',
+                  expressionHint: 'proud_puff',
+                });
+              }
+            }
+            worldStore.anim.isCrouching = false;
+            await sleepAbortable(1200, signal);
           } else if (Math.random() < 0.52 && carouselLiveRef.carriedObject === 'none') {
             // Physically squat & heft a real 3D halftone block with both hands, carry it a few steps, and set/toss it!
             worldStore.anim.autonomousActivityLabel = 'Lifting a heavy block';

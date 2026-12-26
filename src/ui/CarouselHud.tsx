@@ -175,6 +175,7 @@ export function CarouselHud() {
   const [inputText, setInputText] = useState('');
   const [mailDraft, setMailDraft] = useState('');
   const [mailAuthor, setMailAuthor] = useState('@viewer');
+  const [pineNoteDraft, setPineNoteDraft] = useState('');
   const [teachMenuOpen, setTeachMenuOpen] = useState(false);
   const [teachIntent, setTeachIntent] = useState<EarsIntentId>('landmark_lamp');
   const [quickTeachOpen, setQuickTeachOpen] = useState(false);
@@ -643,6 +644,101 @@ export function CarouselHud() {
                 — {activeMail.author}
               </span>
             </div>
+          </article>
+        </div>
+      )}
+
+      {/* 3b. Interactive Winter Pine Tree Keepsake Notes Card */}
+      {carousel.pineNotesOpen && !anySystemModalOpen && (
+        <div
+          className="fixed inset-0 z-30 pointer-events-auto"
+          onClick={() => carouselStore.setPineNotesOpen(false)}
+        >
+          <article
+            role="dialog"
+            aria-label="Winter pine tree keepsake notes"
+            data-testid="pine-notes-card"
+            onClick={(e) => e.stopPropagation()}
+            className="fixed left-1/2 top-[44%] -translate-x-1/2 -translate-y-1/2 sm:left-auto sm:translate-x-0 sm:right-6 sm:top-1/2 w-[min(340px,calc(100vw-32px))] rounded-[10px] bg-[#FAF8F2] border-[1.5px] border-[#1E1D20] px-5 pt-4 pb-4 shadow-[0_14px_36px_rgba(30,29,32,0.18)] rotate-[1.1deg] animate-bubble-pop"
+          >
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#1E1D20]/15">
+              <div className="flex items-center gap-1.5 text-[11px] font-sketch-mono uppercase tracking-[0.08em] text-[#5e5c64]">
+                <span>winter pine notes</span>
+                <span className="text-[#8a8890]">{carousel.treeNotes.length}/6</span>
+              </div>
+              <button
+                type="button"
+                data-testid="close-pine-notes-card"
+                aria-label="Close pine notes"
+                onClick={() => carouselStore.setPineNotesOpen(false)}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-[#1E1D20] hover:bg-[#1E1D20]/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <ul className="mt-3 space-y-1.5 max-h-[210px] overflow-y-auto pr-0.5">
+              {carousel.treeNotes.map((note, idx) => (
+                <li
+                  key={`${note}_${idx}`}
+                  className="rounded-md bg-white/85 border border-[#1E1D20]/18 px-3 py-1.5 font-mail-hand text-[19px] leading-snug text-[#1E1D20] flex items-center gap-2"
+                >
+                  <span className="text-[11px] font-sketch-mono text-[#8a8890] shrink-0">
+                    #{idx + 1}
+                  </span>
+                  <span className="break-words">{note}</span>
+                </li>
+              ))}
+            </ul>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const pinned = carouselStore.pinTreeNote(pineNoteDraft);
+                if (!pinned) return;
+                setPineNoteDraft('');
+                soundEngine.unlock();
+                soundEngine.playPaperPop();
+                worldStore.addMemory(`pinned note on the winter pine: "${pinned}"`, 'fact');
+                worldStore.recordPhysicalEvent(`[user pinned a handwritten note on the winter pine: "${pinned}"]`);
+                worldStore.commandWalkTo(
+                  CAROUSEL_ANCHORS.pineTree[0] - 1.15,
+                  CAROUSEL_ANCHORS.pineTree[2] + 0.9,
+                  false,
+                );
+                worldStore.anim.lookTarget = [
+                  CAROUSEL_ANCHORS.pineTree[0],
+                  1.55,
+                  CAROUSEL_ANCHORS.pineTree[2],
+                ];
+                worldStore.speakReaction({
+                  text: `"${pinned}"... pinned it right on the pine branch. i'll read it whenever snow falls.`,
+                  mood: 'happy',
+                  gesture: 'tilt',
+                  hearts: true,
+                  durationMs: 4600,
+                });
+              }}
+              className="mt-3 pt-2.5 border-t border-[#1E1D20]/15 flex items-center gap-1.5"
+            >
+              <input
+                type="text"
+                data-testid="pine-note-input"
+                maxLength={40}
+                value={pineNoteDraft}
+                onChange={(e) => setPineNoteDraft(e.target.value)}
+                placeholder="pin a short note to the tree..."
+                className="flex-1 rounded-lg bg-white border border-[#1E1D20]/30 px-2.5 py-1.5 font-sketch-mono text-[11.5px] text-[#1E1D20] placeholder:text-[#8a8890] focus:outline-none focus:border-[#1E1D20]"
+              />
+              <button
+                type="submit"
+                data-testid="pine-note-submit"
+                disabled={!pineNoteDraft.trim()}
+                className="px-3 py-1.5 rounded-lg bg-[#1E1D20] text-[#FAF8F2] font-sketch-mono text-[11px] font-medium hover:bg-[#323038] disabled:opacity-40 transition-colors cursor-pointer"
+              >
+                Pin
+              </button>
+            </form>
           </article>
         </div>
       )}

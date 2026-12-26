@@ -393,16 +393,17 @@ class MiBrainRuntime {
       );
       this.brain.affective4D.valence = calmBoot.valence;
       this.brain.affective4D.arousal = calmBoot.arousal;
-      if (this.brain.timeAwayOnReturnSec > 180) {
+      if (this.brain.timeAwayOnReturnSec > 900) {
         const awayHours = Math.min(24, this.brain.timeAwayOnReturnSec / 3600);
         this.brain.drives.loneliness = clamp(
-          this.brain.drives.loneliness + 0.16 + awayHours * 0.04,
+          this.brain.drives.loneliness + 0.10 + awayHours * 0.03,
           0.1,
-          0.95,
+          0.56,
         );
-        this.brain.drives.curiosity = clamp(this.brain.drives.curiosity + 0.12, 0.2, 0.95);
+        this.brain.drives.curiosity = clamp(this.brain.drives.curiosity + 0.14, 0.25, 0.95);
         this.lastRewardNote = `welcomed you back after ${Math.round(this.brain.timeAwayOnReturnSec / 60)}m away`;
       } else {
+        this.brain.drives.loneliness = Math.min(this.brain.drives.loneliness, 0.28);
         this.lastRewardNote = 'restored MoE neural mind';
       }
     } else {
@@ -629,10 +630,21 @@ class MiBrainRuntime {
    * so STANCE never lags behind her face or GRDG meter.
    */
   public syncExternalEmotionEvent(
-    kind: 'offense' | 'apology' | 'warmth' | 'shared_moment',
+    kind: 'offense' | 'apology' | 'warmth' | 'shared_moment' | 'greeting',
   ): void {
     const d = this.brain.drives;
-    if (kind === 'offense') {
+    if (kind === 'greeting') {
+      d.loneliness = clamp(d.loneliness - 0.26, 0.04, 0.42);
+      d.curiosity = clamp(d.curiosity + 0.10, 0.3, 0.96);
+      d.trust = clamp(d.trust + 0.03, 0.1, 0.99);
+      this.brain.affective4D.valence = Math.max(this.brain.affective4D.valence, 0.14);
+      if (this.attitudeStance === 'avoidant') {
+        this.attitudeStance = 'quiet_observant';
+      }
+      if (this.dominantEmotion === 'lonely' || this.dominantEmotion === 'wistful') {
+        this.dominantEmotion = 'curious';
+      }
+    } else if (kind === 'offense') {
       this.sulkyTimerSec = Math.max(this.sulkyTimerSec, 26);
       this.sulkyFloorTapRefusalReady = true;
       d.patience = clamp(d.patience - 0.26, 0.05, 0.98);
@@ -1530,9 +1542,9 @@ class MiBrainRuntime {
 
       const quietSec = (now - this.lastUserInteractionMs) / 1000;
       d.loneliness = clamp(
-        d.loneliness + driftDt * (quietSec > 24 ? 0.0045 : -0.006),
+        d.loneliness + driftDt * (quietSec > 75 ? 0.0022 : -0.009),
         0.04,
-        0.95,
+        0.82,
       );
       d.curiosity = clamp(
         d.curiosity + driftDt * (0.003 * Math.sin(now * 0.00023) + (st.props.length > 1 ? 0.001 : 0)),

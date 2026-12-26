@@ -1329,7 +1329,9 @@ export function ChibiCharacter() {
     let immediateGaze = false;
     let shouldLingerGaze = false;
     const isReadingMailNow =
-      storeState.mailboxOpen || (carouselLiveRef.enabled && carouselLiveRef.hasActiveMail);
+      storeState.mailboxOpen ||
+      (carouselLiveRef.enabled && carouselLiveRef.hasActiveMail) ||
+      (anim.heldProp === 'letter' && !walkingNow && !anim.isDrawing);
 
     const isUserEngagedInChat =
       Boolean(anim.chatFocused) ||

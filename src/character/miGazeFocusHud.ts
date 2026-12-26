@@ -39,10 +39,12 @@ export interface GazeFocusResolverInput {
   isNapping: boolean;
   isWindingCarousel: boolean;
   isSwingingNet: boolean;
+  heldProp?: string;
   butterflyPerchOnMi: 'none' | 'hat' | 'hand';
   butterfliesPresent: boolean;
   focusTargetLabel: string | null;
   focusTargetAgeMs: number;
+  focusTargetDistM?: number;
   cameraFocusMode: string;
   carouselEnabled: boolean;
   carouselEra: CarouselEra;
@@ -155,7 +157,7 @@ export function resolveLiveGazeFocus(input: GazeFocusResolverInput): LiveGazeFoc
     return { verb: 'focusing on', label: 'mini carousel', category: 'prop', locked: true };
   }
 
-  if (input.gazeSource === 'mail') {
+  if (input.gazeSource === 'mail' || (input.heldProp === 'letter' && !input.isMoving)) {
     return { verb: 'focusing on', label: 'folded letter', category: 'prop', locked: true };
   }
 
@@ -185,12 +187,12 @@ export function resolveLiveGazeFocus(input: GazeFocusResolverInput): LiveGazeFoc
     return { verb: 'looking at', label: 'you', category: 'user', locked: true };
   }
 
-  // 2. Explicit tapped/focused landmark or prop
+  // 2. Explicit tapped/focused landmark or prop (expires cleanly after 8s or once she walks far away)
   if (
     input.focusTargetLabel &&
     (input.gazeSource === 'focus_target' ||
       input.cameraFocusMode === 'focus' ||
-      input.focusTargetAgeMs < 14_000)
+      (input.focusTargetAgeMs < 8_000 && (input.focusTargetDistM ?? 0) < 4.5))
   ) {
     const clean = cleanFocusLabel(input.focusTargetLabel);
     if (clean && (input.butterfliesPresent || !/butterfl/i.test(clean))) {
@@ -317,10 +319,17 @@ export function readLiveGazeFocusSnapshot(): LiveGazeFocusState {
     isNapping: anim.isNapping,
     isWindingCarousel: anim.isWindingCarousel,
     isSwingingNet: anim.isSwingingNet,
+    heldProp: anim.heldProp,
     butterflyPerchOnMi: anim.butterflyPerchOnMi,
     butterfliesPresent,
     focusTargetLabel: anim.focusTarget?.label ?? null,
     focusTargetAgeMs: anim.focusTarget ? Math.max(0, now - anim.focusUpdatedAt) : Infinity,
+    focusTargetDistM: anim.focusTarget
+      ? Math.hypot(
+          anim.focusTarget.position[0] - anim.position[0],
+          anim.focusTarget.position[2] - anim.position[2],
+        )
+      : undefined,
     cameraFocusMode: st.cameraFocus,
     carouselEnabled: carouselLiveRef.enabled,
     carouselEra: cs.era,

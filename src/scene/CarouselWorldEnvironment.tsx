@@ -463,7 +463,21 @@ export function CarouselMonochromeRocksAndSpikes() {
 }
 
 const SNOWFLAKE_COUNT = 68;
-const FOOTPRINT_POOL = 64;
+const FOOTPRINT_POOL = 76;
+const LANTERN_MOTE_COUNT = 14;
+const BREATH_WISP_COUNT = 3;
+
+interface BreathWispSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  maxAge: number;
+}
 
 interface FootprintSlot {
   active: boolean;
@@ -483,6 +497,8 @@ export function CarouselSnowAndFootprints() {
   const era = useCarouselStore().era;
   const snowRef = useRef<THREE.InstancedMesh>(null);
   const footRef = useRef<THREE.InstancedMesh>(null);
+  const moteRef = useRef<THREE.InstancedMesh>(null);
+  const breathRef = useRef<THREE.InstancedMesh>(null);
 
   const snowSeeds = useMemo(
     () =>
@@ -501,6 +517,37 @@ export function CarouselSnowAndFootprints() {
       }),
     [],
   );
+
+  const moteSeeds = useMemo(
+    () =>
+      Array.from({ length: LANTERN_MOTE_COUNT }, (_, i) => {
+        const h = ((i + 17) * 2246822519) >>> 0;
+        return {
+          angle: ((h % 3600) / 3600) * Math.PI * 2,
+          radius: 0.18 + (((h >>> 6) % 100) / 100) * 0.72,
+          phase: (((h >>> 12) % 1000) / 1000) * Math.PI * 2,
+          speed: 0.45 + (((h >>> 18) % 100) / 100) * 0.55,
+          size: 0.032 + (((h >>> 24) % 100) / 100) * 0.026,
+        };
+      }),
+    [],
+  );
+
+  const breathSlotsRef = useRef<BreathWispSlot[]>(
+    Array.from({ length: BREATH_WISP_COUNT }, () => ({
+      active: false,
+      x: 0,
+      y: -10,
+      z: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      age: 0,
+      maxAge: 1.5,
+    })),
+  );
+  const breathTimerRef = useRef(2.4);
+  const breathCursorRef = useRef(0);
 
   // Pre-seed a few quiet footprints behind Yumi's starting spot so Ep 12 immediately looks lived-in
   const footSlotsRef = useRef<FootprintSlot[]>(
@@ -521,8 +568,9 @@ export function CarouselSnowAndFootprints() {
   );
   const footCursorRef = useRef(6);
   const lastFootPosRef = useRef({ x: 0, z: -0.6, side: 1 });
+  const lastAvatarFootPosRef = useRef({ x: 0, z: 0, side: 1, initialized: false });
 
-  const { snowGeo, snowMat, footGeo, footMat } = useMemo(() => {
+  const { snowGeo, snowMat, footGeo, footMat, moteGeo, moteMat, breathGeo, breathMat } = useMemo(() => {
     const sGeo = new THREE.PlaneGeometry(1, 1);
     const sMat = new THREE.MeshBasicMaterial({
       map: getHollowSnowflakeTexture(),
@@ -541,7 +589,63 @@ export function CarouselSnowAndFootprints() {
       depthWrite: false,
       toneMapped: false,
     });
-    return { snowGeo: sGeo, snowMat: sMat, footGeo: fGeo, footMat: fMat };
+    const mCanvas = document.createElement('canvas');
+    mCanvas.width = 64;
+    mCanvas.height = 64;
+    const mCtx = mCanvas.getContext('2d');
+    if (mCtx) {
+      const grad = mCtx.createRadialGradient(32, 32, 2, 32, 32, 30);
+      grad.addColorStop(0, 'rgba(255, 240, 196, 1)');
+      grad.addColorStop(0.45, 'rgba(246, 184, 92, 0.72)');
+      grad.addColorStop(1, 'rgba(246, 184, 92, 0)');
+      mCtx.fillStyle = grad;
+      mCtx.fillRect(0, 0, 64, 64);
+    }
+    const mTex = new THREE.CanvasTexture(mCanvas);
+    mTex.colorSpace = THREE.SRGBColorSpace;
+    const mGeo = new THREE.PlaneGeometry(1, 1);
+    const mMat = new THREE.MeshBasicMaterial({
+      map: mTex,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+    });
+
+    const bCanvas = document.createElement('canvas');
+    bCanvas.width = 64;
+    bCanvas.height = 64;
+    const bCtx = bCanvas.getContext('2d');
+    if (bCtx) {
+      const grad = bCtx.createRadialGradient(32, 32, 4, 32, 32, 28);
+      grad.addColorStop(0, 'rgba(250, 252, 255, 0.55)');
+      grad.addColorStop(0.6, 'rgba(232, 238, 248, 0.24)');
+      grad.addColorStop(1, 'rgba(232, 238, 248, 0)');
+      bCtx.fillStyle = grad;
+      bCtx.fillRect(0, 0, 64, 64);
+    }
+    const bTex = new THREE.CanvasTexture(bCanvas);
+    bTex.colorSpace = THREE.SRGBColorSpace;
+    const bGeo = new THREE.PlaneGeometry(1, 1);
+    const bMat = new THREE.MeshBasicMaterial({
+      map: bTex,
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+      toneMapped: false,
+    });
+
+    return {
+      snowGeo: sGeo,
+      snowMat: sMat,
+      footGeo: fGeo,
+      footMat: fMat,
+      moteGeo: mGeo,
+      moteMat: mMat,
+      breathGeo: bGeo,
+      breathMat: bMat,
+    };
   }, []);
 
   useEffect(() => {
@@ -550,20 +654,31 @@ export function CarouselSnowAndFootprints() {
       snowMat.dispose();
       footGeo.dispose();
       footMat.dispose();
+      moteGeo.dispose();
+      moteMat.map?.dispose();
+      moteMat.dispose();
+      breathGeo.dispose();
+      breathMat.map?.dispose();
+      breathMat.dispose();
     };
-  }, [snowGeo, snowMat, footGeo, footMat]);
+  }, [snowGeo, snowMat, footGeo, footMat, moteGeo, moteMat, breathGeo, breathMat]);
 
   useFrame(({ clock, camera }, rawDelta) => {
-    const isWinter = carouselLiveRef.era === 'ep12_winter';
+    const liveEra = carouselLiveRef.era;
+    const isWinter = liveEra === 'ep12_winter';
+    const isTwilight = liveEra === 'twilight';
+    const showSnow = isWinter || isTwilight;
     const dt = Math.min(rawDelta, 0.08);
     const t = clock.getElapsedTime();
 
     if (snowRef.current) {
-      snowRef.current.visible = isWinter;
-      if (isWinter) {
+      snowRef.current.visible = showSnow;
+      if (showSnow) {
+        snowMat.opacity = isTwilight ? 0.68 : 0.92;
+        const speedMul = isTwilight ? 0.105 : 0.14;
         for (let i = 0; i < SNOWFLAKE_COUNT; i++) {
           const s = snowSeeds[i];
-          const fall = (t * s.speed * 0.14 + s.yOff) % 1;
+          const fall = (t * s.speed * speedMul + s.yOff) % 1;
           const y = 7.4 - fall * 7.35;
           const x = s.x + Math.sin(t * 0.7 + s.swayPhase) * 0.42;
           const z = s.z + Math.cos(t * 0.55 + s.swayPhase) * 0.28;
@@ -578,8 +693,8 @@ export function CarouselSnowAndFootprints() {
     }
 
     if (footRef.current) {
-      footRef.current.visible = isWinter;
-      if (isWinter) {
+      footRef.current.visible = showSnow;
+      if (showSnow) {
         const anim = worldStore.anim;
         const [mx, , mz] = anim.position;
         const last = lastFootPosRef.current;
@@ -587,7 +702,8 @@ export function CarouselSnowAndFootprints() {
         const dz = mz - last.z;
         const stepDist = Math.hypot(dx, dz);
 
-        if (anim.isMoving && stepDist >= 0.36) {
+        // Stamp footprints for BOTH autonomous walks AND WASD walking (skip only teleports > 2.2m)
+        if (stepDist >= 0.36 && stepDist < 2.2) {
           const heading = Math.atan2(dx, dz);
           last.side = -last.side;
           const perpX = Math.cos(heading) * 0.12 * last.side;
@@ -602,6 +718,44 @@ export function CarouselSnowAndFootprints() {
           slot.maxAge = 28;
           last.x = mx;
           last.z = mz;
+        } else if (stepDist >= 2.2) {
+          last.x = mx;
+          last.z = mz;
+        }
+
+        // Also stamp snow footprints for your User Avatar when strolling alongside Mi!
+        const avLast = lastAvatarFootPosRef.current;
+        if (userAvatarState.active) {
+          if (!avLast.initialized) {
+            avLast.x = userAvatarState.x;
+            avLast.z = userAvatarState.z;
+            avLast.initialized = true;
+          } else {
+            const adx = userAvatarState.x - avLast.x;
+            const adz = userAvatarState.z - avLast.z;
+            const aDist = Math.hypot(adx, adz);
+            if (aDist >= 0.44 && aDist < 2.4) {
+              const aHeading = Math.atan2(adx, adz);
+              avLast.side = -avLast.side;
+              const perpX = Math.cos(aHeading) * 0.14 * avLast.side;
+              const perpZ = -Math.sin(aHeading) * 0.14 * avLast.side;
+              const slot = footSlotsRef.current[footCursorRef.current % FOOTPRINT_POOL];
+              footCursorRef.current = (footCursorRef.current + 1) % FOOTPRINT_POOL;
+              slot.active = true;
+              slot.x = userAvatarState.x + perpX;
+              slot.z = userAvatarState.z + perpZ;
+              slot.rotY = aHeading;
+              slot.age = 0;
+              slot.maxAge = 28;
+              avLast.x = userAvatarState.x;
+              avLast.z = userAvatarState.z;
+            } else if (aDist >= 2.4) {
+              avLast.x = userAvatarState.x;
+              avLast.z = userAvatarState.z;
+            }
+          }
+        } else {
+          avLast.initialized = false;
         }
 
         const slots = footSlotsRef.current;
@@ -635,6 +789,94 @@ export function CarouselSnowAndFootprints() {
         footRef.current.instanceMatrix.needsUpdate = true;
       }
     }
+
+    // Warm golden ember motes hovering gently around the lit amber lantern (especially luminous in twilight!)
+    if (moteRef.current) {
+      const showMotes =
+        showSnow &&
+        worldStore.getState().portableLanternLit &&
+        carouselLiveRef.lanternIntensity > 0.15;
+      moteRef.current.visible = showMotes;
+      if (showMotes) {
+        const [lx, ly, lz] = carouselLiveRef.lanternPos;
+        moteMat.opacity = isTwilight ? 0.92 : 0.48;
+        for (let i = 0; i < LANTERN_MOTE_COUNT; i++) {
+          const m = moteSeeds[i];
+          const cycle = (t * m.speed * 0.26 + m.phase / (Math.PI * 2)) % 1;
+          const rise = cycle * 0.88;
+          const swirlAng = m.angle + t * m.speed * 0.55;
+          const r = m.radius * (0.55 + Math.sin(cycle * Math.PI) * 0.65);
+          const pulse = Math.sin(cycle * Math.PI);
+          _dummy.position.set(
+            lx + Math.cos(swirlAng) * r,
+            Math.max(0.18, ly + 0.18 + rise),
+            lz + Math.sin(swirlAng) * r,
+          );
+          _dummy.quaternion.copy(camera.quaternion);
+          _dummy.scale.setScalar(m.size * (0.55 + pulse * 0.95));
+          _dummy.updateMatrix();
+          moteRef.current.setMatrixAt(i, _dummy.matrix);
+        }
+        moteRef.current.instanceMatrix.needsUpdate = true;
+      }
+    }
+
+    // Delicate cold-air winter breath wisps rising gently on Mi's exhales in ep12_winter / twilight
+    if (breathRef.current) {
+      breathRef.current.visible = showSnow;
+      if (showSnow) {
+        breathTimerRef.current -= dt;
+        if (breathTimerRef.current <= 0) {
+          breathTimerRef.current = 3.2 + ((t * 1.7) % 1.4);
+          const anim = worldStore.anim;
+          const heading = anim.facingAngle;
+          const fwdX = Math.sin(heading);
+          const fwdZ = Math.cos(heading);
+          const slot = breathSlotsRef.current[breathCursorRef.current % BREATH_WISP_COUNT];
+          breathCursorRef.current = (breathCursorRef.current + 1) % BREATH_WISP_COUNT;
+          slot.active = true;
+          slot.x = anim.position[0] + fwdX * 0.22;
+          slot.y = 0.92;
+          slot.z = anim.position[2] + fwdZ * 0.22;
+          slot.vx = fwdX * 0.14;
+          slot.vy = 0.20;
+          slot.vz = fwdZ * 0.14;
+          slot.age = 0;
+          slot.maxAge = 1.45;
+        }
+        const bSlots = breathSlotsRef.current;
+        for (let i = 0; i < BREATH_WISP_COUNT; i++) {
+          const bs = bSlots[i];
+          if (!bs.active) {
+            _dummy.position.set(0, -10, 0);
+            _dummy.scale.setScalar(0.0001);
+            _dummy.updateMatrix();
+            breathRef.current.setMatrixAt(i, _dummy.matrix);
+            continue;
+          }
+          bs.age += dt;
+          if (bs.age >= bs.maxAge) {
+            bs.active = false;
+            _dummy.position.set(0, -10, 0);
+            _dummy.scale.setScalar(0.0001);
+            _dummy.updateMatrix();
+            breathRef.current.setMatrixAt(i, _dummy.matrix);
+            continue;
+          }
+          const u = bs.age / bs.maxAge;
+          bs.x += bs.vx * dt;
+          bs.y += bs.vy * dt;
+          bs.z += bs.vz * dt;
+          const puffScale = (0.075 + u * 0.14) * Math.sin(u * Math.PI);
+          _dummy.position.set(bs.x, bs.y, bs.z);
+          _dummy.quaternion.copy(camera.quaternion);
+          _dummy.scale.setScalar(Math.max(0.0001, puffScale));
+          _dummy.updateMatrix();
+          breathRef.current.setMatrixAt(i, _dummy.matrix);
+        }
+        breathRef.current.instanceMatrix.needsUpdate = true;
+      }
+    }
   });
 
   if (era === 'white_void') return null;
@@ -654,6 +896,20 @@ export function CarouselSnowAndFootprints() {
         frustumCulled={false}
         raycast={NOOP_RAYCAST}
         renderOrder={2}
+      />
+      <instancedMesh
+        ref={moteRef}
+        args={[moteGeo, moteMat, LANTERN_MOTE_COUNT]}
+        frustumCulled={false}
+        raycast={NOOP_RAYCAST}
+        renderOrder={6}
+      />
+      <instancedMesh
+        ref={breathRef}
+        args={[breathGeo, breathMat, BREATH_WISP_COUNT]}
+        frustumCulled={false}
+        raycast={NOOP_RAYCAST}
+        renderOrder={6}
       />
     </group>
   );

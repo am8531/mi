@@ -3047,6 +3047,8 @@ class ActionRunner {
             miEmotionState.recordWarmMoment(warmthKind, Date.now());
           }
           miBrainRuntime.syncExternalEmotionEvent('warmth');
+        } else if (speechPriority === 'user' && isExplicitGreeting(lastUserLine)) {
+          miBrainRuntime.syncExternalEmotionEvent('greeting');
         } else if (
           speechPriority === 'user' &&
           meta?.sourceLabel !== 'Built-In Cortex' &&

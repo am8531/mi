@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Check, MoreHorizontal, Move, UserPlus, UserX, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, MoreHorizontal, Move, UserPlus, UserX, X } from 'lucide-react';
 import {
   AVATAR_COAT_PALETTES,
   AVATAR_HAIR_PALETTES,
@@ -213,6 +213,7 @@ export function AvatarActionOverlay() {
   const [panelOpen, setPanelOpen] = useState(false);
   const [panelTab, setPanelTab] = useState<AvatarPanelTab>('actions');
   const [isDraggingLayout, setIsDraggingLayout] = useState(false);
+  const [dockCollapsed, setDockCollapsed] = useState(false);
   const complimentIdxRef = useRef(0);
   const patIdxRef = useRef(0);
   const barWrapRef = useRef<HTMLDivElement | null>(null);
@@ -332,7 +333,10 @@ export function AvatarActionOverlay() {
     !editMode &&
     !drawMode &&
     activeDrawer === 'none' &&
-    !(isCarouselHud && (carousel.creatorDrawerOpen || Boolean(carousel.activeMailCard)));
+    !(
+      isCarouselHud &&
+      (carousel.creatorDrawerOpen || Boolean(carousel.activeMailCard) || carousel.pineNotesOpen)
+    );
 
   if (!showBar) return null;
 
@@ -803,6 +807,24 @@ export function AvatarActionOverlay() {
         </button>
       )}
 
+      {dockCollapsed && !isDraggingLayout ? (
+        <button
+          type="button"
+          data-testid="avatar-dock-collapse-btn"
+          aria-label="Expand Mi action shortcuts"
+          title="Expand Mi actions"
+          onClick={() => {
+            soundEngine.unlock();
+            soundEngine.playPaperPop();
+            setDockCollapsed(false);
+          }}
+          className={`${buttonHeightCls} rounded-full backdrop-blur-md border-[1.25px] shadow-[0_4px_14px_rgba(30,36,66,0.14)] inline-flex items-center gap-1.5 font-sketch-mono font-medium whitespace-nowrap cursor-pointer bg-[#fffdf8]/90 hover:bg-[#fffdf8] text-[#1E2442] border-[#1E2442]/65 transition-colors`}
+        >
+          <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+          <span>Actions</span>
+        </button>
+      ) : (
+        <>
       {avatarCfg.pinnedShortcuts.map((id) => {
         const meta = AVATAR_ACTION_BY_ID[id];
         if (!meta) return null;
@@ -942,6 +964,28 @@ export function AvatarActionOverlay() {
         {style !== 'text_pills' && <MoreHorizontal className="w-3.5 h-3.5 shrink-0" />}
         {style !== 'icon_only' && <span>More</span>}
       </button>
+
+      {/* Subtle desktop 1-tap fold button to tuck the floating shortcut pills neatly out of the 3D scene */}
+      {!isDraggingLayout && (
+        <button
+          type="button"
+          data-testid="avatar-dock-collapse-btn"
+          aria-label="Collapse Mi action shortcuts"
+          title="Tuck action buttons away for an uncluttered view"
+          onClick={() => {
+            soundEngine.unlock();
+            soundEngine.playPaperPop();
+            setPanelOpen(false);
+            setLookOpen(false);
+            setDockCollapsed(true);
+          }}
+          className={`hidden sm:inline-flex ${buttonHeightCls} px-2 rounded-full backdrop-blur-md border-[1.25px] shadow-[0_4px_14px_rgba(30,36,66,0.12)] items-center justify-center font-sketch-mono text-[#525059] hover:text-[#1E2442] bg-[#fffdf8]/82 hover:bg-[#fffdf8] border-[#1E2442]/45 cursor-pointer transition-colors`}
+        >
+          <ChevronDown className="w-3.5 h-3.5" />
+        </button>
+      )}
+        </>
+      )}
     </div>
   );
 

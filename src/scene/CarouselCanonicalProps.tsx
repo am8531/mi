@@ -652,7 +652,7 @@ function CarouselCrayonGarden() {
       lastWaterSeqRef.current = carouselLiveRef.waterFlowersSeq;
       waterTimerRef.current = 2.45;
       waterPlantedRef.current = false;
-      soundEngine.playWaterSplash();
+      soundEngine.playWaterPour();
       carouselStore.pickUpWorldObject('watering_can');
     }
     if (waterTimerRef.current > 0) {
@@ -765,7 +765,8 @@ function CarouselCrayonGarden() {
           if (worldStore.getState().drawMode || e.delta > 6) return;
           e.stopPropagation();
           soundEngine.unlock();
-          soundEngine.playWaterSplash();
+          soundEngine.playWaterPour();
+          carouselStore.triggerWaterFlowers('user');
           carouselStore.pickUpWorldObject('watering_can');
           waterTimerRef.current = 2.45;
           waterPlantedRef.current = false;
@@ -1460,7 +1461,7 @@ function CarouselEaselAndTicTacToe() {
     const idx = row * 3 + col;
     const res = carouselStore.playTicTacToeCell(idx);
     if (!res.accepted) return;
-    soundEngine.playPaperPop();
+    soundEngine.playChalkMark();
 
     // Yumi physically walks up to the edge of the tic-tac-toe board and leans in to play!
     worldStore.commandWalkTo(
@@ -1630,8 +1631,8 @@ function buildJaggedPineConeGeo(radius: number, height: number): THREE.BufferGeo
 }
 
 const treeNoteCache = new Map<string, THREE.CanvasTexture>();
-function getPinnedNoteTexture(handle: string): THREE.CanvasTexture {
-  const cached = treeNoteCache.get(handle);
+function getPinnedNoteTexture(noteText: string): THREE.CanvasTexture {
+  const cached = treeNoteCache.get(noteText);
   if (cached) return cached;
   const c = document.createElement('canvas');
   c.width = 256;
@@ -1652,15 +1653,30 @@ function getPinnedNoteTexture(handle: string): THREE.CanvasTexture {
       ctx.stroke();
     }
     ctx.fillStyle = '#2c2b34';
-    ctx.font = 'italic 600 22px "IBM Plex Mono", ui-monospace, monospace';
+    ctx.font = 'italic 600 20px "IBM Plex Mono", ui-monospace, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(handle, 128, 102);
+    const words = noteText.trim().split(/\s+/);
+    let line1 = '';
+    let line2 = '';
+    for (const w of words) {
+      if ((line1 ? `${line1} ${w}` : w).length <= 15) {
+        line1 = line1 ? `${line1} ${w}` : w;
+      } else if ((line2 ? `${line2} ${w}` : w).length <= 16) {
+        line2 = line2 ? `${line2} ${w}` : w;
+      }
+    }
+    if (line2) {
+      ctx.fillText(line1, 128, 84);
+      ctx.fillText(line2, 128, 118);
+    } else {
+      ctx.fillText(line1 || noteText.slice(0, 16), 128, 102);
+    }
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
-  treeNoteCache.set(handle, tex);
+  treeNoteCache.set(noteText, tex);
   return tex;
 }
 
@@ -1717,7 +1733,7 @@ function CarouselHalftonePineTree() {
       rotation={[0, -0.35, 0]}
       onPointerOver={(e) => {
         e.stopPropagation();
-        setHover(true, 'winter pine tree · viewer notes');
+        setHover(true, 'winter pine tree · tap to read or pin notes');
       }}
       onPointerOut={() => setHover(false)}
       onClick={(e) => {
@@ -1725,14 +1741,8 @@ function CarouselHalftonePineTree() {
         e.stopPropagation();
         soundEngine.unlock();
         soundEngine.playPaperPop();
+        carouselStore.setPineNotesOpen(true);
         worldStore.anim.lookTarget = [CAROUSEL_ANCHORS.pineTree[0], 1.5, CAROUSEL_ANCHORS.pineTree[2]];
-        worldStore.speakReaction({
-          text: "they're all here.",
-          mood: 'happy',
-          gesture: 'tilt',
-          hearts: true,
-          durationMs: 4000,
-        });
       }}
     >
       {/* Ground Contact Shadow */}
@@ -3309,9 +3319,9 @@ function CarouselShellCupsBallAndBlocks() {
     if (worldStore.getState().drawMode || e.delta > 6) return;
     e.stopPropagation();
     soundEngine.unlock();
-    soundEngine.playPaperPop();
 
     if (shellGame.phase === 'idle' || shellGame.phase === 'revealed') {
+      soundEngine.playCupSlide();
       carouselStore.startShellGame();
       worldStore.recordPhysicalEvent('[user started shuffling the three shell game cups]');
       // Exact Short "Cheater" peeking blush (`— —`) while cups shuffle!
@@ -3326,6 +3336,7 @@ function CarouselShellCupsBallAndBlocks() {
     }
 
     if (shellGame.phase === 'picking') {
+      soundEngine.playCupLift();
       // 30% chance Yumi playfully cheats by levitating the cup with her iconic Smug Side-Glance!
       const cheat = Math.random() < 0.3;
       const result = carouselStore.pickShellCup(cupIndex, cheat);

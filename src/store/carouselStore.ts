@@ -81,8 +81,10 @@ export interface CarouselWorldState {
   shellGame: CarouselShellGameState;
   /** Ep 6 ground ink 3x3 tic-tac-toe board state. */
   ticTacToe: CarouselTicTacToeState;
-  /** Ep 12 halftone pine tree pinned viewer handles. */
+  /** Ep 12 halftone pine tree pinned keepsake notes. */
   treeNotes: readonly string[];
+  /** True when the interactive Winter Pine Keepsake Notes card is open. */
+  pineNotesOpen: boolean;
   /** Sequence counter bumped whenever Yumi looks in the Ep 11 standing mirror. */
   mirrorInspectSeq: number;
   /** Ep 11 knocked-flat standing mirror toggle ("did it fall down?"). */
@@ -183,12 +185,12 @@ export const DEFAULT_VIEWER_FLOWERS: readonly CarouselViewerFlower[] = [
 ];
 
 export const DEFAULT_TREE_NOTES: readonly string[] = [
-  '@Nulevoy3d',
-  '@Negreb25',
-  '@pochipochipo3133',
-  '@MisterAkuru',
-  '@georgemalis4274',
-  '@trentogimor9479',
+  'keep the lantern lit',
+  'wind the carousel once',
+  'watch the quiet snow',
+  'draw something small',
+  'check the mirror',
+  "don't peek under the cups",
 ];
 
 const FLOWER_COLORS = ['#d94343', '#4a7fc1', '#e5a93b', '#7d5ba6', '#3d9970', '#e67e3b', '#4ea8de'];
@@ -308,7 +310,10 @@ export const carouselLiveRef = {
 };
 
 function loadPersisted(): Partial<
-  Pick<CarouselWorldState, 'enabled' | 'era' | 'showEp1StatusCard' | 'showLegacyHud' | 'yumiWearHat'>
+  Pick<
+    CarouselWorldState,
+    'enabled' | 'era' | 'showEp1StatusCard' | 'showLegacyHud' | 'yumiWearHat' | 'treeNotes'
+  >
 > {
   if (typeof window === 'undefined' || !window.localStorage) return {};
   try {
@@ -322,6 +327,11 @@ function loadPersisted(): Partial<
       parsed.era === 'twilight'
         ? parsed.era
         : undefined;
+    const treeNotes = Array.isArray(parsed.treeNotes)
+      ? parsed.treeNotes
+          .filter((n): n is string => typeof n === 'string' && n.trim().length > 0)
+          .slice(0, 6)
+      : undefined;
     return {
       enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : undefined,
       era,
@@ -331,6 +341,7 @@ function loadPersisted(): Partial<
         typeof parsed.showLegacyHud === 'boolean' ? parsed.showLegacyHud : undefined,
       yumiWearHat:
         typeof parsed.yumiWearHat === 'boolean' ? parsed.yumiWearHat : undefined,
+      treeNotes: treeNotes && treeNotes.length > 0 ? treeNotes : undefined,
     };
   } catch {
     return {};
@@ -372,7 +383,8 @@ class CarouselStore {
         lastYumiCell: null,
         lastCheatKind: 'none',
       },
-      treeNotes: DEFAULT_TREE_NOTES,
+      treeNotes: saved.treeNotes ?? DEFAULT_TREE_NOTES,
+      pineNotesOpen: false,
       mirrorInspectSeq: 0,
       mirrorFallen: false,
       customEaselDataUrl: null,
@@ -411,6 +423,7 @@ class CarouselStore {
             showEp1StatusCard: this.state.showEp1StatusCard,
             showLegacyHud: this.state.showLegacyHud,
             yumiWearHat: this.state.yumiWearHat,
+            treeNotes: this.state.treeNotes,
           }),
         );
       } catch {
@@ -444,6 +457,24 @@ class CarouselStore {
 
   public setCreatorDrawerOpen(creatorDrawerOpen: boolean): void {
     this.commit({ creatorDrawerOpen });
+  }
+
+  public setPineNotesOpen(pineNotesOpen: boolean): void {
+    this.commit({
+      pineNotesOpen,
+      activeMailCard: pineNotesOpen ? null : this.state.activeMailCard,
+    });
+  }
+
+  public pinTreeNote(rawText: string): string | null {
+    const clean = rawText.replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (!clean) return null;
+    const deduped = this.state.treeNotes.filter(
+      (n) => n.toLowerCase() !== clean.toLowerCase(),
+    );
+    const next = [clean, ...deduped].slice(0, 6);
+    this.commit({ treeNotes: next }, true);
+    return clean;
   }
 
   public openMailCard(card: CarouselMailCard | null): void {
